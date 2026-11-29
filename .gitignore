@@ -1,0 +1,9 @@
+/out/
+*.o
+*.ko
+*.a
+*.cmd
+*.mod
+*.mod.c
+Module.symvers
+modules.order

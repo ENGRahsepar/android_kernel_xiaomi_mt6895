@@ -13,6 +13,8 @@ RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO
 
 The RevenX base uses KuruKurunel 6.12.38 as a reference. RevenX is a separate project with its own builder, package identity, AOSP compatibility work, and validation process.
 
+See [AOSP_COMPATIBILITY.md](AOSP_COMPATIBILITY.md) for the native xaga init/GPUEB/camera profile, the legacy Infinity X HWC adapter, completed local checks, and remaining runtime work.
+
 ## RevenX goals
 
 - Boot and operate correctly on **Infinity X/AOSP**, not only on the reference vendor configuration.
@@ -58,8 +60,8 @@ Completed locally:
 
 Still required:
 
-- Complete AOSP graphics/vendor-interface compatibility analysis
-- Infinity X boot and hardware validation, including display, GPU, charging, touch, camera, and IMS
+- PQ legacy-ioctl handling and runtime DisplayFeature validation
+- Infinity X boot and hardware validation, including native GPUEB, display, GPU, charging, touch, camera, and IMS
 - Separate rooted-variant integration and validation
 
 **Do not treat a successful build as proof of AOSP boot compatibility.** No OTA or flashable release is published automatically, and nothing should be flashed without explicit user confirmation.

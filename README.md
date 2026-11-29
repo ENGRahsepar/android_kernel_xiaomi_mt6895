@@ -8,7 +8,7 @@ RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO
 - Branch: **`17.0-6.12`**
 - Base import: `7212e60f413f`
 - RGB888 AFBC legacy-pitch correction: `4bf51f0c4bd7`
-- Kernel and module build: **316 modules**, with 143 first-stage vendor_boot modules and 173 remaining vendor_dlkm modules
+- Kernel and module build: **316 modules**, with 169 vendor_boot files and 147 vendor_dlkm files; normal boot loads 161 first-stage modules and recovery loads 168
 - Variant: **VNL (vanilla, non-rooted)**
 
 The RevenX base uses KuruKurunel 6.12.38 as a reference. RevenX is a separate project with its own builder, package identity, AOSP compatibility work, and validation process.
@@ -52,10 +52,13 @@ Completed locally:
 - Device-tree compilation
 - Module splitting and depmod generation
 - AnyKernel3 package creation and archive-integrity verification
+- Normal-boot and recovery symbol/order checks with zero unresolved or ordering errors
+- Stock DTBO extraction and successful merge with the 6.12 base
+- Local boot, vendor_boot, and vendor_dlkm repack rehearsal using Infinity X images
 
 Still required:
 
-- Stock DTBO merge and AOSP vendor-interface checks
+- Complete AOSP graphics/vendor-interface compatibility analysis
 - Infinity X boot and hardware validation, including display, GPU, charging, touch, camera, and IMS
 - Separate rooted-variant integration and validation
 

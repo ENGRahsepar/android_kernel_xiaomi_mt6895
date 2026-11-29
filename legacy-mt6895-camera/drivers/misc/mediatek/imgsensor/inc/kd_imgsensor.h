@@ -134,6 +134,8 @@
 #define RUBENSS5K4H7_SENSOR_ID                        0x487B
 #define SENSOR_DRVNAME_RUBENSS5K4H7_MIPI_RAW          "rubenss5k4h7_mipi_raw"
 
+#define XAGAS5KHM2_SENSOR_ID                        0xFAD2
+#define SENSOR_DRVNAME_XAGAS5KHM2_MIPI_RAW          "xagas5khm2_mipi_raw"
 #define XAGAGC02M1_SENSOR_ID                        0x2E0
 #define SENSOR_DRVNAME_XAGAGC02M1_MIPI_RAW          "xagagc02m1_mipi_raw"
 #define XAGAS5K4H7_SENSOR_ID                        0x487B

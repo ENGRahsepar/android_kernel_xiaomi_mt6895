@@ -1,54 +1,74 @@
-# KuruKurunel for Xiaomi xaga
+# RevenX Kernel for xaga (MT6895)
 
-Linux 6.12.38 for MediaTek MT6895.
+RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO X4 GT (`xaga`, MediaTek MT6895 / Dimensity 8100), focused on Linux 6.12, r54 graphics, Vulkan 1.3, and practical Infinity X/AOSP compatibility.
 
-## Build
+## Current source
 
-Use Linux, Clang/LLD 23, GNU make, Python 3, flex, bison, bc, Perl, OpenSSL and
-libelf development packages, pahole, dtc, and Python pyelftools. Put the LLVM tools on `PATH`.
+- Kernel version: **6.12.38**
+- Branch: **`17.0-6.12`**
+- Base import: `7212e60f413f`
+- RGB888 AFBC legacy-pitch correction: `4bf51f0c4bd7`
+- Kernel and module build: **316 modules**, with 143 first-stage vendor_boot modules and 173 remaining vendor_dlkm modules
+- Variant: **VNL (vanilla, non-rooted)**
 
-```sh
-JOBS=8 ./build.sh
+The RevenX base uses KuruKurunel 6.12.38 as a reference. RevenX is a separate project with its own builder, package identity, AOSP compatibility work, and validation process.
+
+## RevenX goals
+
+- Boot and operate correctly on **Infinity X/AOSP**, not only on the reference vendor configuration.
+- Preserve the **r54 UK 1.38** Mali userspace ABI and **Vulkan 1.3** support.
+- Retain the guarded **RGB888 AFBC legacy pitch** correction without changing mapper capabilities or unrelated formats.
+- Keep vanilla and future rooted variants separate.
+- Add BakaSU with in-kernel `gki-android16-6.12` SUSFS, LXC, and NoMount only after the vanilla AOSP path is validated.
+- Do not reintroduce MGLRU.
+
+## Build and package
+
+Use the dedicated builder and AnyKernel3 repositories:
+
+- <https://github.com/ENGRahsepar/revenx-builder>
+- <https://github.com/ENGRahsepar/RevenX-AnyKernel3>
+
+```bash
+./build.sh check
+./build.sh all
 ```
 
-The kernel is built from `arch/arm64/configs/xaga_defconfig`.
-The kernel and vendor-compatible module filenames are staged in `out/dist/`.
-Output is written to `out/`; set `OUT_DIR` to use another directory.
-`./build.sh kernel`, `./build.sh modules`, and `./build.sh dtbs` build each component separately.
+The builder uses `JOBS=8`, AOSP Clang, and the isolated `kernel-build-tools` libelf headers/libraries. It creates `out/RevenX-6.12.38-VNL-AnyKernel3.zip` and records its SHA-256 in `out/SHA256SUMS`.
 
-The default VCP profile uses xaga firmware. For Aristotle Android 16 VCP firmware,
-build the matching host and codec drivers with:
+The current AnyKernel3 package includes:
 
-```sh
-XAGA_VCP_FIRMWARE=aristotle OUT_DIR=out-aristotle JOBS=8 ./build.sh
-```
+- RevenX recovery ASCII logo
+- `Image.zst` and its checksum
+- `module.tar.xz` with depmod metadata
+- `dt/dtb` containing the 6.12 base
+- `dt/dtbo.img` retaining the current stock overlay
 
-Keep that firmware, the module set and the vendor startup configuration together.
-The Aristotle profile replaces the native VCP bridge and codec modules; it does
-not flash firmware. Its MT6895 encoder interface has one global QP range rather
-than separate I/P/B ranges.
+## Validation status
 
-Licenses and copyright notices are retained in their respective source trees.
+Completed locally:
 
-The XGF estimator uses the pinned MiCode LLVM bitcode object included under its
-`prebuilt/` directory. The current Clang compiles it before linking the kernel
-adapter. Upstream attribution, revision and checksum accompany that input.
+- Kernel and module compilation
+- Device-tree compilation
+- Module splitting and depmod generation
+- AnyKernel3 package creation and archive-integrity verification
 
-> [!CAUTION]
-> **This kernel is designed to be used with my custom vendor image, not the stock vendor.**
->
-> The vendor image has been heavily modified, particularly around the display and graphics stack. This includes changes to AIDL Composer and Allocator, PQ, DisplayFeature, and other components designed to work together with this kernel.
->
-> Using this kernel with the stock vendor or another vendor image is likely to cause problems, ranging from broken graphics or a blank display to bootloops. Other vendor configurations are not supported.
+Still required:
 
-## Firmware from Aristotle
+- Stock DTBO merge and AOSP vendor-interface checks
+- Infinity X boot and hardware validation, including display, GPU, charging, touch, camera, and IMS
+- Separate rooted-variant integration and validation
 
-- `gpueb.img`
-- `sspm.img`
-- `vcp.img`
+**Do not treat a successful build as proof of AOSP boot compatibility.** No OTA or flashable release is published automatically, and nothing should be flashed without explicit user confirmation.
 
-Superseded firmware implementations will be published separately in a dedicated legacy repository.
+## Credits and attribution
 
-## Known bugs
+RevenX retains the applicable upstream licenses and copyright notices.
 
-- **Fuel gauge:** The reported battery percentage can become inaccurate after the phone has been idle for a long time. For example, leaving the phone at 100% overnight (around 12 hours) can result in it reporting roughly 85%, even though actual battery drain appears to be closer to 3%. Connecting the phone to a PC over USB 2.0 seems to make the gauge recalculate its estimate, causing the reported capacity to jump to around 97% within 1–2 minutes. This appears to be a reporting issue rather than actual battery drain. For now, don't rely too heavily on the reported percentage after extended idle periods.
+- Linux and Android Common Kernel contributors
+- KuruKurunel / LordKryzen for the 6.12.38 reference implementation
+- BkaNeko and ESK-Project for xaga bring-up, DT, packaging, and AOSP references
+- MediaTek and Xiaomi for platform and vendor sources
+- osm0sis, cyberknight777, and bachnxuan for AnyKernel3 work
+
+RevenX-specific changes are maintained by **ENGRahsepar**.

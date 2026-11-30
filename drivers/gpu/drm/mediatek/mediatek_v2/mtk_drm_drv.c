@@ -40,7 +40,6 @@
 #include "mtk_drm_ddp_comp.h"
 #include "mtk_drm_debugfs.h"
 #include "mtk_drm_drv.h"
-#include "xaga_hwc_abi.h"
 #include "mtk_drm_fb.h"
 #include "mtk_drm_gem.h"
 #include "mtk_drm_session.h"
@@ -11893,38 +11892,11 @@ EXPORT_SYMBOL(mtk_drm_compat_ioctl);
 #define mtk_drm_compat_ioctl NULL
 #endif
 
-/* Infinity X's HWC issues the 4.14 layering ABI (128-byte request,
- * 60-byte layers, ioctl 0xc0806445), which differs from the native 6.12
- * structure. Translate only that request and preserve normal DRM dispatch.
- */
-static long xaga_drm_ioctl(struct file *file, unsigned int cmd,
-			   unsigned long arg)
-{
-	struct xaga_hwc_layering data;
-	void __user *argp = (void __user *)arg;
-	long ret;
-
-	if (cmd != DRM_IOWR(DRM_COMMAND_BASE + DRM_MTK_LAYERING_RULE,
-			    struct xaga_hwc_layering))
-		return drm_ioctl(file, cmd, arg);
-
-	if (copy_from_user(&data, argp, sizeof(data)))
-		return -EFAULT;
-	/* Preserve the normal DRM unplug/authentication checks. */
-	ret = drm_ioctl_kernel(file, xaga_layering_rule_ioctl, &data,
-			       DRM_AUTH | DRM_RENDER_ALLOW);
-	if (ret)
-		return ret;
-	if (copy_to_user(argp, &data, sizeof(data)))
-		return -EFAULT;
-	return 0;
-}
-
 static const struct file_operations mtk_drm_fops = {
 	.owner = THIS_MODULE,
 	.open = drm_open,
 	.release = drm_release,
-	.unlocked_ioctl = xaga_drm_ioctl,
+	.unlocked_ioctl = drm_ioctl,
 	.mmap = mtk_drm_gem_mmap,
 	.poll = drm_poll,
 	.read = drm_read,

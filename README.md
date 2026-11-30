@@ -60,7 +60,7 @@ Completed locally:
 
 Still required:
 
-- PQ legacy-ioctl handling and runtime DisplayFeature validation
+- Optional PQ feature compatibility and runtime DisplayFeature validation
 - Infinity X boot and hardware validation, including native GPUEB, display, GPU, charging, touch, camera, and IMS
 - Separate rooted-variant integration and validation
 

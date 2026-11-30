@@ -72,7 +72,7 @@ A local no-flash rehearsal successfully repacked Infinity's actual boot, vendor_
 
 ## Open runtime compatibility items
 
-- **PQ:** Infinity's PQ 2.15 blob uses legacy ioctls that KuruKurunel replaces with newer PQ proxy/frame interfaces. Capture actual failures and add only the exercised adapters, or explicitly test a degraded-PQ configuration. Do not claim complete PQ compatibility yet.
+- **PQ:** Infinity's required DRM startup calls (`GET_MASTER_INFO` and `GET_PQ_CAPS`) are native and layout-compatible, and the PQ service can register without legacy feature adapters. Rich color/gamma/C3D/AAL/frame-programming features are not claimed compatible; add only narrowly translated operations if runtime logs prove they are needed. Do not use unsafe aliases or fake success.
 - **DisplayFeature:** verify `/dev/mi_display/disp_feature`, `brightness_clone`, `panel_info`, and AVC denials before changing the HAL or sepolicy.
 - **GPUEB/SSPM:** verify native firmware probe, IPI, shared-memory, suspend/resume, and frequency behavior.
 - **Camera:** verify preview, video, all sensor variants, and restored MiuiCamera behavior.

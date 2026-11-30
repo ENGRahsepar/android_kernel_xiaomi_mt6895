@@ -12118,6 +12118,10 @@ static int mtk_drm_bind(struct device *dev)
 	if (ret < 0)
 		goto err_free;
 
+	/* First enable initializes the adopted mode and LK framebuffer. */
+	kthread_flush_work(private->lateinit.worker,
+			   &private->lateinit.work);
+
 	ret = xaga_drm_publish_boot_mode(drm);
 	if (ret)
 		DDPPR_ERR("RevenX: publish boot mode failed: %d\n", ret);

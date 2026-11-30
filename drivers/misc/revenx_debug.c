@@ -33,8 +33,9 @@ static int __init revenx_debug_init(void)
 {
 	struct task_struct *thread;
 
-	if (!IS_ENABLED(CONFIG_REVENX_BOOT_DEBUG))
+#ifndef REVENX_BOOT_DEBUG
 		return 0;
+#endif
 
 	thread = kthread_run(revenx_debug_thread, NULL, "revenx_debug");
 	if (IS_ERR(thread)) {

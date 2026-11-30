@@ -654,12 +654,4 @@ source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
-
-config REVENX_BOOT_DEBUG
-	bool "RevenX early-boot diagnostics"
-	default n
-	help
-	  Run an optional usermode helper after boot to capture diagnostic state
-	  into /metadata/revenx-debug. Intended only for controlled debug builds.
-
 endmenu

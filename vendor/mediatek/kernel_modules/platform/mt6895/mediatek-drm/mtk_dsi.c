@@ -91,11 +91,6 @@ extern void vis_display_ops_send_mipi_cmd_mtk_notify(int (*send_mipi_cmd)(struct
 /* ************end bridge ic ************* */
 //#define DSI_SELF_PATTERN
 
-bool full_dsi_init = true;
-module_param(full_dsi_init, bool, 0644);
-MODULE_PARM_DESC(full_dsi_init,
-	"Program DSI timing/DSC and the panel instead of trusting LK handoff");
-
 int dbg_always_ultra;
 module_param(dbg_always_ultra, int, 0644);
 int dbg_always_urgent;
@@ -19760,16 +19755,10 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 				skip_clk_prepare = 1;
 			}
 		}
-		if (full_dsi_init) {
-			/* Keep LK's clocks, but program timing/DSC/panel ourselves. */
-			dsi->output_en = false;
-			dev_info(dev, "RevenX: full DSI initialization enabled\n");
-		} else {
-			dsi->output_en = true;
-			if (dsi->panel) {
-				dsi->panel->prepared = true;
-				dsi->panel->enabled = true;
-			}
+		dsi->output_en = true;
+		if (dsi->panel) {
+			dsi->panel->prepared = true;
+			dsi->panel->enabled = true;
 		}
 		dsi->clk_refcnt = 1;
 		if (dsi->ext && dsi->ext->is_connected == -1)

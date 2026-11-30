@@ -11984,6 +11984,122 @@ static int compare_of(struct device *dev, void *data)
 	return dev->of_node == data;
 }
 
+/* Install a real initial mode for LK/HWC handoff. Without fbdev, the core
+ * CRTC may otherwise stay disabled while the first HWC request only sets
+ * ACTIVE/DOZE_ACTIVE with no MODE_ID.
+ */
+static int xaga_drm_publish_boot_mode(struct drm_device *drm)
+{
+	struct mtk_drm_private *priv = drm->dev_private;
+	struct drm_crtc *crtc = priv->crtc[0];
+	struct drm_connector *connector, *panel = NULL;
+	struct drm_connector_list_iter iter;
+	struct drm_encoder *encoder;
+	struct drm_display_mode *mode, *selected;
+	struct drm_display_mode boot_mode;
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_atomic_state *state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_connector_state *conn_state;
+	int ret;
+
+	if (!crtc) {
+		dev_info(drm->dev, "RevenX: publish boot mode skipped: no crtc0\n");
+		return 0;
+	}
+
+	dev_info(drm->dev,
+		 "RevenX: publish boot mode enter: mtk_crtc enabled=%d crtc->enable=%d active=%d mode=%s\n",
+		 to_mtk_crtc(crtc)->enabled,
+		 crtc->state ? crtc->state->enable : -1,
+		 crtc->state ? crtc->state->active : -1,
+		 crtc->state ? crtc->state->adjusted_mode.name : "none");
+
+	drm_connector_list_iter_begin(drm, &iter);
+	drm_for_each_connector_iter(connector, &iter) {
+		if (connector->connector_type != DRM_MODE_CONNECTOR_DSI)
+			continue;
+		drm_connector_for_each_possible_encoder(connector, encoder) {
+			if (encoder->possible_crtcs & drm_crtc_mask(crtc)) {
+				panel = connector;
+				drm_connector_get(panel);
+				break;
+			}
+		}
+		if (panel)
+			break;
+	}
+	drm_connector_list_iter_end(&iter);
+	if (!panel) {
+		dev_info(drm->dev, "RevenX: publish boot mode: no DSI connector for crtc0\n");
+		return -ENODEV;
+	}
+
+	mutex_lock(&drm->mode_config.mutex);
+	ret = panel->funcs->fill_modes(panel, drm->mode_config.max_width,
+				       drm->mode_config.max_height);
+	if (ret <= 0 || list_empty(&panel->modes)) {
+		ret = ret < 0 ? ret : -ENODEV;
+		mutex_unlock(&drm->mode_config.mutex);
+		goto put_connector;
+	}
+	selected = list_first_entry(&panel->modes, struct drm_display_mode, head);
+	list_for_each_entry(mode, &panel->modes, head) {
+		if (mode->type & DRM_MODE_TYPE_PREFERRED)
+			selected = mode;
+		if (drm_mode_equal(mode, &crtc->state->adjusted_mode)) {
+			selected = mode;
+			break;
+		}
+	}
+	drm_mode_copy(&boot_mode, selected);
+	mutex_unlock(&drm->mode_config.mutex);
+
+	state = drm_atomic_state_alloc(drm);
+	if (!state) {
+		ret = -ENOMEM;
+		goto put_connector;
+	}
+	drm_modeset_acquire_init(&ctx, 0);
+	state->acquire_ctx = &ctx;
+retry:
+	crtc_state = drm_atomic_get_crtc_state(state, crtc);
+	if (IS_ERR(crtc_state)) {
+		ret = PTR_ERR(crtc_state);
+		goto out;
+	}
+	conn_state = drm_atomic_get_connector_state(state, panel);
+	if (IS_ERR(conn_state)) {
+		ret = PTR_ERR(conn_state);
+		goto out;
+	}
+	ret = drm_atomic_set_crtc_for_connector(conn_state, crtc);
+	if (ret)
+		goto out;
+	ret = drm_atomic_set_mode_for_crtc(crtc_state, &boot_mode);
+	if (ret)
+		goto out;
+	crtc_state->active = true;
+	ret = drm_atomic_commit(state);
+	if (ret == -EDEADLK) {
+		drm_atomic_state_clear(state);
+		drm_modeset_backoff(&ctx);
+		goto retry;
+	}
+	dev_info(drm->dev,
+		 "RevenX: publish boot mode '%s' %dx%d ret=%d crtc->enable=%d active=%d\n",
+		 boot_mode.name, boot_mode.hdisplay, boot_mode.vdisplay, ret,
+		 crtc->state ? crtc->state->enable : -1,
+		 crtc->state ? crtc->state->active : -1);
+out:
+	drm_atomic_state_put(state);
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
+put_connector:
+	drm_connector_put(panel);
+	return ret;
+}
+
 static int mtk_drm_bind(struct device *dev)
 {
 	struct mtk_drm_private *private = dev_get_drvdata(dev);
@@ -12001,6 +12117,10 @@ static int mtk_drm_bind(struct device *dev)
 	ret = mtk_drm_kms_init(drm);
 	if (ret < 0)
 		goto err_free;
+
+	ret = xaga_drm_publish_boot_mode(drm);
+	if (ret)
+		DDPPR_ERR("RevenX: publish boot mode failed: %d\n", ret);
 
 	ret = drm_dev_register(drm, 0);
 	if (ret < 0)

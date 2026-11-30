@@ -81,6 +81,7 @@ struct seq_file;
 struct sighand_struct;
 struct signal_struct;
 struct task_delay_info;
+struct task_dma_buf_info;
 struct task_group;
 struct task_struct;
 struct user_event_mm;
@@ -156,7 +157,7 @@ struct user_event_mm;
  */
 #define is_special_task_state(state)					\
 	((state) & (__TASK_STOPPED | __TASK_TRACED | TASK_PARKED |	\
-		    TASK_DEAD | TASK_FROZEN))
+		    TASK_DEAD | TASK_WAKING | TASK_FROZEN))
 
 #ifdef CONFIG_DEBUG_ATOMIC_SLEEP
 # define debug_normal_state_change(state_value)				\
@@ -562,7 +563,10 @@ struct sched_entity {
 	u64				sum_exec_runtime;
 	u64				prev_sum_exec_runtime;
 	u64				vruntime;
+	/* Approximated virtual lag: */
 	s64				vlag;
+	/* 'Protected' deadline, to give out minimum quantums: */
+	u64				vprot;
 	u64				slice;
 
 	u64				nr_migrations;
@@ -689,7 +693,7 @@ struct sched_dl_entity {
 	unsigned int			dl_defer	  : 1;
 	unsigned int			dl_defer_armed	  : 1;
 	unsigned int			dl_defer_running  : 1;
-	unsigned int			dl_server_idle    : 1;
+	unsigned int			dl_server_idle    : 1; //UNUSED but kept for KMI
 
 	/*
 	 * Bandwidth enforcement timer. Each -deadline task has its
@@ -716,7 +720,7 @@ struct sched_dl_entity {
 	 * runnable task.
 	 */
 	struct rq			*rq;
-	dl_server_has_tasks_f		server_has_tasks;
+	dl_server_has_tasks_f		server_has_tasks; //UNUSED, but preserved for KMI
 	dl_server_pick_f		server_pick_task;
 
 #ifdef CONFIG_RT_MUTEXES
@@ -728,34 +732,6 @@ struct sched_dl_entity {
 	struct sched_dl_entity *pi_se;
 #endif
 };
-
-ANDROID_KABI_TYPE_STRING("s#sched_dl_entity", "structure_type sched_dl_entity "
-	"{ member s#rb_node rb_node data_member_location(0) , member t#u64 "
-	"dl_runtime data_member_location(24) , member t#u64 dl_deadline "
-	"data_member_location(32) , member t#u64 dl_period data_member_location(40) "
-	", member t#u64 dl_bw data_member_location(48) , member t#u64 dl_density "
-	"data_member_location(56) , member t#s64 runtime data_member_location(64) , "
-	"member t#u64 deadline data_member_location(72) , member base_type unsigned "
-	"int byte_size(4) encoding(7) flags data_member_location(80) , member base_type "
-	"unsigned int byte_size(4) encoding(7) dl_throttled bit_size(1) "
-	"data_bit_offset(672) , member base_type unsigned int byte_size(4) encoding(7) "
-	"dl_yielded bit_size(1) data_bit_offset(673) , member base_type unsigned int "
-	"byte_size(4) encoding(7) dl_non_contending bit_size(1) data_bit_offset(674) , "
-	"member base_type unsigned int byte_size(4) encoding(7) dl_overrun bit_size(1) "
-	"data_bit_offset(675) , member base_type unsigned int byte_size(4) encoding(7) "
-	"dl_server bit_size(1) data_bit_offset(676) , member base_type unsigned int "
-	"byte_size(4) encoding(7) dl_server_active bit_size(1) data_bit_offset(677) , "
-	"member base_type unsigned int byte_size(4) encoding(7) dl_defer bit_size(1) "
-	"data_bit_offset(678) , member base_type unsigned int byte_size(4) encoding(7) "
-	"dl_defer_armed bit_size(1) data_bit_offset(679) , member base_type unsigned "
-	"int byte_size(4) encoding(7) dl_defer_running bit_size(1) "
-	"data_bit_offset(680) , member s#hrtimer dl_timer data_member_location(88) , "
-	"member s#hrtimer inactive_timer data_member_location(152) , member "
-	"pointer_type { s#rq } rq data_member_location(216) , member "
-	"t#dl_server_has_tasks_f server_has_tasks data_member_location(224) , member "
-	"t#dl_server_pick_f server_pick_task data_member_location(232) , member "
-	"pointer_type { s#sched_dl_entity } pi_se data_member_location(240) } "
-	"byte_size(248)");
 
 #ifdef CONFIG_UCLAMP_TASK
 /* Number of utilization clamp buckets (shorter alias) */
@@ -832,6 +808,17 @@ enum blocked_on_state {
 	BO_WAKING,
 };
 
+enum blocked_on_type {
+	BO_T_NONE,
+	BO_T_MUTEX,
+	BO_T_RWSEM,
+};
+
+struct blocked_on_lock {
+	void *lock;
+	enum blocked_on_type type;
+};
+
 struct task_struct {
 #ifdef CONFIG_THREAD_INFO_IN_TASK
 	/*
@@ -879,6 +866,7 @@ struct task_struct {
 	int				wake_cpu;
 #endif
 	int				on_rq;
+	int				is_blocked;
 
 	int				prio;
 	int				static_prio;
@@ -1259,7 +1247,8 @@ struct task_struct {
 #endif
 
 	enum blocked_on_state		blocked_on_state;
-	struct mutex			*blocked_on;	/* lock we're blocked on */
+	struct mutex			*blocked_on;    /* left to preserve KABI */
+	struct blocked_on_lock		blocked_on_l;	/* lock we're blocked on */
 	struct task_struct		*blocked_donor;	/* task that is boosting this task */
 	struct list_head		migration_node;
 #ifdef CONFIG_SCHED_PROXY_EXEC
@@ -1555,6 +1544,14 @@ struct task_struct {
 
 	/* Collect coverage from softirq context: */
 	unsigned int			kcov_softirq;
+
+	/* Temporary storage for preempting remote coverage collection: */
+	unsigned int			kcov_saved_mode;
+	unsigned int			kcov_saved_size;
+	void				*kcov_saved_area;
+	struct kcov			*kcov_saved_kcov;
+	int				kcov_saved_sequence;
+
 #endif
 
 #ifdef CONFIG_MEMCG_V1
@@ -1654,9 +1651,17 @@ struct task_struct {
 	 */
 	struct callback_head		l1d_flush_kill;
 #endif
-	ANDROID_KABI_RESERVE(1);
+	ANDROID_KABI_USE(1, struct task_dma_buf_info *dmabuf_info);
+#ifdef CONFIG_ARM64_ERRATUM_4193714
+	ANDROID_KABI_USE(2, u64 __donotuse_b448672457);
+#else
 	ANDROID_KABI_RESERVE(2);
-	ANDROID_KABI_RESERVE(3);
+#endif
+	ANDROID_KABI_USE(3, struct {
+		/* Save user-dumpable when mm goes away */
+		unsigned	user_dumpable:1;
+		});
+
 	ANDROID_KABI_RESERVE(4);
 	ANDROID_KABI_RESERVE(5);
 	ANDROID_KABI_RESERVE(6);
@@ -1751,7 +1756,15 @@ static inline char task_state_to_char(struct task_struct *tsk)
 	return task_index_to_char(task_state_index(tsk));
 }
 
-extern struct pid *cad_pid;
+#ifdef CONFIG_SMP
+extern void kick_process(struct task_struct *tsk);
+#else
+static inline void kick_process(struct task_struct *tsk)
+{
+}
+#endif
+
+extern struct pid __rcu *cad_pid;
 
 /*
  * Per process flags
@@ -1780,7 +1793,7 @@ extern struct pid *cad_pid;
 						 * I am cleaning dirty pages from some other bdi. */
 #define PF_KTHREAD		0x00200000	/* I am a kernel thread */
 #define PF_RANDOMIZE		0x00400000	/* Randomize virtual address space */
-#define PF__HOLE__00800000	0x00800000
+#define PF_NO_NOTIFY_SIGNAL	0x00800000	/* see no_notify_signal_save() */
 #define PF__HOLE__01000000	0x01000000
 #define PF__HOLE__02000000	0x02000000
 #define PF_NO_SETAFFINITY	0x04000000	/* Userland is not allowed to meddle with cpus_mask */
@@ -1827,6 +1840,11 @@ static __always_inline bool is_percpu_thread(void)
 #else
 	return true;
 #endif
+}
+
+static __always_inline bool is_user_task(struct task_struct *task)
+{
+	return task->mm && !(task->flags & (PF_KTHREAD | PF_USER_WORKER));
 }
 
 /* Per-process atomic flags. */
@@ -2024,12 +2042,6 @@ extern int wake_up_state(struct task_struct *tsk, unsigned int state);
 extern int wake_up_process(struct task_struct *tsk);
 extern void wake_up_new_task(struct task_struct *tsk);
 
-#ifdef CONFIG_SMP
-extern void kick_process(struct task_struct *tsk);
-#else
-static inline void kick_process(struct task_struct *tsk) { }
-#endif
-
 extern void __set_task_comm(struct task_struct *tsk, const char *from, bool exec);
 
 static inline void set_task_comm(struct task_struct *tsk, const char *from)
@@ -2202,66 +2214,29 @@ extern int __cond_resched_rwlock_write(rwlock_t *lock);
 	__cond_resched_rwlock_write(lock);					\
 })
 
-static inline void __force_blocked_on_runnable(struct task_struct *p)
-{
-	lockdep_assert_held(&p->blocked_lock);
-	p->blocked_on_state = BO_RUNNABLE;
-}
+#ifndef CONFIG_PREEMPT_RT
 
-static inline void force_blocked_on_runnable(struct task_struct *p)
-{
-	guard(raw_spinlock_irqsave)(&p->blocked_lock);
-	__force_blocked_on_runnable(p);
-}
+/*
+ * With proxy exec, if a task has been proxy-migrated, it may be a donor
+ * on a cpu that it can't actually run on. Thus we need a special state
+ * to denote that the task is being woken, but that it needs to be
+ * evaluated for return-migration before it is run. So if the task is
+ * blocked_on PROXY_WAKING, return migrate it before running it.
+ */
+#define PROXY_WAKING ((struct mutex *)(-1L))
 
-static inline void __set_blocked_on_runnable(struct task_struct *p)
-{
-	lockdep_assert_held(&p->blocked_lock);
-
-	if (p->blocked_on_state == BO_WAKING)
-		p->blocked_on_state = BO_RUNNABLE;
-}
-
-static inline void set_blocked_on_runnable(struct task_struct *p)
-{
-	if (!sched_proxy_exec())
-		return;
-
-	guard(raw_spinlock_irqsave)(&p->blocked_lock);
-	__set_blocked_on_runnable(p);
-}
-
-static inline void __set_blocked_on_waking(struct task_struct *p)
-{
-	lockdep_assert_held(&p->blocked_lock);
-
-	if (p->blocked_on_state == BO_BLOCKED)
-		p->blocked_on_state = BO_WAKING;
-}
-
-static inline struct mutex *__get_task_blocked_on(struct task_struct *p)
+static inline void *__get_task_blocked_on(struct task_struct *p)
 {
 	lockdep_assert_held_once(&p->blocked_lock);
-	return p->blocked_on;
+	return p->blocked_on_l.lock == PROXY_WAKING ? NULL : p->blocked_on_l.lock;
 }
 
-#ifndef CONFIG_PREEMPT_RT
-static inline void set_blocked_on_waking_nested(struct task_struct *p, struct mutex *m)
-{
-	raw_spin_lock_nested(&p->blocked_lock, SINGLE_DEPTH_NESTING);
-	__set_blocked_on_waking(p);
-	raw_spin_unlock(&p->blocked_lock);
-}
-#else
-static inline void set_blocked_on_waking_nested(struct task_struct *p, struct rt_mutex *m)
-{
-	raw_spin_lock_nested(&p->blocked_lock, SINGLE_DEPTH_NESTING);
-	__set_blocked_on_waking(p);
-	raw_spin_unlock(&p->blocked_lock);
-}
-#endif
-
-static inline void __set_task_blocked_on(struct task_struct *p, struct mutex *m)
+/*
+ * These helpers set and clear the task blocked_on pointer, as well
+ * as setting the initial blocked_on_state, or clearing it
+ */
+static inline void __set_task_blocked_on(struct task_struct *p, void *m,
+					 enum blocked_on_type type)
 {
 	WARN_ON_ONCE(!m);
 	/* The task should only be setting itself as blocked */
@@ -2270,24 +2245,83 @@ static inline void __set_task_blocked_on(struct task_struct *p, struct mutex *m)
 	lockdep_assert_held_once(&p->blocked_lock);
 	/*
 	 * Check ensure we don't overwrite existing mutex value
-	 * with a different mutex.
+	 * with a different mutex. Note, setting it to the same
+	 * lock repeatedly is ok.
 	 */
-	WARN_ON_ONCE(p->blocked_on);
-	p->blocked_on = m;
-	p->blocked_on_state = BO_BLOCKED;
+	WARN_ON_ONCE(p->blocked_on_l.lock && p->blocked_on_l.lock != m);
+	p->blocked_on = m; // kept for KABI, has to stay sync'ed with blocked_on_l.lock
+	p->blocked_on_l.lock = m;
+	p->blocked_on_l.type = type;
 }
 
-static inline void __clear_task_blocked_on(struct task_struct *p, struct mutex *m)
+static inline void __clear_task_blocked_on(struct task_struct *p, void *m)
 {
-	/* The task should only be clearing itself */
-	WARN_ON_ONCE(p != current);
 	/* Currently we serialize blocked_on under the task::blocked_lock */
 	lockdep_assert_held_once(&p->blocked_lock);
-	/* Make sure we are clearing the relationship with the right lock */
-	WARN_ON_ONCE(p->blocked_on != m);
-	p->blocked_on = NULL;
-	p->blocked_on_state = BO_RUNNABLE;
+	/*
+	 * There may be cases where we re-clear already cleared
+	 * blocked_on relationships, but make sure we are not
+	 * clearing the relationship with a different lock.
+	 */
+	WARN_ON_ONCE(m && p->blocked_on_l.lock &&
+		     p->blocked_on_l.lock != m && p->blocked_on_l.lock != PROXY_WAKING);
+	p->blocked_on = NULL; // kept for KABI, has to stay sync'ed with blocked_on_l.lock
+	p->blocked_on_l.lock = NULL;
+	p->blocked_on_l.type = BO_T_NONE;
 }
+
+static inline void clear_task_blocked_on(struct task_struct *p, void *m)
+{
+	guard(raw_spinlock_irqsave)(&p->blocked_lock);
+	__clear_task_blocked_on(p, m);
+}
+
+static inline void __set_task_blocked_on_waking(struct task_struct *p, void *m)
+{
+	/* Currently we serialize blocked_on under the task::blocked_lock */
+	lockdep_assert_held_once(&p->blocked_lock);
+
+	if (!sched_proxy_exec()) {
+		__clear_task_blocked_on(p, m);
+		return;
+	}
+
+	/* Don't set PROXY_WAKING if blocked_on was already cleared */
+	if (!p->blocked_on_l.lock)
+		return;
+	/*
+	 * There may be cases where we set PROXY_WAKING on tasks that were
+	 * already set to waking, but make sure we are not changing
+	 * the relationship with a different lock.
+	 */
+	WARN_ON_ONCE(m && p->blocked_on_l.lock != m && p->blocked_on_l.lock != PROXY_WAKING);
+	p->blocked_on = PROXY_WAKING; // kept for KABI, sync with blocked_on_l.lock
+	p->blocked_on_l.lock = PROXY_WAKING;
+}
+
+static inline void set_task_blocked_on_waking(struct task_struct *p, void *m)
+{
+	guard(raw_spinlock_irqsave)(&p->blocked_lock);
+	__set_task_blocked_on_waking(p, m);
+}
+
+#else
+static inline void __clear_task_blocked_on(struct task_struct *p, void *m)
+{
+}
+
+static inline void clear_task_blocked_on(struct task_struct *p, void *m)
+{
+}
+
+static inline void __set_task_blocked_on_waking(struct task_struct *p, void *m)
+{
+}
+
+static inline void set_task_blocked_on_waking(struct task_struct *p, void *m)
+{
+}
+#endif /* !CONFIG_PREEMPT_RT */
 
 static __always_inline bool need_resched(void)
 {

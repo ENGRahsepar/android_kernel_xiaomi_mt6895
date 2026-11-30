@@ -92,6 +92,12 @@ enum {
 	 * cgroup_threadgroup_rwsem. This makes hot path operations such as
 	 * forks and exits into the slow path and more expensive.
 	 *
+	 * Alleviate the contention between fork, exec, exit operations and
+	 * writing to cgroup.procs by taking a per threadgroup rwsem instead of
+	 * the global cgroup_threadgroup_rwsem. Fork and other operations
+	 * from threads in different thread groups no longer contend with
+	 * writing to cgroup.procs.
+	 *
 	 * The static usage pattern of creating a cgroup, enabling controllers,
 	 * and then seeding it with CLONE_INTO_CGROUP doesn't require write
 	 * locking cgroup_threadgroup_rwsem and thus doesn't benefit from
@@ -139,6 +145,17 @@ enum {
 	__CFTYPE_ONLY_ON_DFL	= (1 << 16),	/* only on default hierarchy */
 	__CFTYPE_NOT_ON_DFL	= (1 << 17),	/* not on default hierarchy */
 	__CFTYPE_ADDED		= (1 << 18),
+};
+
+enum cgroup_attach_lock_mode {
+	/* Default */
+	CGRP_ATTACH_LOCK_GLOBAL,
+
+	/* When pid=0 && threadgroup=false, see comments in cgroup_procs_write_start */
+	CGRP_ATTACH_LOCK_NONE,
+
+	/* When favordynmods is on, see comments above CGRP_ROOT_FAVOR_DYNMODS */
+	CGRP_ATTACH_LOCK_PER_THREADGROUP,
 };
 
 /*
@@ -412,7 +429,42 @@ struct cgroup_freezer_state {
 	 * frozen, SIGSTOPped, and PTRACEd.
 	 */
 	int nr_frozen_tasks;
+
 };
+
+/**
+ * struct cgroup_kmi_ext_info is meant to hold extensions to struct cgroup while
+ * maintaining KMI stability. This type is meant to be opaque to vendor modules.
+ */
+struct cgroup_kmi_ext_info {
+	/*
+	 * Metadata for cgroup v2 freeze time. Writes protected
+	 * by css_set_lock.
+	 */
+	struct {
+		/* Freeze time data consistency protection */
+		seqcount_t freeze_seq;
+
+		/*
+		 * Most recent time the cgroup was requested to freeze.
+		 * Accesses guarded by freeze_seq counter. Writes serialized
+		 * by css_set_lock.
+		 */
+		u64 freeze_start_nsec;
+
+		/*
+		 * Total duration the cgroup has spent freezing.
+		 * Accesses guarded by freeze_seq counter. Writes serialized
+		 * by css_set_lock.
+		 */
+		u64 frozen_nsec;
+	} freezer;
+};
+/*
+ * Hide the definition of struct cgroup_kmi_ext_info from the ABI so that it
+ * can be modified to accommodate additional backports in the future.
+ */
+ANDROID_KABI_DECLONLY(cgroup_kmi_ext_info);
 
 struct cgroup {
 	/* self css with NULL ->ss, points back to this cgroup */
@@ -463,7 +515,10 @@ struct cgroup {
 
 	int nr_threaded_children;	/* # of live threaded child cgroups */
 
-	/* sequence number for cgroup.kill, serialized by css_set_lock. */
+	/*
+	 * Sequence number for cgroup.kill. Incremented with both cgroup_mutex
+	 * and css_set_lock held. Readers hold either one.
+	 */
 	unsigned int kill_seq;
 
 	struct kernfs_node *kn;		/* cgroup kernfs entry */
@@ -570,7 +625,12 @@ struct cgroup {
 	struct bpf_local_storage __rcu  *bpf_cgrp_storage;
 #endif
 
-	ANDROID_BACKPORT_RESERVE(1);
+	/*
+	 * Used to store KMI-compliant extensions to struct cgroup.
+	 * For further additions, modify the definition for struct
+	 * cgroup_kmi_ext_info.
+	 */
+	ANDROID_BACKPORT_USE(1, struct cgroup_kmi_ext_info *kmi_ext_info);
 
 	/* All ancestors including self */
 	struct cgroup *ancestors[];
@@ -720,6 +780,7 @@ struct cgroup_subsys {
 	void (*css_released)(struct cgroup_subsys_state *css);
 	void (*css_free)(struct cgroup_subsys_state *css);
 	void (*css_reset)(struct cgroup_subsys_state *css);
+	void (*css_killed)(struct cgroup_subsys_state *css);
 	void (*css_rstat_flush)(struct cgroup_subsys_state *css, int cpu);
 	int (*css_extra_stat_show)(struct seq_file *seq,
 				   struct cgroup_subsys_state *css);
@@ -804,6 +865,7 @@ struct cgroup_subsys {
 };
 
 extern struct percpu_rw_semaphore cgroup_threadgroup_rwsem;
+extern bool cgroup_enable_per_threadgroup_rwsem;
 
 struct cgroup_of_peak {
 	unsigned long		value;
@@ -815,11 +877,14 @@ struct cgroup_of_peak {
  * @tsk: target task
  *
  * Allows cgroup operations to synchronize against threadgroup changes
- * using a percpu_rw_semaphore.
+ * using a global percpu_rw_semaphore and a per threadgroup rw_semaphore when
+ * favordynmods is on. See the comment above CGRP_ROOT_FAVOR_DYNMODS definition.
  */
 static inline void cgroup_threadgroup_change_begin(struct task_struct *tsk)
 {
 	percpu_down_read(&cgroup_threadgroup_rwsem);
+	if (cgroup_enable_per_threadgroup_rwsem)
+		down_read(&tsk->signal->cgroup_threadgroup_rwsem);
 }
 
 /**
@@ -830,6 +895,8 @@ static inline void cgroup_threadgroup_change_begin(struct task_struct *tsk)
  */
 static inline void cgroup_threadgroup_change_end(struct task_struct *tsk)
 {
+	if (cgroup_enable_per_threadgroup_rwsem)
+		up_read(&tsk->signal->cgroup_threadgroup_rwsem);
 	percpu_up_read(&cgroup_threadgroup_rwsem);
 }
 

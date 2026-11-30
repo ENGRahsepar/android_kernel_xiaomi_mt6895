@@ -15,12 +15,14 @@
 #include <linux/energy_model.h>
 #include <linux/export.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_qos.h>
 #include <linux/slab.h>
 #include <linux/scmi_protocol.h>
 #include <linux/types.h>
 #include <linux/units.h>
+#include <trace/hooks/cpufreq.h>
 
 struct scmi_data {
 	int domain_id;
@@ -100,6 +102,7 @@ static int scmi_cpu_domain_id(struct device *cpu_dev)
 			return -EINVAL;
 	}
 
+	of_node_put(domain_id.np);
 	return domain_id.args[0];
 }
 
@@ -188,9 +191,14 @@ static int scmi_limit_notify_cb(struct notifier_block *nb, unsigned long event, 
 	struct scmi_data *priv = container_of(nb, struct scmi_data, limit_notify_nb);
 	struct scmi_perf_limits_report *limit_notify = data;
 	unsigned int limit_freq_khz;
-	int ret;
+	bool done = false;
+	int ret = 0;
 
 	limit_freq_khz = limit_notify->range_max_freq / HZ_PER_KHZ;
+
+	trace_android_rvh_scmi_limit_notify_cb(&done, priv->cpu_dev, limit_freq_khz);
+	if (done)
+		return NOTIFY_OK;
 
 	ret = freq_qos_update_request(&priv->limits_freq_req, limit_freq_khz);
 	if (ret < 0)
@@ -299,7 +307,7 @@ static int scmi_cpufreq_init(struct cpufreq_policy *policy)
 
 	latency = perf_ops->transition_latency_get(ph, domain);
 	if (!latency)
-		latency = CPUFREQ_ETERNAL;
+		latency = CPUFREQ_DEFAULT_TRANSITION_LATENCY_NS;
 
 	policy->cpuinfo.transition_latency = latency;
 
@@ -440,6 +448,15 @@ static bool scmi_dev_used_by_cpus(struct device *scmi_dev)
 		if (np == scmi_np)
 			return true;
 	}
+
+	/*
+	 * Older Broadcom STB chips had a "clocks" property for CPU node(s)
+	 * that did not match the SCMI performance protocol node, if we got
+	 * there, it means we had such an older Device Tree, therefore return
+	 * true to preserve backwards compatibility.
+	 */
+	if (of_machine_is_compatible("brcm,brcmstb"))
+		return true;
 
 	return false;
 }

@@ -44,6 +44,7 @@ _COMMON_GKI_MODULES_LIST = [
     "drivers/pps/pps_core.ko",
     "drivers/ptp/ptp.ko",
     "drivers/usb/class/cdc-acm.ko",
+    "drivers/usb/host/xhci-pci-renesas.ko",
     "drivers/usb/mon/usbmon.ko",
     "drivers/usb/serial/ftdi_sio.ko",
     "drivers/usb/serial/usbserial.ko",
@@ -51,6 +52,7 @@ _COMMON_GKI_MODULES_LIST = [
     "drivers/virtio/virtio_pci.ko",
     "drivers/virtio/virtio_pci_legacy_dev.ko",
     "drivers/virtio/virtio_pci_modern_dev.ko",
+    "drivers/watchdog/pretimeout_dump.ko",
     "fs/netfs/netfs.ko",
     "kernel/kheaders.ko",
     "lib/crypto/libarc4.ko",
@@ -83,7 +85,6 @@ _COMMON_GKI_MODULES_LIST = [
     "net/rfkill/rfkill.ko",
     "net/tipc/tipc.ko",
     "net/tipc/tipc_diag.ko",
-    "net/tls/tls.ko",
     "net/vmw_vsock/vmw_vsock_virtio_transport.ko",
 ]
 
@@ -93,15 +94,28 @@ COMMON_GKI_MODULES_LIST = _COMMON_GKI_MODULES_LIST
 _ARM_GKI_MODULES_LIST = [
     # keep sorted
     "drivers/ptp/ptp_kvm.ko",
+    "fs/pstore/pstore_blk.ko",
+    "fs/pstore/pstore_zone.ko",
+    "sound/pci/hda/snd-hda-codec-hdmi.ko",
+    "sound/soc/generic/snd-soc-audio-graph-card.ko",
+    "sound/soc/generic/snd-soc-simple-card-utils.ko",
 ]
 
 _ARM64_GKI_MODULES_LIST = [
     # keep sorted
+    "arch/arm64/crypto/aes-neon-blk.ko",
     "arch/arm64/geniezone/gzvm.ko",
-    "drivers/android/rust_binder.ko",
+    "drivers/android/binder/rust_binder.ko",
     "drivers/char/hw_random/cctrng.ko",
     "drivers/misc/open-dice.ko",
     "drivers/ptp/ptp_kvm.ko",
+    "drivers/virt/halla/exynos-hvm.ko",
+    "fs/efivarfs/efivarfs.ko",
+    "fs/pstore/pstore_blk.ko",
+    "fs/pstore/pstore_zone.ko",
+    "sound/pci/hda/snd-hda-codec-hdmi.ko",
+    "sound/soc/generic/snd-soc-audio-graph-card.ko",
+    "sound/soc/generic/snd-soc-simple-card-utils.ko",
 ]
 
 _X86_GKI_MODULES_LIST = [
@@ -111,7 +125,7 @@ _X86_GKI_MODULES_LIST = [
 
 _X86_64_GKI_MODULES_LIST = [
     # keep sorted
-    "drivers/android/rust_binder.ko",
+    "drivers/android/binder/rust_binder.ko",
     "drivers/ptp/ptp_kvm.ko",
 ]
 
@@ -176,6 +190,12 @@ _KUNIT_CLK_MODULES_LIST = [
     "drivers/clk/clk_kunit_helpers.ko",
 ]
 
+# KUnit modules that depend on RUST && 64BIT
+_KUNIT_RUST_MODULES_LIST = [
+    # keep sorted
+    "drivers/android/tests/wrapfd_kunit.ko",
+]
+
 # buildifier: disable=unnamed-macro
 def get_kunit_modules_list(arch = None):
     """ Provides the list of GKI modules.
@@ -190,11 +210,11 @@ def get_kunit_modules_list(arch = None):
     if arch == "arm":
         kunit_modules_list += _KUNIT_CLK_MODULES_LIST
     elif arch == "arm64":
-        kunit_modules_list += _KUNIT_CLK_MODULES_LIST
+        kunit_modules_list += _KUNIT_CLK_MODULES_LIST + _KUNIT_RUST_MODULES_LIST
     elif arch == "i386":
         kunit_modules_list += []
     elif arch == "x86_64":
-        kunit_modules_list += []
+        kunit_modules_list += _KUNIT_RUST_MODULES_LIST
     else:
         fail("{}: arch {} not supported. Use one of [arm, arm64, i386, x86_64]".format(
             str(native.package_relative_label(":x")).removesuffix(":x"),

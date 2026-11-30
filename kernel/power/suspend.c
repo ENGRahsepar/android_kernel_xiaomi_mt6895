@@ -457,6 +457,7 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 		pr_info("XAGA_PM16 S2IDLE_LOOP_BEGIN\n");
 		s2idle_loop();
 		pr_info("XAGA_PM16 S2IDLE_LOOP_END\n");
+		pm_print_wakeup_irq();
 		goto Platform_wake;
 	}
 
@@ -492,6 +493,8 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 	arch_suspend_enable_irqs();
 	BUG_ON(irqs_disabled());
 
+	pm_print_wakeup_irq();
+
  Enable_cpus:
 	pm_sleep_enable_secondary_cpus();
 
@@ -509,6 +512,7 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 
  Platform_finish:
 	platform_resume_finish(state);
+	pm_print_wakeup_irq();
 	return error;
 }
 
@@ -553,7 +557,6 @@ int suspend_devices_and_enter(suspend_state_t state)
 	} while (!error && !wakeup && platform_suspend_again(state));
 
  Resume_devices:
-	trace_android_vh_resume_begin(NULL);
 	suspend_test_start();
 	pr_info("XAGA_PM16 RESUME_DEVICES_BEGIN\n");
 	dpm_resume_end(PMSG_RESUME);
@@ -619,7 +622,9 @@ static int enter_state(suspend_state_t state)
 	if (sync_on_suspend_enabled) {
 		trace_suspend_resume(TPS("sync_filesystems"), 0, true);
 		pr_info("XAGA_PM16 FILESYSTEM_SYNC_BEGIN\n");
-		ksys_sync_helper();
+		error = pm_sleep_fs_sync();
+		if (error)
+			goto Unlock;
 		pr_info("XAGA_PM16 FILESYSTEM_SYNC_END\n");
 		trace_suspend_resume(TPS("sync_filesystems"), 0, false);
 	}

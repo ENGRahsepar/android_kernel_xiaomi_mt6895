@@ -9,6 +9,7 @@
 #include <linux/kdev_t.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/sched/mm.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/gzvm_drv.h>
@@ -145,11 +146,25 @@ gzvm_vm_ioctl_set_memory_region(struct gzvm *gzvm,
 
 	memslot = &gzvm->memslot[mem->slot];
 
+	mmap_read_lock(gzvm->mm);
 	vma = vma_lookup(gzvm->mm, mem->userspace_addr);
-	if (!vma)
+	if (!vma) {
+		mmap_read_unlock(gzvm->mm);
 		return -EFAULT;
+	}
 
 	size = vma->vm_end - vma->vm_start;
+	/*
+	 * The mmap read lock is only required while @vma is dereferenced to
+	 * read its extent above. Once @size has been captured @vma is no
+	 * longer dereferenced, so the lock is dropped here rather than being
+	 * held until the memslot->vma store below. That store keeps the
+	 * pointer purely for bookkeeping and it is never dereferenced anywhere
+	 * else in the driver, so extending the locked region to cover it would
+	 * protect nothing.
+	 */
+	mmap_read_unlock(gzvm->mm);
+
 	if (size != mem->memory_size)
 		return -EINVAL;
 
@@ -194,6 +209,7 @@ static int gzvm_vm_ioctl_create_device(struct gzvm *gzvm, void __user *argp)
 {
 	struct gzvm_create_device *gzvm_dev;
 	void *dev_data = NULL;
+	size_t dev_data_size = 0;
 	int ret;
 
 	gzvm_dev = (struct gzvm_create_device *)alloc_pages_exact(PAGE_SIZE,
@@ -210,14 +226,17 @@ static int gzvm_vm_ioctl_create_device(struct gzvm *gzvm, void __user *argp)
 		void __user *attr_addr = u64_to_user_ptr(gzvm_dev->attr_addr);
 
 		/* Size of device specific data should not be over a page. */
-		if (attr_size > PAGE_SIZE)
-			return -EINVAL;
+		if (attr_size > PAGE_SIZE) {
+			ret = -EINVAL;
+			goto err_free_dev;
+		}
 
 		dev_data = alloc_pages_exact(attr_size, GFP_KERNEL);
 		if (!dev_data) {
 			ret = -ENOMEM;
 			goto err_free_dev;
 		}
+		dev_data_size = attr_size;
 
 		if (copy_from_user(dev_data, attr_addr, attr_size)) {
 			ret = -EFAULT;
@@ -229,10 +248,16 @@ static int gzvm_vm_ioctl_create_device(struct gzvm *gzvm, void __user *argp)
 	ret = gzvm_arch_create_device(gzvm->vm_id, gzvm_dev);
 err_free_dev_data:
 	if (dev_data)
-		free_pages_exact(dev_data, 0);
+		free_pages_exact(dev_data, dev_data_size);
 err_free_dev:
-	free_pages_exact(gzvm_dev, 0);
+	free_pages_exact(gzvm_dev, PAGE_SIZE);
 	return ret;
+}
+
+static int gzvm_vm_internal_enable_cap(struct gzvm *gzvm,
+				       struct gzvm_enable_cap *cap)
+{
+	return gzvm_vm_internal_arch_enable_cap(gzvm, cap);
 }
 
 static int gzvm_vm_ioctl_enable_cap(struct gzvm *gzvm,
@@ -249,6 +274,13 @@ static long gzvm_vm_ioctl(struct file *filp, unsigned int ioctl,
 	long ret;
 	void __user *argp = (void __user *)arg;
 	struct gzvm *gzvm = filp->private_data;
+
+	/*
+	 * Reject ioctls issued by a process other than the VM creator
+	 * (cf. KVM's kvm->mm check).
+	 */
+	if (gzvm->mm != current->mm)
+		return -EIO;
 
 	switch (ioctl) {
 	case GZVM_CHECK_EXTENSION: {
@@ -360,6 +392,7 @@ static void gzvm_destroy_vm(struct gzvm *gzvm)
 	mutex_lock(&gzvm->lock);
 
 	gzvm_vm_irqfd_release(gzvm);
+	gzvm_vm_ioeventfd_release(gzvm);
 	gzvm_destroy_vcpus(gzvm);
 	gzvm_arch_destroy_vm(gzvm->vm_id, gzvm->gzvm_drv->destroy_batch_pages);
 
@@ -382,14 +415,33 @@ static void gzvm_destroy_vm(struct gzvm *gzvm)
 
 	gzvm_destroy_vm_debugfs(gzvm);
 
+	mmdrop(gzvm->mm);
 	kfree(gzvm);
+}
+
+static void __gzvm_vm_put(struct kref *kref)
+{
+	struct gzvm *gzvm = container_of(kref, struct gzvm, kref);
+
+	gzvm_destroy_vm(gzvm);
+}
+
+void gzvm_vm_put(struct gzvm *gzvm)
+{
+	kref_put(&gzvm->kref, __gzvm_vm_put);
+}
+
+void gzvm_vm_get(struct gzvm *gzvm)
+{
+	kref_get(&gzvm->kref);
 }
 
 static int gzvm_vm_release(struct inode *inode, struct file *filp)
 {
 	struct gzvm *gzvm = filp->private_data;
 
-	gzvm_destroy_vm(gzvm);
+	gzvm_vm_put(gzvm);
+
 	return 0;
 }
 
@@ -428,7 +480,7 @@ static void setup_vm_demand_paging(struct gzvm *vm)
 	/* demand_page_buffer is freed when destroy VM */
 	vm->demand_page_buffer = buffer;
 
-	ret = gzvm_vm_ioctl_enable_cap(vm, &cap, NULL);
+	ret = gzvm_vm_internal_enable_cap(vm, &cap);
 	if (ret == 0) {
 		vm->demand_page_gran = GZVM_BLOCK_BASED_DEMAND_PAGE_SIZE;
 		/* freed when destroy vm */
@@ -549,7 +601,7 @@ static int setup_mem_alloc_mode(struct gzvm *vm)
 
 	cap.cap = GZVM_CAP_ENABLE_DEMAND_PAGING;
 
-	ret = gzvm_vm_ioctl_enable_cap(vm, &cap, NULL);
+	ret = gzvm_vm_internal_enable_cap(vm, &cap);
 	if (!ret) {
 		vm->mem_alloc_mode = GZVM_DEMAND_PAGING;
 		setup_vm_demand_paging(vm);
@@ -566,7 +618,7 @@ static int enable_idle_support(struct gzvm *vm)
 	struct gzvm_enable_cap cap = {0};
 
 	cap.cap = GZVM_CAP_ENABLE_IDLE;
-	ret = gzvm_vm_ioctl_enable_cap(vm, &cap, NULL);
+	ret = gzvm_vm_internal_enable_cap(vm, &cap);
 	if (ret)
 		pr_info("Hypervisor doesn't support idle\n");
 	return ret;
@@ -589,10 +641,11 @@ static struct gzvm *gzvm_create_vm(struct gzvm_driver *drv, unsigned long vm_typ
 
 	gzvm->gzvm_drv = drv;
 	gzvm->vm_id = ret;
-	gzvm->mm = current->mm;
 	mutex_init(&gzvm->lock);
 	mutex_init(&gzvm->mem_lock);
 	gzvm->pinned_pages = RB_ROOT;
+
+	kref_init(&gzvm->kref);
 
 	ret = gzvm_vm_irqfd_init(gzvm);
 	if (ret) {
@@ -607,6 +660,15 @@ static struct gzvm *gzvm_create_vm(struct gzvm_driver *drv, unsigned long vm_typ
 		kfree(gzvm);
 		return ERR_PTR(ret);
 	}
+
+	/*
+	 * Pin the creator's mm_struct for the VM's lifetime (cf. KVM's
+	 * mmgrab(kvm->mm)). Taken here, after the last failure path that
+	 * would free gzvm, so it is balanced by the single mmdrop() in
+	 * gzvm_destroy_vm().
+	 */
+	mmgrab(current->mm);
+	gzvm->mm = current->mm;
 
 	setup_mem_alloc_mode(gzvm);
 
@@ -635,11 +697,22 @@ static struct gzvm *gzvm_create_vm(struct gzvm_driver *drv, unsigned long vm_typ
 int gzvm_dev_ioctl_create_vm(struct gzvm_driver *drv, unsigned long vm_type)
 {
 	struct gzvm *gzvm;
+	int ret;
 
 	gzvm = gzvm_create_vm(drv, vm_type);
 	if (IS_ERR(gzvm))
 		return PTR_ERR(gzvm);
 
-	return anon_inode_getfd("gzvm-vm", &gzvm_vm_fops, gzvm,
+	ret = anon_inode_getfd("gzvm-vm", &gzvm_vm_fops, gzvm,
 			       O_RDWR | O_CLOEXEC);
+	/*
+	 * gzvm_create_vm() initializes the VM's kref to one. If
+	 * anon_inode_getfd() succeeds, gzvm_vm_release() drops this initial
+	 * reference when the VM file is released. On failure, the release
+	 * callback will not run, so drop the reference here.
+	 */
+	if (ret < 0)
+		gzvm_vm_put(gzvm);
+
+	return ret;
 }

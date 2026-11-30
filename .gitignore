@@ -2,8 +2,12 @@
 *.o
 *.ko
 *.a
+*.bc
 *.cmd
 *.mod
 *.mod.c
 Module.symvers
 modules.order
+
+# bc language scripts (not LLVM bitcode)
+!kernel/time/timeconst.bc

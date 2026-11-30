@@ -15,6 +15,11 @@ use crate::{
 };
 use core::ptr;
 
+/// Primitive type representing the offset within a [`File`].
+///
+/// Type alias for `bindings::loff_t`.
+pub type Offset = bindings::loff_t;
+
 /// Flags associated with a [`File`].
 pub mod flags {
     /// File is opened in append mode.
@@ -96,6 +101,18 @@ pub mod flags {
 
     /// File can be both read and written.
     pub const O_RDWR: u32 = bindings::O_RDWR;
+}
+
+/// Mode associated with a [`File`].
+pub mod mode {
+    /// File is open for reading.
+    pub const FMODE_READ: u32 = bindings::FMODE_READ;
+    /// File is open for writing.
+    pub const FMODE_WRITE: u32 = bindings::FMODE_WRITE;
+    /// File has read method(s).
+    pub const FMODE_CAN_READ: u32 = bindings::FMODE_CAN_READ;
+    /// File supports DIRECT_IO.
+    pub const FMODE_CAN_ODIRECT: u32 = bindings::FMODE_CAN_ODIRECT;
 }
 
 /// Wraps the kernel's `struct file`. Thread safe.
@@ -219,6 +236,7 @@ unsafe impl AlwaysRefCounted for File {
 ///   must be on the same thread as this file.
 ///
 /// [`assume_no_fdget_pos`]: LocalFile::assume_no_fdget_pos
+#[repr(transparent)]
 pub struct LocalFile {
     inner: Opaque<bindings::file>,
 }
@@ -333,6 +351,23 @@ impl LocalFile {
         // FIXME(read_once): Replace with `read_once` when available on the Rust side.
         unsafe { core::ptr::addr_of!((*self.as_ptr()).f_flags).read_volatile() }
     }
+
+    /// Returns the mode associated with the file.
+    ///
+    /// The mode is a combination of the constants in [`mode`].
+    #[inline]
+    pub fn mode(&self) -> u32 {
+        // SAFETY: The file is valid because the shared reference guarantees a nonzero refcount.
+        unsafe { (*self.as_ptr()).f_mode }
+    }
+
+    /// Returns the size of the file's inode in bytes.
+    #[inline]
+    pub fn i_size_read(&self) -> Offset {
+        // SAFETY: The file is valid because the shared reference guarantees a nonzero refcount, so
+        // `file_inode` returns a valid `struct inode` pointer for the duration of this call.
+        unsafe { bindings::i_size_read(bindings::file_inode(self.as_ptr())) }
+    }
 }
 
 impl File {
@@ -392,6 +427,7 @@ pub struct FileDescriptorReservation {
 
 impl FileDescriptorReservation {
     /// Creates a new file descriptor reservation.
+    #[inline]
     pub fn get_unused_fd_flags(flags: u32) -> Result<Self> {
         // SAFETY: FFI call, there are no safety requirements on `flags`.
         let fd: i32 = unsafe { bindings::get_unused_fd_flags(flags) };
@@ -405,6 +441,7 @@ impl FileDescriptorReservation {
     }
 
     /// Returns the file descriptor number that was reserved.
+    #[inline]
     pub fn reserved_fd(&self) -> u32 {
         self.fd
     }
@@ -413,6 +450,7 @@ impl FileDescriptorReservation {
     ///
     /// The previously reserved file descriptor is bound to `file`. This method consumes the
     /// [`FileDescriptorReservation`], so it will not be usable after this call.
+    #[inline]
     pub fn fd_install(self, file: ARef<File>) {
         // SAFETY: `self.fd` was previously returned by `get_unused_fd_flags`. We have not yet used
         // the fd, so it is still valid, and `current` still refers to the same task, as this type
@@ -433,6 +471,7 @@ impl FileDescriptorReservation {
 }
 
 impl Drop for FileDescriptorReservation {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: By the type invariants of this type, `self.fd` was previously returned by
         // `get_unused_fd_flags`. We have not yet used the fd, so it is still valid, and `current`

@@ -49,6 +49,7 @@
   debugfs_create_file
   debugfs_create_u32
   debugfs_create_u8
+  debugfs_lookup_and_remove
   debugfs_remove
   default_llseek
   delayed_work_timer_fn
@@ -80,6 +81,7 @@
   __devres_alloc_node
   devres_free
   _dev_warn
+  disable_delayed_work_sync
   dma_buf_export
   dma_fence_context_alloc
   dma_fence_init
@@ -455,6 +457,8 @@
   trace_handle_return
   trace_raw_output_prep
   __trace_trigger_soft_disabled
+  __traceiter_android_vh_override_exec_folio_order
+  __tracepoint_android_vh_override_exec_folio_order
   unregister_netdev
   unregister_netdevice_notifier
   unregister_netdevice_queue
@@ -590,6 +594,7 @@
   kvmemdup
 
 # required by btusb.ko
+  baswap
   btbcm_set_bdaddr
   btbcm_setup_apple
   btbcm_setup_patchram
@@ -919,6 +924,8 @@
   bio_alloc_bioset
   bio_chain
   bio_clone_blkg_association
+  bio_endio
+  errno_to_blk_status
   fs_bio_set
   submit_bio
 
@@ -1036,6 +1043,7 @@
 # required by snd-aloop.ko
   devm_kfree
   devm_kstrdup
+  hrtimer_try_to_cancel
   snd_card_ref
   snd_card_rw_proc_new
   snd_ctl_boolean_mono_info
@@ -1126,6 +1134,8 @@
 
 # required by virtio-gpu.ko
   __devm_request_region
+  dma_buf_map_attachment
+  dma_buf_unmap_attachment
   dma_fence_match_context
   dma_fence_unwrap_first
   dma_fence_unwrap_next
@@ -1158,6 +1168,7 @@
   drm_dev_exit
   drm_dev_get
   drm_dev_unplug
+  drm_event_cancel_free
   drm_event_reserve_init
   drm_framebuffer_init
   drm_gem_dmabuf_mmap
@@ -1220,6 +1231,7 @@
   __tracepoint_dma_fence_emit
   video_firmware_drivers_only
   vmemdup_user
+  ww_mutex_lock
   ww_mutex_lock_interruptible
   ww_mutex_unlock
 
@@ -1273,8 +1285,11 @@
   cpumask_next_wrap
   cpus_read_lock
   cpus_read_unlock
+  disable_work
+  disable_work_sync
   dql_completed
   dql_reset
+  enable_work
   eth_commit_mac_addr_change
   eth_prepare_mac_addr_change
   ethtool_sprintf
@@ -1350,6 +1365,7 @@
   xp_set_rxq_info
 
 # required by virtio_pmem.ko
+  drain_workqueue
   nvdimm_bus_register
   nvdimm_bus_unregister
   nvdimm_pmem_region_create
@@ -1513,3 +1529,9 @@
 # preserved by --additions-only
   down_write
   up_write
+
+# required by pkvm_iommu_temp.ko
+  __pkvm_load_el2_module
+  kvm_iommu_init_hyp
+  kvm_iommu_register_driver
+

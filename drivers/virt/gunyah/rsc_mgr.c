@@ -15,6 +15,7 @@
 #include <linux/platform_device.h>
 #include <linux/miscdevice.h>
 #include <linux/auxiliary_bus.h>
+#include <linux/suspend.h>
 
 #include <asm/gunyah.h>
 
@@ -156,6 +157,8 @@ struct gunyah_rm {
 	struct auxiliary_device adev;
 	struct miscdevice miscdev;
 	struct fwnode_handle *parent_fwnode;
+
+	struct notifier_block pm_nb;
 };
 
 /**
@@ -287,6 +290,19 @@ static int gunyah_rm_init_message_payload(struct gunyah_rm_message *message,
 	return 0;
 }
 
+/*
+ * Erase the call_xarray entry before waking the waiter: once seq_done is
+ * completed, gunyah_rm_call() may return and its on-stack message can go
+ * out of scope at any time, so the entry must not be reachable via
+ * xa_load() after this point.
+ */
+static inline void gunyah_rm_complete_reply(struct gunyah_rm *rm,
+					    struct gunyah_rm_message *message)
+{
+	xa_erase(&rm->call_xarray, message->reply.seq);
+	complete(&message->reply.seq_done);
+}
+
 static void gunyah_rm_abort_message(struct gunyah_rm *rm)
 {
 	kfree(rm->active_rx_message->payload);
@@ -294,7 +310,7 @@ static void gunyah_rm_abort_message(struct gunyah_rm *rm)
 	switch (rm->active_rx_message->type) {
 	case RM_RPC_TYPE_REPLY:
 		rm->active_rx_message->reply.ret = -EIO;
-		complete(&rm->active_rx_message->reply.seq_done);
+		gunyah_rm_complete_reply(rm, rm->active_rx_message);
 		break;
 	case RM_RPC_TYPE_NOTIF:
 		fallthrough;
@@ -314,7 +330,7 @@ static inline void gunyah_rm_try_complete_message(struct gunyah_rm *rm)
 
 	switch (message->type) {
 	case RM_RPC_TYPE_REPLY:
-		complete(&message->reply.seq_done);
+		gunyah_rm_complete_reply(rm, message);
 		break;
 	case RM_RPC_TYPE_NOTIF:
 		blocking_notifier_call_chain(&rm->nh, message->msg_id,
@@ -376,8 +392,18 @@ static void gunyah_rm_process_reply(struct gunyah_rm *rm, const void *msg,
 	seq_id = le16_to_cpu(reply_hdr->hdr.seq);
 	message = xa_load(&rm->call_xarray, seq_id);
 
-	if (!message || message->msg_id != le32_to_cpu(reply_hdr->hdr.msg_id))
+	if (!message) {
+		pr_err_ratelimited("Stray reply for unknown sequence %d\n",
+				   seq_id);
 		return;
+	}
+
+	if (message->msg_id != le32_to_cpu(reply_hdr->hdr.msg_id)) {
+		pr_err_ratelimited("Reply msg_id mismatch for sequence %d: expected %u, got %u\n",
+				   seq_id, message->msg_id,
+				   le32_to_cpu(reply_hdr->hdr.msg_id));
+		return;
+	}
 
 	if (rm->active_rx_message) {
 		pr_err("Unexpected new reply, still processing an active message\n");
@@ -390,7 +416,7 @@ static void gunyah_rm_process_reply(struct gunyah_rm *rm, const void *msg,
 			seq_id);
 		/* Send message complete and error the client. */
 		message->reply.ret = -ENOMEM;
-		complete(&message->reply.seq_done);
+		gunyah_rm_complete_reply(rm, message);
 		return;
 	}
 
@@ -623,6 +649,13 @@ int gunyah_rm_call(struct gunyah_rm *rm, u32 message_id, const void *req_buf,
 				     &message);
 	if (ret < 0) {
 		pr_warn("Failed to send request. Error: %d\n", ret);
+		/*
+		 * Request never reached RM, so the RX thread will never see
+		 * this seq. Erase it here; every other path to "out" got here
+		 * via wait_for_completion(), meaning the RX thread already
+		 * erased it before completing us.
+		 */
+		xa_erase(&rm->call_xarray, message.reply.seq);
 		goto out;
 	}
 
@@ -662,7 +695,6 @@ int gunyah_rm_call(struct gunyah_rm *rm, u32 message_id, const void *req_buf,
 
 out:
 	mutex_unlock(&rm->send_lock);
-	xa_erase(&rm->call_xarray, message.reply.seq);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(gunyah_rm_call);
@@ -807,6 +839,63 @@ static int gunyah_adev_init(struct gunyah_rm *rm, const char *name)
 	return ret;
 }
 
+static int gunyah_rm_hibernation_restore(struct notifier_block *nb,
+					 unsigned long action, void *data)
+{
+	struct gunyah_rm *rm;
+	int ret;
+
+	rm = container_of(nb, struct gunyah_rm, pm_nb);
+
+	switch (action) {
+	case PM_HIBERNATION_PREPARE:
+		/* Cleanup stale data from pre-hibernation */
+		free_irq(rm->tx_ghrsc.irq, rm);
+		irq_dispose_mapping(rm->tx_ghrsc.irq);
+		free_irq(rm->rx_ghrsc.irq, rm);
+		irq_dispose_mapping(rm->rx_ghrsc.irq);
+		gunyah_unmap_addrspace_info_area();
+		break;
+	case PM_POST_HIBERNATION:
+		/* Fetch the latest RM info from addrspace info area */
+		ret = gunyah_map_addrspace_info_area();
+		if (ret) {
+			pr_err("Failed to map addrspace info area\n");
+			return NOTIFY_BAD;
+		}
+		ret = gunyah_rm_probe_info_area(rm);
+		if (ret) {
+			pr_err("Failed to get RM info\n");
+			goto err;
+		}
+
+		enable_irq_wake(rm->tx_ghrsc.irq);
+		ret = request_threaded_irq(rm->tx_ghrsc.irq, NULL,
+				gunyah_rm_tx, IRQF_ONESHOT,
+				"gunyah_rm_tx", rm);
+		if (ret)
+			goto err;
+		/* assume RM is ready to receive messages from us */
+		complete(&rm->send_ready);
+
+		enable_irq_wake(rm->rx_ghrsc.irq);
+		ret = request_threaded_irq(rm->rx_ghrsc.irq, NULL,
+				gunyah_rm_rx, IRQF_ONESHOT,
+				"gunyah_rm_rx", rm);
+		if (ret) {
+			free_irq(rm->tx_ghrsc.irq, rm);
+			goto err;
+		}
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+	return NOTIFY_OK;
+err:
+	gunyah_unmap_addrspace_info_area();
+	return NOTIFY_BAD;
+}
+
 static struct gunyah_rm *__rm;
 
 static int __init gunyah_rm_init(void)
@@ -839,8 +928,14 @@ static int __init gunyah_rm_init(void)
 	xa_init_flags(&rm->call_xarray, XA_FLAGS_ALLOC);
 
 	ret = gunyah_rm_probe_info_area(rm);
-	if (ret == -ENOENT)
+	if (ret == -ENOENT) {
 		ret = gunyah_rm_get_of_info(rm);
+	} else if (!ret) {
+		rm->pm_nb.notifier_call = gunyah_rm_hibernation_restore;
+		ret = register_pm_notifier(&rm->pm_nb);
+		if (ret)
+			pr_err("Failed to register pm notifier\n");
+	}
 	if (ret)
 		return ret;
 

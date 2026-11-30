@@ -364,10 +364,14 @@ int gunyah_vm_add_resource_ticket(struct gunyah_vm *ghvm,
 	int ret = 0;
 
 	mutex_lock(&ghvm->resources_lock);
+	INIT_LIST_HEAD(&ticket->resources);
+	INIT_LIST_HEAD(&ticket->vm_list);
 	list_for_each_entry(iter, &ghvm->resource_tickets, vm_list) {
 		if (iter->resource_type == ticket->resource_type &&
 		    iter->label == ticket->label) {
-			ret = -EEXIST;
+			dev_warn(ghvm->parent,
+				"Duplicate resource of type %d label %d\n",
+				ticket->resource_type, ticket->label);
 			goto out;
 		}
 	}
@@ -378,7 +382,6 @@ int gunyah_vm_add_resource_ticket(struct gunyah_vm *ghvm,
 	}
 
 	list_add(&ticket->vm_list, &ghvm->resource_tickets);
-	INIT_LIST_HEAD(&ticket->resources);
 
 	list_for_each_entry_safe(ghrsc, rsc_iter, &ghvm->resources, list) {
 		if (ghrsc->type == ticket->resource_type &&
@@ -404,8 +407,10 @@ __gunyah_vm_remove_resource_ticket(struct gunyah_vm *ghvm,
 		list_move(&ghrsc->list, &ghvm->resources);
 	}
 
-	module_put(ticket->owner);
-	list_del(&ticket->vm_list);
+	if (!list_empty(&ticket->vm_list)) {
+		module_put(ticket->owner);
+		list_del(&ticket->vm_list);
+	}
 }
 
 void gunyah_vm_remove_resource_ticket(struct gunyah_vm *ghvm,
@@ -458,6 +463,7 @@ static void gunyah_vm_clean_resources(struct gunyah_vm *ghvm)
 	}
 
 	list_for_each_entry_safe(ghrsc, riter, &ghvm->resources, list) {
+		list_del(&ghrsc->list);
 		gunyah_rm_free_resource(ghrsc);
 	}
 	mutex_unlock(&ghvm->resources_lock);
@@ -799,7 +805,7 @@ out:
 
 static int gunyah_vm_start(struct gunyah_vm *ghvm)
 {
-	struct gunyah_rm_hyp_resources *resources;
+	struct gunyah_rm_hyp_resources *resources = NULL;
 	struct gunyah_resource *ghrsc;
 	int ret, i, n;
 	u16 vmid = 0;
@@ -827,6 +833,10 @@ static int gunyah_vm_start(struct gunyah_vm *ghvm)
 	gunyah_uevent_notify_change(GUNYAH_EVENT_CREATE_VM, ghvm);
 
 	ret = gunyah_vm_pre_vm_configure(ghvm);
+	if (ret)
+		goto err_dealloc_vmid;
+
+	ret = gunyah_vm_set_protected(ghvm);
 	if (ret)
 		goto err_dealloc_vmid;
 
@@ -914,6 +924,10 @@ static int gunyah_vm_start(struct gunyah_vm *ghvm)
 	if (ret)
 		goto err;
 
+	if (ghvm->fw.config.size > 0 && ghvm->auth == GUNYAH_RM_VM_AUTH_QCOM_TRUSTED_VM)
+		trace_android_rvh_gh_note_fw_parcel(ghvm, ghvm->vmid,
+						    ghvm->fw.parcel.parcel.mem_handle);
+
 	ret = gunyah_rm_vm_start(ghvm->rm, ghvm->vmid);
 	if (ret) {
 		dev_warn(ghvm->parent, "Failed to start VM: %d\n", ret);
@@ -922,6 +936,7 @@ static int gunyah_vm_start(struct gunyah_vm *ghvm)
 
 	ghvm->vm_status = GUNYAH_RM_VM_STATUS_RUNNING;
 	up_write(&ghvm->status_lock);
+	kfree(resources);
 	return ret;
 err_dealloc_vmid:
 	ret = gunyah_rm_dealloc_vmid(ghvm->rm, ghvm->vmid);
@@ -934,6 +949,7 @@ err:
 	/* gunyah_vm_free will handle releasing resources and reclaiming memory */
 	gunyah_vm_start_fail(ghvm);
 	up_write(&ghvm->status_lock);
+	kfree(resources);
 	return ret;
 }
 
@@ -1093,6 +1109,16 @@ static long gunyah_vm_ioctl(struct file *filp, unsigned int cmd,
 
 		return gunyah_vm_set_auth_type(ghvm, &auth_desc);
 	}
+	case GH_VM_CHECK_EXTENSION:
+		switch (arg) {
+		case GH_CAP_VCPU_TIMER_WAKEUP:
+			r = 1;
+			break;
+		default:
+			r = 0;
+			break;
+		}
+		break;
 	default:
 		r = -ENOTTY;
 		break;
@@ -1170,6 +1196,8 @@ static void _gunyah_vm_put(struct kref *kref)
 	down_write(&ghvm->bindings_lock);
 	mt_for_each(&ghvm->bindings, b, index, ULONG_MAX) {
 		mtree_erase(&ghvm->bindings, gunyah_gpa_to_gfn(b->guest_phys_addr));
+		if (b->mem_type == VM_MEM_CMA && b->cma.file)
+			fput(b->cma.file);
 		kfree(b);
 	}
 	up_write(&ghvm->bindings_lock);
@@ -1193,6 +1221,7 @@ static void _gunyah_vm_put(struct kref *kref)
 	xa_destroy(&ghvm->boot_context);
 	gunyah_rm_put(ghvm->rm);
 	mmdrop(ghvm->mm_s);
+	gunyah_vm_clear_protected(ghvm);
 	kfree(ghvm);
 }
 

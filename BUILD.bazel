@@ -8,6 +8,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_pkg//pkg:install.bzl", "pkg_install")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_filegroup", "pkg_files", "strip_prefix")
 load("@rules_pkg//pkg:pkg.bzl", "pkg_zip")
+load("@rules_python//python:defs.bzl", "py_library")
 load(
     "//build/kernel/kleaf:common_kernels.bzl",
     "common_kernel",
@@ -25,10 +26,12 @@ load(
     "kernel_build",
     "kernel_compile_commands",
     "kernel_kythe",
+    "kernel_module_group",
     "kernel_modules_install",
     "merge_kzip",
     "merged_kernel_uapi_headers",
     "modinfo_summary_report",
+    "multi_abi_update",
 )
 load(":abi.bzl", "cc_binary_with_abi")
 load(
@@ -172,6 +175,7 @@ filegroup(
 
             # ABI and symbol list files
             "gki/**",
+            "microdroid/**",
         ],
     ),
     visibility = ["//visibility:public"],
@@ -185,6 +189,7 @@ filegroup(
         "gki/aarch64/symbols/amlogic",
         "gki/aarch64/symbols/asr",
         "gki/aarch64/symbols/bcmstb",
+        "gki/aarch64/symbols/cix",
         "gki/aarch64/symbols/db845c",
         "gki/aarch64/symbols/desktop",
         "gki/aarch64/symbols/exynos",
@@ -193,22 +198,35 @@ filegroup(
         "gki/aarch64/symbols/galaxy",
         "gki/aarch64/symbols/honor",
         "gki/aarch64/symbols/imx",
+        "gki/aarch64/symbols/kunit",
         "gki/aarch64/symbols/lenovo",
+        "gki/aarch64/symbols/meizu",
+        "gki/aarch64/symbols/moto",
         "gki/aarch64/symbols/mtk",
         "gki/aarch64/symbols/mtktv",
+        "gki/aarch64/symbols/nvidia",
         "gki/aarch64/symbols/oplus",
+        "gki/aarch64/symbols/paragon",
         "gki/aarch64/symbols/pixel",
         "gki/aarch64/symbols/pixel_watch",
         "gki/aarch64/symbols/qcom",
+        "gki/aarch64/symbols/rockchip",
         "gki/aarch64/symbols/rtkstb",
         "gki/aarch64/symbols/rtktv",
+        "gki/aarch64/symbols/sony",
+        "gki/aarch64/symbols/syna",
+        "gki/aarch64/symbols/tcl",
+        "gki/aarch64/symbols/telechips",
+        "gki/aarch64/symbols/transsion",
         "gki/aarch64/symbols/trusty",
         "gki/aarch64/symbols/tuxera",
         "gki/aarch64/symbols/type_visibility",
         "gki/aarch64/symbols/unisoc",
         "gki/aarch64/symbols/virtual_device",
         "gki/aarch64/symbols/vivo",
+        "gki/aarch64/symbols/wonder",
         "gki/aarch64/symbols/xiaomi",
+        "gki/aarch64/symbols/zte",
     ],
     visibility = ["//visibility:public"],
 )
@@ -244,6 +262,7 @@ common_kernel(
     additional_kmi_symbol_lists = [":aarch64_additional_kmi_symbol_lists"],
     arch = "arm64",
     build_gki_artifacts = True,
+    clang_autofdo_profile = ":gki/aarch64/afdo/kernel.afdo",
     ddk_headers_archive = ":kernel_aarch64_ddk_headers_archive",
     ddk_module_headers = [":all_headers_aarch64"],
     defconfig = "arch/arm64/configs/gki_defconfig",
@@ -277,7 +296,7 @@ common_kernel(
     defconfig = "arch/arm64/configs/gki_defconfig",
     extra_dist = [
         ":test_mappings_zip",
-        ":tests_zip_arm64",
+        ":tests_zip_arm64_16k",
     ],
     gki_boot_img_sizes = _GKI_AARCH64_BOOT_IMAGE_SIZES,
     gki_system_dlkm_modules = ":gki_system_dlkm_modules_arm64",
@@ -316,7 +335,9 @@ common_kernel(
     kmi_symbol_list_strict_mode = False,
     make_goals = _GKI_AARCH64_MAKE_GOALS,
     makefile = ":Makefile",
-    module_implicit_outs = get_gki_modules_list("arm64") + get_kunit_modules_list("arm64"),
+    module_implicit_outs = get_gki_modules_list("arm64") + get_kunit_modules_list("arm64") + [
+        "fs/xfs/xfs.ko",
+    ],
     pre_defconfig_fragments = ["arch/arm64/configs/tv_gki.fragment"],
     protected_module_names_list = ":gki_aarch64_protected_module_names",
     system_dlkm_extra_archive_files = [":generate_gki_module_info_arm64"],
@@ -327,19 +348,18 @@ common_kernel(
 fail_rule(
     name = "kernel_aarch64_debug",
     message = """\
-Consider building @@//common:kernel_aarch64 with:
+Consider building @//common:kernel_aarch64 with:
     * --notrim to disable trimming, or
     * --debug to enable additional debug options.""",
     visibility = ["//visibility:public"],
 )
 
 common_kernel(
-    name = "kernel_aarch64_autofdo",
+    name = "kernel_aarch64_noautofdo",
     outs = DEFAULT_GKI_OUTS,
     additional_kmi_symbol_lists = [":aarch64_additional_kmi_symbol_lists"],
     arch = "arm64",
     build_gki_artifacts = True,
-    clang_autofdo_profile = ":gki/aarch64/afdo/kernel.afdo",
     ddk_headers_archive = ":kernel_aarch64_ddk_headers_archive",
     ddk_module_headers = [":all_headers_aarch64"],
     defconfig = "arch/arm64/configs/gki_defconfig",
@@ -350,7 +370,7 @@ common_kernel(
     gki_boot_img_sizes = _GKI_AARCH64_BOOT_IMAGE_SIZES,
     gki_system_dlkm_modules = ":gki_system_dlkm_modules_arm64",
     kcflags = COMMON_KCFLAGS,
-    # We don't guarantee ABI stability for AutoFDO target
+    # We don't guarantee ABI stability for no AutoFDO target
     kmi_enforced = False,
     kmi_symbol_list = "gki/aarch64/symbols/base",
     kmi_symbol_list_strict_mode = True,
@@ -366,7 +386,7 @@ common_kernel(
 fail_rule(
     name = "kernel_x86_64_debug",
     message = """\
-Consider building @@//common:kernel_x86_64 with:
+Consider building @//common:kernel_x86_64 with:
     * --notrim to disable trimming, or
     * --debug to enable additional debug options.""",
     visibility = ["//visibility:public"],
@@ -377,6 +397,9 @@ common_kernel(
     outs = X86_64_OUTS,
     arch = "x86_64",
     build_gki_artifacts = True,
+    # We use aarch64 here because it's readily available and improves performance.
+    # See b/500458317 for more on x86_64 collection efforts.
+    clang_autofdo_profile = ":gki/aarch64/afdo/kernel.afdo",
     ddk_module_headers = [":all_headers_x86_64"],
     defconfig = "arch/x86/configs/gki_defconfig",
     extra_dist = [
@@ -391,6 +414,25 @@ common_kernel(
     module_implicit_outs = get_gki_modules_list("x86_64") + get_kunit_modules_list("x86_64"),
     system_dlkm_extra_archive_files = [":generate_gki_module_info_x86_64"],
     visibility = ["//visibility:public"],
+)
+
+# NOTE: While a 'genquery' target seems ideal for automating the 'targets' list
+#  below, it is not viable because genquery does not support wildcards (e.g., :all)
+#  in its scope[0].
+#
+# This means the list cannot be calculated dynamically. If you add a new
+#  abi_update target to this package, you must manually add it here.
+#
+# To check for missing targets, run:
+#  $ bazel query 'kind("^abi_update rule$", //common:all)'
+#
+# [0] https://bazel.build/reference/be/general#genquery.scope
+multi_abi_update(
+    name = "kernel_abis_update",
+    targets = [
+        ":kernel_aarch64_abi_update",
+        ":kernel_aarch64_microdroid_abi_update",
+    ],
 )
 
 alias(
@@ -495,9 +537,8 @@ define_prebuilts(visibility = ["//visibility:public"])
 
 # Microdroid is not a real device. The kernel image is built with special
 #  configs to reduce the size. Hence, not using mixed build.
-kernel_build(
+common_kernel(
     name = "kernel_aarch64_microdroid",
-    srcs = [":kernel_aarch64_sources"],
     outs = [
         "Image",
         "System.map",
@@ -506,27 +547,35 @@ kernel_build(
         "vmlinux",
         "vmlinux.symvers",
     ],
+    abi_definition_stg = "microdroid/aarch64/abi.stg",
+    additional_kmi_symbol_lists = [],
     arch = "arm64",
+    build_gki_artifacts = False,
     defconfig = "arch/arm64/configs/microdroid_defconfig",
+    kmi_enforced = True,
+    kmi_symbol_list = "microdroid/aarch64/symbols/base",
+    kmi_symbol_list_strict_mode = True,
     make_goals = [
         "Image",
+        "modules",
     ],
     makefile = ":Makefile",
-)
-
-pkg_files(
-    name = "kernel_aarch64_microdroid_dist_files",
-    srcs = [
-        ":kernel_aarch64_microdroid",
+    module_implicit_outs = [
+        "drivers/dma-buf/heaps/system_heap.ko",
+        "drivers/iommu/pkvm-pviommu.ko",
     ],
-    strip_prefix = strip_prefix.files_only(),
-    visibility = ["//visibility:private"],
+    protected_module_names_list = ":microdroid_aarch64_protected_module_names",
+    trim_nonlisted_kmi = True,
 )
 
-pkg_install(
-    name = "kernel_aarch64_microdroid_dist",
-    srcs = ["kernel_aarch64_microdroid_dist_files"],
-    destdir = "out/kernel_aarch64_microdroid/dist",
+write_file(
+    name = "microdroid_aarch64_protected_module_names",
+    out = "microdroid/aarch64/protected_module_names",
+    content = [
+        "drivers/dma-buf/heaps/system_heap",
+        "drivers/iommu/pkvm-pviommu",
+        "",  # Ensure new line at the end.
+    ],
 )
 
 kernel_build(
@@ -647,6 +696,57 @@ pkg_install(
     name = "kernel_x86_64_crashdump_dist",
     srcs = ["kernel_x86_64_crashdump_dist_files"],
     destdir = "out/kernel_x86_64_crashdump/dist",
+)
+
+kernel_build(
+    name = "wonder_aarch64",
+    outs = [],
+    base_kernel = ":kernel_aarch64",
+    collect_unstripped_modules = True,
+    kmi_symbol_list = "gki/aarch64/symbols/wonder",
+    make_goals = ["modules"],
+    makefile = ":Makefile",
+    module_outs = [
+        "net/mac80211/mac80211.ko",
+        "net/wireless/cfg80211.ko",
+    ],
+    pre_defconfig_fragments = ["arch/arm64/configs/wonder.fragment"],
+    strip_modules = True,
+)
+
+kernel_module_group(
+    name = "wonder_ddk_modules",
+    srcs = ["//common-modules/wonder"],
+)
+
+kernel_abi(
+    name = "wonder_aarch64_abi",
+    kernel_build = ":wonder_aarch64",
+    kernel_modules = [":wonder_ddk_modules"],
+)
+
+kernel_modules_install(
+    name = "wonder_aarch64_modules_install",
+    kernel_build = ":wonder_aarch64",
+    kernel_modules = [":wonder_ddk_modules"],
+)
+
+pkg_files(
+    name = "wonder_aarch64_dist_files",
+    srcs = [
+        ":kernel_aarch64",
+        ":kernel_aarch64_additional_artifacts",
+        ":wonder_aarch64",
+        ":wonder_aarch64_modules_install",
+    ],
+    strip_prefix = strip_prefix.files_only(),
+    visibility = ["//visibility:private"],
+)
+
+pkg_install(
+    name = "wonder_aarch64_dist",
+    srcs = [":wonder_aarch64_dist_files"],
+    destdir = "out/wonder_aarch64/dist",
 )
 
 _DB845C_MODULE_OUTS = [
@@ -830,7 +930,6 @@ _DB845C_MODULE_OUTS = [
     "drivers/usb/host/ohci-hcd.ko",
     "drivers/usb/host/ohci-pci.ko",
     "drivers/usb/host/ohci-platform.ko",
-    "drivers/usb/host/xhci-pci-renesas.ko",
     "drivers/usb/typec/mux/fsa4480.ko",
     "drivers/usb/typec/mux/nb7vpq904m.ko",
     "drivers/usb/typec/mux/wcd939x-usbss.ko",
@@ -1523,6 +1622,16 @@ pkg_files(
 )
 
 pkg_files(
+    name = "kunit_modules_arm64_16k",
+    srcs = [
+        ":kernel_aarch64_16k/" + e
+        for e in get_kunit_modules_list("arm64")
+    ],
+    prefix = _KUNIT_DIR + "/arm64",
+    visibility = ["//visibility:private"],
+)
+
+pkg_files(
     name = "kunit_modules_x86_64",
     srcs = [
         ":kernel_x86_64/" + e
@@ -1536,6 +1645,15 @@ pkg_filegroup(
     name = "kunit_tests_arm64_pkg_files",
     srcs = [
         ":kunit_modules_arm64",
+        ":kunit_tests_config_arm64",
+    ],
+    visibility = ["//visibility:private"],
+)
+
+pkg_filegroup(
+    name = "kunit_tests_arm64_16k_pkg_files",
+    srcs = [
+        ":kunit_modules_arm64_16k",
         ":kunit_tests_config_arm64",
     ],
     visibility = ["//visibility:private"],
@@ -1561,11 +1679,29 @@ pkg_install(
 )
 
 pkg_install(
+    name = "kunit_tests_arm64_16k",
+    srcs = [
+        ":kunit_tests_arm64_16k_pkg_files",
+    ],
+    visibility = ["//visibility:private"],
+)
+
+pkg_install(
     name = "kunit_tests_x86_64",
     srcs = [
         ":kunit_tests_x86_64_pkg_files",
     ],
     visibility = ["//visibility:private"],
+)
+
+py_library(
+    name = "kunit_parser",
+    srcs = [
+        "tools/testing/kunit/kunit_parser.py",
+        "tools/testing/kunit/kunit_printer.py",
+    ],
+    imports = ["tools/testing/kunit"],
+    visibility = ["//visibility:public"],
 )
 
 # DDK Headers
@@ -1621,7 +1757,9 @@ ddk_headers(
     hdrs = [
         "arch/arm64/kvm/hyp/include/module/nvhe/define_events.h",
         "arch/arm64/kvm/hyp/include/module/nvhe/trace.h",
+        "arch/arm64/kvm/hyp/include/nvhe/alloc_mgt.h",
         "arch/arm64/kvm/hyp/include/nvhe/iommu.h",
+        "arch/arm64/kvm/hyp/include/nvhe/refcount.h",
         "arch/arm64/kvm/hyp/include/nvhe/spinlock.h",
         "arch/arm64/kvm/hyp/include/nvhe/trap_handler.h",
     ],
@@ -1668,7 +1806,6 @@ ddk_headers(
         "drivers/thermal/thermal_netlink.h",
         "drivers/thermal/thermal_thresholds.h",
         "drivers/ufs/core/ufshcd-crypto.h",
-        "drivers/ufs/core/ufshcd-priv.h",
         "drivers/ufs/host/ufshcd-pltfrm.h",
         "drivers/usb/dwc3/core.h",
         "sound/usb/card.h",
@@ -1676,6 +1813,7 @@ ddk_headers(
         ":all_headers_allowlist_aarch64_globs",
         ":all_headers_allowlist_common_globs",
         ":all_headers_allowlist_exynos",
+        ":all_headers_allowlist_vivo",
         ":pkvm_headers_aarch64",
         ":xhci_headers",
     ],
@@ -1778,9 +1916,11 @@ filegroup(
 ddk_headers(
     name = "all_headers_unsafe",
     hdrs = [
+        "arch/arm64/kvm/hyp/include/nvhe/alloc_mgt.h",
+        "arch/arm64/kvm/hyp/include/nvhe/iommu.h",
+        "arch/arm64/kvm/hyp/include/nvhe/spinlock.h",
         "drivers/devfreq/governor.h",
         "drivers/pinctrl/core.h",
-        "drivers/ufs/core/ufshcd-priv.h",
         "drivers/ufs/host/ufshcd-pltfrm.h",
         "drivers/usb/dwc3/core.h",
         "drivers/usb/dwc3/debug.h",
@@ -1804,6 +1944,7 @@ ddk_headers(
     # Unsafe include directories are appended to ccflags-y.
     includes = [
         ".",
+        "arch/arm64/kvm/hyp/include",
         "drivers/devfreq",
         "drivers/pinctrl",
         "drivers/ufs/core",
@@ -1819,10 +1960,13 @@ ddk_headers(
 ddk_headers(
     name = "all_headers_allowlist_exynos",
     hdrs = [
+        "drivers/android/binder/rust_binder.h",
+        "drivers/android/binder/rust_binder_hooks.h",
         "drivers/android/binder_alloc.h",
         "drivers/android/binder_internal.h",
         "drivers/android/binder_trace.h",
         "drivers/android/dbitmap.h",
+        "kernel/futex/futex.h",
         "kernel/sched/cpudeadline.h",
         "kernel/sched/cpupri.h",
         "kernel/sched/ext.h",
@@ -1830,6 +1974,19 @@ ddk_headers(
         "kernel/sched/sched.h",
         "kernel/sched/stats.h",
         "kernel/workqueue_internal.h",
+    ],
+    visibility = ["//visibility:private"],
+)
+
+ddk_headers(
+    name = "all_headers_allowlist_vivo",
+    hdrs = [
+        "fs/f2fs/f2fs.h",
+        "fs/f2fs/iostat.h",
+        "fs/f2fs/node.h",
+        "fs/f2fs/segment.h",
+        "mm/internal.h",
+        "mm/swap.h",
     ],
     visibility = ["//visibility:private"],
 )
@@ -1867,6 +2024,34 @@ cc_binary_with_abi(
     name = "kselftest_binderfs_binderfs_test",
     srcs = ["tools/testing/selftests/filesystems/binderfs/binderfs_test.c"],
     copts = _KSELFTEST_COPTS,
+    path_prefix = _KSELFTEST_DIR,
+    target_compatible_with = ["@platforms//os:android"],
+    visibility = ["//visibility:private"],
+    deps = [":kselftest_headers_lib"],
+)
+
+cc_binary_with_abi(
+    name = "kselftest_fuse_bpf_test",
+    srcs = [
+        "include/uapi/linux/android_fuse.h",
+        "include/uapi/linux/bpf.h",
+        "include/uapi/linux/bpf_common.h",
+        "include/uapi/linux/fuse.h",
+        "tools/testing/selftests/filesystems/fuse/fuse_bpf_android_test.c",
+    ],
+    copts = _KSELFTEST_COPTS + [
+        "-I",
+        paths.join(
+            package_relative_label(":x").workspace_root,
+            package_relative_label(":x").package,
+            "include/uapi",
+        ),
+    ],
+    defines = ["__EXPORTED_HEADERS__"],
+    includes = [
+        "include/uapi",
+        "tools/testing/selftests",
+    ],
     path_prefix = _KSELFTEST_DIR,
     target_compatible_with = ["@platforms//os:android"],
     visibility = ["//visibility:private"],
@@ -2851,6 +3036,27 @@ cc_binary_with_abi(
     ],
 )
 
+cc_binary_with_abi(
+    name = "kselftest_wrapfd_test",
+    srcs = [
+        "include/uapi/linux/wrapfd.h",
+        "tools/include/linux/align.h",
+        "tools/include/uapi/linux/const.h",
+        "tools/testing/selftests/drivers/wrapfd/load_gate.h",
+        "tools/testing/selftests/drivers/wrapfd/wrapfd.c",
+    ],
+    copts = _KSELFTEST_COPTS,
+    includes = [
+        "include/uapi",
+        "tools/include",
+        "tools/testing/selftests",
+    ],
+    linkopts = ["-static"],
+    path_prefix = _KSELFTEST_DIR,
+    visibility = ["//visibility:private"],
+    deps = [":kselftest_headers_lib"],
+)
+
 pkg_files(
     name = "kselftest_config_x86_64",
     srcs = ["tools/testing/selftests/android/config_x86_64.xml"],
@@ -2872,6 +3078,7 @@ pkg_filegroup(
         ":kselftest_breakpoints_breakpoint_test_x86_64",
         ":kselftest_capabilities_test_execve_x86_64",
         ":kselftest_capabilities_validate_cap_x86_64",
+        ":kselftest_fuse_bpf_test_x86_64",
         ":kselftest_futex_futex_requeue_pi_mismatched_ops_x86_64",
         ":kselftest_futex_futex_requeue_pi_signal_restart_x86_64",
         ":kselftest_futex_futex_requeue_pi_x86_64",
@@ -2925,6 +3132,7 @@ pkg_filegroup(
         ":kselftest_vdso_vdso_test_clock_getres_x86_64",
         ":kselftest_vdso_vdso_test_getcpu_x86_64",
         ":kselftest_vdso_vdso_test_gettimeofday_x86_64",
+        ":kselftest_wrapfd_test_x86_64",
         ":kselftest_x86_check_initial_reg_state_x86_64",
         ":kselftest_x86_ldt_gdt_x86_64",
         ":kselftest_x86_ptrace_syscall_x86_64",
@@ -2942,6 +3150,7 @@ pkg_filegroup(
         ":kselftest_breakpoints_breakpoint_test_x86",
         ":kselftest_capabilities_test_execve_x86",
         ":kselftest_capabilities_validate_cap_x86",
+        ":kselftest_fuse_bpf_test_x86",
         ":kselftest_futex_futex_requeue_pi_mismatched_ops_x86",
         ":kselftest_futex_futex_requeue_pi_signal_restart_x86",
         ":kselftest_futex_futex_requeue_pi_x86",
@@ -3010,6 +3219,7 @@ pkg_filegroup(
         ":kselftest_binderfs_binderfs_test_arm",
         ":kselftest_capabilities_test_execve_arm",
         ":kselftest_capabilities_validate_cap_arm",
+        ":kselftest_fuse_bpf_test_arm",
         ":kselftest_futex_futex_requeue_arm",
         ":kselftest_futex_futex_requeue_pi_arm",
         ":kselftest_futex_futex_requeue_pi_mismatched_ops_arm",
@@ -3073,6 +3283,7 @@ pkg_filegroup(
         ":kselftest_breakpoints_breakpoint_test_arm64",
         ":kselftest_capabilities_test_execve_arm64",
         ":kselftest_capabilities_validate_cap_arm64",
+        ":kselftest_fuse_bpf_test_arm64",
         ":kselftest_futex_futex_requeue_arm64",
         ":kselftest_futex_futex_requeue_pi_arm64",
         ":kselftest_futex_futex_requeue_pi_mismatched_ops_arm64",
@@ -3126,6 +3337,7 @@ pkg_filegroup(
         ":kselftest_vdso_vdso_test_clock_getres_arm64",
         ":kselftest_vdso_vdso_test_getcpu_arm64",
         ":kselftest_vdso_vdso_test_gettimeofday_arm64",
+        ":kselftest_wrapfd_test_arm64",
     ],
     visibility = ["//visibility:private"],
 )
@@ -3179,6 +3391,16 @@ pkg_zip(
         ":kunit_tests_arm64_pkg_files",
     ],
     out = "arm64/tests.zip",
+    visibility = ["//visibility:public"],
+)
+
+pkg_zip(
+    name = "tests_zip_arm64_16k",
+    srcs = [
+        ":kselftest_tests_arm64_pkg_filegroup",
+        ":kunit_tests_arm64_16k_pkg_files",
+    ],
+    out = "arm64_16k/tests.zip",
     visibility = ["//visibility:public"],
 )
 

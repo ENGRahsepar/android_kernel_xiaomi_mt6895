@@ -428,6 +428,28 @@ impl<T: AlwaysRefCounted> Drop for ARef<T> {
     }
 }
 
+impl<T, U> PartialEq<ARef<U>> for ARef<T>
+where
+    T: AlwaysRefCounted + PartialEq<U>,
+    U: AlwaysRefCounted,
+{
+    #[inline]
+    fn eq(&self, other: &ARef<U>) -> bool {
+        T::eq(&**self, &**other)
+    }
+}
+impl<T: AlwaysRefCounted + Eq> Eq for ARef<T> {}
+
+impl<T, U> PartialEq<&'_ U> for ARef<T>
+where
+    T: AlwaysRefCounted + PartialEq<U>,
+{
+    #[inline]
+    fn eq(&self, other: &&U) -> bool {
+        T::eq(&**self, other)
+    }
+}
+
 /// A sum type that always holds either a value of type `L` or `R`.
 pub enum Either<L, R> {
     /// Constructs an instance of [`Either`] containing a value of type `L`.
@@ -465,6 +487,11 @@ impl_frombytes! {
     // patterns are also acceptable for arrays of that type.
     {<T: FromBytes>} [T],
     {<T: FromBytes, const N: usize>} [T; N],
+
+    uapi::wrapfd_wrap,
+    uapi::wrapfd_get_state,
+    uapi::wrapfd_load,
+    uapi::wrapfd_rewrap,
 }
 
 /// Types that can be viewed as an immutable slice of initialized bytes.
@@ -524,4 +551,9 @@ impl_asbytes! {
     // itself does not have any uninitialized portions either.
     {<T: AsBytes>} [T],
     {<T: AsBytes, const N: usize>} [T; N],
+
+    uapi::wrapfd_wrap,
+    uapi::wrapfd_get_state,
+    uapi::wrapfd_load,
+    uapi::wrapfd_rewrap,
 }

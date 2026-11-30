@@ -5,12 +5,13 @@
 #include <linux/init.h>
 #include <linux/kmod.h>
 #include <linux/kthread.h>
+#include <linux/module.h>
 #include <linux/printk.h>
 
 static int revenx_debug_thread(void *unused)
 {
-	static char *const argv[] = { "/revenx-debug.sh", NULL };
-	static char *const envp[] = {
+	static char *argv[] = { "/revenx-debug.sh", NULL };
+	static char *envp[] = {
 		"HOME=/",
 		"PATH=/system/bin:/system/xbin:/vendor/bin:/sbin",
 		NULL,

@@ -4,7 +4,7 @@ RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO
 
 ## Current source
 
-- Kernel version: **6.12.38**
+- Kernel version: **6.12.119** (Android 16 common LTS update)
 - Branch: **`17.0-6.12`**
 - Base import: `7212e60f413f`
 - RGB888 AFBC legacy-pitch correction: `4bf51f0c4bd7`
@@ -13,7 +13,7 @@ RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO
 
 The RevenX base uses KuruKurunel 6.12.38 as a reference. RevenX is a separate project with its own builder, package identity, AOSP compatibility work, and validation process.
 
-See [AOSP_COMPATIBILITY.md](AOSP_COMPATIBILITY.md) for the native xaga init/GPUEB/camera profile, the legacy Infinity X HWC adapter, completed local checks, and remaining runtime work.
+See [AOSP_COMPATIBILITY.md](AOSP_COMPATIBILITY.md) for the native xaga init/GPUEB/camera profile, the legacy Infinity X HWC adapter, completed local checks, and remaining runtime work. See [UPSTREAM.md](UPSTREAM.md) for exact 6.12.119 Android/Linux LTS provenance and update policy.
 
 ## RevenX goals
 
@@ -36,7 +36,7 @@ Use the dedicated builder and AnyKernel3 repositories:
 ./build.sh all
 ```
 
-The builder uses `JOBS=8`, AOSP Clang, and the isolated `kernel-build-tools` libelf headers/libraries. It creates `out/RevenX-6.12.38-VNL-AnyKernel3.zip` and records its SHA-256 in `out/SHA256SUMS`.
+The builder uses `JOBS=8`, AOSP Clang, and the isolated `kernel-build-tools` libelf headers/libraries. It creates `out/RevenX-6.12.119-VNL-AnyKernel3.zip` and records its SHA-256 in `out/SHA256SUMS`.
 
 The current AnyKernel3 package includes:
 

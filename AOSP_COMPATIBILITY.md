@@ -31,13 +31,13 @@ RevenX selects the six native xaga sensors used by the validated configuration:
 - `xagagc02m1_mipi_raw`
 - `xagaov02b10_mipi_raw`
 
-The HM2 driver is the exact native source shared by the validated 5.10 tree and BkaNeko's 6.12 reference. No MiuiCamera APK or vendor camera experiment is part of this work. Camera preview and every sensor variant still require device validation.
+The HM2 driver comes from the native source shared by the validated 5.10 tree and BkaNeko's 6.12 reference, with only the required fallthrough annotation and 64-bit log-format correction. It is built through the active pinned `vendor/mediatek/kernel_modules/platform/mt6895/imgsensor` module, not merely added to the legacy reference copy. No MiuiCamera APK or vendor camera experiment is part of this work. Camera preview and every sensor variant still require device validation.
 
 ### Legacy Composer/HWC ABI
 
 Infinity X retains Composer HIDL 2.3, Allocator HIDL 4.0, and Mapper HIDL 4.0. Its Composer uses the legacy private layering request `0xc0806445`, with three displays and 60-byte layer entries. KuruKurunel's native 6.12 request has a different layout.
 
-RevenX includes a narrow adapter based on BkaNeko's xaga work:
+RevenX includes a narrow adapter in the active `vendor/mediatek/kernel_modules/platform/mt6895/mediatek-drm` module, based on BkaNeko's xaga work:
 
 - intercept only the 128-byte legacy layering ioctl;
 - translate its request into the native 6.12 layering structure;

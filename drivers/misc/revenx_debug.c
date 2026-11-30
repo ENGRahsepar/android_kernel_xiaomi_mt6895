@@ -19,9 +19,13 @@ static int revenx_debug_thread(void *unused)
 	int attempt, ret = 0;
 
 	(void)unused;
+	pr_info("RevenX debug thread started\n");
 	for (attempt = 0; attempt < 3; attempt++) {
 		msleep(20000);
+		pr_info("RevenX debug capture attempt %d start\n", attempt + 1);
 		ret = call_usermodehelper(argv[0], argv, envp, UMH_WAIT_PROC);
+		pr_info("RevenX debug capture attempt %d returned %d\n",
+			attempt + 1, ret);
 		if (!ret)
 			break;
 		pr_warn("RevenX debug capture attempt %d failed: %d\n",

@@ -32,4 +32,8 @@ RevenX-specific changes remain separate from the upstream update. The update mus
 - dependency-closed normal/recovery module manifests;
 - vanilla/rooted variant separation and the no-MGLRU requirement.
 
+## MGLRU policy
+
+`CONFIG_LRU_GEN`, `CONFIG_LRU_GEN_ENABLED`, and `CONFIG_LRU_GEN_WALKS_MMU` are disabled in the xaga configuration. The nine MGLRU-specific vendor-hook exports introduced by the newer Android tree are excluded; unrelated Android and RevenX hooks remain intact. No MGLRU integration will be added to RevenX.
+
 Compilation, symbol checks, package verification, and local Infinity image rehearsal are required before the update branch can replace the validated 6.12.38 test candidate. No device boot claim is implied by an upstream version bump.

@@ -12976,6 +12976,8 @@ int mtk_crtc_fill_fb_para(struct mtk_drm_crtc *mtk_crtc)
 	if (_parse_tag_videolfb(&vramsize, &fb_base, &fps) < 0) {
 		DDPPR_ERR("Can't access buffer info from dts\n");
 	} else {
+		pr_info("RevenX: LK framebuffer base=%pa size=0x%x fps=%d\n",
+			&fb_base, vramsize, fps);
 		fb_info->fb_pa = fb_base;
 		fb_info->width = ALIGN_TO_32(mtk_crtc->base.mode.hdisplay);
 		fb_info->height = ALIGN_TO_32(mtk_crtc->base.mode.vdisplay) * 3;

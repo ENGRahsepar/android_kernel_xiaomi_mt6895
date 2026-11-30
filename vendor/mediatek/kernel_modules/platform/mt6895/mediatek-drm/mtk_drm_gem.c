@@ -196,6 +196,28 @@ struct mtk_drm_gem_obj *mtk_drm_fb_gem_insert(struct drm_device *dev,
 	mtk_gem->kvaddr = mtk_gem->cookie;
 	mtk_gem->sg = sgt;
 
+	/* LK's OVL layers still fetch the bootloader framebuffer after the
+	 * display M4U page tables are rebuilt. Keep that region accessible until
+	 * the planes are reprogrammed with GEM buffers.
+	 */
+	if (fb_base && vramsize) {
+		struct mtk_ddp_comp *comp = private->ddp_comp[DDP_COMPONENT_OVL0];
+		struct iommu_domain *domain =
+			comp ? iommu_get_domain_for_dev(comp->dev) : NULL;
+		int map_ret = domain ? iommu_map(domain, fb_base, fb_base, vramsize,
+				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL) : -ENODEV;
+
+		if (map_ret == -EEXIST)
+			pr_info("RevenX: LK framebuffer already mapped: %pa size=0x%x\n",
+				&fb_base, vramsize);
+		else if (map_ret)
+			pr_err("RevenX: LK framebuffer map failed: %pa size=0x%x ret=%d\n",
+				&fb_base, vramsize, map_ret);
+		else
+			pr_info("RevenX: LK framebuffer mapped: %pa size=0x%x\n",
+				&fb_base, vramsize);
+	}
+
 	DDPINFO("%s cookie = %p dma_addr = %p size = %zu vramsize = %d\n",
 		__func__, mtk_gem->cookie, &mtk_gem->dma_addr, size, vramsize);
 

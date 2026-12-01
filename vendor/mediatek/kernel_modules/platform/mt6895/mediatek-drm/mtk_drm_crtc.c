@@ -19520,6 +19520,16 @@ void mtk_drm_crtc_first_enable(struct drm_crtc *crtc)
 	/* for ap res switch */
 	mtk_crtc_divide_default_path_by_rsz(mtk_crtc);
 
+	/* Power and prepare xaga before accessing first-frame registers. */
+	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL &&
+	    priv->data->mmsys_id == MMSYS_MT6895) {
+		mtk_drm_top_clk_prepare_enable(crtc);
+		mtk_crtc_v_idle_apsrc_control(crtc, NULL, true, false,
+			MTK_APSRC_CRTC_DEFAULT, false);
+		mtk_crtc_ddp_prepare(mtk_crtc);
+		mtk_crtc_disable_unused_clk(crtc);
+	}
+
 	output_comp = mtk_ddp_comp_request_output(mtk_crtc);
 	if (output_comp)
 		mtk_ddp_comp_io_cmd(output_comp, NULL, SET_MMCLK_BY_DATARATE, &en);
@@ -19527,8 +19537,9 @@ void mtk_drm_crtc_first_enable(struct drm_crtc *crtc)
 	/*Need to move here to prevent cmdq time for first config*/
 	mtk_crtc_gce_event_config(crtc);
 
-	/* 2. start trigger loop first to keep gce alive */
-	if (mtk_crtc_with_trigger_loop(crtc)) {
+	/* Other SoCs retain the vendor trigger ordering. */
+	if (priv->data->mmsys_id != MMSYS_MT6895 &&
+	    mtk_crtc_with_trigger_loop(crtc)) {
 		if (mtk_crtc_with_sodi_loop(crtc) &&
 			(!mtk_crtc_is_frame_trigger_mode(crtc)))
 			mtk_crtc_start_sodi_loop(crtc);
@@ -19558,16 +19569,18 @@ void mtk_drm_crtc_first_enable(struct drm_crtc *crtc)
 	mtk_crtc_first_enable_ddp_config(mtk_crtc);
 
 	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL) {
-		/* 4. power on mtcmos & init apsrc*/
-		mtk_drm_top_clk_prepare_enable(crtc);
+		if (priv->data->mmsys_id != MMSYS_MT6895) {
+			/* 4. power on mtcmos & init apsrc*/
+			mtk_drm_top_clk_prepare_enable(crtc);
 
-		mtk_crtc_v_idle_apsrc_control(crtc, NULL, true, false,
-			MTK_APSRC_CRTC_DEFAULT, false);
+			mtk_crtc_v_idle_apsrc_control(crtc, NULL, true, false,
+				MTK_APSRC_CRTC_DEFAULT, false);
 
-		/* 5. prepare modules would be used in this CRTC */
-		mtk_crtc_ddp_prepare(mtk_crtc);
+			/* 5. prepare modules would be used in this CRTC */
+			mtk_crtc_ddp_prepare(mtk_crtc);
 
-		mtk_crtc_disable_unused_clk(crtc);
+			mtk_crtc_disable_unused_clk(crtc);
+		}
 
 		/* 6. sodi config */
 		if (priv->data->sodi_config) {
@@ -19581,6 +19594,19 @@ void mtk_drm_crtc_first_enable(struct drm_crtc *crtc)
 			priv->data->wla_config(crtc->dev, NULL, true, priv->side_config_regs);
 			priv->data->wla_config(crtc->dev, NULL, true, priv->sys_b_side_config_regs);
 		}
+	}
+
+	/* Start xaga triggers only after the data path and DSI are ready. */
+	if (priv->data->mmsys_id == MMSYS_MT6895 &&
+	    mtk_crtc_with_trigger_loop(crtc)) {
+		if (mtk_crtc_with_sodi_loop(crtc) &&
+			(!mtk_crtc_is_frame_trigger_mode(crtc)))
+			mtk_crtc_start_sodi_loop(crtc);
+
+		if (mtk_crtc_with_event_loop(crtc))
+			mtk_crtc_start_event_loop(crtc);
+
+		mtk_crtc_start_trig_loop(crtc);
 	}
 
 	comp = mtk_ddp_comp_request_output_lpc(mtk_crtc);

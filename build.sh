@@ -38,7 +38,11 @@ case "${1:-all}" in
         ;;
     dtbs)
         mkdir -p "$OUT_DIR/dtb"
-        dtc -I dts -O dtb -o "$OUT_DIR/dtb/xaga.dtb" "$XAGA_ROOT/arch/arm64/boot/dts/mediatek/xaga.dts"
+        firmware_dts=xaga.dts
+        if [[ "$XAGA_VCP_FIRMWARE" == "aristotle" ]]; then
+            firmware_dts=xaga-aristotle.dts
+        fi
+        dtc -i "$XAGA_ROOT/arch/arm64/boot/dts/mediatek"             -I dts -O dtb -o "$OUT_DIR/dtb/xaga.dtb"             "$XAGA_ROOT/arch/arm64/boot/dts/mediatek/$firmware_dts"
         ;;
     all)
         "$0" kernel

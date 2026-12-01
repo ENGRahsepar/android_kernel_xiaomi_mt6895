@@ -28,7 +28,7 @@ static int __init revenx_debug_init(void)
 		pr_warn("RevenX debug userspace launch failed: %d\n", ret);
 	return 0;
 }
-fs_initcall(revenx_debug_init);
+late_initcall(revenx_debug_init);
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("RevenX early-boot diagnostic helper");

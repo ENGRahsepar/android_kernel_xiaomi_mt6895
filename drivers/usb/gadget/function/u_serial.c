@@ -1053,7 +1053,12 @@ static int gs_console_init(struct gs_port *port)
 	strcpy(cons->console.name, "ttyGS");
 	cons->console.write = gs_console_write;
 	cons->console.device = gs_console_device;
+#ifdef REVENX_BOOT_DEBUG
+	/* Stream only new output; replaying the ring can stall USB boot. */
+	cons->console.flags = CON_ENABLED;
+#else
 	cons->console.flags = CON_PRINTBUFFER;
+#endif
 	cons->console.index = port->port_num;
 
 	INIT_WORK(&cons->work, gs_console_work);

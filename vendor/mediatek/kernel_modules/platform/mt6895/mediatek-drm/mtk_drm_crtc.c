@@ -8829,36 +8829,6 @@ static void mtk_update_channel_hrt_bw_by_type(struct drm_crtc *crtc, unsigned in
 	}
 }
 
-/* Calculate the peak DRAM read bandwidth needed by the visible scan-out
- * layers. The vendor overlap weight is calibrated for compressed layers and
- * can otherwise leave linear KMS frames at the lowest DRAM gear.
- */
-static unsigned int mtk_crtc_scanout_hrt_bw(struct drm_crtc *crtc)
-{
-	struct drm_display_mode *mode = &crtc->state->adjusted_mode;
-	struct drm_plane_state *pstate;
-	struct drm_plane *plane;
-	unsigned int layers = 0;
-	u64 bw;
-
-	if (!mode->hdisplay || !mode->vdisplay)
-		return 0;
-
-	drm_for_each_plane_mask(plane, crtc->dev, crtc->state->plane_mask) {
-		pstate = plane->state;
-		if (pstate && pstate->fb && pstate->visible)
-			layers++;
-	}
-	if (!layers)
-		layers = 1;
-
-	bw = (u64)mode->hdisplay * mode->vdisplay *
-	     drm_mode_vrefresh(mode) * 4;
-	bw = div_u64(bw, 1000 * 1000); /* MB/s, one fullscreen layer */
-
-	return min_t(u64, bw * layers * 2, UINT_MAX);
-}
-
 static void mtk_crtc_update_hrt_state(struct drm_crtc *crtc,
 				      unsigned int frame_weight,
 				      struct mtk_drm_lyeblob_ids *lyeblob_ids,
@@ -8867,7 +8837,7 @@ static void mtk_crtc_update_hrt_state(struct drm_crtc *crtc,
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_crtc_state *crtc_state = to_mtk_crtc_state(crtc->state);
 	unsigned int bw_base = mtk_drm_primary_frame_bw(crtc), i;
-	unsigned int bw;
+	unsigned int bw = overlap_to_bw(crtc, bw_base, frame_weight, lyeblob_ids);
 	int crtc_idx = drm_crtc_index(crtc);
 	unsigned int ovl0_2l_no_compress_num;
 	struct mtk_ddp_comp *output_comp;
@@ -8893,11 +8863,6 @@ static void mtk_crtc_update_hrt_state(struct drm_crtc *crtc,
 		DDPPR_ERR("%s priv is null\n", __func__);
 		return;
 	}
-
-	if (priv->data->mmsys_id == MMSYS_MT6895)
-		bw = mtk_crtc_scanout_hrt_bw(crtc);
-	else
-		bw = overlap_to_bw(crtc, bw_base, frame_weight, lyeblob_ids);
 
 	/* can't access backup slot since top clk off */
 	if (priv->power_state == false)

@@ -19288,8 +19288,6 @@ static const struct mtk_dsi_driver_data mt6895_dsi_driver_data = {
 	.need_bypass_shadow = false,
 	.need_wait_fifo = false,
 	.dsi_buffer = true,
-	/* Stock xaga panels require HS EoT packets for packet framing. */
-	.keep_hs_eotp = true,
 	.buffer_unit = 18,
 	.sram_unit = 18,
 	.max_vfp = 0xffe,

@@ -11,6 +11,7 @@
 #include <drm/drm_plane_helper.h>
 #include <drm/drm_fourcc.h>
 #include <linux/mailbox_controller.h>
+#include <linux/of.h>
 
 #include "mtk_drm_crtc.h"
 #include "mtk_drm_ddp_comp.h"
@@ -39,6 +40,21 @@ static const u32 formats[] = {
 	DRM_FORMAT_NV12,
 	DRM_FORMAT_NV21,
 	DRM_FORMAT_Y410,
+};
+
+/* Infinity's 5.10 HWC tags linear buffers with private premultiplied/secure
+ * flags. OVL and mtk_drm_fb_create already consume those flags, but a NULL
+ * modifier list advertises only LINEAR and rejects them during atomic checks.
+ * Keep the legacy declaration local to xaga's DT marker.
+ */
+#define XAGA_FMT_MOD_VENDOR (0x0aULL << 56)
+static const u64 xaga_format_modifiers[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	XAGA_FMT_MOD_VENDOR | MTK_FMT_NONE,
+	XAGA_FMT_MOD_VENDOR | MTK_FMT_PREMULTIPLIED,
+	XAGA_FMT_MOD_VENDOR | MTK_FMT_SECURE,
+	XAGA_FMT_MOD_VENDOR | MTK_FMT_PREMULTIPLIED | MTK_FMT_SECURE,
+	DRM_FORMAT_MOD_INVALID,
 };
 
 #if !IS_ENABLED(CONFIG_DRM_MEDIATEK_AUTO_YCT)
@@ -940,11 +956,16 @@ int mtk_plane_init(struct drm_device *dev, struct mtk_drm_plane *plane,
 		   unsigned int zpos, unsigned long possible_crtcs,
 		   enum drm_plane_type type)
 {
+	const u64 *modifiers = NULL;
 	int err;
+
+	if (of_machine_is_compatible("mediatek,MT6895") &&
+	    of_property_read_bool(of_root, "xaga,dt-ver"))
+		modifiers = xaga_format_modifiers;
 
 	err = drm_universal_plane_init(dev, &plane->base, possible_crtcs,
 				       &mtk_plane_funcs, formats,
-				       ARRAY_SIZE(formats), NULL,
+				       ARRAY_SIZE(formats), modifiers,
 				       type, NULL);
 	if (err) {
 		DRM_ERROR("%s:%d failed to initialize plane\n", __func__,

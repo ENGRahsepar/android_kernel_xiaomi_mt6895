@@ -6830,8 +6830,23 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 		mtk_dsi_gce_event_cfg(dsi, &dsi->ddp_comp, NULL);
 
 	if (dsi->output_en) {
-		DDPMSG("%s: LK handoff fast path, DSI timing/DSC/panel setup skipped\n",
+		DDPMSG("%s: LK handoff fast path, DSI timing/DSC setup skipped\n",
 		       __func__);
+
+		/* LK owns the DSI timing, but its panel state is not sufficient for
+		 * this panel on 6.12. Refresh only the panel, exactly as the
+		 * successful resume path does, without reconfiguring the DSI.
+		 */
+		if (dsi->panel && !dsi->panel->prepared &&
+		    drm_panel_prepare(dsi->panel)) {
+			DDPPR_ERR("%s: failed to prepare LK handoff panel\n", __func__);
+			goto out;
+		}
+		if (dsi->panel && !dsi->panel->enabled &&
+		    drm_panel_enable(dsi->panel)) {
+			DDPPR_ERR("%s: failed to enable LK handoff panel\n", __func__);
+			goto out;
+		}
 #ifdef CONFIG_MI_DISP_NOTIFIER
 		if (!new_doze_state) {
 			blank = MI_DISP_DPMS_ON;
@@ -19756,10 +19771,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 			}
 		}
 		dsi->output_en = true;
-		if (dsi->panel) {
-			dsi->panel->prepared = true;
-			dsi->panel->enabled = true;
-		}
+		/* Keep LK's DSI output, but let the first enable refresh the panel. */
 		dsi->clk_refcnt = 1;
 		if (dsi->ext && dsi->ext->is_connected == -1)
 			dsi->ext->is_connected = panel_connection_from_atag() & BIT(alias);

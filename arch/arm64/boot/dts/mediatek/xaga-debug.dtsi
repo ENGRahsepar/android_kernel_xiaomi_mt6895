@@ -1,0 +1,3 @@
+&chosen {
+	bootargs = "console=tty0 root=/dev/ram \t\t\trcupdate.rcu_expedited=1 transparent_hugepage=never \t\t\t8250.nr_uarts=2 \t\t\tvmalloc=400M swiotlb=noforce allow_file_spec_access \t\t\tandroid_arch_task_struct_size=512 \t\t\tfirmware_class.path=/vendor/firmware bringup_arg_dt=android_init_v1 initcall_debug ignore_loglevel loglevel=8 printk.time=1 enforcing=0 androidboot.selinux=permissive printk.devkmsg=on";
+};

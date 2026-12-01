@@ -42,6 +42,12 @@ case "${1:-all}" in
         if [[ "$XAGA_VCP_FIRMWARE" == "aristotle" ]]; then
             firmware_dts=xaga-aristotle.dts
         fi
+        if [[ "${BOOT_DEBUG:-0}" == "1" ]]; then
+            firmware_dts=xaga-native-debug.dts
+            if [[ "$XAGA_VCP_FIRMWARE" == "aristotle" ]]; then
+                firmware_dts=xaga-aristotle-debug.dts
+            fi
+        fi
         dtc -i "$XAGA_ROOT/arch/arm64/boot/dts/mediatek"             -I dts -O dtb -o "$OUT_DIR/dtb/xaga.dtb"             "$XAGA_ROOT/arch/arm64/boot/dts/mediatek/$firmware_dts"
         ;;
     all)

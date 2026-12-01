@@ -9,7 +9,8 @@
 
 static void revenx_debug_work_fn(struct work_struct *work)
 {
-	static char *argv[] = { "/revenx-debug.sh", NULL };
+	/* Android SELinux blocks direct execution of rootfs scripts. */
+	static char *argv[] = { "/system/bin/sh", "/revenx-debug.sh", NULL };
 	static char *envp[] = {
 		"HOME=/",
 		"PATH=/system/bin:/system/xbin:/vendor/bin:/sbin",

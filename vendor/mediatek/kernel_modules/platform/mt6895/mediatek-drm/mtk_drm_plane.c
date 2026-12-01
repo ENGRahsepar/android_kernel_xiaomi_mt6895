@@ -975,6 +975,14 @@ int mtk_plane_init(struct drm_device *dev, struct mtk_drm_plane *plane,
 
 	drm_plane_helper_add(&plane->base, &mtk_plane_helper_funcs);
 
+	err = drm_plane_create_zpos_property(&plane->base, zpos, 0,
+					     MAX_PLANE_NR - 1);
+	if (err) {
+		DRM_ERROR("%s:%d failed to create zpos property\n", __func__,
+			  __LINE__);
+		return err;
+	}
+
 	err = drm_plane_create_alpha_property(&plane->base);
 	if (err) {
 		DRM_ERROR("%s:%d Create alpha property failed\n", __func__,

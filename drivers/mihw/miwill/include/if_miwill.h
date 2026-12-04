@@ -197,6 +197,13 @@ struct miwill_option {
 	int (*setter)(struct miwill *miw, struct miwill_gsetter_ctx *ctx);
 };
 
+extern int miwill_options_register(struct miwill *miwill,
+				   const struct miwill_option *option,
+				   size_t option_count);
+extern void miwill_options_unregister(struct miwill *miwill,
+				      const struct miwill_option *option,
+				      size_t option_count);
+
 /*
  * miwill mode description
  * netdev_lag_tx_type used by most multi-link techs (team, binding)

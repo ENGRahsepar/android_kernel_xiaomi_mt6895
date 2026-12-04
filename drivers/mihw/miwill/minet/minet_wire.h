@@ -29,4 +29,9 @@ struct minet_report {
 	__u16 reserved2;
 	struct minet_flow flows[];
 };
+
+int minet_set_app(void *data);
+int minet_init(void);
+void minet_cleanup(void);
+
 #endif

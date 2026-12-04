@@ -83,7 +83,7 @@ static struct genl_family miwill_nl_family = {
 * @cmd:  Generic netlink cmd
 * @attr: Generic netlink attribute
 */
-int miwill_nl_msg(void *data, int len, pid_t pid, u8 cmd, u8 attr)
+static int miwill_nl_msg(void *data, int len, pid_t pid, u8 cmd, u8 attr)
 {
 	struct sk_buff *skb;
 	void *hdr;

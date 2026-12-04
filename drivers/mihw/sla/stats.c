@@ -427,7 +427,7 @@ static bool sla_test_owner(struct sk_buff *skb, const struct nf_hook_state *stat
     }
     if (!sk)
         return false;
-    matched = sk_fullsock(sk) && __kuid_val(sock_i_uid(sk)) == test_uid;
+    matched = sk_fullsock(sk) && __kuid_val(sk_uid(sk)) == test_uid;
     sock_gen_put(sk);
     return matched;
 }

@@ -197,7 +197,7 @@ static netdev_tx_t miwill_mframe(struct miwill *miw, miwill_mframe_t type)
 
 static void miwill_timer(struct timer_list *t)
 {
-	struct miwill *miw = from_timer(miw, t, timer);
+	struct miwill *miw = timer_container_of(miw, t, timer);
 
 	if ((++ miw->mframe_info.req_cnt) > 3) {
 		miwill_nl_notify_reset(MIWILL_RESET_REASON_TIMEOUT);
@@ -222,7 +222,7 @@ static inline void miwill_timer_start(struct miwill *miw)
 
 static inline void miwill_timer_stop(struct miwill *miw)
 {
-	del_timer_sync(&miw->timer);
+	timer_delete_sync(&miw->timer);
 }
 
 /*******************
@@ -2063,7 +2063,7 @@ static void miwill_setup(struct net_device *dev)
 	dev->lltx = false;
 	dev->features |= NETIF_F_GRO;
 	/* Don't allow team devices to change network namespaces. */
-	dev->netns_local = true;
+	dev->netns_immutable = true;
 
 	dev->hw_features |= NETIF_F_GSO_ENCAP_ALL | NETIF_F_GSO_UDP_L4;
 	dev->features |= dev->hw_features;

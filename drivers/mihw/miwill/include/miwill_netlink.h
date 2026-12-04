@@ -1,6 +1,8 @@
 #ifndef _MIWILL_NETLINK_H_
 #define _MIWILL_NETLINK_H_
 
+#include <linux/types.h>
+
 /**********************************
  * NETLINK_GENERIC netlink family.
  **********************************/
@@ -53,5 +55,6 @@ extern int miwill_nl_init(void);
 extern void miwill_nl_finit(void);
 extern int miwill_nl_notify_ip(u32 ip);
 extern int miwill_nl_notify_reset(u8 reset);
+extern int minet_nl_notify(void *data, int len);
 
 #endif

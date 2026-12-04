@@ -281,7 +281,7 @@ static unsigned int observe_packet(void *unused, struct sk_buff *skb,
 		sock_gen_put(sk);
 		return NF_ACCEPT;
 	}
-	uid = __kuid_val(sock_i_uid(sk));
+	uid = __kuid_val(sk_uid(sk));
 	sock_gen_put(sk);
 	if (!uid)
 		return NF_ACCEPT;

@@ -222,7 +222,7 @@ static int bsg_map_buffer(struct bsg_buffer *buf, struct request *req)
 	if (!buf->sg_list)
 		return -ENOMEM;
 	sg_init_table(buf->sg_list, req->nr_phys_segments);
-	buf->sg_cnt = blk_rq_map_sg(req->q, req, buf->sg_list);
+	buf->sg_cnt = blk_rq_map_sg(req, buf->sg_list);
 	buf->payload_len = blk_rq_bytes(req);
 	return 0;
 }
@@ -302,7 +302,7 @@ out:
 
 /* called right after the request is allocated for the request_queue */
 static int bsg_init_rq(struct blk_mq_tag_set *set, struct request *req,
-		       unsigned int hctx_idx, unsigned int numa_node)
+		       unsigned int hctx_idx, int numa_node)
 {
 	struct bsg_set *bset = container_of(set, struct bsg_set, tag_set);
 	struct bsg_job *job = blk_mq_rq_to_pdu(req);
@@ -355,7 +355,7 @@ static const struct blk_mq_ops bsg_mq_ops = {
 };
 
 /**
- * __bsg_setup_queue - Create and add the bsg hooks so we can receive requests
+ * bsg_setup_queue - Create and add the bsg hooks so we can receive requests
  * @dev: device to attach bsg device to
  * @name: device to give bsg device
  * @lim: queue limits for the bsg queue
@@ -364,7 +364,7 @@ static const struct blk_mq_ops bsg_mq_ops = {
  * @dd_job_size: size of LLD data needed for each job
  * @reply_len: size of the reply buffer needed for each job
  */
-struct request_queue *__bsg_setup_queue(struct device *dev, const char *name,
+struct request_queue *bsg_setup_queue(struct device *dev, const char *name,
 		struct queue_limits *lim, bsg_job_fn *job_fn,
 		bsg_timeout_fn *timeout, int dd_job_size,
 		unsigned int reply_len)
@@ -374,7 +374,7 @@ struct request_queue *__bsg_setup_queue(struct device *dev, const char *name,
 	struct request_queue *q;
 	int ret = -ENOMEM;
 
-	bset = kzalloc(sizeof(*bset), GFP_KERNEL);
+	bset = kzalloc_obj(*bset);
 	if (!bset)
 		return ERR_PTR(-ENOMEM);
 
@@ -388,7 +388,7 @@ struct request_queue *__bsg_setup_queue(struct device *dev, const char *name,
 	set->queue_depth = 128;
 	set->numa_node = NUMA_NO_NODE;
 	set->cmd_size = sizeof(struct bsg_job) + dd_job_size;
-	set->flags = BLK_MQ_F_NO_SCHED | BLK_MQ_F_BLOCKING;
+	set->flags = BLK_MQ_F_BLOCKING;
 	if (blk_mq_alloc_tag_set(set))
 		goto out_tag_set;
 
@@ -400,7 +400,7 @@ struct request_queue *__bsg_setup_queue(struct device *dev, const char *name,
 
 	blk_queue_rq_timeout(q, BLK_DEFAULT_SG_TIMEOUT);
 
-	bset->bd = bsg_register_queue(q, dev, name, bsg_transport_sg_io_fn);
+	bset->bd = bsg_register_queue(q, dev, name, bsg_transport_sg_io_fn, NULL);
 	if (IS_ERR(bset->bd)) {
 		ret = PTR_ERR(bset->bd);
 		goto out_cleanup_queue;
@@ -415,16 +415,5 @@ out_queue:
 out_tag_set:
 	kfree(bset);
 	return ERR_PTR(ret);
-}
-EXPORT_SYMBOL_GPL(__bsg_setup_queue);
-
-/* ANDROID: KMI-preserving wrapper with the original prototype. */
-#undef bsg_setup_queue
-struct request_queue *bsg_setup_queue(struct device *dev, const char *name,
-		struct queue_limits *lim, bsg_job_fn *job_fn,
-		bsg_timeout_fn *timeout, int dd_job_size)
-{
-	return __bsg_setup_queue(dev, name, lim, job_fn, timeout, dd_job_size,
-				 SCSI_SENSE_BUFFERSIZE);
 }
 EXPORT_SYMBOL_GPL(bsg_setup_queue);

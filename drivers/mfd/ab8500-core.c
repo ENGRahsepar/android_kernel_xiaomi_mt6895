@@ -580,9 +580,8 @@ static int ab8500_irq_init(struct ab8500 *ab8500, struct device_node *np)
 		num_irqs = AB8500_NR_IRQS;
 
 	/* If ->irq_base is zero this will give a linear mapping */
-	ab8500->domain = irq_domain_add_simple(ab8500->dev->of_node,
-					       num_irqs, 0,
-					       &ab8500_irq_ops, ab8500);
+	ab8500->domain = irq_domain_create_simple(dev_fwnode(ab8500->dev), num_irqs, 0,
+						  &ab8500_irq_ops, ab8500);
 
 	if (!ab8500->domain) {
 		dev_err(ab8500->dev, "Failed to create irqdomain\n");
@@ -1195,41 +1194,39 @@ static int ab8500_probe(struct platform_device *pdev)
 		return ret;
 
 	if (is_ab9540(ab8500))
-		ret = devm_mfd_add_devices(ab8500->dev, 0, ab9540_devs,
-					   ARRAY_SIZE(ab9540_devs), NULL,
-					   0, ab8500->domain);
+		ret = mfd_add_devices(ab8500->dev, 0, ab9540_devs,
+				ARRAY_SIZE(ab9540_devs), NULL,
+				0, ab8500->domain);
 	else if (is_ab8540(ab8500)) {
-		ret = devm_mfd_add_devices(ab8500->dev, 0, ab8540_devs,
-					   ARRAY_SIZE(ab8540_devs), NULL,
-					   0, ab8500->domain);
+		ret = mfd_add_devices(ab8500->dev, 0, ab8540_devs,
+			      ARRAY_SIZE(ab8540_devs), NULL,
+			      0, ab8500->domain);
 		if (ret)
 			return ret;
 
 		if (is_ab8540_1p2_or_earlier(ab8500))
-			ret = devm_mfd_add_devices(ab8500->dev, 0,
-						   ab8540_cut1_devs,
-						   ARRAY_SIZE(ab8540_cut1_devs),
-						   NULL, 0, ab8500->domain);
+			ret = mfd_add_devices(ab8500->dev, 0, ab8540_cut1_devs,
+			      ARRAY_SIZE(ab8540_cut1_devs), NULL,
+			      0, ab8500->domain);
 		else /* ab8540 >= cut2 */
-			ret = devm_mfd_add_devices(ab8500->dev, 0,
-						   ab8540_cut2_devs,
-						   ARRAY_SIZE(ab8540_cut2_devs),
-						   NULL, 0, ab8500->domain);
+			ret = mfd_add_devices(ab8500->dev, 0, ab8540_cut2_devs,
+			      ARRAY_SIZE(ab8540_cut2_devs), NULL,
+			      0, ab8500->domain);
 	} else if (is_ab8505(ab8500))
-		ret = devm_mfd_add_devices(ab8500->dev, 0, ab8505_devs,
-					   ARRAY_SIZE(ab8505_devs), NULL,
-					   0, ab8500->domain);
+		ret = mfd_add_devices(ab8500->dev, 0, ab8505_devs,
+			      ARRAY_SIZE(ab8505_devs), NULL,
+			      0, ab8500->domain);
 	else
-		ret = devm_mfd_add_devices(ab8500->dev, 0, ab8500_devs,
-					   ARRAY_SIZE(ab8500_devs), NULL,
-					   0, ab8500->domain);
+		ret = mfd_add_devices(ab8500->dev, 0, ab8500_devs,
+				ARRAY_SIZE(ab8500_devs), NULL,
+				0, ab8500->domain);
 	if (ret)
 		return ret;
 
 	/* Add battery management devices */
-	ret = devm_mfd_add_devices(ab8500->dev, 0, ab8500_bm_devs,
-				   ARRAY_SIZE(ab8500_bm_devs), NULL,
-				   0, ab8500->domain);
+	ret = mfd_add_devices(ab8500->dev, 0, ab8500_bm_devs,
+			      ARRAY_SIZE(ab8500_bm_devs), NULL,
+			      0, ab8500->domain);
 	if (ret)
 		dev_err(ab8500->dev, "error adding bm devices\n");
 

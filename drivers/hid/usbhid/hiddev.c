@@ -46,12 +46,6 @@ struct hiddev_list {
 	struct mutex thread_lock;
 };
 
-static void hiddev_put(struct hiddev *hiddev)
-{
-	if (refcount_dec_and_test(&hiddev->refcount))
-		kfree(hiddev);
-}
-
 /*
  * Find a report, given the report's type and ID.  The ID can be specified
  * indirectly by REPORT_ID_FIRST (which returns the first report of the given
@@ -222,21 +216,26 @@ static int hiddev_fasync(int fd, struct file *file, int on)
 static int hiddev_release(struct inode * inode, struct file * file)
 {
 	struct hiddev_list *list = file->private_data;
-	struct hiddev *hiddev = list->hiddev;
 	unsigned long flags;
 
-	spin_lock_irqsave(&hiddev->list_lock, flags);
+	spin_lock_irqsave(&list->hiddev->list_lock, flags);
 	list_del(&list->node);
-	spin_unlock_irqrestore(&hiddev->list_lock, flags);
+	spin_unlock_irqrestore(&list->hiddev->list_lock, flags);
 
-	mutex_lock(&hiddev->existancelock);
-	if (!--hiddev->open && hiddev->exist) {
-		hid_hw_close(hiddev->hid);
-		hid_hw_power(hiddev->hid, PM_HINT_NORMAL);
+	mutex_lock(&list->hiddev->existancelock);
+	if (!--list->hiddev->open) {
+		if (list->hiddev->exist) {
+			hid_hw_close(list->hiddev->hid);
+			hid_hw_power(list->hiddev->hid, PM_HINT_NORMAL);
+		} else {
+			mutex_unlock(&list->hiddev->existancelock);
+			kfree(list->hiddev);
+			vfree(list);
+			return 0;
+		}
 	}
 
-	mutex_unlock(&hiddev->existancelock);
-	hiddev_put(hiddev);
+	mutex_unlock(&list->hiddev->existancelock);
 	vfree(list);
 
 	return 0;
@@ -271,7 +270,6 @@ static int __hiddev_open(struct hiddev *hiddev, struct file *file)
 	spin_unlock_irq(&hiddev->list_lock);
 
 	file->private_data = list;
-	refcount_inc(&hiddev->refcount);
 
 	return 0;
 
@@ -436,7 +434,7 @@ static noinline int hiddev_ioctl_usage(struct hiddev *hiddev, unsigned int cmd, 
 	struct hid_field *field;
 	int i;
 
-	uref_multi = kmalloc(sizeof(struct hiddev_usage_ref_multi), GFP_KERNEL);
+	uref_multi = kmalloc_obj(struct hiddev_usage_ref_multi);
 	if (!uref_multi)
 		return -ENOMEM;
 	uref = &uref_multi->uref;
@@ -892,14 +890,13 @@ int hiddev_connect(struct hid_device *hid, unsigned int force)
 			return -EINVAL;
 	}
 
-	if (!(hiddev = kzalloc(sizeof(struct hiddev), GFP_KERNEL)))
+	if (!(hiddev = kzalloc_obj(struct hiddev)))
 		return -ENOMEM;
 
 	init_waitqueue_head(&hiddev->wait);
 	INIT_LIST_HEAD(&hiddev->list);
 	spin_lock_init(&hiddev->list_lock);
 	mutex_init(&hiddev->existancelock);
-	refcount_set(&hiddev->refcount, 1);
 	hid->hiddev = hiddev;
 	hiddev->hid = hid;
 	hiddev->exist = 1;
@@ -940,7 +937,9 @@ void hiddev_disconnect(struct hid_device *hid)
 	if (hiddev->open) {
 		hid_hw_close(hiddev->hid);
 		wake_up_interruptible(&hiddev->wait);
+		mutex_unlock(&hiddev->existancelock);
+	} else {
+		mutex_unlock(&hiddev->existancelock);
+		kfree(hiddev);
 	}
-	mutex_unlock(&hiddev->existancelock);
-	hiddev_put(hiddev);
 }

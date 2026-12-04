@@ -47,12 +47,6 @@ source "drivers/virt/nitro_enclaves/Kconfig"
 
 source "drivers/virt/acrn/Kconfig"
 
-source "drivers/virt/coco/Kconfig"
-
-source "drivers/virt/geniezone/Kconfig"
-
-source "drivers/virt/gunyah/Kconfig"
-
-source "drivers/virt/halla/Kconfig"
-
 endif
+
+source "drivers/virt/coco/Kconfig"

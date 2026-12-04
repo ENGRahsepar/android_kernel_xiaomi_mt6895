@@ -9,8 +9,8 @@
 
 struct pt_regs;
 DECLARE_HOOK(android_vh_watchdog_timer_softlockup,
-	TP_PROTO(int duration, struct pt_regs *regs, bool is_panic),
-	TP_ARGS(duration, regs, is_panic));
+	TP_PROTO(int duration, struct pt_regs *regs, int softlockup_panic, int softlockup_thresh),
+	TP_ARGS(duration, regs, softlockup_panic, softlockup_thresh));
 
 #endif /* _TRACE_HOOK_SOFTLOCKUP_H */
 /* This part must be outside protection */

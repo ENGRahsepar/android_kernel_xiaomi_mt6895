@@ -275,27 +275,26 @@ int partial_test(struct fuse_bpf_args *fa)
 	}
 
 	case FUSE_GETXATTR | FUSE_PREFILTER: {
-		const struct fuse_flush_in *ffi = fa->in_args[0].value;
+		const struct fuse_getxattr_in *fgi = fa->in_args[0].value;
 		const char *name = fa->in_args[1].value;
 
-		bpf_printk("getxattr %d %s", ffi->fh, name);
+		bpf_printk("getxattr %u %s", fgi->size, name);
 		return FUSE_BPF_BACKING;
 	}
 
 	case FUSE_LISTXATTR | FUSE_PREFILTER: {
-		const struct fuse_flush_in *ffi = fa->in_args[0].value;
-		const char *name = fa->in_args[1].value;
+		const struct fuse_getxattr_in *fgi = fa->in_args[0].value;
 
-		bpf_printk("listxattr %d %s", ffi->fh, name);
+		bpf_printk("listxattr %u", fgi->size);
 		return FUSE_BPF_BACKING;
 	}
 
 	case FUSE_SETXATTR | FUSE_PREFILTER: {
-		const struct fuse_flush_in *ffi = fa->in_args[0].value;
+		const struct fuse_setxattr_in *fsi = fa->in_args[0].value;
 		const char *name = fa->in_args[1].value;
 		unsigned int size = fa->in_args[2].size;
 
-		bpf_printk("setxattr %d %s %u", ffi->fh, name, size);
+		bpf_printk("setxattr %u %s %u", fsi->flags, name, size);
 		return FUSE_BPF_BACKING;
 	}
 
@@ -604,7 +603,7 @@ int trace_daemon(struct fuse_bpf_args *fa)
 		const char *name = fa->in_args[0].value;
 		struct fuse_entry_bpf_out *febo = fa->out_args[1].value;
 
-		bpf_printk("Lookup postfilter: %lx %s %lu", fa->nodeid, name);
+		bpf_printk("Lookup postfilter: %lx %s", fa->nodeid, name);
 		febo->bpf_action = FUSE_ACTION_REMOVE;
 
 		return FUSE_BPF_USER_FILTER;
@@ -636,6 +635,18 @@ int error_test(struct fuse_bpf_args *fa)
 		bpf_printk("mkdir postfilter");
 		if (fa->error_in == -EEXIST)
 			return -EPERM;
+
+		return 0;
+	}
+
+	case FUSE_RMDIR | FUSE_PREFILTER: {
+		bpf_printk("rmdir prefilter");
+		return FUSE_BPF_BACKING | FUSE_BPF_POST_FILTER;
+	}
+	case FUSE_RMDIR | FUSE_POSTFILTER: {
+		bpf_printk("rmdir postfilter %d", fa->error_in);
+		if (fa->error_in == -ENOTEMPTY)
+			return -EXDEV;
 
 		return 0;
 	}
@@ -776,7 +787,6 @@ int mount_gate_test(struct fuse_bpf_args *fa)
 	case FUSE_LOOKUP | FUSE_PREFILTER: {
 		const char *name = fa->in_args[0].value;
 
-		/* Pass lookup of "test", "folder1" and "folder2" to usermode daemon */
 		if (strcmp(name, "test") == 0 || strcmp(name, "folder1") == 0 ||
 		    strcmp(name, "folder2") == 0)
 			return 0;
@@ -785,15 +795,12 @@ int mount_gate_test(struct fuse_bpf_args *fa)
 	}
 
 	case FUSE_GETATTR | FUSE_PREFILTER:
-		/* Pass getattr on root inode (1) to usermode so daemon receives FUSE_GETATTR */
 		if (fa->nodeid == 1)
 			return 0;
 		return FUSE_BPF_BACKING;
 
-	case FUSE_OPENDIR | FUSE_PREFILTER:
 	case FUSE_READDIR | FUSE_PREFILTER:
 	case FUSE_READDIRPLUS | FUSE_PREFILTER:
-		/* Pass directory operations to usermode so daemon handles them */
 		return 0;
 
 	default:

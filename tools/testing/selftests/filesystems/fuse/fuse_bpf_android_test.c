@@ -1585,16 +1585,6 @@ TEST_F(fuse_bpf, stacking_depth_lookup_eloop)
 	struct stat st;
 	int prog_fd;
 
-	/*
-	 * TODO(b/508701917): Drop this SKIP once "ANDROID: fuse-bpf: fix
-	 * file reference leaks in lookup paths" lands on this branch.
-	 * Until then, fuse_lookup_name() calls fput(ERR_PTR(-ELOOP)) on the
-	 * rejected backing file and oopses the kernel. Set
-	 * FUSE_BPF_TEST_LOOKUP_ELOOP=1 to force the check on a fixed kernel.
-	 */
-	if (!getenv("FUSE_BPF_TEST_LOOKUP_ELOOP"))
-		SKIP(return, "b/508701917: needs lookup ERR_PTR fput() fix");
-
 	prog_fd = load_default_backing_prog();
 	ASSERT_GE(prog_fd, 0);
 	__atomic_store_n(&self->bpf_fd, prog_fd, __ATOMIC_SEQ_CST);

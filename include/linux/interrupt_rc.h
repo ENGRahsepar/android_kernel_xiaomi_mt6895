@@ -3,24 +3,80 @@
 #define __LINUX_INTERRUPT_RC_H
 
 /*
- * Refcounted local processor interrupt management.
+ * include/linux/interrupt_rc.h - refcounted local processor interrupt
+ * management.
  *
- * local_interrupt_disable() disables interrupts on the local CPU and may be
- * nested; interrupts are only restored once the outermost
- * local_interrupt_enable() runs.
- *
- * Unlike local_irq_save()/local_irq_restore(), the saved interrupt state is
- * held in per-CPU state rather than by the caller, so the regions do not have
- * to be released in acquisition order. That property is what allows Rust's
- * SpinLockIrq guards - which are ordinary values and may be dropped in any
- * order - to be built on top of this.
- *
- * Since the implementation depends on local_irq_save()/local_irq_restore(),
- * this lives in its own header to make it easier to include without hitting
- * circular header dependencies.
+ * Since the implementation of this API currently depends on
+ * local_irq_save()/local_irq_restore(), we split this into its own header to
+ * make it easier to include without hitting circular header dependencies.
  */
 
-void local_interrupt_disable(void);
-void local_interrupt_enable(void);
+#include <linux/irqflags.h>
+#include <linux/preempt.h>
+#include <linux/processor.h>
+#include <linux/smp.h>
+
+#ifndef MODULE
+/* Per-CPU interrupt disabling state for local_interrupt_{disable,enable}(). */
+DECLARE_PER_CPU(unsigned long, local_interrupt_disable_state);
+
+static __always_inline void __local_interrupt_save_state(unsigned long flags)
+{
+	raw_cpu_write(local_interrupt_disable_state, flags);
+}
+
+static __always_inline void __local_interrupt_enable(void)
+{
+	unsigned long flags = raw_cpu_read(local_interrupt_disable_state);
+
+	local_irq_restore(flags);
+}
+
+#ifndef INSTANTIATE_EXPORTED_INTERRUPT_DISABLE
+static __always_inline void _local_interrupt_save_state(unsigned long flags)
+{
+	__local_interrupt_save_state(flags);
+}
+
+static __always_inline void _local_interrupt_enable(void)
+{
+	__local_interrupt_enable();
+}
+#else
+extern void _local_interrupt_save_state(unsigned long flags);
+extern void _local_interrupt_enable(void);
+#endif
+
+#else /* !MODULE */
+extern void _local_interrupt_save_state(unsigned long flags);
+extern void _local_interrupt_enable(void);
+#endif /* !MODULE */
+
+#define hardirq_disable_enter()	__preempt_count_add_return(HARDIRQ_DISABLE_OFFSET)
+#define hardirq_disable_exit()	__preempt_count_sub_return(HARDIRQ_DISABLE_OFFSET)
+
+static inline void local_interrupt_disable(void)
+{
+	int new_count;
+	unsigned long flags;
+
+	WARN_ON_ONCE(in_nmi());
+
+	local_irq_save(flags);
+	new_count = hardirq_disable_enter();
+
+	if ((new_count & HARDIRQ_DISABLE_MASK) == HARDIRQ_DISABLE_OFFSET)
+		_local_interrupt_save_state(flags);
+}
+
+static inline void local_interrupt_enable(void)
+{
+	int new_count;
+
+	new_count = hardirq_disable_exit();
+
+	if ((new_count & HARDIRQ_DISABLE_MASK) == 0)
+		_local_interrupt_enable();
+}
 
 #endif /* !__LINUX_INTERRUPT_RC_H */

@@ -19,14 +19,12 @@ if VIRTUALIZATION
 
 menuconfig KVM
 	bool "Kernel-based Virtual Machine (KVM) support"
-	depends on AS_HAS_ARMV8_4
 	select KVM_COMMON
 	select KVM_GENERIC_HARDWARE_ENABLING
-	select KVM_GENERIC_MMU_NOTIFIER
 	select HAVE_KVM_CPU_RELAX_INTERCEPT
 	select KVM_MMIO
 	select KVM_GENERIC_DIRTYLOG_READ_PROTECT
-	select KVM_XFER_TO_GUEST_WORK
+	select VIRT_XFER_TO_GUEST_WORK
 	select KVM_VFIO
 	select HAVE_KVM_DIRTY_RING_ACQ_REL
 	select NEED_KVM_DIRTY_RING_WITH_BITMAP
@@ -38,6 +36,8 @@ menuconfig KVM
 	select HAVE_KVM_VCPU_RUN_PID_CHANGE
 	select SCHED_INFO
 	select GUEST_PERF_EVENTS if PERF_EVENTS
+	select KVM_GUEST_MEMFD
+	select KVM_GENERIC_PRE_FAULT_MEMORY
 	help
 	  Support hosting virtualized guest machines.
 
@@ -61,61 +61,41 @@ config PTDUMP_STAGE2_DEBUGFS
 
 	  If in doubt, say N.
 
-config PKVM_MODULE_PATH
-	string "Path to pKVM modules"
-	default ""
-	help
-	  Directory where the pKVM modules are found. If empty, the modules
-	  will be searched into the default path /lib/modules/<uname>.
+config NVHE_EL2_TRACING
+	bool
+	depends on FTRACE
+	select TRACE_REMOTE
+	default y
 
-menuconfig PKVM_DEBUG
-	bool "Debug mode for Protected KVM hypervisor"
+config NVHE_EL2_DEBUG
+	bool "Debug mode for non-VHE EL2 object"
+	default n
 	help
-	  Say Y here to enable the debug mode for the Protected KVM (pKVM)
-	  hypervisor. Failure reports will BUG() in the hypervisor. This is
-	  intended for local EL2 hypervisor development.
+	  Say Y here to enable the debug mode for the non-VHE KVM EL2 object.
+	  Failure reports will BUG() in the hypervisor. This is intended for
+	  local EL2 hypervisor development.
 
 	  If unsure, say N.
 
-if PKVM_DEBUG
+if NVHE_EL2_DEBUG
 
 config PKVM_STRICT_CHECKS
 	bool "Additional checks in the Protected KVM hypervisor"
-	default y
 	help
 	  Say Y here to add more checks into the Protected KVM hypervisor.
-          Those checks have a slight performance cost and will BUG() on a
-          failure. This is intended for EL2 hypervisor development.
+	  Those checks have a slight performance cost and will BUG() on a
+	  failure. This is intended for EL2 hypervisor development.
 
-config PKVM_SELFTESTS
-	bool "Protected KVM hypervisor selftests"
-	default y
+config PKVM_DISABLE_STAGE2_ON_PANIC
+	bool "Disable the host stage-2 on panic"
+	default n
 	help
-	  Say Y here to enable Protected KVM (pKVM) hypervisor selftests
-	  during boot. Failure reports will panic the hypervisor. This is
-	  intended for EL2 hypervisor development.
+	  Relax the host stage-2 on hypervisor panic to allow the kernel to
+	  unwind and symbolize the hypervisor stacktrace. This however tampers
+	  the system security. This is intended for local EL2 hypervisor
+	  development.
 
 	  If unsure, say N.
-
-config PKVM_DUMP_TRACE_ON_PANIC
-	bool "Dump Protected KVM hypervisor trace buffer on panic"
-	default y
-	help
-	   Say Y here to dump the content of the pKVM hypervisor on either
-           hypervisor or host panic. In the case of a hyp panic, only the tail
-           page is dumped. It only has an effect if the command line option
-           hyp_trace_printk is set.
-
-config PKVM_FTRACE
-	bool "Protected KVM hypervisor function tracing"
-	depends on FTRACE
-	default y
-	help
-	  Say Y here to enable func and func_ret hypervisor tracing events.
-	  Those events are raised whenever the hypervisor branch to a
-	  function.
-
-	  If unsure, Say N.
 
 config PKVM_STACKTRACE
 	bool "Protected KVM hypervisor stacktraces"
@@ -130,18 +110,26 @@ config PKVM_STACKTRACE
 
 	  If unsure, or not using protected nVHE (pKVM), say N.
 
-config PKVM_DISABLE_STAGE2_ON_PANIC
-	bool "Disable the host stage-2 on panic"
+endif # NVHE_EL2_DEBUG
+endif # KVM
+
+config PKVM_FTRACE
+	bool "Protected KVM hypervisor function tracing"
+	depends on KVM
+	depends on NVHE_EL2_TRACING
+	depends on !RANDOMIZE_MODULE_REGION_FULL
 	default n
 	help
-	  If panic occurs while the host lock is held and if, plagued by bad
-	  luck the panic path triggers a host stage-2 memory abort, a lockup
-	  would happen. The only way out is to disable the stage-2 page-table.
-	  This however tamper the system security. This option should therefore
-	  solely be enabled to debug specific issues.
+	  Say Y here to enable func and func_ret hypervisor tracing events.
+	  Those events are raised whenever the hypervisor branch to a
+	  function.
 
-	  Just say N.
+	  If unsure, Say N.
 
-endif # PKVM_DEBUG
-endif # KVM
+config PKVM_MODULE_PATH
+	string "Path to pKVM modules"
+	default ""
+	help
+	  Directory where the pKVM modules are found. If empty, the modules
+	  will be searched into the default path /lib/modules/<uname>.
 endif # VIRTUALIZATION

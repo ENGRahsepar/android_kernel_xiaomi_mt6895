@@ -71,6 +71,24 @@ const char *sym_type_name(enum symbol_type type)
 }
 
 /**
+ * sym_get_prompt_menu - get the menu entry with a prompt
+ *
+ * @sym: a symbol pointer
+ *
+ * Return: the menu entry with a prompt.
+ */
+struct menu *sym_get_prompt_menu(const struct symbol *sym)
+{
+	struct menu *m;
+
+	list_for_each_entry(m, &sym->menus, link)
+		if (m->prompt)
+			return m;
+
+	return NULL;
+}
+
+/**
  * sym_get_choice_menu - get the parent choice menu if present
  *
  * @sym: a symbol pointer
@@ -80,18 +98,12 @@ const char *sym_type_name(enum symbol_type type)
 struct menu *sym_get_choice_menu(const struct symbol *sym)
 {
 	struct menu *menu = NULL;
-	struct menu *m;
 
 	/*
 	 * Choice members must have a prompt. Find a menu entry with a prompt,
 	 * and assume it resides inside a choice block.
 	 */
-	list_for_each_entry(m, &sym->menus, link)
-		if (m->prompt) {
-			menu = m;
-			break;
-		}
-
+	menu = sym_get_prompt_menu(sym);
 	if (!menu)
 		return NULL;
 
@@ -145,12 +157,7 @@ static long long sym_get_range_val(struct symbol *sym, int base)
 	return strtoll(sym->curr.val, NULL, base);
 }
 
-/*
- * Return the nearest range bound for an out-of-range default value.
- * Return NULL if the value is valid or the symbol has no active range.
- */
-static struct symbol *sym_get_near_range_bound(struct symbol *sym,
-					  const char *value)
+static void sym_validate_range(struct symbol *sym)
 {
 	struct property *prop;
 	struct symbol *range_sym;
@@ -165,31 +172,21 @@ static struct symbol *sym_get_near_range_bound(struct symbol *sym,
 		base = 16;
 		break;
 	default:
-		return NULL;
+		return;
 	}
 	prop = sym_get_range_prop(sym);
 	if (!prop)
-		return NULL;
-	val = strtoll(value, NULL, base);
+		return;
+	val = strtoll(sym->curr.val, NULL, base);
 	range_sym = prop->expr->left.sym;
 	val2 = sym_get_range_val(range_sym, base);
 	if (val >= val2) {
 		range_sym = prop->expr->right.sym;
 		val2 = sym_get_range_val(range_sym, base);
 		if (val <= val2)
-			return NULL;
+			return;
 	}
-
-	return range_sym;
-}
-
-static void sym_validate_range(struct symbol *sym)
-{
-	struct symbol *range_sym;
-
-	range_sym = sym_get_near_range_bound(sym, sym->curr.val);
-	if (range_sym)
-		sym->curr.val = range_sym->curr.val;
+	sym->curr.val = range_sym->curr.val;
 }
 
 static void sym_set_changed(struct symbol *sym)
@@ -197,6 +194,10 @@ static void sym_set_changed(struct symbol *sym)
 	struct menu *menu;
 
 	list_for_each_entry(menu, &sym->menus, link)
+		menu->flags |= MENU_CHANGED;
+
+	menu = sym_get_choice_menu(sym);
+	if (menu)
 		menu->flags |= MENU_CHANGED;
 }
 
@@ -212,6 +213,11 @@ static void sym_calc_visibility(struct symbol *sym)
 {
 	struct property *prop;
 	tristate tri;
+
+	if (sym->flags & SYMBOL_TRANS) {
+		sym->visible = yes;
+		return;
+	}
 
 	/* any prompt visible? */
 	tri = no;
@@ -405,7 +411,7 @@ bool sym_dep_errors(void)
 void sym_calc_value(struct symbol *sym)
 {
 	struct symbol_value newval, oldval;
-	struct property *prop;
+	struct property *prop = NULL;
 	struct menu *choice_menu;
 
 	if (!sym)
@@ -514,6 +520,19 @@ void sym_calc_value(struct symbol *sym)
 		;
 	}
 
+	/*
+	 * If the symbol lacks a user value but its value comes from a
+	 * single transitional symbol with an existing user value, mark
+	 * this symbol as having a user value to avoid prompting.
+	 */
+	if (prop && !sym_has_value(sym)) {
+		struct symbol *ds = prop_get_symbol(prop);
+		if (ds && (ds->flags & SYMBOL_TRANS) && sym_has_value(ds)) {
+			sym->def[S_DEF_USER] = newval;
+			sym->flags |= SYMBOL_DEF_USER;
+		}
+	}
+
 	sym->curr = newval;
 	sym_validate_range(sym);
 
@@ -525,7 +544,7 @@ void sym_calc_value(struct symbol *sym)
 		}
 	}
 
-	if (sym_is_choice(sym))
+	if (sym_is_choice(sym) || sym->flags & SYMBOL_TRANS)
 		sym->flags &= ~SYMBOL_WRITE;
 }
 
@@ -793,7 +812,7 @@ bool sym_set_string_value(struct symbol *sym, const char *newval)
 const char *sym_get_string_default(struct symbol *sym)
 {
 	struct property *prop;
-	struct symbol *ds, *range_sym;
+	struct symbol *ds;
 	const char *str = "";
 	tristate val;
 
@@ -811,6 +830,11 @@ const char *sym_get_string_default(struct symbol *sym)
 			val = EXPR_AND(expr_calc_value(prop->expr), prop->visible.tri);
 			break;
 		default:
+			/*
+			 * The following fails to handle the situation
+			 * where a default value is further limited by
+			 * the valid range.
+			 */
 			ds = prop_get_symbol(prop);
 			if (ds != NULL) {
 				sym_calc_value(ds);
@@ -854,11 +878,6 @@ const char *sym_get_string_default(struct symbol *sym)
 	default:
 		break;
 	}
-
-	range_sym = sym_get_near_range_bound(sym, str);
-	if (range_sym)
-		str = range_sym->curr.val;
-
 	return str;
 }
 
@@ -882,7 +901,7 @@ const char *sym_get_string_value(struct symbol *sym)
 	default:
 		;
 	}
-	return (const char *)sym->curr.val;
+	return sym->curr.val;
 }
 
 bool sym_is_changeable(const struct symbol *sym)

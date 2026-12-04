@@ -25,15 +25,30 @@
     <test class="com.android.tradefed.testtype.binary.KUnitModuleTest" >
         <option name="skip-binary-check" value="true" />
         <option name="ktap-result-parser-resolution" value="INDIVIDUAL_LEAVES" />
-        <option name='binary' key='drivers/android/tests/wrapfd_kunit' value='/data/kunit/x86_64/wrapfd_kunit.ko' />
         <option name='binary' key='drivers/base/regmap/regmap-kunit' value='/data/kunit/x86_64/regmap-kunit.ko' />
         <option name='binary' key='drivers/hid/hid-uclogic-test' value='/data/kunit/x86_64/hid-uclogic-test.ko' />
         <!-- <option name='binary' key='drivers/iio/test/iio-test-format' value='/data/kunit/x86_64/iio-test-format.ko' /> -->
         <option name='binary' key='drivers/input/tests/input_test' value='/data/kunit/x86_64/input_test.ko' />
-        <option name='binary' key='drivers/rtc/lib_test' value='/data/kunit/x86_64/lib_test.ko' />
-        <option name='binary' key='fs/ext4/ext4-inode-test' value='/data/kunit/x86_64/ext4-inode-test.ko' />
+        <option name='binary' key='drivers/rtc/test_rtc_lib' value='/data/kunit/x86_64/test_rtc_lib.ko' />
+        <option name='binary' key='fs/ext4/ext4-test' value='/data/kunit/x86_64/ext4-test.ko' />
         <option name='binary' key='fs/fat/fat_test' value='/data/kunit/x86_64/fat_test.ko' />
         <option name='binary' key='kernel/time/time_test' value='/data/kunit/x86_64/time_test.ko' />
+        <option name='binary' key='lib/crc/tests/crc_kunit' value='/data/kunit/x86_64/crc_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/aes_cbc_macs_kunit' value='/data/kunit/x86_64/aes_cbc_macs_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/blake2b_kunit' value='/data/kunit/x86_64/blake2b_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/blake2s_kunit' value='/data/kunit/x86_64/blake2s_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/chacha20poly1305_kunit' value='/data/kunit/x86_64/chacha20poly1305_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/curve25519_kunit' value='/data/kunit/x86_64/curve25519_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/ghash_kunit' value='/data/kunit/x86_64/ghash_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/md5_kunit' value='/data/kunit/x86_64/md5_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/nh_kunit' value='/data/kunit/x86_64/nh_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/poly1305_kunit' value='/data/kunit/x86_64/poly1305_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/polyval_kunit' value='/data/kunit/x86_64/polyval_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/sha1_kunit' value='/data/kunit/x86_64/sha1_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/sha224_kunit' value='/data/kunit/x86_64/sha224_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/sha256_kunit' value='/data/kunit/x86_64/sha256_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/sha384_kunit' value='/data/kunit/x86_64/sha384_kunit.ko' />
+        <option name='binary' key='lib/crypto/tests/sha512_kunit' value='/data/kunit/x86_64/sha512_kunit.ko' />
         <!-- <option name='binary' key='lib/kunit/kunit-example-test' value='/data/kunit/x86_64/kunit-example-test.ko' /> -->
         <!-- <option name='binary' key='lib/kunit/kunit-test' value='/data/kunit/x86_64/kunit-test.ko' /> -->
         <!-- <option name='binary' key='mm/kfence/kfence_test' value='/data/kunit/x86_64/kfence_test.ko' /> -->

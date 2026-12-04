@@ -3,39 +3,30 @@
 This directory contains AutoFDO profiles for Android common kernels. These profiles are used to
 optimize kernel builds, improving performance for specific architectures and kernel versions.
 
-## kernel.afdo
+## Profile Availability
 
-The AutoFDO profile (kernel.afdo) for vmlinux is collected on kernel version 6.12.96 (
-SHA 5228562af4fa87e987989e0a55f5c01d71f2aae1, build server ID ab/P145136211, ab/P145136209) using Pixel 10.
+The AutoFDO profile (kernel.afdo) for vmlinux is updated regularly for the following kernel
+branches:
+
+* [android15-6.6](https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6/android/gki/aarch64/afdo)
+* [android16-6.12](https://android.googlesource.com/kernel/common/+/refs/heads/android16-6.12/gki/aarch64/afdo/)
+
 
 ## Performance improvements
 
-The metrics below reflect the latest benchmark evaluations gathered using the 6.12.96 profile on
-Pixel 8. While a successful profile is defined by positive improvements across most benchmarks,
-results may fluctuate between updates. These variances can be driven by kernel and userspace code
-changes, the sampled nature of AutoFDO profiles, testing hardware differences, and inherent
-benchmark noise.
+When applying these AutoFDO profiles to the android15-6.6 and android16-6.12 kernels, we observed
+the following performance improvements during testing on a Pixel 6 device.
 
-| Benchmark            | Improvement |
-| -------------------- | ----------- |
-| Boot time            | 4.1%        |
-| Cold App launch time | 3.8%        |
-| Binder-rpc           | 24.4%       |
-| Binder-addints       | 14.3%       |
-| Hwbinder             | 15.7%       |
-
-Other improvements tested on past profiles:
 
 | Benchmark             | Improvement |
 | --------------------- | ----------- |
-| Bionic (syscall_mmap) | 9.3%        |
-| Bionic (pthread)      | 2.8%        |
-| Bionic (stdio)        | 1.2%        |
-| Bionic (all)          | 1.4%        |
+| Boot time             | 2-3%        |
+| Cold App launch time  | 3-4%        |
+| Binder-rpc            | 8-9%        |
+| Binder-addints        | 12-25%      |
+| Hwbinder              | 12-18%      |
+| Bionic (syscall_mmap) | 6%          |
 
-To test a kernel prebuilt with the AutoFDO profile, navigate to [Android build server](
-https://ci.android.com/builds/branches/aosp_kernel-common-android16-6.12/grid) and download
-the kernel prebuilts under the `kernel_aarch64` target.
 
 ## Steps to reproduce the profile
 

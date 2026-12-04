@@ -28,7 +28,8 @@ struct kernel_info {
 	__u16 bit_per_long;
 	__u16 module_name_len;
 	__u16 symbol_len;
-	__u64 _relative_pa;
+	/* Start from 6.19 */
+	__u64 _reserved;
 	__u64 _text_pa;
 	__u64 _stext_pa;
 	__u64 _etext_pa;

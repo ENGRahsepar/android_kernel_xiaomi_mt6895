@@ -42,6 +42,7 @@ unsigned long relocated_restore_code __visible;
 
 /**
  *	pfn_is_nosave - check if given pfn is in the 'nosave' section
+ *	@pfn: the page frame number to check.
  */
 int pfn_is_nosave(unsigned long pfn)
 {
@@ -62,25 +63,6 @@ struct restore_data_record {
 	unsigned long e820_checksum;
 };
 
-static bool trim_e820_page_zero_ram(struct e820_entry *entry)
-{
-	u64 lowmem_size;
-
-	/*
-	 * Page zero is BIOS-owned and registered as nosave.  Boot loaders may
-	 * therefore omit part of its conventional RAM entry without changing
-	 * any memory available to the image.  Preserve all other E820 types.
-	 */
-	if (entry->type != E820_TYPE_RAM || entry->addr >= PAGE_SIZE)
-		return true;
-
-	lowmem_size = min_t(u64, entry->size, PAGE_SIZE - entry->addr);
-	entry->addr += lowmem_size;
-	entry->size -= lowmem_size;
-
-	return entry->size;
-}
-
 /**
  * compute_e820_crc32 - calculate crc32 of a given e820 table
  *
@@ -88,44 +70,27 @@ static bool trim_e820_page_zero_ram(struct e820_entry *entry)
  *
  * Return: the resulting checksum
  */
-static u32 compute_e820_crc32(struct e820_table *table)
+static inline u32 compute_e820_crc32(struct e820_table *table)
 {
-	struct e820_entry entry;
-	u32 crc = ~0;
-	u32 nr_entries = 0;
-	u32 i;
+	int size = offsetof(struct e820_table, entries) +
+		sizeof(struct e820_entry) * table->nr_entries;
 
-	for (i = 0; i < table->nr_entries; i++) {
-		entry = table->entries[i];
-		if (trim_e820_page_zero_ram(&entry))
-			nr_entries++;
-	}
-
-	crc = crc32_le(crc, (unsigned char const *)&nr_entries,
-		       sizeof(nr_entries));
-
-	for (i = 0; i < table->nr_entries; i++) {
-		entry = table->entries[i];
-		if (!trim_e820_page_zero_ram(&entry))
-			continue;
-
-		crc = crc32_le(crc, (unsigned char const *)&entry,
-			       sizeof(entry));
-	}
-
-	return ~crc;
+	return ~crc32_le(~0, (unsigned char const *)table, size);
 }
 
 #ifdef CONFIG_X86_64
-#define RESTORE_MAGIC	0x23456789ABCDEF03UL
+#define RESTORE_MAGIC	0x23456789ABCDEF02UL
 #else
-#define RESTORE_MAGIC	0x1234567AUL
+#define RESTORE_MAGIC	0x12345679UL
 #endif
 
 /**
  *	arch_hibernation_header_save - populate the architecture specific part
  *		of a hibernation image header
- *	@addr: address to save the data at
+ *	@addr: address where architecture specific header data will be saved.
+ *	@max_size: maximum size of architecture specific data in hibernation header.
+ *
+ *	Return: 0 on success, -EOVERFLOW if max_size is insufficient.
  */
 int arch_hibernation_header_save(void *addr, unsigned int max_size)
 {
@@ -227,7 +192,8 @@ out:
 
 int arch_resume_nosmt(void)
 {
-	int ret = 0;
+	int ret;
+
 	/*
 	 * We reached this while coming out of hibernation. This means
 	 * that SMT siblings are sleeping in hlt, as mwait is not safe
@@ -241,18 +207,10 @@ int arch_resume_nosmt(void)
 	 * Called with hotplug disabled.
 	 */
 	cpu_hotplug_enable();
-	if (cpu_smt_control == CPU_SMT_DISABLED ||
-			cpu_smt_control == CPU_SMT_FORCE_DISABLED) {
-		enum cpuhp_smt_control old = cpu_smt_control;
 
-		ret = cpuhp_smt_enable();
-		if (ret)
-			goto out;
-		ret = cpuhp_smt_disable(old);
-		if (ret)
-			goto out;
-	}
-out:
+	ret = arch_cpu_rescan_dead_smt_siblings();
+
 	cpu_hotplug_disable();
+
 	return ret;
 }

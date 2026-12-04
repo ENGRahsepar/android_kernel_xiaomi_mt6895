@@ -8,7 +8,7 @@
  * It does not include things exported by binderfs to Rust Binder since this
  * file is not included as input to bindgen.
  *
- * Copyright (C) 2024 Google LLC.
+ * Copyright (C) 2025 Google LLC.
  */
 
 #ifndef _LINUX_RUST_BINDER_INTERNAL_H
@@ -43,10 +43,7 @@ struct binder_device {
 
 int rust_binder_stats_show(struct seq_file *m, void *unused);
 int rust_binder_state_show(struct seq_file *m, void *unused);
-int rust_binder_state_hashed_show(struct seq_file *m, void *unused);
 int rust_binder_transactions_show(struct seq_file *m, void *unused);
-int rust_binder_transactions_hashed_show(struct seq_file *m, void *unused);
-int rust_binder_transaction_log_show(struct seq_file *m, void *unused);
 int rust_binder_proc_show(struct seq_file *m, void *pid);
 
 extern const struct file_operations rust_binder_fops;

@@ -153,8 +153,7 @@ static void usb6fire_midi_free(struct midi_runtime *rt)
 int usb6fire_midi_init(struct sfire_chip *chip)
 {
 	int ret;
-	struct midi_runtime *rt = kzalloc(sizeof(struct midi_runtime),
-			GFP_KERNEL);
+	struct midi_runtime *rt = kzalloc_obj(struct midi_runtime);
 	struct comm_runtime *comm_rt = chip->comm;
 
 	if (!rt)
@@ -189,7 +188,7 @@ int usb6fire_midi_init(struct sfire_chip *chip)
 		goto error;
 	}
 	rt->instance->private_data = rt;
-	strcpy(rt->instance->name, "DMX6FireUSB MIDI");
+	strscpy(rt->instance->name, "DMX6FireUSB MIDI");
 	rt->instance->info_flags = SNDRV_RAWMIDI_INFO_OUTPUT |
 			SNDRV_RAWMIDI_INFO_INPUT |
 			SNDRV_RAWMIDI_INFO_DUPLEX;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-// Copyright (C) 2024 Google LLC.
+// Copyright (C) 2025 Google LLC.
 
 use kernel::{
     alloc::AllocError,
@@ -107,7 +107,7 @@ impl DeliverToRead for FreezeMessage {
             return Ok(true);
         }
         if freeze.is_clearing {
-            assert_eq!(freeze.num_cleared_duplicates, 0);
+            kernel::warn_on!(freeze.num_cleared_duplicates != 0);
             if freeze.num_pending_duplicates > 0 {
                 // The primary freeze listener was deleted, so convert a pending duplicate back
                 // into the primary one.
@@ -128,7 +128,7 @@ impl DeliverToRead for FreezeMessage {
             }
 
             let mut state_info = BinderFrozenStateInfo::default();
-            state_info.is_frozen = is_frozen as u32;
+            state_info.is_frozen = u32::from(is_frozen);
             state_info.cookie = freeze.cookie.0;
             freeze.is_pending = true;
             freeze.last_is_frozen = Some(is_frozen);
@@ -149,14 +149,13 @@ impl DeliverToRead for FreezeMessage {
             self.cookie.0
         );
     }
-    fn on_thread_selected(&self, _thread: &Thread) {}
 
     fn should_sync_wakeup(&self) -> bool {
         false
     }
 
     #[inline(never)]
-    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str, _hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str) -> Result<()> {
         seq_print!(m, "{}has frozen binder\n", prefix);
         Ok(())
     }
@@ -377,6 +376,7 @@ impl Process {
     ///
     /// Returns pairs of the remote process listening for notifications and the local node it is
     /// listening on.
+    #[expect(clippy::type_complexity)]
     fn find_freeze_recipients(&self) -> Result<KVVec<(DArc<Node>, Arc<Process>)>, AllocError> {
         // Defined before `inner` to drop after releasing spinlock if `push_within_capacity` fails.
         let mut node_proc_pair;
@@ -389,7 +389,7 @@ impl Process {
             KVVec::with_capacity(8, GFP_KERNEL).unwrap_or_else(|_err| KVVec::new());
 
         let mut inner = self.lock_with_nodes();
-        let mut curr = inner.nodes.cursor_front();
+        let mut curr = inner.nodes.cursor_front_mut();
         while let Some(cursor) = curr {
             let (key, node) = cursor.current();
             let key = *key;
@@ -403,7 +403,7 @@ impl Process {
                 // Find the node we were looking at and try again. If the set of nodes was changed,
                 // then just proceed to the next node. This is ok because we don't guarantee the
                 // inclusion of nodes that are added or removed in parallel with this operation.
-                curr = inner.nodes.cursor_lower_bound(&key);
+                curr = inner.nodes.cursor_lower_bound_mut(&key);
                 continue;
             }
 
@@ -412,7 +412,7 @@ impl Process {
                 recipients
                     .push_within_capacity(node_proc_pair)
                     .map_err(|_| {
-                        pr_err_ratelimited!(
+                        pr_err!(
                             "push_within_capacity failed even though we checked the capacity\n"
                         );
                         AllocError

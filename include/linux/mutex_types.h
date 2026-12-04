@@ -7,7 +7,6 @@
 #include <linux/osq_lock.h>
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
-#include <linux/android_vendor.h>
 
 #ifndef CONFIG_PREEMPT_RT
 
@@ -39,20 +38,19 @@
  * - detects multi-task circular deadlocks and prints out all affected
  *   locks and tasks (and only those tasks)
  */
-struct mutex {
+context_lock_struct(mutex) {
 	atomic_long_t		owner;
 	raw_spinlock_t		wait_lock;
 #ifdef CONFIG_MUTEX_SPIN_ON_OWNER
 	struct optimistic_spin_queue osq; /* Spinner MCS lock */
 #endif
-	struct list_head	wait_list;
+	struct mutex_waiter	*first_waiter __guarded_by(&wait_lock);
 #ifdef CONFIG_DEBUG_MUTEXES
 	void			*magic;
 #endif
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
 	struct lockdep_map	dep_map;
 #endif
-	ANDROID_OEM_DATA_ARRAY(1, 2);
 };
 
 #else /* !CONFIG_PREEMPT_RT */
@@ -61,12 +59,11 @@ struct mutex {
  */
 #include <linux/rtmutex.h>
 
-struct mutex {
+context_lock_struct(mutex) {
 	struct rt_mutex_base	rtmutex;
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
 	struct lockdep_map	dep_map;
 #endif
-	ANDROID_OEM_DATA_ARRAY(1, 2);
 };
 
 #endif /* CONFIG_PREEMPT_RT */

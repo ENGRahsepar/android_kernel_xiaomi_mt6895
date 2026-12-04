@@ -19,15 +19,10 @@ static int iommu_temp_init(void)
 	return 0;
 }
 
-static struct kvm_hyp_iommu *iommu_temp_get_iommu_by_id(pkvm_handle_t iommu_id)
-{
-	return NULL;
-}
-
-static void iommu_temp_host_stage2_idmap(struct kvm_hyp_iommu_domain *domain,
-					 phys_addr_t start, phys_addr_t end, int prot)
+static int iommu_temp_host_stage2_idmap(phys_addr_t start, phys_addr_t end, int prot)
 {
 	/* Update the IOMMU/MPU page table. */
+	return 0;
 }
 
 static bool iommu_temp_dabt_handler(struct user_pt_regs *regs, u64 esr, u64 addr)
@@ -36,7 +31,16 @@ static bool iommu_temp_dabt_handler(struct user_pt_regs *regs, u64 esr, u64 addr
 	return false;
 }
 
-static int iommu_temp_alloc_domain(struct kvm_hyp_iommu_domain *domain, int type)
+static int iommu_temp_set_identity(pkvm_handle_t iommu, u32 sid,
+				   bool on, unsigned long flags)
+{
+	/* Set a device in either identity or blocking state. */
+	return -ENODEV;
+}
+
+static int iommu_temp_alloc_domain(pkvm_handle_t iommu,
+				   struct kvm_hyp_iommu_domain *domain,
+				   unsigned int type)
 {
 	/* Allocate a pv page table. */
 	return -ENODEV;
@@ -68,7 +72,7 @@ static size_t iommu_temp_unmap_pages(struct kvm_hyp_iommu_domain *domain, unsign
 
 static int iommu_temp_map_pages(struct kvm_hyp_iommu_domain *domain, unsigned long iova,
 				phys_addr_t paddr, size_t pgsize,
-				size_t pgcount, int prot, size_t *total_mapped)
+				size_t pgcount, int prot, unsigned long *mapped)
 {
 	/*
 	 * Map pages in a pv domain.
@@ -78,14 +82,14 @@ static int iommu_temp_map_pages(struct kvm_hyp_iommu_domain *domain, unsigned lo
 	return -ENODEV;
 }
 
-static int iommu_temp_attach_dev(struct kvm_hyp_iommu *iommu, struct kvm_hyp_iommu_domain *domain,
+static int iommu_temp_attach_dev(pkvm_handle_t iommu, struct kvm_hyp_iommu_domain *domain,
 				 u32 sid, u32 pasid, u32 pasid_bits, unsigned long flags)
 {
 	/* Attach a device to a pv domain. */
 	return -ENODEV;
 }
 
-static int iommu_temp_detach_dev(struct kvm_hyp_iommu *iommu, struct kvm_hyp_iommu_domain *domain,
+static int iommu_temp_detach_dev(pkvm_handle_t iommu, struct kvm_hyp_iommu_domain *domain,
 				 u32 sid, u32 pasid)
 {
 	/* Detach a device from a pv domain. */
@@ -98,12 +102,12 @@ static void iommu_temp_iotlb_sync(struct kvm_hyp_iommu_domain *domain,
 	/* Sync a gather list after an unmap. */
 }
 
-struct kvm_iommu_ops iommu_temp_ops = {
+struct pkvm_iommu_ops iommu_temp_ops = {
 	/* Common ops */
 	.init				= iommu_temp_init,
-	.get_iommu_by_id		= iommu_temp_get_iommu_by_id,
 	.dabt_handler			= iommu_temp_dabt_handler,
 	.host_stage2_idmap		= iommu_temp_host_stage2_idmap,
+	.set_identity			= iommu_temp_set_identity,
 
 	/* para-virtual ops, optional */
 	.alloc_domain			= iommu_temp_alloc_domain,

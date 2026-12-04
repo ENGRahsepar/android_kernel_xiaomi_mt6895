@@ -13,7 +13,6 @@
 #ifndef __DMA_BUF_H__
 #define __DMA_BUF_H__
 
-#include <linux/android_kabi.h>
 #include <linux/iosys-map.h>
 #include <linux/file.h>
 #include <linux/err.h>
@@ -23,11 +22,7 @@
 #include <linux/fs.h>
 #include <linux/dma-fence.h>
 #include <linux/wait.h>
-#include <linux/workqueue.h>
-#include <linux/android_kabi.h>
-#include <linux/refcount.h>
-#include <linux/atomic.h>
-#include <linux/jump_label.h>
+#include <linux/pci-p2pdma.h>
 
 struct device;
 struct dma_buf;
@@ -40,15 +35,6 @@ struct dma_buf_attachment;
  * @vunmap: [optional] unmaps a vmap from the buffer
  */
 struct dma_buf_ops {
-	/**
-	  * @cache_sgt_mapping:
-	  *
-	  * If true the framework will cache the first mapping made for each
-	  * attachment. This avoids creating mappings for attachments multiple
-	  * times.
-	  */
-	bool cache_sgt_mapping;
-
 	/**
 	 * @attach:
 	 *
@@ -362,9 +348,6 @@ struct dma_buf_ops {
 	 * will be populated with the buffer's flags.
 	 */
 	int (*get_flags)(struct dma_buf *dmabuf, unsigned long *flags);
-
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
 };
 
 /**
@@ -410,13 +393,13 @@ struct dma_buf {
 	 * @vmapping_counter:
 	 *
 	 * Used internally to refcnt the vmaps returned by dma_buf_vmap().
-	 * Protected by @lock.
+	 * Protected by @resv.
 	 */
 	unsigned vmapping_counter;
 
 	/**
 	 * @vmap_ptr:
-	 * The current vmap ptr if @vmapping_counter > 0. Protected by @lock.
+	 * The current vmap ptr if @vmapping_counter > 0. Protected by @resv.
 	 */
 	struct iosys_map vmap_ptr;
 
@@ -495,7 +478,7 @@ struct dma_buf {
 	 *   through the device.
 	 *
 	 * - Dynamic importers should set fences for any access that they can't
-	 *   disable immediately from their &dma_buf_attach_ops.move_notify
+	 *   disable immediately from their &dma_buf_attach_ops.invalidate_mappings
 	 *   callback.
 	 *
 	 * IMPORTANT:
@@ -517,35 +500,6 @@ struct dma_buf {
 
 		__poll_t active;
 	} cb_in, cb_out;
-#ifdef CONFIG_DMABUF_SYSFS_STATS
-	/**
-	 * @sysfs_entry:
-	 *
-	 * For exposing information about this buffer in sysfs. See also
-	 * `DMA-BUF statistics`_ for the uapi this enables.
-	 */
-	struct dma_buf_sysfs_entry {
-		union {
-			struct kobject kobj;
-
-			/** @sysfs_add_work:
-			 *
-			 * For deferred sysfs kobject creation using a workqueue.
-			 */
-			struct work_struct sysfs_add_work;
-		};
-		struct dma_buf *dmabuf;
-	} *sysfs_entry;
-#endif
-
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
-	/**
-	 * @nr_task_refs:
-	 *
-	 * The number of tasks that reference this buffer. For calculating PSS.
-	 */
-	ANDROID_BACKPORT_USE(1, atomic64_t nr_task_refs);
 };
 
 /**
@@ -563,7 +517,7 @@ struct dma_buf_attach_ops {
 	bool allow_peer2peer;
 
 	/**
-	 * @move_notify: [optional] notification that the DMA-buf is moving
+	 * @invalidate_mappings: [optional] notification that the DMA-buf is moving
 	 *
 	 * If this callback is provided the framework can avoid pinning the
 	 * backing store while mappings exists.
@@ -573,16 +527,10 @@ struct dma_buf_attach_ops {
 	 * called with this lock held as well. This makes sure that no mapping
 	 * is created concurrently with an ongoing move operation.
 	 *
-	 * Mappings stay valid and are not directly affected by this callback.
-	 * But the DMA-buf can now be in a different physical location, so all
-	 * mappings should be destroyed and re-created as soon as possible.
-	 *
-	 * New mappings can be created after this callback returns, and will
-	 * point to the new location of the DMA-buf.
+	 * See the kdoc for dma_buf_invalidate_mappings() for details on the
+	 * required behavior.
 	 */
-	void (*move_notify)(struct dma_buf_attachment *attach);
-
-	ANDROID_KABI_RESERVE(1);
+	void (*invalidate_mappings)(struct dma_buf_attachment *attach);
 };
 
 /**
@@ -590,8 +538,6 @@ struct dma_buf_attach_ops {
  * @dmabuf: buffer for this attachment.
  * @dev: device attached to the buffer.
  * @node: list of dma_buf_attachment, protected by dma_resv lock of the dmabuf.
- * @sgt: cached mapping.
- * @dir: direction of cached mapping.
  * @peer2peer: true if the importer can handle peer resources without pages.
  * @priv: exporter specific attachment data.
  * @importer_ops: importer operations for this attachment, if provided
@@ -613,16 +559,11 @@ struct dma_buf_attachment {
 	struct dma_buf *dmabuf;
 	struct device *dev;
 	struct list_head node;
-	struct sg_table *sgt;
-	enum dma_data_direction dir;
 	bool peer2peer;
 	const struct dma_buf_attach_ops *importer_ops;
 	void *importer_priv;
 	void *priv;
 	unsigned long dma_map_attrs;
-
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
 };
 
 /**
@@ -646,56 +587,6 @@ struct dma_buf_export_info {
 	int flags;
 	struct dma_resv *resv;
 	void *priv;
-
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
-};
-
-#if IS_ENABLED(CONFIG_DEBUG_FS)
-int get_dmabuf_debugfs_data(int (*fn)(const struct dma_buf *, void *),
-			void *private);
-#endif
-
-/**
- * struct task_dma_buf_record - Holds the number of (VMA and FD) references to a
- * dmabuf by a collection of tasks that share both mm_struct and files_struct.
- * This is the list entry type for @task_dma_buf_info dmabufs list.
- *
- * @node: Stores the list this record is on.
- * @dmabuf: The dmabuf this record is for.
- * @refcnt: The number of VMAs and FDs that reference @dmabuf by the tasks that
- *          share this record.
- */
-struct task_dma_buf_record {
-	struct list_head node;
-	struct dma_buf *dmabuf;
-	unsigned long refcnt;
-};
-
-/**
- * struct task_dma_buf_info - Holds RSS and RSS HWM counters, and a list of
- * dmabufs for alltasks that share both mm_struct and files_struct.
- *
- * @rss: The sum of all dmabuf memory referenced by the task(s) via memory
- *       mappings or file descriptors in bytes. Buffers referenced more than
- *       once by the process (multiple mmaps, multiple FDs, or any combination
- *       of both mmaps and FDs) only cause the buffer to be accounted to the
- *       process once. Partial mappings cause the full size of the buffer to be
- *       accounted, regardless of the size of the mapping.
- * @rss_hwm: The maximum value of @rss over the lifetime of this struct. (Unless
- *           reset by userspace.)
- * @refcnt: The number of tasks sharing this struct.
- * @lock: Lock protecting @rss, @dmabufs, and @dmabuf_count.
- * @dmabufs: List of all dmabufs referenced by the task(s).
- * @dmabuf_count: The number of elements on the @dmabufs list.
- */
-struct task_dma_buf_info {
-	unsigned long rss;
-	unsigned long rss_hwm;
-	refcount_t refcnt;
-	spinlock_t lock;
-	struct list_head dmabufs;
-	unsigned int dmabuf_count;
 };
 
 /**
@@ -736,20 +627,7 @@ static inline bool dma_buf_is_dynamic(struct dma_buf *dmabuf)
 	return !!dmabuf->ops->pin;
 }
 
-/**
- * dma_buf_attachment_is_dynamic - check if a DMA-buf attachment uses dynamic
- * mappings
- * @attach: the DMA-buf attachment to check
- *
- * Returns true if a DMA-buf importer wants to call the map/unmap functions with
- * the dma_resv lock held.
- */
-static inline bool
-dma_buf_attachment_is_dynamic(struct dma_buf_attachment *attach)
-{
-	return !!attach->importer_ops;
-}
-
+int is_dma_buf_file(struct file *file);
 struct dma_buf_attachment *dma_buf_attach(struct dma_buf *dmabuf,
 					  struct device *dev);
 struct dma_buf_attachment *
@@ -764,6 +642,7 @@ void dma_buf_unpin(struct dma_buf_attachment *attach);
 struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info);
 
 int dma_buf_fd(struct dma_buf *dmabuf, int flags);
+void dma_buf_fd_install(struct dma_buf *dmabuf, int fd);
 struct dma_buf *dma_buf_get(int fd);
 void dma_buf_put(struct dma_buf *dmabuf);
 
@@ -771,7 +650,8 @@ struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *,
 					enum dma_data_direction);
 void dma_buf_unmap_attachment(struct dma_buf_attachment *, struct sg_table *,
 				enum dma_data_direction);
-void dma_buf_move_notify(struct dma_buf *dma_buf);
+void dma_buf_invalidate_mappings(struct dma_buf *dma_buf);
+bool dma_buf_attach_revocable(struct dma_buf_attachment *attach);
 int dma_buf_begin_cpu_access(struct dma_buf *dma_buf,
 			     enum dma_data_direction dir);
 int dma_buf_begin_cpu_access_partial(struct dma_buf *dma_buf,
@@ -795,46 +675,7 @@ int dma_buf_vmap(struct dma_buf *dmabuf, struct iosys_map *map);
 void dma_buf_vunmap(struct dma_buf *dmabuf, struct iosys_map *map);
 int dma_buf_vmap_unlocked(struct dma_buf *dmabuf, struct iosys_map *map);
 void dma_buf_vunmap_unlocked(struct dma_buf *dmabuf, struct iosys_map *map);
-long dma_buf_set_name(struct dma_buf *dmabuf, const char *name);
 int dma_buf_get_flags(struct dma_buf *dmabuf, unsigned long *flags);
 struct dma_buf *dma_buf_iter_begin(void);
 struct dma_buf *dma_buf_iter_next(struct dma_buf *dmbuf);
-
-#ifdef CONFIG_DMA_SHARED_BUFFER
-
-int is_dma_buf_file(struct file *file);
-int dma_buf_account_task(struct dma_buf *dmabuf, struct task_dma_buf_info *dmabuf_info);
-void dma_buf_unaccount_task(struct dma_buf *dmabuf, struct task_dma_buf_info *dmabuf_info);
-int copy_dmabuf_info(u64 clone_flags, struct task_struct *task);
-void get_dmabuf_info(struct task_dma_buf_info *dmabuf_info);
-void put_dmabuf_info(struct task_dma_buf_info *dmabuf_info);
-int dma_buf_begin_new_exec(struct files_struct *old_files);
-
-DECLARE_STATIC_KEY_TRUE(dmabuf_accounting_key);
-/**
- * is_dmabuf_accounting_enabled - Check if dmabuf accounting is enabled
- *
- * Return: true if enabled, false otherwise
- */
-static inline bool is_dmabuf_accounting_enabled(void)
-{
-	return static_branch_likely(&dmabuf_accounting_key);
-}
-
-#else /* CONFIG_DMA_SHARED_BUFFER */
-
-static inline int is_dma_buf_file(struct file *file) { return 0; }
-static inline int dma_buf_account_task(struct dma_buf *dmabuf,
-				       struct task_dma_buf_info *dmabuf_info) { return 0; }
-static inline void dma_buf_unaccount_task(struct dma_buf *dmabuf,
-					  struct task_dma_buf_info *dmabuf_info) {}
-static inline int copy_dmabuf_info(u64 clone_flags,
-				   struct task_struct *task) { return 0; }
-static inline void get_dmabuf_info(struct task_dma_buf_info *dmabuf_info) {}
-static inline void put_dmabuf_info(struct task_dma_buf_info *dmabuf_info) {}
-static inline int dma_buf_begin_new_exec(struct files_struct *old_files) { return 0; }
-
-static inline bool is_dmabuf_accounting_enabled(void) { return false; }
-#endif /* CONFIG_DMA_SHARED_BUFFER */
-
 #endif /* __DMA_BUF_H__ */

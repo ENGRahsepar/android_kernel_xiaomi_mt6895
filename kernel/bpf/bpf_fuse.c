@@ -36,7 +36,8 @@ static bool fuse_prog_is_valid_access(int off, int size,
 {
 	int i;
 
-	if (off < 0 || off > offsetofend(struct fuse_bpf_args, out_args))
+	if (off < 0 || size <= 0 ||
+	    (size_t)off + size > sizeof(struct fuse_bpf_args))
 		return false;
 
 	/* TODO This is garbage. Do it properly */
@@ -88,11 +89,8 @@ struct bpf_prog *fuse_get_bpf_prog(struct file *file)
 	 *    Stupidly complex, but I think OK, as security checks are not run
 	 *    during the existence of the handle
 	 *
-	 * Best would be to upstream 1) into kernel/bpf/syscall.c and export it
-	 * for use here. Failing that, we have to use 2, since fuse must be
-	 * compilable as a module.
+	 * This file is built into the kernel, so it uses 1).
 	 */
-#if 1
 	if (file->f_op != &bpf_prog_fops)
 		goto out;
 
@@ -101,24 +99,6 @@ struct bpf_prog *fuse_get_bpf_prog(struct file *file)
 		bpf_prog_inc(bpf_prog);
 	else
 		bpf_prog = ERR_PTR(-EINVAL);
-
-#else
-	{
-		int task_fd = get_unused_fd_flags(file->f_flags);
-
-		if (task_fd < 0)
-			goto out;
-
-		fd_install(task_fd, file);
-
-		bpf_prog = bpf_prog_get_type_dev(task_fd, BPF_PROG_TYPE_FUSE,
-						 false);
-
-		/* Close the fd, which also closes the file */
-		__close_fd(current->files, task_fd);
-		file = NULL;
-	}
-#endif
 
 out:
 	if (file)

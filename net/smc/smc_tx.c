@@ -249,13 +249,6 @@ int smc_tx_sendmsg(struct smc_sock *smc, struct msghdr *msg, size_t len)
 			rc = memcpy_from_msg(sndbuf_base + chunk_off,
 					     msg, chunk_len);
 			if (rc) {
-				if (chunk) {
-					/* send_done counts the first chunk:
-					 * queue it and retry the rest
-					 */
-					copylen -= chunk_len;
-					break;
-				}
 				smc_sndbuf_sync_sg_for_device(conn);
 				if (send_done)
 					return send_done;
@@ -432,6 +425,9 @@ static int smcd_tx_rdma_writes(struct smc_connection *conn, size_t len,
 	int src_len_sum = src_len, dst_len_sum = dst_len;
 	int srcchunk, dstchunk;
 	int rc;
+
+	if (conn->sndbuf_desc->is_attached)
+		return 0;
 
 	for (dstchunk = 0; dstchunk < 2; dstchunk++) {
 		for (srcchunk = 0; srcchunk < 2; srcchunk++) {

@@ -52,8 +52,7 @@
 #define MAIN_CH_DET			0x01
 #define MAIN_CH_CV_ON			0x04
 #define USB_CH_CV_ON			0x08
-#define USB_CH_ON			0x04
-#define VBUS_DET_DBNC_LONG		0x02
+#define VBUS_DET_DBNC100		0x02
 #define VBUS_DET_DBNC1			0x01
 #define OTP_ENABLE_WD			0x01
 #define DROP_COUNT_RESET		0x01
@@ -100,8 +99,6 @@
 
 #define CHARGER_STATUS_POLL 10 /* in ms */
 
-#define AB8505_USB_CHARGER_NOT_OK_RETRIES	3
-
 #define CHG_WD_INTERVAL			(60 * HZ)
 
 #define AB8500_SW_CONTROL_FALLBACK	0x03
@@ -137,33 +134,6 @@ enum ab8500_charger_link_status {
 	USB_STAT_CARKIT_1,
 	USB_STAT_CARKIT_2,
 	USB_STAT_ACA_DOCK_CHARGER,
-};
-
-/* UsbLink1Status register values used by AB8505 */
-enum ab8505_charger_link_status {
-	AB8505_USB_STAT_OFF,
-	AB8505_USB_STAT_SDP_NOT_CHARGING,
-	AB8505_USB_STAT_SDP_CHARGING,
-	AB8505_USB_STAT_SDP_SUSPENDED,
-	AB8505_USB_STAT_CDP,
-	AB8505_USB_STAT_RESERVED_5,
-	AB8505_USB_STAT_RESERVED_6,
-	AB8505_USB_STAT_DCP,
-	AB8505_USB_STAT_ACA_RID_A,
-	AB8505_USB_STAT_ACA_RID_B,
-	AB8505_USB_STAT_ACA_RID_C,
-	AB8505_USB_STAT_RESERVED_11,
-	AB8505_USB_STAT_RESERVED_12,
-	AB8505_USB_STAT_UPSTREAM_IDGND,
-	AB8505_USB_STAT_CHARGER_NOT_OK,
-	AB8505_USB_STAT_CHARGER_DM_HIGH,
-	AB8505_USB_STAT_PHY_ENABLED,
-	AB8505_USB_STAT_UPSTREAM_NO_IDGND,
-	AB8505_USB_STAT_UPSTREAM_IDGND_VBUS,
-	AB8505_USB_STAT_CHARGER_SE1,
-	AB8505_USB_STAT_CARKIT_1,
-	AB8505_USB_STAT_CARKIT_2,
-	AB8505_USB_STAT_ACA_DOCK_CHARGER,
 };
 
 enum ab8500_usb_state {
@@ -264,8 +234,6 @@ struct ab8500_charger_max_usb_in_curr {
  * @is_aca_rid:		Incicate if accessory is ACA type
  * @current_stepping_sessions:
  *			Counter for current stepping sessions
- * @usb_charger_not_ok_retries:
- *			Number of AB8505 USB charger recovery attempts
  * @parent:		Pointer to the struct ab8500
  * @adc_main_charger_v	ADC channel for main charger voltage
  * @adc_main_charger_c	ADC channel for main charger current
@@ -319,7 +287,6 @@ struct ab8500_charger {
 	int invalid_charger_detect_state;
 	int is_aca_rid;
 	atomic_t current_stepping_sessions;
-	unsigned int usb_charger_not_ok_retries;
 	struct ab8500 *parent;
 	struct iio_channel *adc_main_charger_v;
 	struct iio_channel *adc_main_charger_c;
@@ -388,10 +355,6 @@ static void ab8500_enable_disable_sw_fallback(struct ab8500_charger *di,
 	u8 bank;
 	u8 bit;
 	int ret;
-
-	/* SwControlFallback is reserved and must remain clear on AB8505. */
-	if (is_ab8505(di->parent))
-		return;
 
 	dev_dbg(di->dev, "SW Fallback: %d\n", fallback);
 
@@ -479,9 +442,6 @@ static void ab8500_power_supply_changed(struct ab8500_charger *di,
 static void ab8500_charger_set_usb_connected(struct ab8500_charger *di,
 	bool connected)
 {
-	if (!connected && !di->vbus_detected)
-		di->usb_charger_not_ok_retries = 0;
-
 	if (connected != di->usb.charger_connected) {
 		dev_dbg(di->dev, "USB connected:%i\n", connected);
 		di->usb.charger_connected = connected;
@@ -701,34 +661,27 @@ static int ab8500_charger_detect_chargers(struct ab8500_charger *di, bool probe)
 	int ret;
 	u8 val;
 
-	/* AB8505 has no integrated main charger. */
-	if (!is_ab8505(di->parent)) {
-		ret = abx500_get_register_interruptible(di->dev,
-							AB8500_CHARGER,
-							AB8500_CH_STATUS1_REG, &val);
-		if (ret < 0) {
-			dev_err(di->dev, "%s ab8500 read failed\n", __func__);
-			return ret;
-		}
-
-		if (val & MAIN_CH_DET)
-			result = AC_PW_CONN;
+	/* Check for AC charger */
+	ret = abx500_get_register_interruptible(di->dev, AB8500_CHARGER,
+		AB8500_CH_STATUS1_REG, &val);
+	if (ret < 0) {
+		dev_err(di->dev, "%s ab8500 read failed\n", __func__);
+		return ret;
 	}
+
+	if (val & MAIN_CH_DET)
+		result = AC_PW_CONN;
 
 	/* Check for USB charger */
 
 	if (!probe) {
 		/*
-		 * AB8500 says VBUS_DET_DBNC1 & VBUS_DET_DBNC_LONG
+		 * AB8500 says VBUS_DET_DBNC1 & VBUS_DET_DBNC100
 		 * when disconnecting ACA even though no
 		 * charger was connected. Try waiting a little
-		 * longer than its 100 ms debounce. AB8505 uses
-		 * a 300 ms falling debounce for the same bit.
+		 * longer than the 100 ms of VBUS_DET_DBNC100...
 		 */
-		if (is_ab8505(di->parent))
-			msleep(310);
-		else
-			msleep(110);
+		msleep(110);
 	}
 	ret = abx500_get_register_interruptible(di->dev, AB8500_CHARGER,
 		AB8500_CH_USBCH_STAT1_REG, &val);
@@ -739,118 +692,27 @@ static int ab8500_charger_detect_chargers(struct ab8500_charger *di, bool probe)
 	dev_dbg(di->dev,
 		"%s AB8500_CH_USBCH_STAT1_REG %x\n", __func__,
 		val);
-	if ((val & VBUS_DET_DBNC1) && (val & VBUS_DET_DBNC_LONG))
+	if ((val & VBUS_DET_DBNC1) && (val & VBUS_DET_DBNC100))
 		result |= USB_PW_CONN;
 
 	return result;
 }
 
 /**
- * ab8505_charger_max_usb_curr() - get the max current for the USB type
+ * ab8500_charger_max_usb_curr() - get the max curr for the USB type
  * @di:			pointer to the ab8500_charger structure
  * @link_status:	the identified USB type
  *
- * Decode AB8505-specific UsbLink1Status values and get the maximum current
- * that is allowed to be drawn based on the USB type.
+ * Get the maximum current that is allowed to be drawn from the host
+ * based on the USB type.
  * Returns error code in case of failure else 0 on success
  */
-static int ab8505_charger_max_usb_curr(struct ab8500_charger *di,
-				       u8 link_status)
-{
-	int ret = 0;
-
-	di->is_aca_rid = 0;
-
-	switch (link_status) {
-	case AB8505_USB_STAT_SDP_NOT_CHARGING:
-	case AB8505_USB_STAT_SDP_CHARGING:
-	case AB8505_USB_STAT_SDP_SUSPENDED:
-	case AB8505_USB_STAT_CDP:
-	case AB8505_USB_STAT_CHARGER_DM_HIGH:
-	case AB8505_USB_STAT_UPSTREAM_NO_IDGND:
-	case AB8505_USB_STAT_UPSTREAM_IDGND_VBUS:
-	case AB8505_USB_STAT_CHARGER_SE1:
-	case AB8505_USB_STAT_CARKIT_1:
-	case AB8505_USB_STAT_CARKIT_2:
-	case AB8505_USB_STAT_ACA_DOCK_CHARGER:
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_0P5;
-		break;
-	case AB8505_USB_STAT_DCP:
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_1P5;
-		break;
-	case AB8505_USB_STAT_ACA_RID_A:
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_0P5;
-		di->is_aca_rid = 1;
-		break;
-	case AB8505_USB_STAT_ACA_RID_B:
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_1P3;
-		di->is_aca_rid = 1;
-		break;
-	case AB8505_USB_STAT_ACA_RID_C:
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_1P5;
-		di->is_aca_rid = 1;
-		break;
-	case AB8505_USB_STAT_OFF:
-		if (di->vbus_detected) {
-			di->usb_device_is_unrecognised = true;
-			di->max_usb_in_curr.usb_type_max_ua =
-				USB_CH_IP_CUR_LVL_1P5;
-			break;
-		}
-		fallthrough;
-	case AB8505_USB_STAT_UPSTREAM_IDGND:
-	case AB8505_USB_STAT_PHY_ENABLED:
-		dev_err(di->dev, "USB Type - Charging not allowed\n");
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_0P05;
-		ret = -ENXIO;
-		break;
-	case AB8505_USB_STAT_CHARGER_NOT_OK:
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_0P05;
-		if (di->usb_charger_not_ok_retries <
-		    AB8505_USB_CHARGER_NOT_OK_RETRIES) {
-			dev_warn(di->dev,
-				 "USB Type - VBUS has collapsed, retrying\n");
-			queue_delayed_work(di->charger_wq,
-					   &di->check_usbchgnotok_work, 0);
-			ret = -EAGAIN;
-		} else {
-			dev_err(di->dev,
-				"USB Type - VBUS recovery failed\n");
-			ret = -ENXIO;
-		}
-		break;
-	case AB8505_USB_STAT_RESERVED_5:
-	case AB8505_USB_STAT_RESERVED_6:
-	case AB8505_USB_STAT_RESERVED_11:
-	case AB8505_USB_STAT_RESERVED_12:
-	default:
-		dev_err(di->dev, "USB Type - Unknown\n");
-		di->max_usb_in_curr.usb_type_max_ua = USB_CH_IP_CUR_LVL_0P05;
-		ret = -ENXIO;
-		break;
-	}
-
-	return ret;
-}
-
-/**
- * ab8500_charger_max_usb_curr() - get the max current for the USB type
- * @di:			pointer to the ab8500_charger structure
- * @link_status:	the identified USB type
- *
- * Get the maximum current that is allowed to be drawn based on the USB type.
- * Returns error code in case of failure else 0 on success.
- */
 static int ab8500_charger_max_usb_curr(struct ab8500_charger *di,
-				       u8 link_status)
+		enum ab8500_charger_link_status link_status)
 {
 	int ret = 0;
 
 	di->usb_device_is_unrecognised = false;
-	if (is_ab8505(di->parent)) {
-		ret = ab8505_charger_max_usb_curr(di, link_status);
-		goto out;
-	}
 
 	/*
 	 * Platform only supports USB 2.0.
@@ -859,7 +721,7 @@ static int ab8500_charger_max_usb_curr(struct ab8500_charger *di,
 	 * should set USB_CH_IP_CUR_LVL_0P5.
 	 */
 
-	switch ((enum ab8500_charger_link_status)link_status) {
+	switch (link_status) {
 	case USB_STAT_STD_HOST_NC:
 	case USB_STAT_STD_HOST_C_NS:
 	case USB_STAT_STD_HOST_C_S:
@@ -963,7 +825,6 @@ static int ab8500_charger_max_usb_curr(struct ab8500_charger *di,
 		break;
 	}
 
-out:
 	di->max_usb_in_curr.set_max_ua = di->max_usb_in_curr.usb_type_max_ua;
 	dev_dbg(di->dev, "USB Type - 0x%02x MaxCurr: %d",
 		link_status, di->max_usb_in_curr.set_max_ua);
@@ -1005,7 +866,8 @@ static int ab8500_charger_read_usb_type(struct ab8500_charger *di)
 		val = (val & AB8500_USB_LINK_STATUS) >> USB_LINK_STATUS_SHIFT;
 	else
 		val = (val & AB8505_USB_LINK_STATUS) >> USB_LINK_STATUS_SHIFT;
-	ret = ab8500_charger_max_usb_curr(di, val);
+	ret = ab8500_charger_max_usb_curr(di,
+		(enum ab8500_charger_link_status) val);
 
 	return ret;
 }
@@ -1067,7 +929,8 @@ static int ab8500_charger_detect_usb_type(struct ab8500_charger *di)
 		if (val)
 			break;
 	}
-	ret = ab8500_charger_max_usb_curr(di, val);
+	ret = ab8500_charger_max_usb_curr(di,
+		(enum ab8500_charger_link_status) val);
 
 	return ret;
 }
@@ -1878,9 +1741,6 @@ static int ab8500_charger_usb_check_enable(struct ux500_charger *charger,
 	int vset_uv, int iset_ua)
 {
 	u8 usbch_ctrl1 = 0;
-	u8 usbch_status1;
-	u8 usbch_status2;
-	bool reenable;
 	int ret = 0;
 
 	struct ab8500_charger *di = to_ab8500_charger_usb_device_info(charger);
@@ -1896,52 +1756,7 @@ static int ab8500_charger_usb_check_enable(struct ux500_charger *charger,
 	}
 	dev_dbg(di->dev, "USB charger ctrl: 0x%02x\n", usbch_ctrl1);
 
-	reenable = !(usbch_ctrl1 & USB_CH_ENA);
-	if (is_ab8505(di->parent)) {
-		ret = abx500_get_register_interruptible(di->dev,
-							AB8500_CHARGER,
-							AB8500_CH_USBCH_STAT1_REG,
-							&usbch_status1);
-		if (ret < 0) {
-			dev_err(di->dev, "USB charger status read failed\n");
-			return ret;
-		}
-
-		if (!reenable && (usbch_status1 & USB_CH_ON))
-			return 0;
-
-		if (!(usbch_status1 & VBUS_DET_DBNC_LONG))
-			return 0;
-
-		ret = abx500_get_register_interruptible(di->dev,
-							AB8500_CHARGER,
-							AB8500_CH_USBCH_STAT2_REG,
-							&usbch_status2);
-		if (ret < 0) {
-			dev_err(di->dev, "USB charger fault status read failed\n");
-			return ret;
-		}
-
-		if ((usbch_status2 &
-		     (VBUS_CH_NOK | USB_CH_TH_PROT | VBUS_OVV_TH)) ||
-		    di->flags.usbchargernotok || di->flags.usb_thermal_prot ||
-		    di->flags.vbus_ovv || di->usb.wd_expired)
-			return 0;
-
-		if (!reenable) {
-			dev_info(di->dev,
-				 "USB charger enabled but inactive, cycling it\n");
-			ret = abx500_mask_and_set_register_interruptible(di->dev,
-									 AB8500_CHARGER,
-									 AB8500_USBCH_CTRL1_REG,
-									 USB_CH_ENA, 0);
-			if (ret < 0)
-				return ret;
-			reenable = true;
-		}
-	}
-
-	if (reenable) {
+	if (!(usbch_ctrl1 & USB_CH_ENA)) {
 		dev_info(di->dev, "Charging has been disabled abnormally and will be re-enabled\n");
 
 		ret = abx500_mask_and_set_register_interruptible(di->dev,
@@ -1963,7 +1778,7 @@ static int ab8500_charger_usb_check_enable(struct ux500_charger *charger,
 }
 
 /**
- * ab8500_charger_ac_check_enable() - enable AC charging
+ * ab8500_charger_ac_check_enable() - enable usb charging
  * @charger:	pointer to the ux500_charger structure
  * @vset_uv:	charging voltage in microvolt
  * @iset_ua:	charger output current in micrompere
@@ -2002,7 +1817,7 @@ static int ab8500_charger_ac_check_enable(struct ux500_charger *charger,
 			return ret;
 		}
 
-		ret = ab8500_charger_ac_en(&di->ac_chg, true, vset_uv, iset_ua);
+		ret = ab8500_charger_ac_en(&di->usb_chg, true, vset_uv, iset_ua);
 		if (ret < 0) {
 			dev_err(di->dev, "failed to enable AC charger %d\n",
 				__LINE__);
@@ -2079,10 +1894,9 @@ static int ab8500_charger_update_charger_current(struct ux500_charger *charger,
 	return ret;
 }
 
-static int ab8500_charger_get_ext_psy_data(struct device *dev, void *data)
+static int ab8500_charger_get_ext_psy_data(struct power_supply *ext, void *data)
 {
 	struct power_supply *psy;
-	struct power_supply *ext = dev_get_drvdata(dev);
 	const char **supplicants = (const char **)ext->supplied_to;
 	struct ab8500_charger *di;
 	union power_supply_propval ret;
@@ -2146,7 +1960,7 @@ static void ab8500_charger_check_vbat_work(struct work_struct *work)
 	struct ab8500_charger *di = container_of(work,
 		struct ab8500_charger, check_vbat_work.work);
 
-	power_supply_for_each_device(&di->usb_chg, ab8500_charger_get_ext_psy_data);
+	power_supply_for_each_psy(&di->usb_chg, ab8500_charger_get_ext_psy_data);
 
 	/* First run old_vbat is 0. */
 	if (di->old_vbat == 0)
@@ -2463,7 +2277,6 @@ static void ab8500_charger_usb_link_status_work(struct work_struct *work)
 	int ret;
 	u8 val;
 	u8 link_status;
-	u8 link_status_mask;
 
 	struct ab8500_charger *di = container_of(work,
 		struct ab8500_charger, usb_link_status_work);
@@ -2490,22 +2303,20 @@ static void ab8500_charger_usb_link_status_work(struct work_struct *work)
 		ret = abx500_get_register_interruptible(di->dev, AB8500_USB,
 					AB8500_USB_LINK1_STAT_REG, &val);
 
-	if (ret < 0) {
-		dev_err(di->dev, "Error reading USB link status\n");
-		return;
-	}
-	dev_dbg(di->dev, "UsbLineStatus register = 0x%02x\n", val);
+	if (ret >= 0)
+		dev_dbg(di->dev, "UsbLineStatus register = 0x%02x\n", val);
+	else
+		dev_dbg(di->dev, "Error reading USB link status\n");
 
 	if (is_ab8500(di->parent))
-		link_status_mask = AB8500_USB_LINK_STATUS;
+		link_status = AB8500_USB_LINK_STATUS;
 	else
-		link_status_mask = AB8505_USB_LINK_STATUS;
-	link_status = (val & link_status_mask) >> USB_LINK_STATUS_SHIFT;
+		link_status = AB8505_USB_LINK_STATUS;
 
 	if (detected_chargers & USB_PW_CONN) {
-		if (is_ab8500(di->parent) &&
-		    link_status == USB_STAT_NOT_VALID_LINK &&
-		    di->invalid_charger_detect_state == 0) {
+		if (((val & link_status) >> USB_LINK_STATUS_SHIFT) ==
+				USB_STAT_NOT_VALID_LINK &&
+				di->invalid_charger_detect_state == 0) {
 			dev_dbg(di->dev,
 					"Invalid charger detected, state= 0\n");
 			/*Enable charger*/
@@ -2528,21 +2339,18 @@ static void ab8500_charger_usb_link_status_work(struct work_struct *work)
 			abx500_mask_and_set_register_interruptible(di->dev,
 					AB8500_USB, AB8500_USB_LINE_CTRL2_REG,
 					USB_CH_DET, 0x00);
-			/* Check link status */
-			ret = abx500_get_register_interruptible(di->dev,
-								AB8500_USB,
-								AB8500_USB_LINE_STAT_REG,
-								&val);
-			if (ret < 0) {
-				dev_err(di->dev,
-					"Error reading USB link status\n");
-				return;
-			}
+			/*Check link status*/
+			if (is_ab8500(di->parent))
+				ret = abx500_get_register_interruptible(di->dev,
+					AB8500_USB, AB8500_USB_LINE_STAT_REG,
+					&val);
+			else
+				ret = abx500_get_register_interruptible(di->dev,
+					AB8500_USB, AB8500_USB_LINK1_STAT_REG,
+					&val);
 
-			link_status = (val & link_status_mask) >>
-				USB_LINK_STATUS_SHIFT;
 			dev_dbg(di->dev, "USB link status= 0x%02x\n",
-				link_status);
+				(val & link_status) >> USB_LINK_STATUS_SHIFT);
 			di->invalid_charger_detect_state = 2;
 		}
 	} else {
@@ -2654,48 +2462,6 @@ static void ab8500_charger_usb_state_changed_work(struct work_struct *work)
 	}
 }
 
-static int ab8505_charger_retry_usb_detection(struct ab8500_charger *di)
-{
-	u8 usbch_ctrl1;
-	bool usb_enabled;
-	int restore_ret;
-	int ret;
-
-	ret = abx500_get_register_interruptible(di->dev, AB8500_CHARGER,
-						AB8500_USBCH_CTRL1_REG,
-						&usbch_ctrl1);
-	if (ret < 0)
-		return ret;
-
-	usb_enabled = usbch_ctrl1 & USB_CH_ENA;
-	if (usb_enabled) {
-		ret = abx500_mask_and_set_register_interruptible(di->dev,
-								 AB8500_CHARGER,
-								 AB8500_USBCH_CTRL1_REG,
-								 USB_CH_ENA, 0);
-		if (ret < 0)
-			return ret;
-	}
-
-	ret = abx500_mask_and_set_register_interruptible(di->dev,
-							 AB8500_CHARGER,
-							 AB8500_CHARGER_CTRL,
-							 DROP_COUNT_RESET,
-							 DROP_COUNT_RESET);
-
-	if (usb_enabled) {
-		restore_ret = abx500_mask_and_set_register_interruptible(di->dev,
-									 AB8500_CHARGER,
-									 AB8500_USBCH_CTRL1_REG,
-									 USB_CH_ENA,
-									 USB_CH_ENA);
-		if (restore_ret < 0)
-			return restore_ret;
-	}
-
-	return ret;
-}
-
 /**
  * ab8500_charger_check_usbchargernotok_work() - check USB chg not ok status
  * @work:	pointer to the work_struct structure
@@ -2705,10 +2471,7 @@ static int ab8505_charger_retry_usb_detection(struct ab8500_charger *di)
 static void ab8500_charger_check_usbchargernotok_work(struct work_struct *work)
 {
 	int ret;
-	u8 link_status = 0;
 	u8 reg_value;
-	bool charger_not_ok;
-	bool prev_collapse;
 	bool prev_status;
 
 	struct ab8500_charger *di = container_of(work,
@@ -2721,61 +2484,19 @@ static void ab8500_charger_check_usbchargernotok_work(struct work_struct *work)
 		dev_err(di->dev, "%s ab8500 read failed\n", __func__);
 		return;
 	}
-	charger_not_ok = reg_value & VBUS_CH_NOK;
-	if (is_ab8505(di->parent)) {
-		ret = abx500_get_register_interruptible(di->dev, AB8500_USB,
-							AB8500_USB_LINK1_STAT_REG,
-							&link_status);
-		if (ret < 0) {
-			dev_err(di->dev, "%s USB link status read failed\n",
-				__func__);
-			return;
-		}
-
-		link_status = (link_status & AB8505_USB_LINK_STATUS) >>
-			USB_LINK_STATUS_SHIFT;
-		charger_not_ok |=
-			link_status == AB8505_USB_STAT_CHARGER_NOT_OK;
-	}
-
 	prev_status = di->flags.usbchargernotok;
-	prev_collapse = di->flags.vbus_collapse;
 
-	if (is_ab8505(di->parent) &&
-	    link_status == AB8505_USB_STAT_CHARGER_NOT_OK &&
-	    di->usb_charger_not_ok_retries <
-	    AB8505_USB_CHARGER_NOT_OK_RETRIES) {
-		di->usb_charger_not_ok_retries++;
-		di->flags.usbchargernotok = false;
-		di->flags.vbus_collapse = true;
-		dev_warn(di->dev, "Retrying USB charger detection (%u/%u)\n",
-			 di->usb_charger_not_ok_retries,
-			 AB8505_USB_CHARGER_NOT_OK_RETRIES);
-
-		ret = ab8505_charger_retry_usb_detection(di);
-		if (ret < 0)
-			dev_err(di->dev, "USB charger retry failed: %d\n", ret);
-
-		queue_delayed_work(di->charger_wq,
-				   &di->check_usbchgnotok_work, HZ);
-	} else if (charger_not_ok) {
+	if (reg_value & VBUS_CH_NOK) {
 		di->flags.usbchargernotok = true;
-		if (is_ab8505(di->parent) &&
-		    link_status == AB8505_USB_STAT_CHARGER_NOT_OK) {
-			di->flags.vbus_collapse = false;
-			ab8500_charger_set_usb_connected(di, false);
-		}
 		/* Check again in 1sec */
 		queue_delayed_work(di->charger_wq,
 			&di->check_usbchgnotok_work, HZ);
 	} else {
 		di->flags.usbchargernotok = false;
 		di->flags.vbus_collapse = false;
-		di->usb_charger_not_ok_retries = 0;
 	}
 
-	if (prev_status != di->flags.usbchargernotok ||
-	    prev_collapse != di->flags.vbus_collapse)
+	if (prev_status != di->flags.usbchargernotok)
 		ab8500_power_supply_changed(di, di->usb_chg.psy);
 }
 
@@ -3350,7 +3071,7 @@ static int ab8500_charger_init_hw_registers(struct ab8500_charger *di)
 		}
 	}
 
-	if (is_ab8505(di->parent))
+	if (is_ab8505_2p0(di->parent))
 		ret = abx500_mask_and_set_register_interruptible(di->dev,
 			AB8500_CHARGER,
 			AB8500_USBCH_CTRL2_REG,
@@ -3619,10 +3340,6 @@ static int ab8500_charger_bind(struct device *dev)
 	}
 
 	ch_stat = ab8500_charger_detect_chargers(di, false);
-	if (ch_stat < 0) {
-		destroy_workqueue(di->charger_wq);
-		return ch_stat;
-	}
 
 	if (ch_stat & AC_PW_CONN) {
 		if (is_ab8500(di->parent))
@@ -3657,8 +3374,7 @@ static void ab8500_charger_unbind(struct device *dev)
 	int ret;
 
 	/* Disable AC charging */
-	if (di->ac_chg.enabled)
-		ab8500_charger_ac_en(&di->ac_chg, false, 0, 0);
+	ab8500_charger_ac_en(&di->ac_chg, false, 0, 0);
 
 	/* Disable USB charging */
 	ab8500_charger_usb_en(&di->usb_chg, false, 0, 0);
@@ -3704,14 +3420,11 @@ static int ab8500_charger_probe(struct platform_device *pdev)
 
 	di->bm = &ab8500_bm_data;
 
+	di->autopower_cfg = of_property_read_bool(np, "autopower_cfg");
+
 	/* get parent data */
 	di->dev = dev;
 	di->parent = dev_get_drvdata(pdev->dev.parent);
-	di->autopower_cfg = of_property_read_bool(np, "autopower_cfg");
-	if (di->autopower_cfg && is_ab8505(di->parent)) {
-		dev_warn(dev, "autopower is not supported on AB8505\n");
-		di->autopower_cfg = false;
-	}
 
 	/* Get ADC channels */
 	if (!is_ab8505(di->parent)) {
@@ -3761,11 +3474,11 @@ static int ab8500_charger_probe(struct platform_device *pdev)
 	di->invalid_charger_detect_state = 0;
 
 	/* AC and USB supply config */
-	ac_psy_cfg.of_node = np;
+	ac_psy_cfg.fwnode = dev_fwnode(dev);
 	ac_psy_cfg.supplied_to = supply_interface;
 	ac_psy_cfg.num_supplicants = ARRAY_SIZE(supply_interface);
 	ac_psy_cfg.drv_data = &di->ac_chg;
-	usb_psy_cfg.of_node = np;
+	usb_psy_cfg.fwnode = dev_fwnode(dev);
 	usb_psy_cfg.supplied_to = supply_interface;
 	usb_psy_cfg.num_supplicants = ARRAY_SIZE(supply_interface);
 	usb_psy_cfg.drv_data = &di->usb_chg;
@@ -3882,13 +3595,7 @@ static int ab8500_charger_probe(struct platform_device *pdev)
 	}
 
 	/* Request interrupts */
-	/* The first five interrupts belong to the AB8500 main charger. */
-	if (is_ab8505(di->parent))
-		i = 5;
-	else
-		i = 0;
-
-	for (; i < ARRAY_SIZE(ab8500_charger_irq); i++) {
+	for (i = 0; i < ARRAY_SIZE(ab8500_charger_irq); i++) {
 		irq = platform_get_irq_byname(pdev, ab8500_charger_irq[i].name);
 		if (irq < 0)
 			return irq;
@@ -3898,11 +3605,8 @@ static int ab8500_charger_probe(struct platform_device *pdev)
 			IRQF_SHARED | IRQF_NO_SUSPEND | IRQF_ONESHOT,
 			ab8500_charger_irq[i].name, di);
 
-		if (ret != 0) {
-			dev_err(dev, "failed to request %s IRQ %d: %d\n"
-				, ab8500_charger_irq[i].name, irq, ret);
+		if (ret)
 			return ret;
-		}
 		dev_dbg(dev, "Requested %s IRQ %d: %d\n",
 			ab8500_charger_irq[i].name, irq, ret);
 	}
@@ -3918,10 +3622,6 @@ static int ab8500_charger_probe(struct platform_device *pdev)
 
 	/* Identify the connected charger types during startup */
 	charger_status = ab8500_charger_detect_chargers(di, true);
-	if (charger_status < 0) {
-		ret = charger_status;
-		goto remove_ab8500_bm;
-	}
 	if (charger_status & AC_PW_CONN) {
 		di->ac.charger_connected = 1;
 		di->ac_conn = true;
@@ -4007,7 +3707,7 @@ MODULE_DEVICE_TABLE(of, ab8500_charger_match);
 
 static struct platform_driver ab8500_charger_driver = {
 	.probe = ab8500_charger_probe,
-	.remove_new = ab8500_charger_remove,
+	.remove = ab8500_charger_remove,
 	.driver = {
 		.name = "ab8500-charger",
 		.of_match_table = ab8500_charger_match,
@@ -4048,3 +3748,4 @@ MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Johan Palsson, Karl Komierowski, Arun R Murthy");
 MODULE_ALIAS("platform:ab8500-charger");
 MODULE_DESCRIPTION("AB8500 charger management driver");
+MODULE_IMPORT_NS("IIO_CONSUMER");

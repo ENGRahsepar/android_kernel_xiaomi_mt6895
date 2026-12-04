@@ -3,7 +3,7 @@
  * Copyright (C) 2017-2023 Oracle.  All Rights Reserved.
  * Author: Darrick J. Wong <djwong@kernel.org>
  */
-#include "xfs.h"
+#include "xfs_platform.h"
 #include "xfs_fs.h"
 #include "xfs_shared.h"
 #include "xfs_format.h"
@@ -129,18 +129,6 @@ xchk_refcountbt_rmap_check(
 		return 0;
 	}
 
-	/*
-	 * The refcount btree should only have records for written file data
-	 * blocks or for COW staging blocks.
-	 */
-	if ((XFS_RMAP_NON_INODE_OWNER(rec->rm_owner) &&
-	     rec->rm_owner != XFS_RMAP_OWN_COW) ||
-	    (rec->rm_flags & (XFS_RMAP_ATTR_FORK | XFS_RMAP_BMBT_BLOCK |
-			      XFS_RMAP_UNWRITTEN))) {
-		xchk_btree_xref_set_corrupt(refchk->sc, cur, 0);
-		return 0;
-	}
-
 	if (rec->rm_startblock <= refchk->bno && rm_last >= rc_last) {
 		/*
 		 * The rmap overlaps the refcount record, so we can confirm
@@ -154,8 +142,7 @@ xchk_refcountbt_rmap_check(
 		 * is healthy each rmap_irec we see will be in agbno order
 		 * so we don't need insertion sort here.
 		 */
-		frag = kmalloc(sizeof(struct xchk_refcnt_frag),
-				XCHK_GFP_FLAGS);
+		frag = kmalloc_obj(struct xchk_refcnt_frag, XCHK_GFP_FLAGS);
 		if (!frag)
 			return -ENOMEM;
 		memcpy(&frag->rm, rec, sizeof(frag->rm));
@@ -186,11 +173,8 @@ xchk_refcountbt_process_rmap_fragments(
 	xfs_nlink_t			target_nr;
 
 	target_nr = refchk->refcount - refchk->seen;
-	if (target_nr == 0) {
-		if (!list_empty(&refchk->fragments))
-			refchk->seen = 0;
+	if (target_nr == 0)
 		return;
-	}
 
 	/*
 	 * There are (refchk->rc.rc_refcount - refchk->nr refcount)
@@ -468,7 +452,8 @@ xchk_refcountbt_rec(
 	struct xchk_refcbt_records *rrc = bs->private;
 
 	xfs_refcount_btrec_to_irec(rec, &irec);
-	if (xfs_refcount_check_irec(bs->cur->bc_ag.pag, &irec) != NULL) {
+	if (xfs_refcount_check_irec(to_perag(bs->cur->bc_group), &irec) !=
+			NULL) {
 		xchk_btree_set_corrupt(bs->sc, bs->cur, 0);
 		return 0;
 	}

@@ -142,8 +142,8 @@ static void timer_of_base_exit(struct of_timer_base *of_base)
 	iounmap(of_base->base);
 }
 
-static int timer_of_base_init(struct device_node *np,
-			      struct of_timer_base *of_base)
+static  int timer_of_base_init(struct device_node *np,
+			       struct of_timer_base *of_base)
 {
 	of_base->base = of_base->name ?
 		of_io_request_and_map(np, of_base->index, of_base->name) :
@@ -220,3 +220,4 @@ void timer_of_cleanup(struct timer_of *to)
 	if (to->flags & TIMER_OF_BASE)
 		timer_of_base_exit(&to->of_base);
 }
+EXPORT_SYMBOL_GPL(timer_of_cleanup);

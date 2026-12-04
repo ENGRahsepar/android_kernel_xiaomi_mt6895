@@ -3,25 +3,38 @@
 #define __ARM64_KVM_HYPTRACE_H_
 
 #include <linux/ring_buffer.h>
-#include <linux/trace_seq.h>
-#include <linux/workqueue.h>
+#include <linux/trace_remote_event.h>
 
-struct ht_iterator {
-	struct hyp_trace_buffer	*hyp_buffer;
-	int			cpu;
-	struct hyp_entry_hdr	*ent;
-	unsigned long		lost_events;
-	int			ent_cpu;
-	size_t			ent_size;
-	u64			ts;
-	void			*spare;
-	size_t			copy_leftover;
-	struct trace_seq        seq;
-	struct delayed_work     poll_work;
-};
+#include <asm/hyp_image.h>
 
 struct hyp_trace_desc {
-	struct trace_page_desc		page_desc;
+	unsigned long			bpages_backing_start;
+	size_t				bpages_backing_size;
+	struct trace_buffer_desc	trace_buffer_desc;
 
 };
+
+struct hyp_event_id {
+	unsigned short	id;
+	atomic_t	enabled;
+};
+
+extern struct remote_event __hyp_events_start[];
+extern struct remote_event __hyp_events_end[];
+
+/* hyp_event section used by the hypervisor */
+extern struct hyp_event_id __hyp_event_ids_start[];
+extern struct hyp_event_id __hyp_event_ids_end[];
+
+#define HYP_STRING_FMT_MAX_SIZE 127
+
+struct hyp_string_fmt {
+	const char	fmt[HYP_STRING_FMT_MAX_SIZE];
+	u8		nr_args;
+};
+
+extern const struct hyp_string_fmt __hyp_string_fmts_start[];
+extern const struct hyp_string_fmt __hyp_string_fmts_end[];
+
+extern unsigned long kvm_nvhe_sym(hyp_text_start_kern_va);
 #endif

@@ -350,8 +350,8 @@ static int sata_pmp_init_links (struct ata_port *ap, int nr_ports)
 	int i, err;
 
 	if (!pmp_link) {
-		pmp_link = kcalloc(SATA_PMP_MAX_PORTS, sizeof(pmp_link[0]),
-				   GFP_NOIO);
+		pmp_link = kzalloc_objs(pmp_link[0], SATA_PMP_MAX_PORTS,
+					GFP_NOIO);
 		if (!pmp_link)
 			return -ENOMEM;
 
@@ -480,20 +480,6 @@ static void sata_pmp_quirks(struct ata_port *ap)
 		ata_for_each_link(link, ap, EDGE) {
 			/* port 4 is for SEMB device and it doesn't like SRST */
 			if (link->pmp == 4)
-				link->flags |= ATA_LFLAG_DISABLED;
-		}
-	} else if (vendor == 0x1b4b && devid == 0x9705) {
-		/*
-		 * Marvell 88SM9705 quirks
-		 *
-		 * 1-to-5 PMP with an extra SEMB port.  It reports 6 ports and
-		 * port 5 is the SEMB, which never answers SRST: EH spends about
-		 * a minute per round retrying it, and disk discovery waits for
-		 * that.  Seen behind a Marvell 88SE9235 in the Synology DX1215
-		 * and DX1222.
-		 */
-		ata_for_each_link(link, ap, EDGE) {
-			if (link->pmp == 5)
 				link->flags |= ATA_LFLAG_DISABLED;
 		}
 	}
@@ -775,6 +761,7 @@ static int sata_pmp_revalidate_quick(struct ata_device *dev)
  */
 static int sata_pmp_eh_recover_pmp(struct ata_port *ap,
 				   struct ata_reset_operations *reset_ops)
+	__must_hold(&ap->host->eh_mutex)
 {
 	struct ata_link *link = &ap->link;
 	struct ata_eh_context *ehc = &link->eh_context;
@@ -940,6 +927,7 @@ static int sata_pmp_handle_link_fail(struct ata_link *link, int *link_tries)
  *	0 on success, -errno on failure.
  */
 static int sata_pmp_eh_recover(struct ata_port *ap)
+	__must_hold(&ap->host->eh_mutex)
 {
 	struct ata_port_operations *ops = ap->ops;
 	int pmp_tries, link_tries[SATA_PMP_MAX_PORTS];
@@ -1117,6 +1105,7 @@ static int sata_pmp_eh_recover(struct ata_port *ap)
  *	Kernel thread context (may sleep).
  */
 void sata_pmp_error_handler(struct ata_port *ap)
+	__must_hold(&ap->host->eh_mutex)
 {
 	ata_eh_autopsy(ap);
 	ata_eh_report(ap);

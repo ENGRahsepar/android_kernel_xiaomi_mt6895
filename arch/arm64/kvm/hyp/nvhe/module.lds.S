@@ -22,7 +22,7 @@ SECTIONS {
 	.hyp.event_ids : {
 		HYP_SECTION_SYMBOL_NAME(.event_ids) = .;
 		*(SORT(HYP_SECTION_NAME(.event_ids.*)))
-		*(HYP_SECTION_NAME(.printk_fmt_offset))
+		*(HYP_SECTION_NAME(.string_fmt_offset))
 	}
 
 	.hyp.data : {
@@ -30,10 +30,10 @@ SECTIONS {
 		*(.data .data.*)
 	}
 
-	.hyp.printk_fmts : {
-		__hyp_printk_fmts_start = .;
-		*(HYP_SECTION_NAME(.printk_fmts))
-		__hyp_printk_fmts_end = .;
+	_hyp_string_fmts : {
+		__hyp_string_fmts_start = .;
+		*(_hyp_string_fmts)
+		__hyp_string_fmts_end = .;
 	}
 
 	.hyp.patchable_function_entries : {

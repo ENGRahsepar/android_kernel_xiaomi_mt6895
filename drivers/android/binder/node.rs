@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-// Copyright (C) 2024 Google LLC.
+// Copyright (C) 2025 Google LLC.
 
 use kernel::{
     list::{AtomicTracker, List, ListArc, ListLinks, TryNewListArc},
@@ -9,6 +9,7 @@ use kernel::{
     seq_print,
     sync::lock::{spinlock::SpinLockBackend, Guard},
     sync::{Arc, LockedBy, SpinLock},
+    uapi,
 };
 
 use crate::{
@@ -21,7 +22,8 @@ use crate::{
     BinderReturnWriter, DArc, DLArc, DTRWrap, DeliverToRead,
 };
 
-use core::{fmt, mem};
+use core::mem;
+use core::ptr;
 
 mod wrapper;
 pub(crate) use self::wrapper::CritIncrWrapper;
@@ -185,10 +187,6 @@ pub(crate) const NODE_LAYOUT: rb_node_layout = rb_node_layout {
     arc_offset: Arc::<Node>::DATA_OFFSET + offset_of!(DTRWrap<Node>, wrapped),
     debug_id: offset_of!(Node, debug_id),
     ptr: offset_of!(Node, ptr),
-    __kabi_reserved_backport0: 0,
-    __kabi_reserved_backport1: 0,
-    __kabi_reserved_backport2: 0,
-    __kabi_reserved_backport3: 0,
 };
 
 #[pin_data]
@@ -209,41 +207,10 @@ kernel::list::impl_list_arc_safe! {
     }
 }
 
-// These make `oneway_todo` work.
-kernel::list::impl_has_list_links! {
-    impl HasListLinks<0> for DTRWrap<Transaction> { self.links.inner }
-}
+// Make `oneway_todo` work.
 kernel::list::impl_list_item! {
     impl ListItem<0> for DTRWrap<Transaction> {
-        using ListLinks;
-    }
-}
-
-/// Formats the userspace `ptr` or `cookie` of a [`Node`] in full, or hashed like `%p` if the
-/// flag is set, as done for the `*_hashed` binder_logs files.
-struct MaybeHashed(u64, bool);
-
-impl fmt::Display for MaybeHashed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(value, hashed) = *self;
-        if hashed {
-            let mut buf = [0u8; 32];
-            let p = (value as usize) as *const kernel::ffi::c_void;
-            // SAFETY: `buf` is valid for writes of `buf.len()` bytes, `kernel::c_str!("%p")` is
-            // NUL-terminated, and `p` matches the `%p` format specifier.
-            let len = unsafe {
-                kernel::bindings::scnprintf(
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    kernel::c_str!("%p").as_char_ptr(),
-                    p,
-                )
-            };
-            let s = core::str::from_utf8(&buf[..len as usize]).map_err(|_| fmt::Error)?;
-            f.write_str(s)
-        } else {
-            write!(f, "{value:016x}")
-        }
+        using ListLinks { self.links.inner };
     }
 }
 
@@ -293,18 +260,14 @@ impl Node {
         &self,
         m: &SeqFile,
         owner_inner: &mut ProcessInner,
-        hashed: bool,
-    ) -> Result {
-        let prio = self.node_prio();
+    ) -> Result<()> {
         let inner = self.inner.access_mut(owner_inner);
         seq_print!(
             m,
-            "  node {}: u{} c{} pri {}:{} hs {} hw {} cs {} cw {}",
+            "  node {}: u{:016x} c{:016x} hs {} hw {} cs {} cw {}",
             self.debug_id,
-            MaybeHashed(self.ptr, hashed),
-            MaybeHashed(self.cookie, hashed),
-            prio.sched_policy,
-            prio.prio,
+            self.ptr,
+            self.cookie,
             inner.strong.has_count,
             inner.weak.has_count,
             inner.strong.count,
@@ -377,7 +340,7 @@ impl Node {
     /// An id that is unique across all binder nodes on the system. Used as the key in the
     /// `by_node` map.
     pub(crate) fn global_id(&self) -> usize {
-        self as *const Node as usize
+        ptr::from_ref(self).addr()
     }
 
     pub(crate) fn get_id(&self) -> (u64, u64) {
@@ -389,6 +352,10 @@ impl Node {
         death: ListArc<DTRWrap<NodeDeath>, 1>,
         guard: &mut Guard<'_, ProcessInner, SpinLockBackend>,
     ) {
+        assert!(
+            core::ptr::eq(self, &**death.node),
+            "attempt to add NodeDeath to the wrong death list"
+        );
         self.inner.access_mut(guard).death_list.push_back(death);
     }
 
@@ -455,7 +422,7 @@ impl Node {
             !is_dead && !state.has_count
         } else {
             if state.count < count {
-                pr_err_ratelimited!("Failure: refcount underflow!\n");
+                pr_err!("Failure: refcount underflow!");
                 return None;
             }
             state.count -= count;
@@ -520,7 +487,7 @@ impl Node {
         owner_inner: &mut ProcessInner,
     ) -> Option<DLArc<dyn DeliverToRead>> {
         match self.incr_refcount_allow_zero2one(strong, owner_inner) {
-            Ok(Some(node)) => Some(node as _),
+            Ok(Some(node)) => Some(node as DLArc<dyn DeliverToRead>),
             Ok(None) => None,
             Err(CouldNotDeliverCriticalIncrement) => {
                 assert!(strong);
@@ -545,8 +512,8 @@ impl Node {
         guard: &Guard<'_, ProcessInner, SpinLockBackend>,
     ) {
         let inner = self.inner.access(guard);
-        out.strong_count = inner.strong.count as _;
-        out.weak_count = inner.weak.count as _;
+        out.strong_count = inner.strong.count as u32;
+        out.weak_count = inner.weak.count as u32;
     }
 
     pub(crate) fn populate_debug_info(
@@ -554,8 +521,8 @@ impl Node {
         out: &mut BinderNodeDebugInfo,
         guard: &Guard<'_, ProcessInner, SpinLockBackend>,
     ) {
-        out.ptr = self.ptr as _;
-        out.cookie = self.cookie as _;
+        out.ptr = self.ptr as uapi::binder_uintptr_t;
+        out.cookie = self.cookie as uapi::binder_uintptr_t;
         let inner = self.inner.access(guard);
         if inner.strong.has_count {
             out.has_strong_ref = 1;
@@ -743,7 +710,7 @@ impl Node {
             .freeze_list
             .retain(|proc| !core::ptr::eq::<Process>(&**proc, p));
         if len == inner.freeze_list.len() {
-            pr_warn_ratelimited!(
+            pr_warn!(
                 "Could not remove freeze listener for {}\n",
                 p.pid_in_current_ns()
             );
@@ -804,21 +771,19 @@ impl DeliverToRead for Node {
         }
     }
 
-    fn on_thread_selected(&self, _thread: &Thread) {}
-
     fn should_sync_wakeup(&self) -> bool {
         false
     }
 
     #[inline(never)]
-    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str, hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str) -> Result<()> {
         seq_print!(
             m,
-            "{}node work {}: u{} c{}\n",
+            "{}node work {}: u{:016x} c{:016x}\n",
             prefix,
             self.debug_id,
-            MaybeHashed(self.ptr, hashed),
-            MaybeHashed(self.cookie, hashed),
+            self.ptr,
+            self.cookie,
         );
         Ok(())
     }
@@ -1125,21 +1090,15 @@ kernel::list::impl_list_arc_safe! {
     }
 }
 
-kernel::list::impl_has_list_links! {
-    impl HasListLinks<1> for DTRWrap<NodeDeath> { self.wrapped.death_links }
-}
 kernel::list::impl_list_arc_safe! {
     impl ListArcSafe<1> for DTRWrap<NodeDeath> { untracked; }
 }
 kernel::list::impl_list_item! {
     impl ListItem<1> for DTRWrap<NodeDeath> {
-        using ListLinks;
+        using ListLinks { self.wrapped.death_links };
     }
 }
 
-kernel::list::impl_has_list_links! {
-    impl HasListLinks<2> for DTRWrap<NodeDeath> { self.wrapped.delivered_links }
-}
 kernel::list::impl_list_arc_safe! {
     impl ListArcSafe<2> for DTRWrap<NodeDeath> {
         tracked_by wrapped: NodeDeath;
@@ -1152,7 +1111,7 @@ kernel::list::impl_list_arc_safe! {
 }
 kernel::list::impl_list_item! {
     impl ListItem<2> for DTRWrap<NodeDeath> {
-        using ListLinks;
+        using ListLinks { self.wrapped.delivered_links };
     }
 }
 
@@ -1206,14 +1165,13 @@ impl DeliverToRead for NodeDeath {
             self.cookie
         );
     }
-    fn on_thread_selected(&self, _thread: &Thread) {}
 
     fn should_sync_wakeup(&self) -> bool {
         false
     }
 
     #[inline(never)]
-    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str, _hashed: bool) -> Result {
+    fn debug_print(&self, m: &SeqFile, prefix: &str, _tprefix: &str) -> Result<()> {
         let inner = self.inner.lock();
 
         let dead_binder = inner.dead && !inner.notification_done;

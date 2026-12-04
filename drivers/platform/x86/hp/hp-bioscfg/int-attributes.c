@@ -109,8 +109,8 @@ static const struct attribute_group integer_attr_group = {
 int hp_alloc_integer_data(void)
 {
 	bioscfg_drv.integer_instances_count = hp_get_instance_count(HP_WMI_BIOS_INTEGER_GUID);
-	bioscfg_drv.integer_data = kcalloc(bioscfg_drv.integer_instances_count,
-					   sizeof(*bioscfg_drv.integer_data), GFP_KERNEL);
+	bioscfg_drv.integer_data = kzalloc_objs(*bioscfg_drv.integer_data,
+						bioscfg_drv.integer_instances_count);
 
 	if (!bioscfg_drv.integer_data) {
 		bioscfg_drv.integer_instances_count = 0;
@@ -331,12 +331,7 @@ static int hp_populate_integer_elements_from_buffer(u8 *buffer_ptr, u32 *buffer_
 	// VALUE:
 	integer_data->current_value = 0;
 
-	ret = hp_get_string_from_buffer(&buffer_ptr, buffer_size, dst, dst_size);
-	if (ret < 0) {
-		kfree(dst);
-		return ret;
-	}
-
+	hp_get_string_from_buffer(&buffer_ptr, buffer_size, dst, dst_size);
 	ret = kstrtoint(dst, 10, &integer_data->current_value);
 	if (ret)
 		pr_warn("Unable to convert string to integer: %s\n", dst);

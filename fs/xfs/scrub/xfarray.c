@@ -3,7 +3,7 @@
  * Copyright (C) 2021-2023 Oracle.  All Rights Reserved.
  * Author: Darrick J. Wong <djwong@kernel.org>
  */
-#include "xfs.h"
+#include "xfs_platform.h"
 #include "xfs_fs.h"
 #include "xfs_shared.h"
 #include "xfs_format.h"
@@ -819,7 +819,7 @@ xfarray_sort_scan(
 	    (idx < si->first_folio_idx || idx > si->last_folio_idx))
 		xfarray_sort_scan_done(si);
 
-	/* Grab the folio that backs this array element. */
+	/* Grab the first folio that backs this array element. */
 	if (!si->folio) {
 		struct folio	*folio;
 		loff_t		next_pos;
@@ -830,36 +830,22 @@ xfarray_sort_scan(
 			return PTR_ERR(folio);
 		si->folio = folio;
 
-		/* No folio?  Read into the scratchpad. */
-		if (!si->folio)
-			goto read_scratchpad;
-
 		si->first_folio_idx = xfarray_idx(si->array,
 				folio_pos(si->folio) + si->array->obj_size - 1);
 
-		next_pos = folio_pos(si->folio) + folio_size(si->folio);
+		next_pos = folio_next_pos(si->folio);
 		si->last_folio_idx = xfarray_idx(si->array, next_pos - 1);
 		if (xfarray_pos(si->array, si->last_folio_idx + 1) > next_pos)
 			si->last_folio_idx--;
 
-		/*
-		 * If this folio still doesn't cover the desired element, it must
-		 * cross a folio boundary.  Read into the scratchpad.
-		 */
-		if (idx < si->first_folio_idx || idx > si->last_folio_idx) {
-			xfarray_sort_scan_done(si);
-			goto read_scratchpad;
-		}
-
 		trace_xfarray_sort_scan(si, idx);
 	}
 
-read_scratchpad:
 	/*
-	 * If we don't have a folio mapping the entire array element, read into
-	 * the scratchpad and we're done.
+	 * If this folio still doesn't cover the desired element, it must cross
+	 * a folio boundary.  Read into the scratchpad and we're done.
 	 */
-	if (!si->folio) {
+	if (idx < si->first_folio_idx || idx > si->last_folio_idx) {
 		void		*temp = xfarray_scratch(si->array);
 
 		error = xfile_load(si->array->xfile, temp, si->array->obj_size,
@@ -957,10 +943,8 @@ xfarray_sort(
 		 * problems, we're done.
 		 */
 		ret = xfarray_foliosort(si, lo, hi);
-		if (ret < 0) {
-			error = ret;
+		if (ret < 0)
 			goto out_free;
-		}
 		if (ret == 1) {
 			si->stack_depth--;
 			continue;

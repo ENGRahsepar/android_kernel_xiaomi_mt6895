@@ -789,7 +789,7 @@ enum sctp_disposition sctp_sf_do_5_1D_ce(struct net *net,
 
 	peer_init = (struct sctp_init_chunk *)(chunk->subh.cookie_hdr + 1);
 	cid = peer_init->chunk_hdr.type;
-	if (!sctp_sk(sk)->hmac &&
+	if (!sctp_sk(sk)->cookie_auth_enable &&
 	    !sctp_verify_init(net, ep, asoc, cid, peer_init, chunk,
 			      &err_chk_p)) {
 		sctp_association_free(new_asoc);
@@ -814,7 +814,7 @@ enum sctp_disposition sctp_sf_do_5_1D_ce(struct net *net,
 	 * effects--it is safe to run them here.
 	 */
 	if (!sctp_process_init(new_asoc, chunk,
-			       &new_asoc->c.peer_addr,
+			       &chunk->subh.cookie_hdr->c.peer_addr,
 			       peer_init, GFP_ATOMIC))
 		goto nomem_init;
 
@@ -2306,7 +2306,7 @@ enum sctp_disposition sctp_sf_do_5_2_4_dupcook(
 		peer_init = (struct sctp_init_chunk *)
 				(chunk->subh.cookie_hdr + 1);
 		cid = peer_init->chunk_hdr.type;
-		if (!sctp_sk(ep->base.sk)->hmac &&
+		if (!sctp_sk(ep->base.sk)->cookie_auth_enable &&
 		    !sctp_verify_init(net, ep, asoc, cid, peer_init, chunk,
 				      &err_chk_p)) {
 			sctp_association_free(new_asoc);
@@ -4407,7 +4407,7 @@ static enum sctp_ierror sctp_sf_authenticate(
 	struct sctp_shared_key *sh_key = NULL;
 	struct sctp_authhdr *auth_hdr;
 	__u8 *save_digest, *digest;
-	struct sctp_hmac *hmac;
+	const struct sctp_hmac *hmac;
 	unsigned int sig_len;
 	__u16 key_id;
 
@@ -4457,9 +4457,12 @@ static enum sctp_ierror sctp_sf_authenticate(
 
 	memset(digest, 0, sig_len);
 
-	sctp_auth_calculate_hmac(asoc, chunk->skb,
-				 (struct sctp_auth_chunk *)chunk->chunk_hdr,
-				 sh_key, GFP_ATOMIC);
+	if (sctp_auth_calculate_hmac(asoc, chunk->skb,
+				     (struct sctp_auth_chunk *)chunk->chunk_hdr,
+				     sh_key, GFP_ATOMIC)) {
+		kfree(save_digest);
+		return SCTP_IERROR_NOMEM;
+	}
 
 	/* Discard the packet if the digests do not match */
 	if (crypto_memneq(save_digest, digest, sig_len)) {

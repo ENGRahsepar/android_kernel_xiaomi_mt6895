@@ -9,7 +9,11 @@ use crate::{
     bindings,
     fs::File,
     prelude::*,
-    sync::{CondVar, LockClassKey},
+    sync::{
+        rcu::synchronize_rcu,
+        CondVar,
+        LockClassKey, //
+    }, //
     types::Opaque, //
 };
 use core::{
@@ -80,17 +84,10 @@ pub struct PollCondVar {
 
 impl PollCondVar {
     /// Constructs a new condvar initialiser.
-    pub fn new(name: &'static CStr, key: &'static LockClassKey) -> impl PinInit<Self> {
+    pub fn new(name: &'static CStr, key: Pin<&'static LockClassKey>) -> impl PinInit<Self> {
         pin_init!(Self {
             inner <- CondVar::new(name, key),
         })
-    }
-
-    /// Clear anything registered using `register_wait`.
-    pub fn clear(&self) {
-        // SAFETY: The pointer points at a valid `wait_queue_head`. The destructor waits an rcu
-        // grace period before the wait queue is freed.
-        unsafe { bindings::__wake_up_pollfree(self.inner.wait_queue_head.get()) };
     }
 }
 
@@ -105,13 +102,15 @@ impl Deref for PollCondVar {
 
 #[pinned_drop]
 impl PinnedDrop for PollCondVar {
+    #[inline]
     fn drop(self: Pin<&mut Self>) {
-        self.clear();
+        // Clear anything registered using `register_wait`.
+        //
+        // SAFETY: The pointer points at a valid `wait_queue_head`.
+        unsafe { bindings::__wake_up_pollfree(self.inner.wait_queue_head.get()) };
 
         // Wait for epoll items to be properly removed.
-        //
-        // SAFETY: Just an FFI call.
-        unsafe { bindings::synchronize_rcu() };
+        synchronize_rcu();
     }
 }
 
@@ -127,7 +126,7 @@ pub struct PollCondVarBox {
 struct PollCondVarBoxInner {
     #[pin]
     inner: PollCondVar,
-    rcu: Opaque<bindings::callback_head>,
+    rcu: Opaque<bindings::kvfree_rcu_head>,
 }
 
 // SAFETY: PollCondVar is Send
@@ -137,7 +136,7 @@ unsafe impl Sync for PollCondVarBoxInner {}
 
 impl PollCondVarBox {
     /// Constructs a new boxed [`PollCondVar`].
-    pub fn new(name: &'static CStr, key: &'static LockClassKey) -> Result<Self, AllocError> {
+    pub fn new(name: &'static CStr, key: Pin<&'static LockClassKey>) -> Result<Self, AllocError> {
         let b = KBox::pin_init(
             pin_init!(PollCondVarBoxInner {
                 inner <- PollCondVar::new(name, key),
@@ -161,6 +160,7 @@ impl Deref for PollCondVarBox {
 }
 
 impl Drop for PollCondVarBox {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: ManuallyDrop::take ok because not already taken.
         let boxed = unsafe { ManuallyDrop::take(&mut self.inner) };

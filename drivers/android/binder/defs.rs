@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 
-// Copyright (C) 2024 Google LLC.
+// Copyright (C) 2025 Google LLC.
 
 use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
+use core::ptr;
+
 use kernel::{
-    types::{AsBytes, FromBytes},
+    transmute::{AsBytes, FromBytes},
     uapi::{self, *},
 };
 
@@ -83,8 +85,7 @@ pub_no_prefix!(
     TF_ONE_WAY,
     TF_ACCEPT_FDS,
     TF_CLEAR_BUF,
-    TF_UPDATE_TXN,
-    TF_DEFER_COMPLETE,
+    TF_UPDATE_TXN
 );
 
 pub(crate) use uapi::{
@@ -102,6 +103,7 @@ macro_rules! decl_wrapper {
 
         // SAFETY: This macro is only used with types where this is ok.
         unsafe impl FromBytes for $newname {}
+        // SAFETY: This macro is only used with types where this is ok.
         unsafe impl AsBytes for $newname {}
 
         impl Deref for $newname {
@@ -154,7 +156,7 @@ decl_wrapper!(ExtendedError, uapi::binder_extended_error);
 impl BinderVersion {
     pub(crate) fn current() -> Self {
         Self(MaybeUninit::new(uapi::binder_version {
-            protocol_version: BINDER_CURRENT_PROTOCOL_VERSION as _,
+            protocol_version: BINDER_CURRENT_PROTOCOL_VERSION as i32,
         }))
     }
 }
@@ -173,8 +175,8 @@ impl BinderTransactionDataSecctx {
     pub(crate) fn tr_data(&mut self) -> &mut BinderTransactionData {
         // SAFETY: Transparent wrapper is safe to transmute.
         unsafe {
-            &mut *(&mut self.transaction_data as *mut uapi::binder_transaction_data
-                as *mut BinderTransactionData)
+            &mut *(ptr::from_mut::<uapi::binder_transaction_data>(&mut self.transaction_data)
+                .cast::<BinderTransactionData>())
         }
     }
 }

@@ -2,13 +2,12 @@
 /*
  * Performance events ring-buffer code:
  *
- *  Copyright (C) 2008 Thomas Gleixner <tglx@linutronix.de>
+ *  Copyright (C) 2008 Linutronix GmbH, Thomas Gleixner <tglx@kernel.org>
  *  Copyright (C) 2008-2011 Red Hat, Inc., Ingo Molnar
  *  Copyright (C) 2008-2011 Red Hat, Inc., Peter Zijlstra
  *  Copyright  ©  2009 Paul Mackerras, IBM Corp. <paulus@au1.ibm.com>
  */
 
-#include <linux/page_size_compat_defs.h>
 #include <linux/perf_event.h>
 #include <linux/vmalloc.h>
 #include <linux/slab.h>
@@ -340,6 +339,8 @@ ring_buffer_init(struct perf_buffer *rb, long watermark, int flags)
 		rb->paused = 1;
 
 	mutex_init(&rb->aux_mutex);
+	rb->mmap_user = get_current_user();
+	refcount_set(&rb->mmap_count, 1);
 }
 
 void perf_aux_output_flag(struct perf_output_handle *handle, u64 flags)
@@ -400,7 +401,7 @@ void *perf_aux_output_begin(struct perf_output_handle *handle,
 	 * the same order, see perf_mmap_close. Otherwise we end up freeing
 	 * aux pages in this path, which is a bug, because in_atomic().
 	 */
-	if (!atomic_read(&rb->aux_mmap_count))
+	if (!refcount_read(&rb->aux_mmap_count))
 		goto err;
 
 	if (!refcount_inc_not_zero(&rb->aux_refcount))
@@ -441,7 +442,7 @@ void *perf_aux_output_begin(struct perf_output_handle *handle,
 		 * store that will be enabled on successful return
 		 */
 		if (!handle->size) { /* A, matches D */
-			event->pending_disable = smp_processor_id();
+			perf_event_disable_inatomic(handle->event);
 			perf_output_wakeup(handle);
 			WRITE_ONCE(rb->aux_nest, 0);
 			goto err_put;
@@ -531,7 +532,7 @@ void perf_aux_output_end(struct perf_output_handle *handle, unsigned long size)
 
 	if (wakeup) {
 		if (handle->aux_flags & PERF_AUX_FLAG_TRUNCATED)
-			handle->event->pending_disable = smp_processor_id();
+			perf_event_disable_inatomic(handle->event);
 		perf_output_wakeup(handle);
 	}
 
@@ -649,7 +650,6 @@ static void rb_free_aux_page(struct perf_buffer *rb, int idx)
 	struct page *page = virt_to_page(rb->aux_pages[idx]);
 
 	ClearPagePrivate(page);
-	page->mapping = NULL;
 	__free_page(page);
 }
 
@@ -810,57 +810,33 @@ void rb_free_aux(struct perf_buffer *rb)
 static struct page *
 __perf_mmap_to_page(struct perf_buffer *rb, unsigned long pgoff)
 {
-	int metadata_pages = __PAGE_SIZE / PAGE_SIZE;
-
-	/* Use '>=' since we explicitly include the user/metadata page(s). */
-	if (pgoff >= rb->nr_pages + metadata_pages)
+	if (pgoff > rb->nr_pages)
 		return NULL;
 
-	if (pgoff < metadata_pages)
-		return virt_to_page(rb->user_page + pgoff * PAGE_SIZE);
+	if (pgoff == 0)
+		return virt_to_page(rb->user_page);
 
-	return virt_to_page(rb->data_pages[pgoff - metadata_pages]);
+	return virt_to_page(rb->data_pages[pgoff - 1]);
 }
 
-static void *__perf_mmap_alloc(int cpu, int order)
+static void *perf_mmap_alloc_page(int cpu)
 {
 	struct page *page;
 	int node;
 
 	node = (cpu == -1) ? cpu : cpu_to_node(cpu);
-	page = alloc_pages_node(node, GFP_KERNEL | __GFP_ZERO, order);
+	page = alloc_pages_node(node, GFP_KERNEL | __GFP_ZERO, 0);
 	if (!page)
 		return NULL;
 
 	return page_address(page);
 }
 
-static void __perf_mmap_free(void *addr, int order)
+static void perf_mmap_free_page(void *addr)
 {
 	struct page *page = virt_to_page(addr);
 
-	page->mapping = NULL;
-	__free_pages(page, order);
-}
-
-static void *perf_mmap_alloc_page(int cpu)
-{
-	return __perf_mmap_alloc(cpu, 0);
-}
-
-static void perf_mmap_free_page(void *addr)
-{
-	__perf_mmap_free(addr, 0);
-}
-
-static inline void *perf_mmap_alloc_metadata_page(int cpu)
-{
-	return __perf_mmap_alloc(cpu, get_order(__PAGE_SIZE));
-}
-
-static inline void perf_mmap_free_metadata_page(void *addr)
-{
-	__perf_mmap_free(addr, get_order(__PAGE_SIZE));
+	__free_page(page);
 }
 
 struct perf_buffer *rb_alloc(int nr_pages, long watermark, int cpu, int flags)
@@ -880,7 +856,7 @@ struct perf_buffer *rb_alloc(int nr_pages, long watermark, int cpu, int flags)
 	if (!rb)
 		goto fail;
 
-	rb->user_page = perf_mmap_alloc_metadata_page(cpu);
+	rb->user_page = perf_mmap_alloc_page(cpu);
 	if (!rb->user_page)
 		goto fail_user_page;
 
@@ -900,7 +876,7 @@ fail_data_pages:
 	for (i--; i >= 0; i--)
 		perf_mmap_free_page(rb->data_pages[i]);
 
-	perf_mmap_free_metadata_page(rb->user_page);
+	perf_mmap_free_page(rb->user_page);
 
 fail_user_page:
 	kfree(rb);
@@ -913,7 +889,7 @@ void rb_free(struct perf_buffer *rb)
 {
 	int i;
 
-	perf_mmap_free_metadata_page(rb->user_page);
+	perf_mmap_free_page(rb->user_page);
 	for (i = 0; i < rb->nr_pages; i++)
 		perf_mmap_free_page(rb->data_pages[i]);
 	kfree(rb);
@@ -923,38 +899,20 @@ void rb_free(struct perf_buffer *rb)
 static struct page *
 __perf_mmap_to_page(struct perf_buffer *rb, unsigned long pgoff)
 {
-	int metadata_pages = __PAGE_SIZE / PAGE_SIZE;
-
-	/* Use '>=' since we explicitly add the user/metadata page(s). */
-	if (pgoff >= data_page_nr(rb) + metadata_pages)
+	/* The '>' counts in the user page. */
+	if (pgoff > data_page_nr(rb))
 		return NULL;
 
 	return vmalloc_to_page((void *)rb->user_page + pgoff * PAGE_SIZE);
 }
 
-static void perf_mmap_unmark_page(void *addr)
-{
-	struct page *page = vmalloc_to_page(addr);
-
-	page->mapping = NULL;
-}
-
 static void rb_free_work(struct work_struct *work)
 {
-	int metadata_pages = __PAGE_SIZE / PAGE_SIZE;
 	struct perf_buffer *rb;
-	void *base;
-	int i, nr;
 
 	rb = container_of(work, struct perf_buffer, work);
-	nr = data_page_nr(rb);
 
-	base = rb->user_page;
-	/* Use '<' since we explicitly include the user/metadata page(s). */
-	for (i = 0; i < nr + metadata_pages; i++)
-		perf_mmap_unmark_page(base + (i * PAGE_SIZE));
-
-	vfree(base);
+	vfree(rb->user_page);
 	kfree(rb);
 }
 
@@ -969,7 +927,6 @@ struct perf_buffer *rb_alloc(int nr_pages, long watermark, int cpu, int flags)
 	unsigned long size;
 	void *all_buf;
 	int node;
-	int metadata_pages = __PAGE_SIZE / PAGE_SIZE;
 
 	size = sizeof(struct perf_buffer);
 	size += sizeof(void *);
@@ -981,12 +938,12 @@ struct perf_buffer *rb_alloc(int nr_pages, long watermark, int cpu, int flags)
 
 	INIT_WORK(&rb->work, rb_free_work);
 
-	all_buf = vmalloc_user((nr_pages + metadata_pages) * PAGE_SIZE);
+	all_buf = vmalloc_user((nr_pages + 1) * PAGE_SIZE);
 	if (!all_buf)
 		goto fail_all_buf;
 
 	rb->user_page = all_buf;
-	rb->data_pages[0] = all_buf + __PAGE_SIZE;
+	rb->data_pages[0] = all_buf + PAGE_SIZE;
 	if (nr_pages) {
 		rb->nr_pages = 1;
 		rb->page_order = ilog2(nr_pages);

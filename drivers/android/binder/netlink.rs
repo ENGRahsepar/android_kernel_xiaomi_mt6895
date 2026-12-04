@@ -3,7 +3,6 @@
 
 #![allow(unreachable_pub, clippy::wrong_self_convention)]
 use kernel::{
-    ffi::c_int,
     net::netlink::{
         Family,
         GenlMsg,
@@ -14,14 +13,13 @@ use kernel::{
 };
 
 pub static BINDER_NL_FAMILY: Family = Family::const_new(
-    &crate::THIS_MODULE,
+    kernel::module::this_module::<crate::LocalModule>(),
     kernel::uapi::BINDER_FAMILY_NAME,
     kernel::uapi::BINDER_FAMILY_VERSION,
     &BINDER_NL_FAMILY_MCGRPS,
 );
 
-static BINDER_NL_FAMILY_MCGRPS: [MulticastGroup; 1] =
-    [MulticastGroup::const_new(kernel::c_str!("report"))];
+static BINDER_NL_FAMILY_MCGRPS: [MulticastGroup; 1] = [MulticastGroup::const_new(c"report")];
 
 /// A multicast event sent to userspace subscribers to notify them about
 /// binder transaction failures. The generated report provides the full

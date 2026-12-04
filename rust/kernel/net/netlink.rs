@@ -8,12 +8,13 @@
 //!
 //! C header: [`include/net/genetlink.h`](srctree/include/net/genetlink.h)
 
-use crate::{
+use kernel::{
     alloc::{self, AllocError},
     error::to_result,
-    ffi::{c_int, c_void},
+    num::casts::u16_as_usize,
     prelude::*,
-    types::{AsBytes, Opaque},
+    transmute::AsBytes,
+    types::Opaque,
     ThisModule,
 };
 
@@ -86,9 +87,17 @@ impl GenlMsg {
     where
         T: ?Sized + AsBytes,
     {
+        // `nla_len` is a 16-bit field that encodes the total attribute length
+        // (header + payload). Subtracting the header size from `u16::MAX` gives
+        // the largest payload that still fits within that field.
+        const MAX_PAYLOAD_LEN: usize = u16_as_usize(u16::MAX) - size_of::<bindings::nlattr>();
+
         let skb = self.skb.skb.as_ptr();
         let len = size_of_val(value);
         let ptr = core::ptr::from_ref(value).cast::<c_void>();
+        if len > MAX_PAYLOAD_LEN {
+            return Err(EMSGSIZE);
+        }
         // SAFETY: `skb` is valid by `NetlinkSkBuff` type invariants, and the provided value is
         // readable and initialized for its `size_of` bytes.
         to_result(unsafe { bindings::nla_put(skb, attrtype, len as c_int, ptr) })
@@ -103,7 +112,7 @@ impl GenlMsg {
     /// Puts a string attribute into the message.
     #[inline]
     pub fn put_string(&mut self, attrtype: c_int, value: &CStr) -> Result {
-        self.put(attrtype, value.as_bytes_with_nul())
+        self.put(attrtype, value.to_bytes_with_nul())
     }
 
     /// Puts a flag attribute into the message.
@@ -212,8 +221,7 @@ impl Family {
             module: module.as_ptr(),
             mcgrps: mcgrps.as_ptr().cast(),
             n_mcgrps,
-            // SAFETY: All zeroes is safe for the `genl_family` type.
-            ..unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
+            ..pin_init::zeroed()
         };
         if CStr::from_bytes_with_nul(name).is_err() {
             panic!("genl_family name not nul-terminated");
@@ -260,11 +268,9 @@ impl MulticastGroup {
     ///
     /// Intended to be used from const context only. Will panic if provided with invalid arguments.
     pub const fn const_new(name: &CStr) -> MulticastGroup {
-        // SAFETY: All zeroes is safe for the `genl_multicast_group` type.
-        let mut group: bindings::genl_multicast_group =
-            unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
+        let mut group: bindings::genl_multicast_group = pin_init::zeroed();
 
-        let name = name.as_bytes_with_nul();
+        let name = name.to_bytes_with_nul();
         if group.name.len() < name.len() {
             panic!("genl_multicast_group name too long");
         }

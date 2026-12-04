@@ -8,9 +8,11 @@
 #include <linux/delay.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/fs_parser.h>
 #include <linux/fs_stack.h>
 #include <linux/fsnotify.h>
 #include <linux/fsverity.h>
+#include <linux/lockdep.h>
 #include <linux/mmap_lock.h>
 #include <linux/namei.h>
 #include <linux/pagemap.h>
@@ -29,15 +31,20 @@
 #include "sysfs.h"
 #include "verity.h"
 
-static int incfs_remount_fs(struct super_block *sb, int *flags, char *data);
+static int incfs_parse_param(struct fs_context *fc, struct fs_parameter *param);
+static int incfs_get_tree(struct fs_context *fc);
+static int incfs_reconfigure(struct fs_context *fc);
+static void incfs_fc_free(struct fs_context *fc);
+static int incfs_fc_dup(struct fs_context *fc, struct fs_context *src_fc);
 
-static int dentry_revalidate(struct dentry *dentry, unsigned int flags);
+static int dentry_revalidate(struct inode *dir, const struct qstr *name,
+		struct dentry *dentry, unsigned int flags);
 static void dentry_release(struct dentry *d);
 
 static int iterate_incfs_dir(struct file *file, struct dir_context *ctx);
 static struct dentry *dir_lookup(struct inode *dir_inode,
 		struct dentry *dentry, unsigned int flags);
-static int dir_mkdir(struct mnt_idmap *idmap, struct inode *dir,
+static struct dentry *dir_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 		     struct dentry *dentry, umode_t mode);
 static int dir_unlink(struct inode *dir, struct dentry *dentry);
 static int dir_link(struct dentry *old_dentry, struct inode *dir,
@@ -57,9 +64,9 @@ static long incfs_compat_ioctl(struct file *file, unsigned int cmd,
 			 unsigned long arg);
 #endif
 
-static struct inode *alloc_inode(struct super_block *sb);
-static void free_inode(struct inode *inode);
-static void evict_inode(struct inode *inode);
+static struct inode *incfs_alloc_inode(struct super_block *sb);
+static void incfs_free_inode(struct inode *inode);
+static void incfs_evict_inode(struct inode *inode);
 
 static int incfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			 struct iattr *ia);
@@ -73,15 +80,22 @@ static ssize_t incfs_setxattr(struct mnt_idmap *idmap, struct dentry *d,
 			      int flags);
 static ssize_t incfs_listxattr(struct dentry *d, char *list, size_t size);
 
-static int show_options(struct seq_file *, struct dentry *);
+static int incfs_show_options(struct seq_file *, struct dentry *);
 
 static const struct super_operations incfs_super_ops = {
 	.statfs = simple_statfs,
-	.remount_fs = incfs_remount_fs,
-	.alloc_inode	= alloc_inode,
-	.destroy_inode	= free_inode,
-	.evict_inode = evict_inode,
-	.show_options = show_options
+	.alloc_inode	= incfs_alloc_inode,
+	.destroy_inode	= incfs_free_inode,
+	.evict_inode = incfs_evict_inode,
+	.show_options = incfs_show_options
+};
+
+static const struct fs_context_operations incfs_context_ops = {
+	.parse_param    = incfs_parse_param,
+	.get_tree       = incfs_get_tree,
+	.reconfigure    = incfs_reconfigure,
+	.free           = incfs_fc_free,
+	.dup		= incfs_fc_dup,
 };
 
 static int dir_rename_wrap(struct mnt_idmap *idmap, struct inode *old_dir,
@@ -122,7 +136,28 @@ static const struct address_space_operations incfs_address_space_ops = {
 
 static vm_fault_t incfs_fault(struct vm_fault *vmf)
 {
-	vmf->flags &= ~FAULT_FLAG_ALLOW_RETRY;
+	struct file *file = vmf->vma->vm_file;
+	struct data_file *df = get_incfs_data_file(file);
+	struct backing_file_context *bfc = df ? df->df_backing_file_context : NULL;
+
+	/*
+	 * This is something of a kludge
+	 * We want to retry if the read from the underlying file is interrupted,
+	 * but not if the read fails because the stored data is corrupt since the
+	 * latter causes an infinite loop.
+	 *
+	 * However, whether we wish to retry must be set before we call
+	 * filemap_fault, *and* there is no way of getting the read error code out
+	 * of filemap_fault.
+	 *
+	 * So unless there is a robust solution to both the above problems, we can
+	 * solve the actual issues we have encoutered by retrying unless there is
+	 * known corruption in the backing file. This does mean that we won't retry
+	 * with a corrupt backing file if a (good) read is interrupted, but we
+	 * don't really handle corruption well anyway at this time.
+	 */
+	if (bfc && bfc->bc_has_bad_block)
+		vmf->flags &= ~FAULT_FLAG_ALLOW_RETRY;
 	return filemap_fault(vmf);
 }
 
@@ -201,96 +236,6 @@ struct inode_search {
 	bool verity;
 };
 
-enum parse_parameter {
-	Opt_read_timeout,
-	Opt_readahead_pages,
-	Opt_rlog_pages,
-	Opt_rlog_wakeup_cnt,
-	Opt_report_uid,
-	Opt_sysfs_name,
-	Opt_err
-};
-
-static const match_table_t option_tokens = {
-	{ Opt_read_timeout, "read_timeout_ms=%u" },
-	{ Opt_readahead_pages, "readahead=%u" },
-	{ Opt_rlog_pages, "rlog_pages=%u" },
-	{ Opt_rlog_wakeup_cnt, "rlog_wakeup_cnt=%u" },
-	{ Opt_report_uid, "report_uid" },
-	{ Opt_sysfs_name, "sysfs_name=%s" },
-	{ Opt_err, NULL }
-};
-
-static void free_options(struct mount_options *opts)
-{
-	kfree(opts->sysfs_name);
-	opts->sysfs_name = NULL;
-}
-
-static int parse_options(struct mount_options *opts, char *str)
-{
-	substring_t args[MAX_OPT_ARGS];
-	int value;
-	char *position;
-
-	if (opts == NULL)
-		return -EFAULT;
-
-	*opts = (struct mount_options) {
-		.read_timeout_ms = 1000, /* Default: 1s */
-		.readahead_pages = 10,
-		.read_log_pages = 2,
-		.read_log_wakeup_count = 10,
-	};
-
-	if (str == NULL || *str == 0)
-		return 0;
-
-	while ((position = strsep(&str, ",")) != NULL) {
-		int token;
-
-		if (!*position)
-			continue;
-
-		token = match_token(position, option_tokens, args);
-
-		switch (token) {
-		case Opt_read_timeout:
-			if (match_int(&args[0], &value))
-				return -EINVAL;
-			if (value > 3600000)
-				return -EINVAL;
-			opts->read_timeout_ms = value;
-			break;
-		case Opt_readahead_pages:
-			if (match_int(&args[0], &value))
-				return -EINVAL;
-			opts->readahead_pages = value;
-			break;
-		case Opt_rlog_pages:
-			if (match_int(&args[0], &value))
-				return -EINVAL;
-			opts->read_log_pages = value;
-			break;
-		case Opt_rlog_wakeup_cnt:
-			if (match_int(&args[0], &value))
-				return -EINVAL;
-			opts->read_log_wakeup_count = value;
-			break;
-		case Opt_report_uid:
-			opts->report_uid = true;
-			break;
-		case Opt_sysfs_name:
-			opts->sysfs_name = match_strdup(&args[0]);
-			break;
-		default:
-			free_options(opts);
-			return -EINVAL;
-		}
-	}
-
-	return 0;
-}
 
 /* Read file size from the attribute. Quicker than reading the header */
 static u64 read_size_attr(struct dentry *backing_dentry)
@@ -327,6 +272,28 @@ static int inode_test(struct inode *inode, void *opaque)
 		inode->i_ino == search->ino;
 }
 
+#ifdef CONFIG_LOCKDEP
+#define INCFS_MAX_NESTING FILESYSTEM_MAX_STACK_DEPTH
+
+static inline void incfs_lockdep_annotate_inode_mutex_key(struct inode *inode)
+{
+	static struct lock_class_key incfs_i_mutex_key[INCFS_MAX_NESTING];
+	static struct lock_class_key incfs_i_mutex_dir_key[INCFS_MAX_NESTING];
+
+	int depth = inode->i_sb->s_stack_depth - 1;
+
+	if (WARN_ON_ONCE(depth < 0 || depth >= INCFS_MAX_NESTING))
+		depth = 0;
+
+	if (S_ISDIR(inode->i_mode))
+		lockdep_set_class(&inode->i_rwsem, &incfs_i_mutex_dir_key[depth]);
+	else
+		lockdep_set_class(&inode->i_rwsem, &incfs_i_mutex_key[depth]);
+}
+#else
+static inline void incfs_lockdep_annotate_inode_mutex_key(struct inode *inode) {}
+#endif
+
 static int inode_set(struct inode *inode, void *opaque)
 {
 	struct inode_search *search = opaque;
@@ -335,6 +302,7 @@ static int inode_set(struct inode *inode, void *opaque)
 	struct inode *backing_inode = d_inode(backing_dentry);
 
 	fsstack_copy_attr_all(inode, backing_inode);
+	incfs_lockdep_annotate_inode_mutex_key(inode);
 	if (S_ISREG(inode->i_mode)) {
 		u64 size = search->size;
 
@@ -365,7 +333,7 @@ static int inode_set(struct inode *inode, void *opaque)
 	inode_set_atime_to_ts(inode, inode_get_atime(backing_inode));
 	inode->i_ino = backing_inode->i_ino;
 	if (backing_inode->i_ino < INCFS_START_INO_RANGE) {
-		pr_warn("incfs: ino conflict with backing FS %ld\n",
+		pr_warn("incfs: ino conflict with backing FS %lld\n",
 			backing_inode->i_ino);
 	}
 
@@ -388,7 +356,7 @@ static struct inode *fetch_regular_inode(struct super_block *sb,
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
 
-	if (inode->i_state & I_NEW)
+	if (inode_state_read_once(inode) & I_NEW)
 		unlock_new_inode(inode);
 
 	return inode;
@@ -452,7 +420,6 @@ static struct dentry *open_or_create_special_dir(struct dentry *backing_dir,
 {
 	struct dentry *index_dentry;
 	struct inode *backing_inode = d_inode(backing_dir);
-	int err = 0;
 
 	index_dentry = incfs_lookup_dentry(backing_dir, name);
 	if (!index_dentry) {
@@ -467,12 +434,13 @@ static struct dentry *open_or_create_special_dir(struct dentry *backing_dir,
 
 	/* Index needs to be created. */
 	inode_lock_nested(backing_inode, I_MUTEX_PARENT);
-	err = vfs_mkdir(&nop_mnt_idmap, backing_inode, index_dentry, 0777);
+	index_dentry = vfs_mkdir(&nop_mnt_idmap, backing_inode, index_dentry,
+				 0777, NULL);
 	inode_unlock(backing_inode);
 
-	if (err) {
+	if (IS_ERR(index_dentry)) {
 		dput(index_dentry);
-		return ERR_PTR(err);
+		return ERR_CAST(index_dentry);
 	}
 
 	if (!d_really_is_positive(index_dentry) ||
@@ -598,7 +566,14 @@ err:
 	else
 		result = 0;
 	if (total_read < PAGE_SIZE)
-		zero_user(page, total_read, PAGE_SIZE - total_read);
+		memzero_page(page, total_read, PAGE_SIZE - total_read);
+
+	if (result == -EBADMSG) {
+		struct backing_file_context *bfc = df ? df->df_backing_file_context : NULL;
+
+		if (bfc)
+			bfc->bc_has_bad_block = 1;
+	}
 
 	if (result == 0)
 		SetPageUptodate(page);
@@ -648,7 +623,7 @@ static int incfs_rmdir(struct dentry *dentry)
 	int error = 0;
 
 	inode_lock_nested(pinode, I_MUTEX_PARENT);
-	error = vfs_rmdir(&nop_mnt_idmap, pinode, dentry);
+	error = vfs_rmdir(&nop_mnt_idmap, pinode, dentry, NULL);
 	inode_unlock(pinode);
 
 	dput(parent_dentry);
@@ -670,8 +645,7 @@ static void notify_unlink(struct dentry *dentry, const char *file_id_str,
 	if (take_lock)
 		dir = incfs_lookup_dentry(root, special_directory);
 	else
-		dir = lookup_one_len(special_directory, root,
-				     strlen(special_directory));
+		dir = lookup_noperm(&QSTR(special_directory), root);
 
 	if (IS_ERR(dir)) {
 		error = PTR_ERR(dir);
@@ -1064,7 +1038,7 @@ out:
 	return ERR_PTR(err);
 }
 
-static int dir_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode)
+static struct dentry *dir_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry, umode_t mode)
 {
 	struct mount_info *mi = get_mount_info(dir->i_sb);
 	struct inode_info *dir_node = get_incfs_node(dir);
@@ -1074,11 +1048,11 @@ static int dir_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry *
 
 
 	if (!mi || !dir_node || !dir_node->n_backing_inode)
-		return -EBADF;
+		return ERR_PTR(-EBADF);
 
 	err = mutex_lock_interruptible(&mi->mi_dir_struct_mutex);
 	if (err)
-		return err;
+		return ERR_PTR(err);
 
 	get_incfs_backing_path(dentry, &backing_path);
 	backing_dentry = backing_path.dentry;
@@ -1100,9 +1074,10 @@ static int dir_mkdir(struct mnt_idmap *idmap, struct inode *dir, struct dentry *
 		goto out;
 	}
 	inode_lock_nested(dir_node->n_backing_inode, I_MUTEX_PARENT);
-	err = vfs_mkdir(idmap, dir_node->n_backing_inode, backing_dentry, mode | 0222);
+	backing_dentry = vfs_mkdir(idmap, dir_node->n_backing_inode,
+				   backing_dentry, mode | 0222, NULL);
 	inode_unlock(dir_node->n_backing_inode);
-	if (!err) {
+	if (!IS_ERR(backing_dentry)) {
 		struct inode *inode = NULL;
 
 		if (d_really_is_negative(backing_dentry) ||
@@ -1128,7 +1103,7 @@ path_err:
 	mutex_unlock(&mi->mi_dir_struct_mutex);
 	if (err)
 		pr_debug("incfs: %s err:%d\n", __func__, err);
-	return err;
+	return ERR_PTR(err);
 }
 
 /*
@@ -1374,7 +1349,6 @@ static int dir_rename(struct inode *old_dir, struct dentry *old_dentry,
 	struct dentry *backing_old_dir_dentry;
 	struct dentry *backing_new_dir_dentry;
 	struct inode *target_inode;
-	struct dentry *trap;
 	struct renamedata rd = {};
 	int error = 0;
 
@@ -1392,39 +1366,26 @@ static int dir_rename(struct inode *old_dir, struct dentry *old_dentry,
 	}
 
 	backing_new_dentry = get_incfs_dentry(new_dentry)->backing_path.dentry;
-	dget(backing_old_dentry);
-	dget(backing_new_dentry);
-
-	backing_old_dir_dentry = dget_parent(backing_old_dentry);
-	backing_new_dir_dentry = dget_parent(backing_new_dentry);
+	backing_old_dir_dentry = backing_old_dentry->d_parent;
+	backing_new_dir_dentry = backing_new_dentry->d_parent;
 	target_inode = d_inode(new_dentry);
 
 	if (backing_old_dir_dentry == mi->mi_index_dir ||
 	    backing_old_dir_dentry == mi->mi_incomplete_dir) {
 		/* Direct moves from .index or .incomplete are not allowed. */
 		error = -EBUSY;
-		goto out;
+		goto exit;
 	}
 
-	trap = lock_rename(backing_old_dir_dentry, backing_new_dir_dentry);
-
-	if (trap == backing_old_dentry) {
-		error = -EINVAL;
-		goto unlock_out;
-	}
-	if (trap == backing_new_dentry) {
-		error = -ENOTEMPTY;
-		goto unlock_out;
-	}
-
-	rd.old_dir	= d_inode(backing_old_dir_dentry);
-	rd.old_dentry	= backing_old_dentry;
-	rd.new_dir	= d_inode(backing_new_dir_dentry);
-	rd.new_dentry	= backing_new_dentry;
+	rd.old_parent	= backing_old_dir_dentry;
+	rd.new_parent	= backing_new_dir_dentry;
 	rd.flags	= flags;
-	rd.old_mnt_idmap = &nop_mnt_idmap;
-	rd.new_mnt_idmap = &nop_mnt_idmap;
+	rd.mnt_idmap	= &nop_mnt_idmap;
 	rd.delegated_inode = NULL;
+
+	error = start_renaming_two_dentries(&rd, backing_old_dentry, backing_new_dentry);
+	if (error)
+		goto exit;
 
 	error = vfs_rename(&rd);
 	if (error)
@@ -1437,13 +1398,7 @@ static int dir_rename(struct inode *old_dir, struct dentry *old_dentry,
 		fsstack_copy_attr_all(old_dir, d_inode(backing_old_dir_dentry));
 
 unlock_out:
-	unlock_rename(backing_old_dir_dentry, backing_new_dir_dentry);
-
-out:
-	dput(backing_new_dir_dentry);
-	dput(backing_old_dir_dentry);
-	dput(backing_new_dentry);
-	dput(backing_old_dentry);
+	end_renaming(&rd);
 
 exit:
 	mutex_unlock(&mi->mi_dir_struct_mutex);
@@ -1545,7 +1500,8 @@ static int file_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static int dentry_revalidate(struct dentry *d, unsigned int flags)
+static int dentry_revalidate(struct inode *dir, const struct qstr *name,
+			     struct dentry *d, unsigned int flags)
 {
 	struct path backing_path = {};
 	struct inode_info *info = get_incfs_node(d_inode(d));
@@ -1571,8 +1527,16 @@ static int dentry_revalidate(struct dentry *d, unsigned int flags)
 	}
 
 	if (backing_dentry->d_flags & DCACHE_OP_REVALIDATE) {
-		result = backing_dentry->d_op->d_revalidate(backing_dentry,
-				flags);
+		struct inode_info *dir_info = get_incfs_node(dir);
+		struct inode *backing_dir = dir_info ? dir_info->n_backing_inode : NULL;
+		struct name_snapshot n;
+
+		if (!backing_dir)
+			goto out;
+		take_dentry_name_snapshot(&n, backing_dentry);
+		result = backing_dentry->d_op->d_revalidate(backing_dir,
+			&n.name, backing_dentry, flags);
+		release_dentry_name_snapshot(&n);
 	} else
 		result = 1;
 
@@ -1591,7 +1555,7 @@ static void dentry_release(struct dentry *d)
 	d->d_fsdata = NULL;
 }
 
-static struct inode *alloc_inode(struct super_block *sb)
+static struct inode *incfs_alloc_inode(struct super_block *sb)
 {
 	struct inode_info *node = kzalloc(sizeof(*node), GFP_NOFS);
 
@@ -1602,14 +1566,14 @@ static struct inode *alloc_inode(struct super_block *sb)
 	return &node->n_vfs_inode;
 }
 
-static void free_inode(struct inode *inode)
+static void incfs_free_inode(struct inode *inode)
 {
 	struct inode_info *node = get_incfs_node(inode);
 
 	kfree(node);
 }
 
-static void evict_inode(struct inode *inode)
+static void incfs_evict_inode(struct inode *inode)
 {
 	struct inode_info *node = get_incfs_node(inode);
 
@@ -1791,58 +1755,166 @@ static ssize_t incfs_listxattr(struct dentry *d, char *list, size_t size)
 	return vfs_listxattr(di->backing_path.dentry, list, size);
 }
 
-struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
-			      const char *dev_name, void *data)
+int incfs_init_fs_context(struct fs_context *fc)
 {
-	struct mount_options options = {};
+	struct mount_options *ctx = kzalloc(sizeof(struct mount_options), GFP_KERNEL);
+
+	if (!ctx)
+		return -ENOMEM;
+
+	*ctx = (struct mount_options) {
+		.read_timeout_ms = 1000, /* Default: 1s */
+		.readahead_pages = 10,
+		.read_log_pages = 2,
+		.read_log_wakeup_count = 10,
+	};
+
+	fc->fs_private = ctx;
+	fc->ops = &incfs_context_ops;
+
+	/* i_version is always enabled now */
+	fc->sb_flags |= SB_I_VERSION;
+	return 0;
+}
+
+enum {
+	Opt_read_timeout,
+	Opt_readahead_pages,
+	Opt_rlog_pages,
+	Opt_rlog_wakeup_cnt,
+	Opt_report_uid,
+	Opt_sysfs_name,
+};
+
+const struct fs_parameter_spec incfs_param_specs[] = {
+	fsparam_u32("read_timeout_ms", Opt_read_timeout),
+	fsparam_u32("readahead", Opt_readahead_pages),
+	fsparam_u32("rlog_pages", Opt_rlog_pages),
+	fsparam_u32("rlog_wakeup_cnt", Opt_rlog_wakeup_cnt),
+	fsparam_flag("report_uid", Opt_report_uid),
+	fsparam_file_or_string("sysfs_name", Opt_sysfs_name),
+	{}
+};
+
+static int incfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
+{
+	struct mount_options *ctx = fc->fs_private;
+	struct fs_parse_result result;
+	int token = fs_parse(fc, incfs_param_specs, param, &result);
+
+	if (token < 0)
+		return token;
+
+	switch (token) {
+		case Opt_read_timeout:
+			if (result.uint_32 > 3600000)
+				return -EINVAL;
+			ctx->read_timeout_ms = result.uint_32;
+			return 0;
+		case Opt_readahead_pages:
+			ctx->readahead_pages = result.uint_32;
+			return 0;
+		case Opt_rlog_pages:
+			ctx->read_log_pages = result.uint_32;
+			return 0;
+		case Opt_rlog_wakeup_cnt:
+			ctx->read_log_wakeup_count = result.uint_32;
+			return 0;
+		case Opt_report_uid:
+			ctx->report_uid = true;
+			return 0;
+		case Opt_sysfs_name:
+			swap(ctx->sysfs_name, param->string);
+			return 0;
+		default:
+			return -EINVAL;
+	}
+}
+
+static int incfs_reconfigure(struct fs_context *fc)
+{
+	struct super_block *sb = fc->root->d_sb;
+	struct mount_options *ctx = fc->fs_private;
+	struct mount_info *mi = get_mount_info(sb);
+
+	pr_debug("incfs: %s\n", __func__);
+	sync_filesystem(sb);
+
+	if (ctx->report_uid != mi->mi_options.report_uid) {
+		pr_err("incfs: Can't change report_uid mount option on remount\n");
+		return -EOPNOTSUPP;
+	}
+
+	return incfs_realloc_mount_info(mi, ctx);
+}
+
+static void incfs_fc_free(struct fs_context *fc)
+{
+	struct mount_options *ctx = fc->fs_private;
+
+	if (!ctx)
+		return;
+	kfree(ctx->sysfs_name);
+	kfree(ctx);
+}
+
+static int incfs_fc_dup(struct fs_context *fc, struct fs_context *src_fc)
+{
+	struct mount_options *src_ctx = src_fc->fs_private;
+	struct mount_options *ctx;
+	int err;
+
+	if (!src_ctx)
+		return -EINVAL;
+
+	ctx = kmemdup(src_ctx, sizeof(struct mount_options), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+
+	if (ctx->sysfs_name) {
+		ctx->sysfs_name = kmemdup(ctx->sysfs_name, strlen(ctx->sysfs_name) + 1, GFP_KERNEL);
+		if (!ctx->sysfs_name) {
+			err = -ENOMEM;
+			goto free_ctx;
+		}
+	}
+
+	fc->fs_private = ctx;
+	return 0;
+
+free_ctx:
+	kfree(ctx);
+	return err;
+}
+
+static int incfs_fill_super(struct super_block *sb, struct fs_context *fc)
+{
+	struct mount_options *ctx = fc->fs_private;
 	struct mount_info *mi = NULL;
 	struct path backing_dir_path = {};
 	struct dentry *index_dir = NULL;
 	struct dentry *incomplete_dir = NULL;
 	struct super_block *src_fs_sb = NULL;
 	struct inode *root_inode = NULL;
-	struct super_block *sb = sget(type, NULL, set_anon_super, flags, NULL);
 	bool dir_created = false;
 	int error = 0;
 
-	if (IS_ERR(sb))
-		return ERR_CAST(sb);
-
 	sb->s_op = &incfs_super_ops;
-	sb->s_d_op = &incfs_dentry_ops;
+	set_default_d_op(sb, &incfs_dentry_ops);
 	sb->s_flags |= S_NOATIME;
 	sb->s_magic = INCFS_MAGIC_NUMBER;
 	sb->s_time_gran = 1;
 	sb->s_blocksize = INCFS_DATA_FILE_BLOCK_SIZE;
 	sb->s_blocksize_bits = blksize_bits(sb->s_blocksize);
 	sb->s_xattr = incfs_xattr_ops;
+	sb->s_bdi->ra_pages = ctx->readahead_pages;
 
-	if (!dev_name) {
-		pr_err("incfs: Backing dir is not set, filesystem can't be mounted.\n");
-		error = -ENOENT;
-		goto err_deactivate;
-	}
-
-	error = parse_options(&options, (char *)data);
-	if (error != 0) {
-		pr_err("incfs: Options parsing error. %d\n", error);
-		goto err_deactivate;
-	}
-
-	sb->s_bdi->ra_pages = options.readahead_pages;
-	if (!dev_name) {
-		pr_err("incfs: Backing dir is not set, filesystem can't be mounted.\n");
-		error = -ENOENT;
-		goto err_free_opts;
-	}
-
-	error = kern_path(dev_name, LOOKUP_FOLLOW | LOOKUP_DIRECTORY,
+	error = kern_path(fc->source, LOOKUP_FOLLOW | LOOKUP_DIRECTORY,
 			&backing_dir_path);
 	if (error || backing_dir_path.dentry == NULL ||
 		!d_really_is_positive(backing_dir_path.dentry)) {
-		pr_err("incfs: Error accessing: %s.\n",
-			dev_name);
-		goto err_free_opts;
+		pr_err("incfs: Error accessing: %s.\n", fc->source);
+		goto err_deactivate;
 	}
 	src_fs_sb = backing_dir_path.dentry->d_sb;
 	sb->s_maxbytes = src_fs_sb->s_maxbytes;
@@ -1853,12 +1925,13 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 		goto err_put_path;
 	}
 
-	mi = incfs_alloc_mount_info(sb, &options, &backing_dir_path);
+	mi = incfs_alloc_mount_info(sb, ctx, &backing_dir_path);
 	if (IS_ERR_OR_NULL(mi)) {
 		error = PTR_ERR(mi);
 		pr_err("incfs: Error allocating mount info. %d\n", error);
 		goto err_put_path;
 	}
+	fc->s_fs_info = mi;
 
 	sb->s_fs_info = mi;
 	mi->mi_backing_dir_path = backing_dir_path;
@@ -1867,7 +1940,7 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 	if (IS_ERR_OR_NULL(index_dir)) {
 		error = PTR_ERR(index_dir);
 		pr_err("incfs: Can't find or create .index dir in %s\n",
-			dev_name);
+			fc->source);
 		/* No need to null index_dir since we don't put it */
 		goto err_put_path;
 	}
@@ -1881,7 +1954,7 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 	if (IS_ERR_OR_NULL(incomplete_dir)) {
 		error = PTR_ERR(incomplete_dir);
 		pr_err("incfs: Can't find or create .incomplete dir in %s\n",
-			dev_name);
+			fc->source);
 		/* No need to null incomplete_dir since we don't put it */
 		goto err_put_path;
 	}
@@ -1904,47 +1977,19 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 		goto err_put_path;
 
 	path_put(&backing_dir_path);
-	sb->s_flags |= SB_ACTIVE;
-
-	pr_debug("incfs: mount\n");
-	return dget(sb->s_root);
+	return 0;
 
 err_put_path:
 	path_put(&backing_dir_path);
-err_free_opts:
-	free_options(&options);
 err_deactivate:
 	deactivate_locked_super(sb);
 	pr_err("incfs: mount failed %d\n", error);
-	return ERR_PTR(error);
+	return error;
 }
 
-static int incfs_remount_fs(struct super_block *sb, int *flags, char *data)
+static int incfs_get_tree(struct fs_context *fc)
 {
-	struct mount_options options;
-	struct mount_info *mi = get_mount_info(sb);
-	int err = 0;
-
-	sync_filesystem(sb);
-	err = parse_options(&options, (char *)data);
-	if (err)
-		return err;
-
-	if (options.report_uid != mi->mi_options.report_uid) {
-		pr_err("incfs: Can't change report_uid mount option on remount\n");
-		err = -EOPNOTSUPP;
-		goto out;
-	}
-
-	err = incfs_realloc_mount_info(mi, &options);
-	if (err)
-		goto out;
-
-	pr_debug("incfs: remount\n");
-
-out:
-	free_options(&options);
-	return err;
+	return get_tree_nodev(fc, incfs_fill_super);
 }
 
 void incfs_kill_sb(struct super_block *sb)
@@ -1952,7 +1997,7 @@ void incfs_kill_sb(struct super_block *sb)
 	struct mount_info *mi = sb->s_fs_info;
 	struct inode *dinode = NULL;
 
-	pr_debug("incfs: unmount\n");
+	pr_debug("incfs: incfs_kill_sb\n");
 
 	/*
 	 * We must kill the super before freeing mi, since killing the super
@@ -1968,11 +2013,11 @@ void incfs_kill_sb(struct super_block *sb)
 		if (dinode) {
 			if (mi->mi_index_dir && mi->mi_index_free)
 				vfs_rmdir(&nop_mnt_idmap, dinode,
-					  mi->mi_index_dir);
+					  mi->mi_index_dir, NULL);
 
 			if (mi->mi_incomplete_dir && mi->mi_incomplete_free)
 				vfs_rmdir(&nop_mnt_idmap, dinode,
-					  mi->mi_incomplete_dir);
+					  mi->mi_incomplete_dir, NULL);
 		}
 
 		incfs_free_mount_info(mi);
@@ -1980,7 +2025,7 @@ void incfs_kill_sb(struct super_block *sb)
 	}
 }
 
-static int show_options(struct seq_file *m, struct dentry *root)
+static int incfs_show_options(struct seq_file *m, struct dentry *root)
 {
 	struct mount_info *mi = get_mount_info(root->d_sb);
 

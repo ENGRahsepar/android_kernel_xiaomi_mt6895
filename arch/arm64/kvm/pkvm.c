@@ -5,34 +5,28 @@
  */
 
 #include <linux/arm_ffa.h>
+#include <linux/cma.h>
+#include <linux/cpu.h>
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/initrd.h>
-#include <linux/interval_tree_generic.h>
 #include <linux/io.h>
-#include <linux/iommu.h>
-#include <linux/irqchip/arm-gic-v3.h>
+#include <linux/interval_tree_generic.h>
 #include <linux/kmemleak.h>
 #include <linux/kvm_host.h>
-#include <asm/kvm_mmu.h>
 #include <linux/memblock.h>
-#include <linux/mm.h>
 #include <linux/mutex.h>
 #include <linux/of_address.h>
 #include <linux/of_fdt.h>
 #include <linux/of_reserved_mem.h>
-#include <linux/platform_device.h>
 #include <linux/sort.h>
 
-#include <asm/kvm_host.h>
 #include <asm/kvm_hyp.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_pkvm.h>
 #include <asm/kvm_pkvm_module.h>
-#include <asm/patching.h>
+#include <asm/text-patching.h>
 #include <asm/setup.h>
-
-#include <kvm/device.h>
 
 #include <linux/init_syscalls.h>
 #include <uapi/linux/mount.h>
@@ -40,7 +34,8 @@
 #include "hyp_constants.h"
 #include "hyp_trace.h"
 
-#define PKVM_DEVICE_ASSIGN_COMPAT	"pkvm,device-assignment"
+#define CREATE_TRACE_POINTS
+#include "trace_pkvm.h"
 
 /*
  * Retry the VM creation message for the host for a maximul total
@@ -63,59 +58,72 @@ static unsigned int *hyp_memblock_nr_ptr = &kvm_nvhe_sym(hyp_memblock_nr);
 phys_addr_t hyp_mem_base;
 phys_addr_t hyp_mem_size;
 
-extern struct pkvm_device *kvm_nvhe_sym(registered_devices);
-extern u32 kvm_nvhe_sym(registered_devices_nr);
+#ifdef CONFIG_CMA
+static struct cma *host_s2_cma;
 
-static int cmp_hyp_memblock(const void *p1, const void *p2)
+/*
+ * kvm_hyp_reserve() being called way too early for CMA, this function allows to later-on reserve
+ * the host stage-2 memory pool for the hypervisor.
+ */
+int __init pkvm_host_stage2_reserve(void)
 {
-	const struct memblock_region *r1 = p1;
-	const struct memblock_region *r2 = p2;
+	if (!kvm_nvhe_sym(host_s2_cma_size))
+		return 0;
 
-	return r1->base < r2->base ? -1 : (r1->base > r2->base);
+	if (!cma_alloc(host_s2_cma, cma_get_size(host_s2_cma) >> PAGE_SHIFT, 0, true)) {
+		kvm_err("Failed to Reserve CMA memory for host stage-2\n");
+		return -ENOMEM;
+	}
+
+	return 0;
 }
+#endif
 
-static void __init sort_memblock_regions(void)
+static int __init add_hyp_memblock_region(const struct memblock_region *reg)
 {
-	sort(hyp_memory,
-	     *hyp_memblock_nr_ptr,
-	     sizeof(struct memblock_region),
-	     cmp_hyp_memblock,
-	     NULL);
+	if (*hyp_memblock_nr_ptr >= HYP_MEMBLOCK_REGIONS)
+		return -ENOMEM;
+
+	hyp_memory[*hyp_memblock_nr_ptr] = *reg;
+	(*hyp_memblock_nr_ptr)++;
+
+	return 0;
 }
 
 static int __init register_memblock_regions(void)
 {
+	struct memblock_region pvmfw_reg = {
+		.base	= pvmfw_base,
+		.size	= pvmfw_size,
+		.flags	= MEMBLOCK_NOMAP,
+	};
 	struct memblock_region *reg;
-	bool pvmfw_in_mem = false;
+	bool pvmfw_registered = !pvmfw_size;
+	int ret;
 
 	for_each_mem_region(reg) {
-		if (*hyp_memblock_nr_ptr >= HYP_MEMBLOCK_REGIONS)
-			return -ENOMEM;
+		/* EL2 binary-searches hyp_memory, so insert pvmfw in address order. */
+		if (!pvmfw_registered && pvmfw_base < reg->base + reg->size) {
+			if (memblock_addrs_overlap(reg->base, reg->size, pvmfw_base, pvmfw_size)) {
+				/* If the pvmfw region overlaps a memblock, it must be a subset */
+				if (pvmfw_base < reg->base ||
+				    (pvmfw_base + pvmfw_size) > (reg->base + reg->size))
+					return -EINVAL;
+			} else {
+				ret = add_hyp_memblock_region(&pvmfw_reg);
+				if (ret)
+					return ret;
+			}
+			pvmfw_registered = true;
+		}
 
-		hyp_memory[*hyp_memblock_nr_ptr] = *reg;
-		(*hyp_memblock_nr_ptr)++;
-
-		if (!pvmfw_size || pvmfw_in_mem ||
-			!memblock_addrs_overlap(reg->base, reg->size, pvmfw_base, pvmfw_size))
-			continue;
-		/* If the pvmfw region overlaps a memblock, it must be a subset */
-		if (pvmfw_base < reg->base || (pvmfw_base + pvmfw_size) > (reg->base + reg->size))
-			return -EINVAL;
-		pvmfw_in_mem = true;
+		ret = add_hyp_memblock_region(reg);
+		if (ret)
+			return ret;
 	}
 
-	if (pvmfw_size && !pvmfw_in_mem) {
-		if (*hyp_memblock_nr_ptr >= HYP_MEMBLOCK_REGIONS)
-			return -ENOMEM;
-
-		hyp_memory[*hyp_memblock_nr_ptr] = (struct memblock_region) {
-			.base   = pvmfw_base,
-			.size   = pvmfw_size,
-			.flags  = MEMBLOCK_NOMAP,
-		};
-		(*hyp_memblock_nr_ptr)++;
-	}
-	sort_memblock_regions();
+	if (!pvmfw_registered)
+		return add_hyp_memblock_region(&pvmfw_reg);
 
 	return 0;
 }
@@ -150,112 +158,11 @@ static void __init sort_moveable_regs(void)
 	     NULL);
 }
 
-static int __init register_moveable_fdt_resource(struct device_node *np,
-						 enum pkvm_moveable_reg_type type)
-{
-	struct resource res;
-	u64 start, size;
-	unsigned int j = 0;
-	unsigned int i = kvm_nvhe_sym(pkvm_moveable_regs_nr);
-
-	while(!of_address_to_resource(np, j, &res)) {
-		if (i >= PKVM_NR_MOVEABLE_REGS)
-			return -ENOMEM;
-
-		start = res.start;
-		size = resource_size(&res);
-		if (!PAGE_ALIGNED(start) || !PAGE_ALIGNED(size)) {
-			kvm_err("Not %lu page aligned node: %s\n", PAGE_SIZE, np->full_name);
-			return -EINVAL;
-		}
-
-		moveable_regs[i].start = start;
-		moveable_regs[i].size = size;
-		moveable_regs[i].type = type;
-		i++;
-		j++;
-	}
-
-	kvm_nvhe_sym(pkvm_moveable_regs_nr) = i;
-	return 0;
-}
-
-static int pkvm_register_gic_redist_cb(phys_addr_t phys, u64 size)
-{
-	unsigned int idx = kvm_nvhe_sym(pkvm_moveable_regs_nr);
-
-	if (idx >= PKVM_NR_MOVEABLE_REGS)
-		return -ENOMEM;
-	if (size < SZ_64K)
-		return -EINVAL;
-
-	moveable_regs[idx].start = phys;
-	moveable_regs[idx].size = SZ_64K;
-	moveable_regs[idx].type = PKVM_MREG_EMULATE_MMIO;
-	moveable_regs[idx].cb = lm_alias(&kvm_nvhe_sym(pkvm_handle_rdist_emulation));
-	idx++;
-
-	/* Skip SGI_Base to avoid bottlenecking vgic with emulation */
-
-	if (size >= 3 * SZ_64K) {
-		if (idx >= PKVM_NR_MOVEABLE_REGS)
-			return -ENOMEM;
-
-		moveable_regs[idx].start = phys + SZ_128K;
-		moveable_regs[idx].size = SZ_64K;
-		moveable_regs[idx].type = PKVM_MREG_EMULATE_MMIO;
-		moveable_regs[idx].cb =
-			lm_alias(&kvm_nvhe_sym(pkvm_handle_vlpi_emulation));
-		idx++;
-	}
-
-	kvm_nvhe_sym(pkvm_moveable_regs_nr) = idx;
-	return 0;
-}
-
-static int __init register_its_emulated_region(void)
-{
-	int ret = 0, i = kvm_nvhe_sym(pkvm_moveable_regs_nr);
-	struct device_node *np;
-	struct resource res;
-
-	for_each_compatible_node(np, NULL, "arm,gic-v3-its") {
-		ret = of_address_to_resource(np, 0, &res);
-		if (ret)
-			return ret;
-
-		if (i >= PKVM_NR_MOVEABLE_REGS) {
-			ret = -ENOMEM;
-			goto out_fail;
-		}
-
-		if (!PAGE_ALIGNED(res.start) || !PAGE_ALIGNED(resource_size(&res))) {
-			ret = -EINVAL;
-			goto out_fail;
-		}
-
-		moveable_regs[i].start = res.start;
-		moveable_regs[i].type = PKVM_MREG_EMULATE_MMIO;
-		moveable_regs[i].cb = lm_alias(&kvm_nvhe_sym(pkvm_handle_gic_emulation));
-		moveable_regs[i].size = min_t(u64, resource_size(&res),
-					      PAGE_ALIGN_DOWN(GITS_TRANSLATER));
-		i++;
-	}
-	kvm_nvhe_sym(pkvm_moveable_regs_nr) = i;
-	return i;
-out_fail:
-	of_node_put(np);
-	kvm_nvhe_sym(pkvm_moveable_regs_nr) = 0;
-	return ret;
-}
-
-DEFINE_STATIC_KEY_FALSE(kvm_its_hardening);
-
 static int __init register_moveable_regions(void)
 {
 	struct memblock_region *reg;
 	struct device_node *np;
-	int i = 0, ret = 0, idx;
+	int i = 0;
 
 	for_each_mem_region(reg) {
 		if (i >= PKVM_NR_MOVEABLE_REGS)
@@ -265,48 +172,37 @@ static int __init register_moveable_regions(void)
 		moveable_regs[i].type = PKVM_MREG_MEMORY;
 		i++;
 	}
-	kvm_nvhe_sym(pkvm_moveable_regs_nr) = i;
-
-	if (static_branch_unlikely(&kvm_its_hardening)) {
-		ret = register_its_emulated_region();
-		if (ret < 0)
-			return ret;
-
-		ret = gic_pkvm_iter_early_redists(pkvm_register_gic_redist_cb);
-		if (ret < 0) {
-			kvm_err("Failed to register GIC redistributors for emulation: %d\n",
-				ret);
-			kvm_nvhe_sym(pkvm_moveable_regs_nr) = 0;
-			return ret;
-		}
-	}
 
 	for_each_compatible_node(np, NULL, "pkvm,protected-region") {
-		ret = register_moveable_fdt_resource(np, PKVM_MREG_PROTECTED_RANGE);
+		struct resource res;
+		u64 start, size;
+		int ret;
+
+		if (i >= PKVM_NR_MOVEABLE_REGS)
+			return -ENOMEM;
+
+		ret = of_address_to_resource(np, 0, &res);
 		if (ret)
-			goto out_fail;
-	}
+			return ret;
 
-	for_each_compatible_node(np, NULL, PKVM_DEVICE_ASSIGN_COMPAT) {
-		struct of_phandle_args args;
-
-		idx = 0;
-		while (!of_parse_phandle_with_fixed_args(np, "devices", 1, idx, &args)) {
-			idx++;
-			ret = register_moveable_fdt_resource(args.np, PKVM_MREG_ASSIGN_MMIO);
-			of_node_put(args.np);
-			if (ret)
-				goto out_fail;
+		start = res.start;
+		size = resource_size(&res);
+		if (!PAGE_ALIGNED(start) || !PAGE_ALIGNED(size)) {
+			kvm_err("Failed to register '%s': Resource not page-aligned\n",
+				np->full_name);
+			return -EINVAL;
 		}
+
+		moveable_regs[i].start = start;
+		moveable_regs[i].size = size;
+		moveable_regs[i].type = PKVM_MREG_PROTECTED_RANGE;
+		i++;
 	}
 
+	kvm_nvhe_sym(pkvm_moveable_regs_nr) = i;
 	sort_moveable_regs();
 
-	return ret;
-out_fail:
-	of_node_put(np);
-	kvm_nvhe_sym(pkvm_moveable_regs_nr) = 0;
-	return ret;
+	return 0;
 }
 
 static int __init early_hyp_lm_size_mb_cfg(char *arg)
@@ -325,6 +221,7 @@ early_param("kvm-arm.ffa_max_nr_constituents", early_ffa_max_nr_constituents);
 void __init kvm_hyp_reserve(void)
 {
 	u64 hyp_mem_pages = 0;
+	phys_addr_t align;
 	int ret;
 
 	if (!is_hyp_mode_available() || is_kernel_in_hyp_mode())
@@ -348,77 +245,183 @@ void __init kvm_hyp_reserve(void)
 	}
 
 	hyp_mem_pages += hyp_s1_pgtable_pages();
-	hyp_mem_pages += host_s2_pgtable_pages();
 	hyp_mem_pages += hyp_vm_table_pages();
+	hyp_mem_pages += host_s2_pgtable_pages();
 	hyp_mem_pages += hyp_vmemmap_pages(STRUCT_HYP_PAGE_SIZE);
-	hyp_mem_pages += pkvm_selftest_pages();
 	hyp_mem_pages += hyp_ffa_proxy_pages();
-
+	hyp_mem_pages += pkvm_iommu_pages();
 	hyp_mem_pages++; /* hyp_ppages */
+
+	hyp_mem_size = hyp_mem_pages * PAGE_SIZE;
 
 	/*
 	 * Try to allocate a PMD-aligned region to reduce TLB pressure once
 	 * this is unmapped from the host stage-2, and fallback to PAGE_SIZE.
 	 */
-	hyp_mem_size = hyp_mem_pages << PAGE_SHIFT;
-	hyp_mem_base = memblock_phys_alloc(ALIGN(hyp_mem_size, PMD_SIZE),
-					   PMD_SIZE);
-	if (!hyp_mem_base)
-		hyp_mem_base = memblock_phys_alloc(hyp_mem_size, PAGE_SIZE);
-	else
-		hyp_mem_size = ALIGN(hyp_mem_size, PMD_SIZE);
+#ifdef CONFIG_CMA
+	align = max(PMD_SIZE, CMA_MIN_ALIGNMENT_BYTES);
+#else
+	align = PMD_SIZE;
+#endif
 
+again:
+	hyp_mem_base = memblock_phys_alloc(ALIGN(hyp_mem_size, align), align);
 	if (!hyp_mem_base) {
-		kvm_err("Failed to reserve hyp memory\n");
+		align = PAGE_SIZE;
+		goto again;
+	}
+
+	hyp_mem_size = ALIGN(hyp_mem_size, align);
+	kvm_info("Reserved %lld MiB at 0x%llx\n", hyp_mem_size >> 20, hyp_mem_base);
+
+#ifdef CONFIG_CMA
+	/*
+	 * Even though only the host s2 is reclaimable, cover the entire
+	 * carveout with a CMA region as it has the same alignment requirements.
+	 */
+	ret = cma_init_reserved_mem(hyp_mem_base, hyp_mem_size, 0, "pkvm,host_s2_cma",
+				    &host_s2_cma);
+	if (ret) {
+		kvm_err("Failed to init CMA region for host stage-2 (%d)\n", ret);
 		return;
 	}
 
-	kvm_info("Reserved %lld MiB at 0x%llx\n", hyp_mem_size >> 20,
-		 hyp_mem_base);
+	/* Place the reclaimable host stage-2 region at the end of the carveout */
+	kvm_nvhe_sym(host_s2_cma_base) = hyp_mem_base +
+					((hyp_mem_pages - host_s2_pgtable_pages()) * PAGE_SIZE);
+	kvm_nvhe_sym(host_s2_cma_size) = hyp_mem_size - (kvm_nvhe_sym(host_s2_cma_base) -
+					hyp_mem_base);
+
+	hyp_mem_size = kvm_nvhe_sym(host_s2_cma_base) - hyp_mem_base;
+#endif
 }
 
-
-static void __pkvm_vcpu_hyp_created(struct kvm_vcpu *vcpu)
+int pkvm_hyp_topup_gfp(enum pkvm_topup_id id, unsigned long nr_pages,
+		       unsigned long sz_alloc, gfp_t gfp)
 {
-	if (kvm_vm_is_protected(vcpu->kvm))
-		vcpu->arch.sve_state = NULL;
-
-	vcpu_set_flag(vcpu, VCPU_PKVM_FINALIZED);
-}
-
-static int __pkvm_create_hyp_vcpu(struct kvm_vcpu *host_vcpu)
-{
-	pkvm_handle_t handle = host_vcpu->kvm->arch.pkvm.handle;
-	struct kvm_hyp_req *hyp_reqs;
+	struct kvm_hyp_memcache mc;
+	struct arm_smccc_res res;
 	int ret;
 
-	init_hyp_stage2_memcache(&host_vcpu->arch.stage2_mc);
-
-	hyp_reqs = (struct kvm_hyp_req *)__get_free_page(GFP_KERNEL_ACCOUNT);
-	if (!hyp_reqs)
-		return -ENOMEM;
-
-	ret = kvm_share_hyp(hyp_reqs, hyp_reqs + 1);
+	init_hyp_memcache(&mc);
+	ret = topup_hyp_memcache_gfp(&mc, nr_pages, get_order(sz_alloc), gfp);
 	if (ret)
-		goto err_free_reqs;
-	host_vcpu->arch.hyp_reqs = hyp_reqs;
+		goto err;
 
-	ret = kvm_call_refill_hyp_nvhe(__pkvm_init_vcpu, handle, host_vcpu);
-	if (!ret) {
-		__pkvm_vcpu_hyp_created(host_vcpu);
-		return 0;
+	arm_smccc_1_1_hvc(KVM_HOST_SMCCC_FUNC(__pkvm_hyp_topup), id, mc.head,
+			  mc.nr_pages, &res);
+	if (WARN_ON_ONCE(res.a0 != SMCCC_RET_SUCCESS)) {
+		ret = -EINVAL;
+		goto err;
 	}
 
-	kvm_unshare_hyp(hyp_reqs, hyp_reqs + 1);
-err_free_reqs:
-	free_page((unsigned long)hyp_reqs);
-	host_vcpu->arch.hyp_reqs = NULL;
+	ret = res.a1;
+	mc.head = res.a2;
+	mc.nr_pages = res.a3;
 
+err:
+	free_hyp_memcache(&mc);
 	return ret;
 }
 
+static int pkvm_hyp_topup(enum pkvm_topup_id id, unsigned long nr_pages)
+{
+	return pkvm_hyp_topup_gfp(id, nr_pages, PAGE_SIZE, GFP_KERNEL);
+}
+
+static unsigned long __pkvm_hyp_reclaim(enum pkvm_topup_id id, unsigned long target)
+{
+	struct kvm_hyp_memcache mc;
+	struct arm_smccc_res res;
+	unsigned long reclaimed;
+
+	arm_smccc_1_1_hvc(KVM_HOST_SMCCC_FUNC(__pkvm_hyp_reclaim), id, target, &res);
+	if (WARN_ON_ONCE(res.a0 != SMCCC_RET_SUCCESS) || WARN_ON_ONCE(res.a1))
+		return 0;
+
+	init_hyp_memcache(&mc);
+	mc.head = res.a2;
+	mc.nr_pages = reclaimed = res.a3;
+	free_hyp_memcache(&mc);
+
+	return reclaimed;
+}
+
+static unsigned long pkvm_hyp_reclaim(enum pkvm_topup_id id, unsigned long target)
+{
+	unsigned long reclaimed = 0;
+
+	while (reclaimed < target) {
+		/* Arbitrary limit to avoid blocking in EL2 for too long */
+		unsigned long r = __pkvm_hyp_reclaim(id, min(target - reclaimed, 16));
+
+		if (!r)
+			break;
+
+		reclaimed += r;
+		if (reclaimed >= target)
+			break;
+
+		cond_resched();
+	}
+
+	return reclaimed;
+}
+
+static unsigned long pkvm_hyp_reclaimable(enum pkvm_topup_id id)
+{
+	return kvm_call_hyp_nvhe(__pkvm_hyp_reclaimable, id);
+}
+
+static void __pkvm_destroy_hyp_vm(struct kvm *kvm)
+{
+	if (pkvm_hyp_vm_is_created(kvm)) {
+		WARN_ON(kvm_call_hyp_nvhe(__pkvm_finalize_teardown_vm,
+					  kvm->arch.pkvm.handle));
+	} else if (kvm->arch.pkvm.handle) {
+		/*
+		 * The VM could have been reserved but hyp initialization has
+		 * failed. Make sure to unreserve it.
+		 */
+		kvm_call_hyp_nvhe(__pkvm_unreserve_vm, kvm->arch.pkvm.handle);
+	}
+
+	kvm->arch.pkvm.handle = 0;
+	kvm->arch.pkvm.is_created = false;
+	atomic64_sub(kvm->arch.pkvm.stage2_teardown_mc.nr_pages << PAGE_SHIFT,
+		     &kvm->stat.protected_hyp_mem);
+	free_hyp_memcache(&kvm->arch.pkvm.stage2_teardown_mc);
+}
+
+static int __pkvm_create_hyp_vcpu(struct kvm_vcpu *vcpu)
+{
+	pkvm_handle_t handle = vcpu->kvm->arch.pkvm.handle;
+	int ret;
+
+	init_hyp_stage2_memcache(&vcpu->arch.stage2_mc);
+
+	ret = pkvm_call_hyp_req(__pkvm_init_vcpu, handle, vcpu);
+	if (ret)
+		return ret;
+
+	/*
+	 * Mirror EL2's seeding of power_state from mp_state. The hyp vCPU is
+	 * published, so take mp_state_lock against kvm_psci_vcpu_on().
+	 */
+	if (vcpu_is_protected(vcpu)) {
+		spin_lock(&vcpu->arch.mp_state_lock);
+		if (kvm_arm_vcpu_stopped(vcpu))
+			WRITE_ONCE(vcpu->arch.mp_state.mp_state, KVM_MP_STATE_UNINITIALIZED);
+		spin_unlock(&vcpu->arch.mp_state_lock);
+	}
+
+	vcpu_set_flag(vcpu, VCPU_PKVM_FINALIZED);
+
+	return 0;
+}
+
 /* __pkvm_notify_guest_vm_avail_retry - notify secure of the VM state change
- * @host_kvm: the kvm structure
+ * @kvm: the kvm structure
  * @availability_msg: the VM state that will be notified
  *
  * Returns: 0 when the notification is sent with success, -EINTR or -EAGAIN if
@@ -426,17 +429,17 @@ err_free_reqs:
  * a positive value indicating the remaining jiffies when the creation
  * notification is sent but interrupted.
  */
-static int __pkvm_notify_guest_vm_avail_retry(struct kvm *host_kvm, u32 availability_msg)
+static int __pkvm_notify_guest_vm_avail_retry(struct kvm *kvm, u32 availability_msg)
 {
 	int ret, retries;
 	long timeout;
 
-	if (!host_kvm->arch.pkvm.ffa_support)
+	if (!kvm->arch.pkvm.ffa_support)
 		return 0;
 
 	for (retries = 0; retries < VM_AVAILABILITY_TOTAL_RETRIES; retries++) {
 		ret = kvm_call_hyp_nvhe(__pkvm_notify_guest_vm_avail,
-					host_kvm->arch.pkvm.handle);
+					kvm->arch.pkvm.handle);
 		if (!ret)
 			return 0;
 		else if (ret != -EINTR && ret != -EAGAIN)
@@ -463,91 +466,6 @@ static int __pkvm_notify_guest_vm_avail_retry(struct kvm *host_kvm, u32 availabi
 	return ret;
 }
 
-static void __pkvm_destroy_hyp_vm(struct kvm *host_kvm)
-{
-	struct mm_struct *mm = host_kvm->mm;
-	struct kvm_pinned_page *ppage;
-	struct kvm_vcpu *host_vcpu;
-	unsigned long nr_busy;
-	unsigned long pages;
-	unsigned long idx;
-	int ret, notify_status;
-
-	if (!pkvm_is_hyp_created(host_kvm))
-		goto out_free;
-
-	WARN_ON(kvm_call_hyp_nvhe(__pkvm_start_teardown_vm, host_kvm->arch.pkvm.handle));
-
-retry:
-	pages = 0;
-	nr_busy = 0;
-	ppage = kvm_pinned_pages_iter_first(&host_kvm->arch.pkvm.pinned_pages, 0, ~(0UL));
-	while (ppage) {
-		struct kvm_pinned_page *next;
-
-		ret = kvm_call_hyp_nvhe(__pkvm_reclaim_dying_guest_page, host_kvm->arch.pkvm.handle,
-					ppage->pfn, ppage->ipa >> PAGE_SHIFT,
-					ppage->order);
-		cond_resched();
-		if (ret == -EBUSY) {
-			nr_busy++;
-			next = kvm_pinned_pages_iter_next(ppage, 0, ~(0UL));
-			ppage = next;
-			continue;
-		}
-		WARN_ON(ret);
-
-		pkvm_release_ppage(ppage, true);
-		next = kvm_pinned_pages_iter_next(ppage, 0, ~(0UL));
-		kvm_pinned_pages_remove(ppage, &host_kvm->arch.pkvm.pinned_pages);
-		ppage->slot->arch.pkvm_pf_count--;
-		pages += 1 << ppage->order;
-		kfree(ppage);
-		ppage = next;
-	}
-
-	account_locked_vm(mm, pages, false);
-
-	notify_status = __pkvm_notify_guest_vm_avail_retry(host_kvm, FFA_VM_DESTRUCTION_MSG);
-	if (nr_busy) {
-		do {
-			ret = kvm_call_hyp_nvhe(__pkvm_reclaim_dying_guest_ffa_resources,
-						host_kvm->arch.pkvm.handle);
-			WARN_ON(ret && ret != -EAGAIN);
-
-			if (notify_status == -EINTR || notify_status == -EAGAIN)
-				notify_status = __pkvm_notify_guest_vm_avail_retry(
-						host_kvm, FFA_VM_DESTRUCTION_MSG);
-			cond_resched();
-		} while (ret == -EAGAIN);
-		goto retry;
-	}
-
-	WARN_ON(kvm_call_hyp_nvhe(__pkvm_finalize_teardown_vm, host_kvm->arch.pkvm.handle));
-
-out_free:
-	host_kvm->arch.pkvm.handle = 0;
-
-	atomic64_sub(host_kvm->arch.pkvm.stage2_teardown_mc.nr_pages << PAGE_SHIFT,
-		     &host_kvm->stat.protected_hyp_mem);
-	free_hyp_memcache(&host_kvm->arch.pkvm.stage2_teardown_mc);
-
-	kvm_iommu_guest_free_mc(&host_kvm->arch.pkvm.teardown_iommu_mc);
-
-	kvm_for_each_vcpu(idx, host_vcpu, host_kvm) {
-		struct kvm_hyp_req *hyp_reqs = host_vcpu->arch.hyp_reqs;
-
-		if (!hyp_reqs)
-			continue;
-
-		kvm_unshare_hyp(hyp_reqs, hyp_reqs + 1);
-		host_vcpu->arch.hyp_reqs = NULL;
-		free_page((unsigned long)hyp_reqs);
-
-		kvm_iommu_guest_free_mc(&host_vcpu->arch.iommu_mc);
-	}
-}
-
 /*
  * Allocates and donates memory for hypervisor VM structs at EL2.
  *
@@ -558,16 +476,16 @@ out_free:
  *
  * Return 0 on success, negative error code on failure.
  */
-static int __pkvm_create_hyp_vm(struct kvm *host_kvm)
+static int __pkvm_create_hyp_vm(struct kvm *kvm)
 {
 	size_t pgd_sz;
 	void *pgd;
 	int ret;
 
-	if (host_kvm->created_vcpus < 1)
+	if (kvm->created_vcpus < 1)
 		return -EINVAL;
 
-	pgd_sz = kvm_pgtable_stage2_pgd_size(host_kvm->arch.mmu.vtcr);
+	pgd_sz = kvm_pgtable_stage2_pgd_size(kvm->arch.mmu.vtcr);
 
 	/*
 	 * The PGD pages will be reclaimed using a hyp_memcache which implies
@@ -577,40 +495,46 @@ static int __pkvm_create_hyp_vm(struct kvm *host_kvm)
 	pgd = alloc_pages_exact(pgd_sz, GFP_KERNEL_ACCOUNT);
 	if (!pgd)
 		return -ENOMEM;
-	atomic64_add(pgd_sz, &host_kvm->stat.protected_hyp_mem);
+	atomic64_add(pgd_sz, &kvm->stat.protected_hyp_mem);
 
-	init_hyp_stage2_memcache(&host_kvm->arch.pkvm.stage2_teardown_mc);
-
-	/* Donate the VM memory to hyp and let hyp initialize it. */
-	ret = kvm_call_refill_hyp_nvhe(__pkvm_init_vm, host_kvm, pgd);
-	if (ret < 0)
+	ret = pkvm_call_hyp_req(__pkvm_init_vm, kvm, pgd);
+	if (ret)
 		goto free_pgd;
 
-	WRITE_ONCE(host_kvm->arch.pkvm.handle, ret);
+	kvm->arch.pkvm.is_created = true;
+	init_hyp_stage2_memcache(&kvm->arch.pkvm.stage2_teardown_mc);
+	kvm_account_pgtable_pages(pgd, pgd_sz / PAGE_SIZE);
 
-	kvm_account_pgtable_pages(pgd, pgd_sz >> PAGE_SHIFT);
-
-	return __pkvm_notify_guest_vm_avail_retry(host_kvm, FFA_VM_CREATION_MSG);
+	return __pkvm_notify_guest_vm_avail_retry(kvm, FFA_VM_CREATION_MSG);
 free_pgd:
 	free_pages_exact(pgd, pgd_sz);
-	atomic64_sub(pgd_sz, &host_kvm->stat.protected_hyp_mem);
-
+	atomic64_sub(pgd_sz, &kvm->stat.protected_hyp_mem);
 	return ret;
 }
 
-bool pkvm_is_hyp_created(struct kvm *host_kvm)
+bool pkvm_hyp_vm_is_created(struct kvm *kvm)
 {
-	return READ_ONCE(host_kvm->arch.pkvm.handle);
+	/*
+	 * Serialised by config_lock/slots_lock, or by VM lifecycle at
+	 * teardown, so a plain read suffices.
+	 */
+	return kvm->arch.pkvm.is_created;
 }
 
-int pkvm_create_hyp_vm(struct kvm *host_kvm)
+int pkvm_create_hyp_vm(struct kvm *kvm)
 {
 	int ret = 0;
 
-	mutex_lock(&host_kvm->arch.config_lock);
-	if (!pkvm_is_hyp_created(host_kvm))
-		ret = __pkvm_create_hyp_vm(host_kvm);
-	mutex_unlock(&host_kvm->arch.config_lock);
+	/*
+	 * Synchronise with kvm_arch_prepare_memory_region(), as we
+	 * prevent memslot modifications on a pVM that has been run.
+	 */
+	mutex_lock(&kvm->slots_lock);
+	mutex_lock(&kvm->arch.config_lock);
+	if (!pkvm_hyp_vm_is_created(kvm))
+		ret = __pkvm_create_hyp_vm(kvm);
+	mutex_unlock(&kvm->arch.config_lock);
+	mutex_unlock(&kvm->slots_lock);
 
 	return ret;
 }
@@ -627,218 +551,175 @@ int pkvm_create_hyp_vcpu(struct kvm_vcpu *vcpu)
 	return ret;
 }
 
-void pkvm_destroy_hyp_vm(struct kvm *host_kvm)
+void pkvm_destroy_hyp_vm(struct kvm *kvm)
 {
-	mutex_lock(&host_kvm->arch.config_lock);
-	__pkvm_destroy_hyp_vm(host_kvm);
-	mutex_unlock(&host_kvm->arch.config_lock);
+	mutex_lock(&kvm->arch.config_lock);
+	__pkvm_destroy_hyp_vm(kvm);
+	mutex_unlock(&kvm->arch.config_lock);
 }
 
-int pkvm_init_host_vm(struct kvm *host_kvm, unsigned long type)
+int pkvm_init_host_vm(struct kvm *kvm)
 {
-	if (!(type & KVM_VM_TYPE_ARM_PROTECTED))
-		return 0;
+	int ret;
 
-	if (!is_protected_kvm_enabled())
-		return -EINVAL;
+	/* Reserve the VM in hyp and obtain a hyp handle for the VM. */
+	ret = kvm_call_hyp_nvhe(__pkvm_reserve_vm);
+	if (ret < 0)
+		return ret;
 
-	host_kvm->arch.pkvm.pvmfw_load_addr = PVMFW_INVALID_LOAD_ADDR;
-	host_kvm->arch.pkvm.enabled = true;
-	return 0;
-}
-
-static int pkvm_register_device(struct of_phandle_args *args,
-				struct pkvm_device *dev)
-{
-	struct device_node *np = args->np;
-	struct of_phandle_args iommu_spec;
-	u32 group_id = args->args[0];
-	struct resource res;
-	u64 base, size, iommu_id;
-	unsigned int j = 0;
-
-	/* Parse regs */
-	while (!of_address_to_resource(np, j, &res)) {
-		if (j >= PKVM_DEVICE_MAX_RESOURCE)
-			return -E2BIG;
-
-		base = res.start;
-		size = resource_size(&res);
-		if (!PAGE_ALIGNED(base) || !PAGE_ALIGNED(size))
-			return -EINVAL;
-
-		dev->resources[j].base = base;
-		dev->resources[j].size = size;
-		j++;
-	}
-	dev->nr_resources = j;
-
-	/* Parse iommus */
-	j = 0;
-	while (!of_parse_phandle_with_args(np, "iommus",
-					   "#iommu-cells",
-					   j, &iommu_spec)) {
-		u64 endpoint;
-
-		if (j >= PKVM_DEVICE_MAX_RESOURCE) {
-			of_node_put(iommu_spec.np);
-			return -E2BIG;
-		}
-
-		if (iommu_spec.args_count != 1) {
-			/* Unknown binding, check if the driver knows it. */
-			if (kvm_get_iommu_endpoint(&iommu_spec, &endpoint)) {
-				kvm_err("[Devices] Unsupported binding for %s, expected <&iommu id>",
-					np->full_name);
-				return -EINVAL;
-			}
-		} else {
-			endpoint = iommu_spec.args[0];
-		}
-
-		iommu_id = kvm_get_iommu_id_by_of(iommu_spec.np);
-
-		dev->iommus[j].id = iommu_id;
-		dev->iommus[j].endpoint = endpoint;
-		of_node_put(iommu_spec.np);
-		j++;
-	}
-
-	dev->nr_iommus = j;
-	dev->ctxt = NULL;
-	dev->group_id = group_id;
+	kvm->arch.pkvm.handle = ret;
+	kvm->arch.pkvm.pvmfw_load_addr = PVMFW_INVALID_LOAD_ADDR;
 
 	return 0;
-}
-
-static int pkvm_init_devices(void)
-{
-	struct device_node *np;
-	int idx = 0, ret = 0, dev_cnt = 0;
-	size_t dev_sz;
-	struct pkvm_device *dev_base;
-
-	for_each_compatible_node (np, NULL, PKVM_DEVICE_ASSIGN_COMPAT) {
-		struct of_phandle_args args;
-
-		while (!of_parse_phandle_with_fixed_args(np, "devices", 1, dev_cnt, &args)) {
-			dev_cnt++;
-			of_node_put(args.np);
-		}
-	}
-	kvm_info("Found %d assignable devices", dev_cnt);
-
-	if (!dev_cnt)
-		return 0;
-
-	dev_sz = PAGE_ALIGN(size_mul(sizeof(struct pkvm_device), dev_cnt));
-
-	dev_base = alloc_pages_exact(dev_sz, GFP_KERNEL_ACCOUNT | __GFP_ZERO);
-
-	if (!dev_base)
-		return -ENOMEM;
-
-	for_each_compatible_node(np, NULL, PKVM_DEVICE_ASSIGN_COMPAT) {
-		struct of_phandle_args args;
-
-		while (!of_parse_phandle_with_fixed_args(np, "devices", 1, idx, &args)) {
-			ret = pkvm_register_device(&args, &dev_base[idx]);
-			of_node_put(args.np);
-			if (ret) {
-				of_node_put(np);
-				goto out_free;
-			}
-			idx++;
-		}
-	}
-
-	kvm_nvhe_sym(registered_devices_nr) = dev_cnt;
-	kvm_nvhe_sym(registered_devices) = dev_base;
-	return ret;
-
-out_free:
-	free_pages_exact(dev_base, dev_sz);
-	return ret;
 }
 
 static void __init _kvm_host_prot_finalize(void *arg)
 {
 	int *err = arg;
 
+	/*
+	 * After __pkvm_prot_finalize, access to the hypervisor copy of
+	 * kvm_host_data is lost. Save it into the host-accessible version.
+	 */
+	*this_cpu_ptr(&kvm_host_data) = *this_cpu_ptr_nvhe_sym(kvm_host_data);
+
 	if (WARN_ON(kvm_call_hyp_nvhe(__pkvm_prot_finalize)))
 		WRITE_ONCE(*err, -EINVAL);
-}
-
-#define ITS_PRIV_NUM_PAGES	(2UL)
-
-static int pkvm_init_its_emulation(phys_addr_t dev_addr, struct its_shadow_tables *shadow)
-{
-	size_t its_priv_sz = ITS_PRIV_NUM_PAGES << PAGE_SHIFT;
-	void *its_state;
-	int ret;
-
-	its_state = alloc_pages_exact(its_priv_sz, GFP_ATOMIC);
-	if (!its_state)
-		return -ENOMEM;
-
-	ret = kvm_call_hyp_nvhe(__pkvm_init_its_emulation, dev_addr, its_state, ITS_PRIV_NUM_PAGES,
-				shadow);
-	if (ret)
-		free_pages_exact(its_state, its_priv_sz);
-
-	return ret;
-}
-
-static int pkvm_init_redist_emulation(phys_addr_t dev_addr)
-{
-	void *redist_state;
-	int ret;
-
-	redist_state = (void *)__get_free_page(GFP_ATOMIC);
-	if (!redist_state)
-		return -ENOMEM;
-
-	ret = kvm_call_hyp_nvhe(__pkvm_init_redist_emulation, dev_addr,
-				redist_state);
-	if (ret)
-		free_page((unsigned long)redist_state);
-
-	return ret;
 }
 
 static int __init pkvm_drop_host_privileges(void)
 {
 	int ret = 0;
-	unsigned long its_flags;
+	int cpu;
+
+	/*
+	 * Prevent races between this function and the CPU hotplug path for
+	 * kvm_hyp_vector and kvm_protected_mode_initialized.
+
+	 * After this point, new CPUs will most likely use HYP_VECTOR_INDIRECT.
+	 */
+	guard(cpus_read_lock)();
+
+	for_each_possible_cpu(cpu) {
+		if (!cpu_online(cpu))
+			set_bit(KVM_HOST_DATA_FLAG_PKVM_LATE_CPU,
+				&per_cpu_ptr_hyp_sym(kvm_host_data, cpu)->flags);
+	}
+
+	kvm_call_hyp_nvhe(__pkvm_late_cpus_finalize);
 
 	/*
 	 * Flip the static key upfront as that may no longer be possible
 	 * once the host stage 2 is installed.
 	 */
-	static_branch_enable(&kvm_protected_mode_initialized);
-
-	if (static_branch_unlikely(&kvm_its_hardening))
-		its_start_deprivilege(&its_flags);
-
+	static_branch_enable_cpuslocked(&kvm_protected_mode_initialized);
 	on_each_cpu(_kvm_host_prot_finalize, &ret, 1);
-
-	if (static_branch_unlikely(&kvm_its_hardening)) {
-		its_end_deprivilege(ret, &its_flags, &pkvm_init_its_emulation);
-		gic_redist_deprivilege(&pkvm_init_redist_emulation);
-	}
 	return ret;
+}
+
+#ifdef CONFIG_NVHE_EL2_DEBUG
+static void __init __pkvm_ownership_selftest(unsigned long page_order,
+					     unsigned long pgtable,
+					     unsigned long pgtable_order)
+{
+	unsigned long nr_pages = 1UL << page_order;
+	unsigned long page;
+	int ret = -ENOMEM;
+
+	/* Page whose ownership will be tested */
+	page = __get_free_pages(GFP_KERNEL, page_order);
+	if (page)
+		ret = kvm_call_hyp_nvhe(__pkvm_ownership_selftest,
+					virt_to_pfn((void *)page), nr_pages,
+					virt_to_pfn((void *)pgtable), 1 << pgtable_order);
+	if (ret)
+		kvm_err("pKVM ownership selftest (order=%ld) failed (%d)\n", page_order, ret);
+
+	free_pages(page, page_order);
+}
+
+static void __init pkvm_ownership_selftest(void)
+{
+	unsigned long pgtable_order = 5;
+	unsigned long pgtable = 0;
+
+	/* Memory for the VM page-table */
+	pgtable = __get_free_pages(GFP_KERNEL, pgtable_order);
+	if (!pgtable)
+		return;
+
+	__pkvm_ownership_selftest(0, pgtable, pgtable_order);
+	__pkvm_ownership_selftest(PMD_ORDER, pgtable, pgtable_order);
+
+	free_pages(pgtable, pgtable_order);
+}
+
+static void __init pkvm_hyp_alloc_selftest(void)
+{
+	int ret = pkvm_call_hyp_req(__pkvm_hyp_alloc_selftest);
+	unsigned long reclaimed;
+
+	reclaimed = pkvm_hyp_reclaim(PKVM_TOPUP_HYP_ALLOC_SELFTEST, ULONG_MAX);
+
+	/* On failure, not all the pages may be reclaimable */
+	if (!ret)
+		WARN_ON(reclaimed != 6 /* SELFTEST_MAX_PAGES */);
+	else
+		kvm_err("pKVM hyp allocator selftest failed (%d)\n", ret);
+}
+
+static void __init pkvm_selftests(void)
+{
+	pkvm_ownership_selftest();
+	pkvm_hyp_alloc_selftest();
+}
+#else
+static void __init pkvm_selftests(void) { }
+#endif
+
+static unsigned long pkvm_shrinker_count(struct shrinker *shrink, struct shrink_control *sc)
+{
+	unsigned long reclaimable = 0;
+	int id;
+
+	for (id = 0; id < NR_PKVM_TOPUP_HYP_IDS; id++)
+		reclaimable += pkvm_hyp_reclaimable(id);
+
+	return reclaimable ?: SHRINK_EMPTY;
+}
+
+static unsigned long pkvm_shrinker_scan(struct shrinker *shrink, struct shrink_control *sc)
+{
+	unsigned long reclaimed = 0;
+	int id;
+
+	sc->nr_scanned = 0;
+
+	for (id = 0; id < NR_PKVM_TOPUP_HYP_IDS; id++) {
+		unsigned long r = pkvm_hyp_reclaim(id, sc->nr_to_scan - sc->nr_scanned);
+
+		reclaimed += r;
+		sc->nr_scanned += r;
+		if (sc->nr_scanned >= sc->nr_to_scan)
+			break;
+	}
+
+	return reclaimed ?: SHRINK_STOP;
 }
 
 static int __init pkvm_firmware_rmem_clear(void);
 
 static int __init finalize_pkvm(void)
 {
+	struct shrinker *pkvm_shrinker;
 	int ret;
 
 	if (!is_protected_kvm_enabled() || !is_kvm_arm_initialised()) {
 		pkvm_firmware_rmem_clear();
 		return 0;
 	}
+
+	pkvm_selftests();
 
 	/*
 	 * Modules can play an essential part in the pKVM protection. All of
@@ -847,21 +728,9 @@ static int __init finalize_pkvm(void)
 	if (pkvm_load_early_modules())
 		pkvm_firmware_rmem_clear();
 
-	ret = kvm_iommu_init_driver();
-	if (ret) {
-		pr_err("Failed to init KVM IOMMU driver: %d\n", ret);
-		pkvm_firmware_rmem_clear();
-	}
-
-	ret = pkvm_init_devices();
-	if (ret) {
-		pr_err("Failed to init kvm devices %d\n", ret);
-		pkvm_firmware_rmem_clear();
-	}
-
-	ret = kvm_call_hyp_nvhe(__pkvm_devices_init);
+	ret = pkvm_iommu_init_driver();
 	if (ret)
-		pr_warn("Assignable devices failed to initialize in the hypervisor %d", ret);
+		pkvm_firmware_rmem_clear();
 
 	/*
 	 * Exclude HYP sections from kmemleak so that they don't get peeked
@@ -870,62 +739,38 @@ static int __init finalize_pkvm(void)
 	kmemleak_free_part(__hyp_bss_start, __hyp_bss_end - __hyp_bss_start);
 	kmemleak_free_part(__hyp_data_start, __hyp_data_end - __hyp_data_start);
 	kmemleak_free_part(__hyp_rodata_start, __hyp_rodata_end - __hyp_rodata_start);
-	kmemleak_free_part_phys(hyp_mem_base, hyp_mem_size);
+	kmemleak_free_part_phys(hyp_mem_base, hyp_mem_size + kvm_nvhe_sym(host_s2_cma_size));
 
 	kvm_s2_ptdump_host_create_debugfs();
 
 	ret = pkvm_drop_host_privileges();
 	if (ret) {
 		pr_err("Failed to finalize Hyp protection: %d\n", ret);
-		kvm_iommu_remove_driver();
+		BUG();
+	}
+
+	pkvm_shrinker = shrinker_alloc(0, "pkvm");
+	if (pkvm_shrinker) {
+		pkvm_shrinker->count_objects = pkvm_shrinker_count;
+		pkvm_shrinker->scan_objects = pkvm_shrinker_scan;
+		shrinker_register(pkvm_shrinker);
+	} else {
+		kvm_err("Failed to register shrinker for pKVM\n");
 	}
 
 	return 0;
 }
 device_initcall_sync(finalize_pkvm);
 
-void pkvm_host_reclaim_page(struct kvm *host_kvm, phys_addr_t ipa)
-{
-	struct mm_struct *mm = host_kvm->mm;
-	struct kvm_pinned_page *ppage;
-	u8 order;
-
-	write_lock(&host_kvm->mmu_lock);
-	ppage = kvm_pinned_pages_iter_first(&host_kvm->arch.pkvm.pinned_pages,
-					   ipa, ipa + PAGE_SIZE - 1);
-	if (ppage) {
-		order = ppage->order;
-		if (!order) {
-			kvm_pinned_pages_remove(ppage, &host_kvm->arch.pkvm.pinned_pages);
-			ppage->slot->arch.pkvm_pf_count--;
-		}
-	}
-	write_unlock(&host_kvm->mmu_lock);
-
-	if (WARN_ON(!ppage || order))
-		return;
-
-	account_locked_vm(mm, 1 << ppage->order, false);
-	pkvm_release_ppage(ppage, true);
-	kfree(ppage);
-}
-
 int pkvm_enable_smc_forwarding(struct file *kvm_file)
 {
-	struct kvm *host_kvm;
+	struct kvm *kvm;
 
 	if (!file_is_kvm(kvm_file))
 		return -EINVAL;
 
-	host_kvm = kvm_file->private_data;
-	if (!host_kvm)
-		return -EINVAL;
-
-	if (!kvm_get_kvm_safe(host_kvm))
-		return -EINVAL;
-
-	host_kvm->arch.pkvm.smc_forwarded = true;
-	kvm_put_kvm(host_kvm);
+	kvm = kvm_file->private_data;
+	kvm->arch.pkvm.smc_forwarded = true;
 
 	return 0;
 }
@@ -941,10 +786,9 @@ static int __init pkvm_firmware_rmem_err(struct reserved_mem *rmem,
 	return -EINVAL;
 }
 
-static int __init pkvm_firmware_rmem_init(struct reserved_mem *rmem)
+static int __init pkvm_firmware_rmem_init(unsigned long node,
+					  struct reserved_mem *rmem)
 {
-	unsigned long node = rmem->fdt_node;
-
 	if (pvmfw_size)
 		return pkvm_firmware_rmem_err(rmem, "duplicate reservation");
 
@@ -964,8 +808,13 @@ static int __init pkvm_firmware_rmem_init(struct reserved_mem *rmem)
 	pvmfw_base = kvm_nvhe_sym(pvmfw_base) = rmem->base;
 	return 0;
 }
+
+static const struct reserved_mem_ops pkvm_firmware_rmem_ops = {
+	.node_init = pkvm_firmware_rmem_init,
+};
+
 RESERVEDMEM_OF_DECLARE(pkvm_firmware, "linux,pkvm-guest-firmware-memory",
-		       pkvm_firmware_rmem_init);
+		       &pkvm_firmware_rmem_ops);
 
 static int __init pkvm_firmware_rmem_clear(void)
 {
@@ -999,7 +848,7 @@ static int pkvm_vm_ioctl_set_fw_ipa(struct kvm *kvm, u64 ipa)
 		return -EINVAL;
 
 	mutex_lock(&kvm->lock);
-	if (kvm->arch.pkvm.handle) {
+	if (pkvm_hyp_vm_is_created(kvm)) {
 		ret = -EBUSY;
 		goto out_unlock;
 	}
@@ -1054,7 +903,7 @@ static int pkvm_vm_ioctl_ffa_support(struct kvm *kvm, u32 enable)
 		return -EINVAL;
 
 	mutex_lock(&kvm->arch.config_lock);
-	if (kvm->arch.pkvm.handle) {
+	if (pkvm_hyp_vm_is_created(kvm)) {
 		ret = -EBUSY;
 		goto out_unlock;
 	}
@@ -1085,6 +934,570 @@ int pkvm_vm_ioctl_enable_cap(struct kvm *kvm, struct kvm_enable_cap *cap)
 	}
 
 	return 0;
+}
+
+static u64 __pkvm_mapping_start(struct pkvm_mapping *m)
+{
+	return m->gfn * PAGE_SIZE;
+}
+
+static u64 __pkvm_mapping_end(struct pkvm_mapping *m)
+{
+	return (m->gfn + m->nr_pages) * PAGE_SIZE - 1;
+}
+
+INTERVAL_TREE_DEFINE(struct pkvm_mapping, node, u64, __subtree_last,
+		     __pkvm_mapping_start, __pkvm_mapping_end, /* empty */,
+		     pkvm_mapping);
+
+/*
+ * __tmp is updated to iter_first(pkvm_mappings) *before* entering the body of the loop to allow
+ * freeing of __map inline.
+ */
+#define for_each_mapping_in_range_safe(__pgt, __start, __end, __map)				\
+	for (struct pkvm_mapping *__tmp = pkvm_mapping_iter_first(&(__pgt)->pkvm_mappings,	\
+								  __start, __end - 1);		\
+	     __tmp && ({									\
+				__map = __tmp;							\
+				__tmp = pkvm_mapping_iter_next(__map, __start, __end - 1);	\
+				true;								\
+		       });									\
+	    )
+
+static void pkvm_mapping_free_spares(struct list_head *spares)
+{
+	struct pkvm_mapping *m, *tmp;
+
+	list_for_each_entry_safe(m, tmp, spares, list) {
+		list_del(&m->list);
+		kfree(m);
+	}
+}
+
+static int pkvm_mapping_alloc_spares(struct list_head *head, u64 nr_spares)
+{
+	struct pkvm_mapping *m;
+
+	while (nr_spares--) {
+		m = kzalloc_obj(*m, GFP_KERNEL_ACCOUNT);
+		if (!m) {
+			pkvm_mapping_free_spares(head);
+			return -ENOMEM;
+		}
+
+		list_add(&m->list, head);
+	}
+
+	return 0;
+}
+
+static void pkvm_mapping_split(struct pkvm_mapping *mapping, struct kvm_pgtable *pgt,
+			       struct list_head *spares)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	u64 nr_pages = mapping->nr_pages - 1;
+	gfn_t gfn = mapping->gfn + 1;
+	u64 pfn = mapping->pfn + 1;
+
+	lockdep_assert_held_write(&kvm->mmu_lock);
+
+	pkvm_mapping_remove(mapping, &pgt->pkvm_mappings);
+	mapping->nr_pages = 1;
+	pkvm_mapping_insert(mapping, &pgt->pkvm_mappings);
+
+	while (nr_pages--) {
+		struct pkvm_mapping *m;
+
+		if (WARN_ON(list_empty(spares)))
+			break;
+
+		m = list_first_entry(spares, struct pkvm_mapping, list);
+		list_del(&m->list);
+
+		m->nr_pages = 1;
+		m->gfn = gfn++;
+		m->pfn = pfn++;
+
+		pkvm_mapping_insert(m, &pgt->pkvm_mappings);
+	}
+}
+
+int pkvm_pgtable_stage2_init(struct kvm_pgtable *pgt, struct kvm_s2_mmu *mmu,
+			     struct kvm_pgtable_mm_ops *mm_ops, struct kvm_pgtable_pte_ops *pte_ops)
+{
+	pgt->pkvm_mappings	= RB_ROOT_CACHED;
+	pgt->mmu		= mmu;
+
+	return 0;
+}
+
+void pkvm_host_reclaim_page(struct kvm *kvm, phys_addr_t ipa)
+{
+	struct kvm_pgtable *pgt = kvm->arch.mmu.pgt;
+	struct pkvm_mapping *mapping = NULL;
+	struct mm_struct *mm = kvm->mm;
+	struct page *page;
+
+	write_lock(&kvm->mmu_lock);
+	mapping = pkvm_mapping_iter_first(&pgt->pkvm_mappings, ipa, ipa + PAGE_SIZE - 1);
+	if (mapping)
+		pkvm_mapping_remove(mapping, &pgt->pkvm_mappings);
+	write_unlock(&kvm->mmu_lock);
+
+	if (WARN_ON(!mapping))
+		return;
+
+	account_locked_vm(mm, 1, false);
+	page = pfn_to_page(mapping->pfn);
+	unpin_user_pages_dirty_lock(&page, 1, true);
+	kfree(mapping);
+}
+
+static int __pkvm_pgtable_stage2_reclaim(struct kvm_pgtable *pgt, u64 start, u64 end)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	pkvm_handle_t handle = kvm->arch.pkvm.handle;
+	struct pkvm_mapping *mapping;
+	u64 nr_busy;
+	int ret, notify_status;
+
+retry:
+	nr_busy = 0;
+	for_each_mapping_in_range_safe(pgt, start, end, mapping) {
+		struct page *page;
+
+		ret = kvm_call_hyp_nvhe(__pkvm_reclaim_dying_guest,
+					handle, mapping->gfn,
+					(u64)mapping->nr_pages);
+		if (ret == -EBUSY) {
+			nr_busy++;
+			continue;
+		}
+		if (WARN_ON(ret))
+			continue;
+
+		page = pfn_to_page(mapping->pfn);
+		unpin_user_pages_dirty_lock(&page, 1, true);
+		account_locked_vm(kvm->mm, mapping->nr_pages, false);
+		pkvm_mapping_remove(mapping, &pgt->pkvm_mappings);
+		kfree(mapping);
+	}
+
+	notify_status = __pkvm_notify_guest_vm_avail_retry(kvm, FFA_VM_DESTRUCTION_MSG);
+	if (nr_busy) {
+		do {
+			ret = kvm_call_hyp_nvhe(__pkvm_reclaim_dying_guest_ffa_resources, handle);
+			WARN_ON(ret && ret != -EAGAIN);
+			if (notify_status == -EINTR || notify_status == -EAGAIN)
+				notify_status = __pkvm_notify_guest_vm_avail_retry(
+						kvm, FFA_VM_DESTRUCTION_MSG);
+			cond_resched();
+		} while (ret == -EAGAIN);
+		goto retry;
+	}
+
+	return 0;
+}
+
+static int __pkvm_pgtable_stage2_unshare(struct kvm_pgtable *pgt, u64 start, u64 end)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	pkvm_handle_t handle = kvm->arch.pkvm.handle;
+	struct pkvm_mapping *mapping;
+	int ret;
+
+	for_each_mapping_in_range_safe(pgt, start, end, mapping) {
+		ret = kvm_call_hyp_nvhe(__pkvm_host_unshare_guest, handle, mapping->gfn,
+					(u64)mapping->nr_pages);
+		if (WARN_ON(ret))
+			return ret;
+		pkvm_mapping_remove(mapping, &pgt->pkvm_mappings);
+		kfree(mapping);
+	}
+
+	return 0;
+}
+
+s64 pkvm_pgtable_stage2_destroy_range(struct kvm_pgtable *pgt,
+				      u64 addr, u64 size)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	pkvm_handle_t handle = kvm->arch.pkvm.handle;
+	struct pkvm_mapping *mapping;
+
+	if (!handle)
+		return S64_MAX;
+
+	if (pkvm_hyp_vm_is_created(kvm) && !kvm->arch.pkvm.is_dying) {
+		WARN_ON(kvm_call_hyp_nvhe(__pkvm_start_teardown_vm, handle));
+		kvm->arch.pkvm.is_dying = true;
+	}
+
+	if (kvm_vm_is_protected(kvm))
+		__pkvm_pgtable_stage2_reclaim(pgt, addr, addr + size);
+	else
+		__pkvm_pgtable_stage2_unshare(pgt, addr, addr + size);
+
+	mapping = pkvm_mapping_iter_first(&pgt->pkvm_mappings, addr + size, U64_MAX);
+
+	return mapping ? gfn_to_gpa(mapping->gfn) : S64_MAX;
+}
+
+void pkvm_pgtable_stage2_destroy_pgd(struct kvm_pgtable *pgt)
+{
+	/* Expected to be called after all pKVM mappings have been released. */
+	WARN_ON_ONCE(!RB_EMPTY_ROOT(&pgt->pkvm_mappings.rb_root));
+}
+
+/*
+ * Return:
+ *  0		- Mapping successfully installed.
+ *  -EAGAIN	- Mapping already exists due to a concurrent vCPU fault race.
+ *  -E2BIG	- Mapping overlaps an existing smaller one.
+ *  -EFAULT	- Mapping overlaps an existing poisoned address.
+ *  < 0		- Other negative error code on invalid arguments or HVC failure.
+ */
+int pkvm_pgtable_stage2_map(struct kvm_pgtable *pgt, u64 addr, u64 size,
+			    u64 phys, enum kvm_pgtable_prot prot,
+			    void *mc, enum kvm_pgtable_walk_flags flags)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	struct pkvm_mapping *mapping = NULL;
+	struct kvm_hyp_memcache *cache = mc;
+	u64 gfn = addr >> PAGE_SHIFT;
+	u64 pfn = phys >> PAGE_SHIFT;
+	u64 end = addr + size;
+	int ret;
+
+	if (WARN_ON_ONCE(!PAGE_ALIGNED(addr)))
+		return -EINVAL;
+
+	if (WARN_ON_ONCE(size != PAGE_SIZE && size != PMD_SIZE))
+		return -EINVAL;
+
+	lockdep_assert_held_write(&kvm->mmu_lock);
+	mapping = pkvm_mapping_iter_first(&pgt->pkvm_mappings, addr, end - 1);
+
+	if (kvm_vm_is_protected(kvm)) {
+		if (WARN_ON_ONCE(prot != KVM_PGTABLE_PROT_RWX))
+			return -EINVAL;
+
+		if (mapping && mapping->nr_pages == 1 && size > PAGE_SIZE)
+			return -E2BIG;
+
+		/*
+		 * We either raced with another vCPU or the guest PTE
+		 * has been poisoned by an erroneous host access.
+		 */
+		if (mapping) {
+			ret = kvm_call_hyp_nvhe(__pkvm_vcpu_in_poison_fault);
+			return ret ? -EFAULT : -EAGAIN;
+		}
+
+		ret = kvm_call_hyp_nvhe(__pkvm_host_donate_guest, pfn, gfn, size / PAGE_SIZE);
+
+		/* Warn if -E2BIG is overloaded */
+		WARN_ON_ONCE(ret == -E2BIG);
+	} else {
+
+		/*
+		 * We either raced with another vCPU or we're changing between
+		 * page and block mappings. As per user_mem_abort(), same-size
+		 * permission faults are handled in the relax_perms() path.
+		 */
+		if (mapping) {
+			if (size == (mapping->nr_pages * PAGE_SIZE))
+				return -EAGAIN;
+
+			/*
+			 * Remove _any_ pkvm_mapping overlapping with the range,
+			 * bigger or smaller.
+			 */
+			ret = __pkvm_pgtable_stage2_unshare(pgt, addr, end);
+			if (ret)
+				return ret;
+
+			mapping = NULL;
+		}
+
+		ret = kvm_call_hyp_nvhe(__pkvm_host_share_guest, pfn, gfn,
+					size / PAGE_SIZE, prot);
+	}
+
+	if (ret)
+		return ret;
+
+	swap(mapping, cache->mapping);
+	mapping->gfn = gfn;
+	mapping->pfn = pfn;
+	mapping->nr_pages = size / PAGE_SIZE;
+	mapping->nc = !!(prot & (KVM_PGTABLE_PROT_DEVICE | KVM_PGTABLE_PROT_NORMAL_NC));
+	pkvm_mapping_insert(mapping, &pgt->pkvm_mappings);
+
+	return ret;
+}
+
+int pkvm_pgtable_stage2_unmap(struct kvm_pgtable *pgt, u64 addr, u64 size)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+
+	if (WARN_ON(kvm_vm_is_protected(kvm)))
+		return -EPERM;
+
+	lockdep_assert_held_write(&kvm->mmu_lock);
+
+	return __pkvm_pgtable_stage2_unshare(pgt, addr, addr + size);
+}
+
+int pkvm_pgtable_stage2_wrprotect(struct kvm_pgtable *pgt, u64 addr, u64 size)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	pkvm_handle_t handle = kvm->arch.pkvm.handle;
+	struct pkvm_mapping *mapping;
+	int ret = 0;
+
+	if (WARN_ON(kvm_vm_is_protected(kvm)))
+		return -EPERM;
+
+	lockdep_assert_held(&kvm->mmu_lock);
+	for_each_mapping_in_range_safe(pgt, addr, addr + size, mapping) {
+		ret = kvm_call_hyp_nvhe(__pkvm_host_wrprotect_guest, handle, mapping->gfn,
+					(u64)mapping->nr_pages);
+		if (WARN_ON(ret))
+			break;
+	}
+
+	return ret;
+}
+
+int pkvm_pgtable_stage2_flush(struct kvm_pgtable *pgt, u64 addr, u64 size)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	struct pkvm_mapping *mapping;
+
+	lockdep_assert_held(&kvm->mmu_lock);
+
+	if (cpus_have_final_cap(ARM64_HAS_STAGE2_FWB))
+		return 0;
+
+	for_each_mapping_in_range_safe(pgt, addr, addr + size, mapping) {
+		if (!mapping->nc)
+			__clean_dcache_guest_page(pfn_to_kaddr(mapping->pfn),
+						  PAGE_SIZE * mapping->nr_pages);
+	}
+
+	return 0;
+}
+
+bool pkvm_pgtable_stage2_test_clear_young(struct kvm_pgtable *pgt, u64 addr, u64 size, bool mkold)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
+	pkvm_handle_t handle = kvm->arch.pkvm.handle;
+	struct pkvm_mapping *mapping;
+	bool young = false;
+
+	if (WARN_ON(kvm_vm_is_protected(kvm)))
+		return false;
+
+	lockdep_assert_held(&kvm->mmu_lock);
+	for_each_mapping_in_range_safe(pgt, addr, addr + size, mapping)
+		young |= kvm_call_hyp_nvhe(__pkvm_host_test_clear_young_guest, handle, mapping->gfn,
+					   (u64)mapping->nr_pages, mkold);
+
+	return young;
+}
+
+int pkvm_pgtable_stage2_relax_perms(struct kvm_pgtable *pgt, u64 addr, enum kvm_pgtable_prot prot,
+				    enum kvm_pgtable_walk_flags flags)
+{
+	if (WARN_ON(kvm_vm_is_protected(kvm_s2_mmu_to_kvm(pgt->mmu))))
+		return -EPERM;
+
+	return kvm_call_hyp_nvhe(__pkvm_host_relax_perms_guest, addr >> PAGE_SHIFT, prot);
+}
+
+void pkvm_pgtable_stage2_mkyoung(struct kvm_pgtable *pgt, u64 addr,
+				 enum kvm_pgtable_walk_flags flags)
+{
+	if (WARN_ON(kvm_vm_is_protected(kvm_s2_mmu_to_kvm(pgt->mmu))))
+		return;
+
+	WARN_ON(kvm_call_hyp_nvhe(__pkvm_host_mkyoung_guest, addr >> PAGE_SHIFT));
+}
+
+void pkvm_pgtable_stage2_free_unlinked(struct kvm_pgtable_mm_ops *mm_ops,
+				       struct kvm_pgtable_pte_ops *pte_ops, void *pgtable,
+				       s8 level)
+{
+	WARN_ON_ONCE(1);
+}
+
+kvm_pte_t *pkvm_pgtable_stage2_create_unlinked(struct kvm_pgtable *pgt, u64 phys, s8 level,
+					enum kvm_pgtable_prot prot, void *mc, bool force_pte)
+{
+	WARN_ON_ONCE(1);
+	return NULL;
+}
+
+int pkvm_pgtable_stage2_split(struct kvm_pgtable *pgt, u64 addr, u64 size,
+			      struct kvm_mmu_memory_cache *mc)
+{
+	WARN_ON_ONCE(1);
+	return -EINVAL;
+}
+
+/*
+ * Splitting is only expected on the back of a guest HVC, while
+ * pkvm_pgtable_stage2_split() can be called with dirty logging.
+ */
+static int __pkvm_pgtable_stage2_split(struct kvm_vcpu *vcpu, phys_addr_t ipa, u64 size)
+{
+	struct kvm_hyp_memcache *mc = &vcpu->arch.stage2_mc;
+	struct kvm_pgtable *pgt = vcpu->arch.hw_mmu->pgt;
+	struct pkvm_mapping *mapping;
+	struct kvm *kvm = vcpu->kvm;
+	struct list_head spares;
+	u64 nr_pages;
+	int ret;
+
+	if (WARN_ON(!kvm_vm_is_protected(kvm)))
+		return -EINVAL;
+
+	if (!IS_ALIGNED(ipa, PMD_SIZE) || size != PMD_SIZE)
+		return -EINVAL;
+
+	nr_pages = mc->nr_pages;
+	ret = topup_hyp_memcache(mc, 1, 0);
+	if (ret)
+		return ret;
+	nr_pages = mc->nr_pages - nr_pages;
+	atomic64_add(nr_pages << PAGE_SHIFT, &kvm->stat.protected_hyp_mem);
+
+	/* We already have 1 pin on the huge-page */
+	nr_pages = (size / PAGE_SIZE) - 1;
+
+	INIT_LIST_HEAD(&spares);
+	ret = pkvm_mapping_alloc_spares(&spares, nr_pages);
+	if (ret)
+		return ret;
+
+	write_lock(&kvm->mmu_lock);
+
+	mapping = pkvm_mapping_iter_first(&pgt->pkvm_mappings, ipa, ipa + size - 1);
+	if (!mapping) {
+		ret = -EPERM;
+		goto unlock_mmu;
+	} else if (mapping->nr_pages == 1) {
+		/* We've raced with another vCPU */
+		ret = 0;
+		goto unlock_mmu;
+	} else if (mapping->nr_pages * PAGE_SIZE != PMD_SIZE) {
+		ret = -EINVAL;
+		goto unlock_mmu;
+	}
+
+	ret = folio_add_pins(page_folio(pfn_to_page(mapping->pfn)), nr_pages);
+	if (ret)
+		goto unlock_mmu;
+
+	ret = kvm_call_hyp_nvhe(__pkvm_host_split_guest, gpa_to_gfn(ipa), size / PAGE_SIZE);
+	if (ret) {
+		for (int i = 0; i < nr_pages; i++)
+			unpin_user_page(pfn_to_page(mapping->pfn + 1 + i));
+		goto unlock_mmu;
+	}
+
+	pkvm_mapping_split(mapping, pgt, &spares);
+
+unlock_mmu:
+	write_unlock(&kvm->mmu_lock);
+	pkvm_mapping_free_spares(&spares);
+
+	return ret;
+}
+
+/*
+ * Forcefully reclaim a page from the guest, zeroing its contents and
+ * poisoning the stage-2 pte so that pages can no longer be mapped at
+ * the same IPA. The page remains pinned until the guest is destroyed.
+ */
+bool pkvm_force_reclaim_guest_page(phys_addr_t phys)
+{
+	int ret = kvm_call_hyp_nvhe(__pkvm_force_reclaim_guest_page, phys);
+
+	return !ret || ret == -EAGAIN;
+}
+
+static int pkvm_hyp_req_handle_split(struct kvm_vcpu *vcpu, u64 gfn, u64 nr_pages)
+{
+	phys_addr_t addr = ALIGN_DOWN(gfn << PAGE_SHIFT, PMD_SIZE);
+	phys_addr_t end = ALIGN((gfn + nr_pages) << PAGE_SHIFT, PMD_SIZE);
+
+	while (addr < end) {
+		int ret = __pkvm_pgtable_stage2_split(vcpu, addr, PMD_SIZE);
+
+		if (ret)
+			return ret;
+
+		addr += PMD_SIZE;
+	}
+
+	return 0;
+}
+
+int pkvm_handle_hyp_req(struct pkvm_hyp_req *req, struct kvm_vcpu *vcpu, void *arg)
+{
+	unsigned long nr_pages;
+	int ret = -EINVAL;
+	gfp_t gfp;
+
+	switch (req->type) {
+	case PKVM_HYP_REQ_HYP_ALLOC:
+		ret = pkvm_hyp_topup(PKVM_TOPUP_HYP_ALLOC, req->mem.nr_pages);
+		break;
+	case PKVM_HYP_REQ_HYP_ALLOC_SELFTEST:
+		ret = pkvm_hyp_topup(PKVM_TOPUP_HYP_ALLOC_SELFTEST, req->mem.nr_pages);
+		break;
+	case PKVM_HYP_REQ_IOMMU_ALLOC:
+		gfp = arg ? *(gfp_t *)arg : GFP_KERNEL;
+		ret = pkvm_hyp_topup_gfp(PKVM_TOPUP_HYP_IOMMU, 1,
+					 req->mem.nr_pages << PAGE_SHIFT, gfp);
+		break;
+	case PKVM_HYP_REQ_SPLIT:
+		if (WARN_ON_ONCE(!vcpu))
+			break;
+
+		ret = pkvm_hyp_req_handle_split(vcpu, req->split.gfn, req->split.nr_pages);
+		break;
+	case PKVM_HYP_REQ_MAP:
+		ret = pkvm_mem_abort_range(vcpu, req->map.guest_ipa, req->map.size);
+		break;
+	case PKVM_HYP_REQ_VCPU_MEMCACHE:
+		nr_pages = vcpu->arch.stage2_mc.nr_pages;
+		ret = topup_hyp_memcache(&vcpu->arch.stage2_mc, req->mem.nr_pages, 0);
+		nr_pages = vcpu->arch.stage2_mc.nr_pages - nr_pages;
+		atomic64_add(nr_pages << PAGE_SHIFT, &vcpu->kvm->stat.protected_hyp_mem);
+		break;
+	}
+
+	trace_kvm_handle_pkvm_hyp_req(req, ret);
+
+	return ret;
+}
+
+int __pkvm_handle_smccc_req(struct arm_smccc_res *res, void *arg)
+{
+	struct pkvm_hyp_req req;
+
+	if (smccc_to_pkvm_hyp_req(&req, res))
+		return pkvm_handle_hyp_req(&req, NULL, arg);
+
+	return res->a1;
+}
+
+int __pkvm_handle_vcpu_req(struct kvm_vcpu *vcpu)
+{
+	return pkvm_handle_hyp_req(&vcpu->arch.pkvm_hyp_req, vcpu, NULL) ?: 1;
 }
 
 #ifdef CONFIG_MODULES
@@ -1502,20 +1915,30 @@ static void pkvm_module_kmemleak(struct module *this,
 static unsigned long mod_direct_kern_base;
 static unsigned long mod_direct_hyp_base;
 
+static bool __pkvm_el2_mod_in_mod_direct(unsigned long addr)
+{
+	return mod_direct_hyp_base &&
+	       addr >= mod_direct_hyp_base &&
+	       addr < mod_direct_hyp_base + PKVM_EL2_MOD_DIRECT_RANGE;
+}
+
+bool pkvm_el2_mod_in_mod_direct(struct pkvm_el2_module *mod)
+{
+	return __pkvm_el2_mod_in_mod_direct((unsigned long)mod->hyp_va);
+}
+
 unsigned long pkvm_el2_mod_kern_va(unsigned long addr)
 {
 	struct pkvm_el2_module *mod;
 
 	/* Fast lookup into the direct range */
-	if (mod_direct_hyp_base &&
-	    addr >= mod_direct_hyp_base &&
-	    addr < mod_direct_hyp_base + PKVM_EL2_MOD_DIRECT_RANGE)
+	if (__pkvm_el2_mod_in_mod_direct(addr))
 		return mod_direct_kern_base + (addr - mod_direct_hyp_base);
 
 	list_for_each_entry(mod, &pkvm_modules, node) {
 		unsigned long hyp_va = (unsigned long)mod->hyp_va;
 		size_t len = (unsigned long)mod->sections.end -
-			     (unsigned long)mod->sections.start;
+				 (unsigned long)mod->sections.start;
 
 		if (addr >= hyp_va && addr < (hyp_va + len))
 			return (unsigned long)mod->sections.start +
@@ -1553,7 +1976,7 @@ static __ref void *pkvm_el2_mod_alloc_mod_direct(unsigned long start, unsigned l
 
 alloc:
 	if (start < mod_direct_kern_base ||
-	    end > mod_direct_kern_base + PKVM_EL2_MOD_DIRECT_RANGE)
+		end > mod_direct_kern_base + PKVM_EL2_MOD_DIRECT_RANGE)
 		return NULL;
 
 	return (void *)(mod_direct_hyp_base + (start - mod_direct_kern_base));
@@ -1568,7 +1991,7 @@ static void *pkvm_el2_mod_alloc_va(unsigned long start, unsigned long end)
 	return hyp_va ?: pkvm_el2_mod_alloc_hyp_va(end - start);
 }
 
-int __pkvm_load_el2_module(struct module *this, unsigned long *token)
+int __pkvm_load_el2_module(struct module *this)
 {
 	struct pkvm_el2_module *mod = &this->arch.hyp;
 	struct pkvm_mod_sec_mapping secs_map[] = {
@@ -1581,8 +2004,8 @@ int __pkvm_load_el2_module(struct module *this, unsigned long *token)
 	};
 	void *start, *end, *hyp_va, *mod_remap;
 	kvm_nvhe_reloc_t *endrel;
-	int ret, i, secs_first;
 	size_t size;
+	int ret, i, secs_first;
 
 	/* The pKVM hyp only allows loading before it is fully initialized */
 	if (!is_protected_kvm_enabled() || is_pkvm_initialized())
@@ -1621,21 +2044,22 @@ int __pkvm_load_el2_module(struct module *this, unsigned long *token)
 	}
 	mod->hyp_va = hyp_va;
 
-	/*
-	 * The token can be used for other calls related to this module.
-	 * Conveniently the only information needed is this addr so let's use it
-	 * as an identifier.
-	 */
-	if (token)
-		*token = (unsigned long)hyp_va;
+	mod->sections.start = start;
+	mod->sections.end = end;
 
-	/* Relies on kvm_apply_hyp_module_relocations() sync_icache_aliases */
+	endrel = (void *)mod->relocs + mod->nr_relocs * sizeof(*endrel);
+	kvm_apply_hyp_module_relocations(mod, mod->relocs, endrel);
+
 	ret = pkvm_reloc_imported_symbols(mod);
 	if (ret)
 		return ret;
 
-	endrel = (void *)mod->relocs + mod->nr_relocs * sizeof(*endrel);
-	kvm_apply_hyp_module_relocations(mod, mod->relocs, endrel);
+	/*
+	 * The relocations were written through the EL1 mapping; make them
+	 * visible to instruction fetch at EL2 before the module init runs.
+	 */
+	sync_icache_aliases((unsigned long)mod->text.start,
+			    (unsigned long)mod->text.end);
 
 	pkvm_module_kmemleak(this, secs_map, ARRAY_SIZE(secs_map));
 
@@ -1671,8 +2095,6 @@ int __pkvm_load_el2_module(struct module *this, unsigned long *token)
 		return ret;
 	}
 
-	hyp_trace_enable_event_early();
-
 	return 0;
 }
 EXPORT_SYMBOL(__pkvm_load_el2_module);
@@ -1701,411 +2123,9 @@ void pkvm_el2_mod_frob_sections(Elf_Ehdr *ehdr, Elf_Shdr *sechdrs, char *secstri
 }
 #endif /* CONFIG_MODULES */
 
-int __pkvm_topup_hyp_alloc_mgt_mc(unsigned long id, struct kvm_hyp_memcache *mc)
+static int early_ffa_unmap_on_lend_cfg(char *arg)
 {
-	struct arm_smccc_res res;
-
-	res = kvm_call_hyp_nvhe_smccc(__pkvm_hyp_alloc_mgt_refill,
-				      id, mc->head, mc->nr_pages);
-	mc->head = res.a2;
-	mc->nr_pages = res.a3;
-	return res.a1;
-}
-EXPORT_SYMBOL(__pkvm_topup_hyp_alloc_mgt_mc);
-
-int __pkvm_topup_hyp_alloc(unsigned long nr_pages)
-{
-	struct kvm_hyp_memcache mc;
-	int ret;
-
-	init_hyp_memcache(&mc);
-
-	ret = topup_hyp_memcache(&mc, nr_pages, 0);
-	if (ret)
-		return ret;
-
-	ret = __pkvm_topup_hyp_alloc_mgt_mc(HYP_ALLOC_MGT_HEAP_ID, &mc);
-	if (ret)
-		free_hyp_memcache(&mc);
-
-	return ret;
-}
-EXPORT_SYMBOL(__pkvm_topup_hyp_alloc);
-
-unsigned long __pkvm_reclaim_hyp_alloc_mgt(unsigned long nr_pages)
-{
-	unsigned long ratelimit, last_reclaim, reclaimed = 0;
-	struct kvm_hyp_memcache mc;
-	struct arm_smccc_res res;
-
-	init_hyp_memcache(&mc);
-
-	do {
-		/* Arbitrary upper bound to limit the time spent at EL2 */
-		ratelimit = min(nr_pages, 16UL);
-
-		arm_smccc_1_1_hvc(KVM_HOST_SMCCC_FUNC(__pkvm_hyp_alloc_mgt_reclaim),
-				  ratelimit, &res);
-		if (WARN_ON(res.a0 != SMCCC_RET_SUCCESS))
-			break;
-
-		mc.head = res.a1;
-		last_reclaim = mc.nr_pages = res.a2;
-
-		free_hyp_memcache(&mc);
-		reclaimed += last_reclaim;
-
-	} while (last_reclaim && (reclaimed < nr_pages));
-
-	return reclaimed;
-}
-
-int __pkvm_topup_hyp_alloc_mgt_gfp(unsigned long id, unsigned long nr_pages,
-				   unsigned long sz_alloc, gfp_t gfp)
-{
-	struct kvm_hyp_memcache mc;
-	int ret;
-
-	init_hyp_memcache(&mc);
-
-	ret = topup_hyp_memcache_gfp(&mc, nr_pages, get_order(sz_alloc), gfp);
-	if (ret)
-		return ret;
-
-	ret = __pkvm_topup_hyp_alloc_mgt_mc(id, &mc);
-	if (ret) {
-		kvm_err("Failed topup %ld pages = %ld, size = %ld err = %d, freeing %ld pages\n",
-			id, nr_pages, sz_alloc, ret, mc.nr_pages);
-		free_hyp_memcache(&mc);
-	}
-
-	return ret;
-}
-EXPORT_SYMBOL(__pkvm_topup_hyp_alloc_mgt_gfp);
-
-static int __pkvm_donate_resource(struct resource *r)
-{
-	if (!PAGE_ALIGNED(resource_size(r)) || !PAGE_ALIGNED(r->start))
-		return -EINVAL;
-
-	return kvm_call_hyp_nvhe(__pkvm_host_donate_hyp_mmio,
-				 __phys_to_pfn(r->start),
-				 resource_size(r) >> PAGE_SHIFT);
-
-}
-
-static int __pkvm_reclaim_resource(struct resource *r)
-{
-	if (!PAGE_ALIGNED(resource_size(r)) || !PAGE_ALIGNED(r->start))
-		return -EINVAL;
-
-	return kvm_call_hyp_nvhe(__pkvm_host_reclaim_hyp_mmio,
-				 __phys_to_pfn(r->start),
-				 resource_size(r) >> PAGE_SHIFT);
-}
-
-static int __pkvm_arch_assign_device(struct device *dev, void *data)
-{
-	struct platform_device *pdev;
-	struct resource *r;
-	int index = 0;
-	int ret = 0;
-
-	if (!dev_is_platform(dev))
-		return -EOPNOTSUPP;
-
-	pdev = to_platform_device(dev);
-
-	while ((r = platform_get_resource(pdev, IORESOURCE_MEM, index++))) {
-		ret = __pkvm_donate_resource(r);
-		if (ret)
-			break;
-	}
-
-	if (ret) {
-		while (index--) {
-			r = platform_get_resource(pdev, IORESOURCE_MEM, index);
-			__pkvm_reclaim_resource(r);
-		}
-	}
-	return ret;
-}
-
-static int __pkvm_arch_reclaim_device(struct device *dev, void *data)
-{
-	struct platform_device *pdev;
-	struct resource *r;
-	int index = 0;
-
-	pdev = to_platform_device(dev);
-
-	while ((r = platform_get_resource(pdev, IORESOURCE_MEM, index++)))
-		__pkvm_reclaim_resource(r);
-
+	kvm_nvhe_sym(__pkvm_ffa_unmap_on_lend) = 1;
 	return 0;
 }
-
-int kvm_arch_assign_device(struct device *dev)
-{
-	if (!is_protected_kvm_enabled())
-		return 0;
-
-	return __pkvm_arch_assign_device(dev, NULL);
-}
-
-int kvm_arch_assign_group(struct iommu_group *group)
-{
-	int ret;
-
-	if (!is_protected_kvm_enabled())
-		return 0;
-
-	ret = iommu_group_for_each_dev(group, NULL, __pkvm_arch_assign_device);
-
-	if (ret)
-		iommu_group_for_each_dev(group, NULL, __pkvm_arch_reclaim_device);
-
-	return ret;
-}
-
-void kvm_arch_reclaim_device(struct device *dev)
-{
-	if (!is_protected_kvm_enabled())
-		return;
-
-	__pkvm_arch_reclaim_device(dev, NULL);
-}
-
-void kvm_arch_reclaim_group(struct iommu_group *group)
-{
-	if (!is_protected_kvm_enabled())
-		return;
-
-	iommu_group_for_each_dev(group, NULL, __pkvm_arch_reclaim_device);
-}
-
-static u64 __pkvm_mapping_start(struct pkvm_mapping *m)
-{
-	return m->gfn * PAGE_SIZE;
-}
-
-static u64 __pkvm_mapping_end(struct pkvm_mapping *m)
-{
-	return (m->gfn + m->nr_pages) * PAGE_SIZE - 1;
-}
-
-INTERVAL_TREE_DEFINE(struct pkvm_mapping, node, u64, __subtree_last,
-		__pkvm_mapping_start, __pkvm_mapping_end, static,
-		pkvm_mapping);
-
-#define for_each_mapping_in_range_safe(__pgt, __start, __end, __map)				\
-	for (struct pkvm_mapping *__tmp = pkvm_mapping_iter_first(&(__pgt)->pkvm_mappings,	\
-								  __start, __end - 1);		\
-	     __tmp && ({									\
-				__map = __tmp;							\
-				__tmp = pkvm_mapping_iter_next(__map, __start, __end - 1);	\
-				true;								\
-		       });									\
-	    )
-
-int pkvm_pgtable_stage2_init(struct kvm_pgtable *pgt, struct kvm_s2_mmu *mmu,
-			     struct kvm_pgtable_mm_ops *mm_ops, struct kvm_pgtable_pte_ops *pte_ops)
-{
-	pgt->pkvm_mappings	= RB_ROOT_CACHED;
-	pgt->mmu		= mmu;
-
-	return 0;
-}
-
-static int __pkvm_pgtable_stage2_unmap(struct kvm_pgtable *pgt, u64 start, u64 end)
-{
-	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
-	pkvm_handle_t handle = kvm->arch.pkvm.handle;
-	struct pkvm_mapping *mapping;
-	int ret;
-
-	if (!handle)
-		return 0;
-
-	for_each_mapping_in_range_safe(pgt, start, end, mapping) {
-		ret = kvm_call_hyp_nvhe(__pkvm_host_unshare_guest, handle, mapping->gfn,
-					mapping->nr_pages);
-		if (WARN_ON(ret))
-			return ret;
-		pkvm_mapping_remove(mapping, &pgt->pkvm_mappings);
-		kfree(mapping);
-	}
-
-	return 0;
-}
-
-void pkvm_pgtable_stage2_destroy(struct kvm_pgtable *pgt)
-{
-	__pkvm_pgtable_stage2_unmap(pgt, 0, ~(0ULL));
-}
-
-int pkvm_pgtable_stage2_map(struct kvm_pgtable *pgt, u64 addr, u64 size,
-			   u64 phys, enum kvm_pgtable_prot prot,
-			   void *mc, enum kvm_pgtable_walk_flags flags)
-{
-	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
-	struct pkvm_mapping *mapping = NULL;
-	struct kvm_hyp_memcache *cache = mc;
-	u64 gfn = addr >> PAGE_SHIFT;
-	u64 pfn = phys >> PAGE_SHIFT;
-	int ret;
-
-	if (size != PAGE_SIZE && size != PMD_SIZE)
-		return -EINVAL;
-
-	lockdep_assert_held_write(&kvm->mmu_lock);
-
-	/*
-	 * Calling stage2_map() on top of existing mappings is either happening because of a race
-	 * with another vCPU, or because we're changing between page and block mappings. As per
-	 * user_mem_abort(), same-size permission faults are handled in the relax_perms() path.
-	 */
-	mapping = pkvm_mapping_iter_first(&pgt->pkvm_mappings, addr, addr + size - 1);
-	if (mapping) {
-		if (size == (mapping->nr_pages * PAGE_SIZE))
-			return -EAGAIN;
-
-		/* Remove _any_ pkvm_mapping overlapping with the range, bigger or smaller. */
-		ret = __pkvm_pgtable_stage2_unmap(pgt, addr, addr + size);
-		if (ret)
-			return ret;
-		mapping = NULL;
-	}
-
-	ret = kvm_call_hyp_nvhe(__pkvm_host_share_guest, pfn, gfn, prot, size / PAGE_SIZE);
-	if (ret) {
-		WARN_ON(ret != -ENOMEM);
-		return ret;
-	}
-
-	swap(mapping, cache->mapping);
-	mapping->gfn = gfn;
-	mapping->pfn = pfn;
-	mapping->nr_pages = size / PAGE_SIZE;
-	pkvm_mapping_insert(mapping, &pgt->pkvm_mappings);
-
-	return ret;
-}
-
-int pkvm_pgtable_stage2_unmap(struct kvm_pgtable *pgt, u64 addr, u64 size)
-{
-	lockdep_assert_held_write(&kvm_s2_mmu_to_kvm(pgt->mmu)->mmu_lock);
-
-	return __pkvm_pgtable_stage2_unmap(pgt, addr, addr + size);
-}
-
-int pkvm_pgtable_stage2_wrprotect(struct kvm_pgtable *pgt, u64 addr, u64 size)
-{
-	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
-	pkvm_handle_t handle = kvm->arch.pkvm.handle;
-
-	return kvm_call_hyp_nvhe(__pkvm_host_wrprotect_guest, handle, addr >> PAGE_SHIFT, size);
-}
-
-int pkvm_pgtable_stage2_flush(struct kvm_pgtable *pgt, u64 addr, u64 size)
-{
-	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
-	struct pkvm_mapping *mapping;
-
-	if (cpus_have_final_cap(ARM64_HAS_STAGE2_FWB) && !(pgt->flags & KVM_PGTABLE_S2_NOFWB))
-		return 0;
-
-	lockdep_assert_held(&kvm->mmu_lock);
-	for_each_mapping_in_range_safe(pgt, addr, addr + size, mapping)
-		__clean_dcache_guest_page(pfn_to_kaddr(mapping->pfn), PAGE_SIZE * mapping->nr_pages);
-
-	return 0;
-}
-
-bool pkvm_pgtable_stage2_test_clear_young(struct kvm_pgtable *pgt, u64 addr, u64 size, bool mkold)
-{
-	struct kvm *kvm = kvm_s2_mmu_to_kvm(pgt->mmu);
-	pkvm_handle_t handle = kvm->arch.pkvm.handle;
-
-	return kvm_call_hyp_nvhe(__pkvm_host_test_clear_young_guest, handle, addr >> PAGE_SHIFT,
-				 size, mkold);
-}
-
-int pkvm_pgtable_stage2_relax_perms(struct kvm_pgtable *pgt, u64 addr, enum kvm_pgtable_prot prot,
-				    enum kvm_pgtable_walk_flags flags)
-{
-	return kvm_call_hyp_nvhe(__pkvm_host_relax_perms_guest, addr >> PAGE_SHIFT, prot);
-}
-
-kvm_pte_t pkvm_pgtable_stage2_mkyoung(struct kvm_pgtable *pgt, u64 addr,
-				 enum kvm_pgtable_walk_flags flags)
-{
-	return kvm_call_hyp_nvhe(__pkvm_host_mkyoung_guest, addr >> PAGE_SHIFT);
-}
-
-void pkvm_pgtable_stage2_free_unlinked(struct kvm_pgtable_mm_ops *mm_ops,
-				       struct kvm_pgtable_pte_ops *pte_ops,
-				       void *pgtable, s8 level)
-{
-	WARN_ON_ONCE(1);
-}
-
-kvm_pte_t *pkvm_pgtable_stage2_create_unlinked(struct kvm_pgtable *pgt, u64 phys, s8 level,
-					enum kvm_pgtable_prot prot, void *mc, bool force_pte)
-{
-	WARN_ON_ONCE(1);
-	return NULL;
-}
-
-int pkvm_pgtable_stage2_split(struct kvm_pgtable *pgt, u64 addr, u64 size, void *mc)
-{
-	WARN_ON_ONCE(1);
-	return -EINVAL;
-}
-
-static int __init early_ffa_unmap_on_lend_cfg(char *arg)
-{
-	char *token;
-	bool enable;
-
-	if (!arg) {
-		kvm_nvhe_sym(__pkvm_ffa_unmap_on_lend) = PKVM_FFA_UNMAP_ON_LEND_ON;
-		return 0;
-	}
-
-	while ((token = strsep(&arg, ","))) {
-		u64 val;
-
-		if (!*token)
-			continue;
-
-		if (!strcmp(token, "full")) {
-			kvm_nvhe_sym(__pkvm_ffa_unmap_on_lend) = PKVM_FFA_UNMAP_ON_LEND_FULL;
-		} else if (!strncmp(token, "nr_handles=", 11)) {
-			if (kstrtoull(token + 11, 10, &val) || !val) {
-				kvm_err("kvm-arm.ffa-unmap-on-lend: Invalid nr_handles '%s'\n",
-					token + 11);
-				return -EINVAL;
-			}
-			kvm_nvhe_sym(kvm_ffa_spm_nr_pages) =
-				DIV_ROUND_UP(val * KVM_FFA_SPM_HANDLE_SIZE, PAGE_SIZE);
-		} else if (!kstrtobool(token, &enable)) {
-			kvm_nvhe_sym(__pkvm_ffa_unmap_on_lend) = enable;
-		} else {
-			kvm_err("kvm-arm.ffa-unmap-on-lend: Unknown argument '%s'\n", token);
-			return -EINVAL;
-		}
-	}
-
-	return 0;
-}
-
 early_param("kvm-arm.ffa-unmap-on-lend", early_ffa_unmap_on_lend_cfg);
-
-static int early_its_hardening_cfg(char *arg)
-{
-	static_branch_enable(&kvm_its_hardening);
-	return 0;
-}
-
-early_param("kvm-arm.its_hardening", early_its_hardening_cfg);

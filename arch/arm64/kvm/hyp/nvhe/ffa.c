@@ -27,7 +27,6 @@
  */
 
 #include <linux/arm_ffa.h>
-#include <asm/kvm_hypevents.h>
 #include <asm/kvm_pkvm.h>
 #include <kvm/arm_hypercalls.h>
 #include <asm/virt.h>
@@ -40,6 +39,9 @@
 #include <nvhe/pkvm.h>
 #include <nvhe/trap_handler.h>
 #include <nvhe/spinlock.h>
+
+#define FFA_NOTIF_RECEIVER_ENDP_MASK	GENMASK(15, 0)
+#define FFA_NOTIF_SENDER_ENDP_MASK	GENMASK(31, 16)
 
 #define VM_FFA_SUPPORTED(vcpu)		((vcpu)->kvm->arch.pkvm.ffa_support)
 #define FFA_INVALID_SPM_HANDLE		(BIT(63) - 1)
@@ -103,6 +105,21 @@ struct kvm_ffa_vm_avail_sp {
 
 static struct kvm_ffa_vm_avail_sp vm_avail_sps[FFA_MAX_VM_AVAIL_SPS];
 static int num_vm_avail_sps = -1;
+
+static bool ffa_check_unused_args_sbz(struct kvm_cpu_context *ctxt, int first_reg)
+{
+	DECLARE_REG(u32, func_id, ctxt, 0);
+	int reg, end_reg = 7;
+
+	if (hyp_ffa_version >= FFA_VERSION_1_2 && ARM_SMCCC_IS_64(func_id))
+		end_reg = 17;
+	for (reg = first_reg; reg <= end_reg; reg++) {
+		if (cpu_reg(ctxt, reg))
+			return true;
+	}
+
+	return false;
+}
 
 static struct kvm_ffa_buffers *ffa_get_buffers(struct pkvm_hyp_vcpu *hyp_vcpu)
 {
@@ -171,7 +188,7 @@ static void ffa_to_smccc_res_prop(struct arm_smccc_1_2_regs *res, int ret, u64 p
 {
 	if (ret == FFA_RET_SUCCESS) {
 		*res = (struct arm_smccc_1_2_regs) { .a0 = FFA_SUCCESS,
-						     .a2 = prop };
+						      .a2 = prop };
 	} else {
 		ffa_to_smccc_error(res, ret);
 	}
@@ -203,7 +220,7 @@ static void ffa_set_retval(struct kvm_cpu_context *ctxt,
 	 *
 	 * FFA-1.3 introduces 64-bit variants of the CPU cycle management
 	 * interfaces. Moreover, FF-A 1.3 clarifies that SMC32 direct requests
-	 * complete with SMC32 direct reponses which *should* allow us use the
+	 * complete with SMC32 direct responses which *should* allow us use the
 	 * function ID sent by the caller to determine whether to return x8-x17.
 	 *
 	 * Note that we also cannot rely on function IDs in the response.
@@ -234,7 +251,7 @@ static int ffa_map_hyp_buffers(u64 ffa_page_count)
 	if (smp_load_acquire(&has_hyp_ffa_buffer_mapped))
 		return 0;
 
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_FN64_RXTX_MAP,
 		.a1 = hyp_virt_to_phys(hyp_buffers.tx),
 		.a2 = hyp_virt_to_phys(hyp_buffers.rx),
@@ -263,7 +280,7 @@ static int ffa_unmap_hyp_buffers(void)
 	if (!smp_load_acquire(&has_hyp_ffa_buffer_mapped))
 		return 0;
 
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_RXTX_UNMAP,
 		.a1 = HOST_FFA_ID,
 	}, &res);
@@ -282,7 +299,7 @@ static int ffa_unmap_hyp_buffers(void)
 static void ffa_mem_frag_tx(struct arm_smccc_1_2_regs *res, u32 handle_lo,
 			     u32 handle_hi, u32 fraglen, u32 endpoint_id)
 {
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_MEM_FRAG_TX,
 		.a1 = handle_lo,
 		.a2 = handle_hi,
@@ -294,7 +311,7 @@ static void ffa_mem_frag_tx(struct arm_smccc_1_2_regs *res, u32 handle_lo,
 static void ffa_mem_frag_rx(struct arm_smccc_1_2_regs *res, u32 handle_lo,
 			     u32 handle_hi, u32 fragoff)
 {
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_MEM_FRAG_RX,
 		.a1 = handle_lo,
 		.a2 = handle_hi,
@@ -306,7 +323,7 @@ static void ffa_mem_frag_rx(struct arm_smccc_1_2_regs *res, u32 handle_lo,
 static void ffa_mem_xfer(struct arm_smccc_1_2_regs *res, u64 func_id, u32 len,
 			  u32 fraglen)
 {
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = func_id,
 		.a1 = len,
 		.a2 = fraglen,
@@ -316,7 +333,7 @@ static void ffa_mem_xfer(struct arm_smccc_1_2_regs *res, u64 func_id, u32 len,
 static void ffa_mem_reclaim(struct arm_smccc_1_2_regs *res, u32 handle_lo,
 			     u32 handle_hi, u32 flags)
 {
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_MEM_RECLAIM,
 		.a1 = handle_lo,
 		.a2 = handle_hi,
@@ -326,7 +343,7 @@ static void ffa_mem_reclaim(struct arm_smccc_1_2_regs *res, u32 handle_lo,
 
 static void ffa_retrieve_req(struct arm_smccc_1_2_regs *res, u32 len)
 {
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_FN64_MEM_RETRIEVE_REQ,
 		.a1 = len,
 		.a2 = len,
@@ -335,7 +352,7 @@ static void ffa_retrieve_req(struct arm_smccc_1_2_regs *res, u32 len)
 
 static void ffa_rx_release(struct arm_smccc_1_2_regs *res)
 {
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_RX_RELEASE,
 	}, res);
 }
@@ -515,6 +532,11 @@ static void do_ffa_rxtx_map(struct arm_smccc_1_2_regs *res,
 	void *rx_virt, *tx_virt;
 	struct kvm_ffa_buffers *ffa_buf;
 
+	if (ffa_check_unused_args_sbz(ctxt, 4)) {
+		ret = FFA_RET_INVALID_PARAMETERS;
+		goto out;
+	}
+
 	if (npages != (KVM_FFA_MBOX_NR_PAGES * PAGE_SIZE) / FFA_PAGE_SIZE) {
 		ret = FFA_RET_INVALID_PARAMETERS;
 		goto out;
@@ -540,13 +562,13 @@ static void do_ffa_rxtx_map(struct arm_smccc_1_2_regs *res,
 	if (ret)
 		goto out_unlock;
 
-	ret = __pkvm_host_share_hyp(hyp_phys_to_pfn(tx));
+	ret = __pkvm_host_share_hyp(hyp_phys_to_pfn(tx), 1);
 	if (ret) {
 		ret = FFA_RET_INVALID_PARAMETERS;
 		goto err_unmap;
 	}
 
-	ret = __pkvm_host_share_hyp(hyp_phys_to_pfn(rx));
+	ret = __pkvm_host_share_hyp(hyp_phys_to_pfn(rx), 1);
 	if (ret) {
 		ret = FFA_RET_INVALID_PARAMETERS;
 		goto err_unshare_tx;
@@ -578,41 +600,17 @@ out:
 err_unpin_tx:
 	hyp_unpin_shared_mem(tx_virt, tx_virt + 1);
 err_unshare_rx:
-	__pkvm_host_unshare_hyp(hyp_phys_to_pfn(rx));
+	__pkvm_host_unshare_hyp(hyp_phys_to_pfn(rx), 1);
 err_unshare_tx:
-	__pkvm_host_unshare_hyp(hyp_phys_to_pfn(tx));
+	__pkvm_host_unshare_hyp(hyp_phys_to_pfn(tx), 1);
 err_unmap:
 	ffa_unmap_hyp_buffers();
 	goto out_unlock;
 }
 
-static int __handle_mem_protect_err(struct pkvm_hyp_vcpu *hyp_vcpu, u64 ipa, int ret)
-{
-	struct kvm_hyp_req *req;
-
-	switch (ret) {
-	case -EFAULT:
-		req = pkvm_hyp_req_reserve(hyp_vcpu, KVM_HYP_REQ_TYPE_MAP);
-		if (!req)
-			return -ENOSPC;
-
-		req->map.guest_ipa = ipa;
-		req->map.size = PAGE_SIZE;
-		break;
-	case -E2BIG:
-		req = pkvm_hyp_req_reserve(hyp_vcpu, KVM_HYP_REQ_TYPE_SPLIT);
-		if (!req)
-			return -ENOSPC;
-
-		req->split.guest_ipa = ALIGN_DOWN(ipa, PMD_SIZE);
-		req->split.size = PMD_SIZE;
-		break;
-	}
-
-	return ret;
-}
-
-static int do_ffa_rxtx_guest_map(struct kvm_cpu_context *ctxt, struct pkvm_hyp_vcpu *hyp_vcpu)
+static int do_ffa_rxtx_guest_map(struct kvm_cpu_context *ctxt,
+				 struct pkvm_hyp_vcpu *hyp_vcpu,
+				 u64 *exit_code)
 {
 	DECLARE_REG(phys_addr_t, tx, ctxt, 1);
 	DECLARE_REG(phys_addr_t, rx, ctxt, 2);
@@ -620,6 +618,7 @@ static int do_ffa_rxtx_guest_map(struct kvm_cpu_context *ctxt, struct pkvm_hyp_v
 	int ret = 0;
 	u64 rx_va, tx_va;
 	struct kvm_ffa_buffers *ffa_buf;
+	u64 fault_ipa = tx;
 
 	if (npages != (KVM_FFA_MBOX_NR_PAGES * PAGE_SIZE) / FFA_PAGE_SIZE)
 		return -EINVAL;
@@ -631,6 +630,7 @@ static int do_ffa_rxtx_guest_map(struct kvm_cpu_context *ctxt, struct pkvm_hyp_v
 	if (ret)
 		goto out_err;
 
+	fault_ipa = rx;
 	ret = __pkvm_guest_share_hyp_page(hyp_vcpu, rx, &rx_va);
 	if (ret)
 		goto out_err_with_tx;
@@ -638,22 +638,34 @@ static int do_ffa_rxtx_guest_map(struct kvm_cpu_context *ctxt, struct pkvm_hyp_v
 	hyp_spin_lock(&kvm_ffa_hyp_lock);
 	ffa_buf = ffa_get_buffers(hyp_vcpu);
 	if (ffa_buf->tx) {
+		hyp_spin_unlock(&kvm_ffa_hyp_lock);
 		ret = -EACCES;
-		goto out_unlock;
+		goto out_err_with_rx;
 	}
 
 	ffa_buf->tx = (void *)tx_va;
 	ffa_buf->rx = (void *)rx_va;
 	ffa_buf->tx_ipa = tx;
 	ffa_buf->rx_ipa = rx;
-out_unlock:
 	hyp_spin_unlock(&kvm_ffa_hyp_lock);
-	return ret;
+	return 0;
+out_err_with_rx:
+	WARN_ON(__pkvm_guest_unshare_hyp_page(pkvm_hyp_vcpu_to_hyp_vm(hyp_vcpu), rx));
 out_err_with_tx:
 	WARN_ON(__pkvm_guest_unshare_hyp_page(pkvm_hyp_vcpu_to_hyp_vm(hyp_vcpu), tx));
 out_err:
-	ret = __handle_mem_protect_err(hyp_vcpu, tx, ret);
-	ret = __handle_mem_protect_err(hyp_vcpu, rx, ret);
+	/*
+	 * The guest replays the HVC once the host has mapped the missing
+	 * buffer page (-ENOENT) or split the block holding it (-E2BIG).
+	 */
+	switch (ret) {
+	case -ENOENT:
+		*exit_code = pkvm_request_map(hyp_vcpu, fault_ipa, 1);
+		break;
+	case -E2BIG:
+		*exit_code = pkvm_request_split(hyp_vcpu, hyp_phys_to_pfn(fault_ipa), 1);
+		break;
+	}
 
 	return ret;
 }
@@ -666,7 +678,13 @@ static void do_ffa_rxtx_unmap(struct arm_smccc_1_2_regs *res,
 	int ret = 0;
 	struct kvm_ffa_buffers *ffa_buf;
 
-	if (hyp_vcpu_to_ffa_handle(hyp_vcpu) != id) {
+	if (ffa_check_unused_args_sbz(ctxt, 2)) {
+		ret = FFA_RET_INVALID_PARAMETERS;
+		goto out;
+	}
+
+	/* A VM calls at the virtual instance, where w1 is SBZ */
+	if (id && hyp_vcpu_to_ffa_handle(hyp_vcpu) != id) {
 		ret = FFA_RET_INVALID_PARAMETERS;
 		goto out;
 	}
@@ -680,10 +698,10 @@ static void do_ffa_rxtx_unmap(struct arm_smccc_1_2_regs *res,
 
 	if (!hyp_vcpu) {
 		hyp_unpin_shared_mem(ffa_buf->tx, ffa_buf->tx + 1);
-		WARN_ON(__pkvm_host_unshare_hyp(hyp_virt_to_pfn(ffa_buf->tx)));
+		WARN_ON(__pkvm_host_unshare_hyp(hyp_virt_to_pfn(ffa_buf->tx), 1));
 
 		hyp_unpin_shared_mem(ffa_buf->rx, ffa_buf->rx + 1);
-		WARN_ON(__pkvm_host_unshare_hyp(hyp_virt_to_pfn(ffa_buf->rx)));
+		WARN_ON(__pkvm_host_unshare_hyp(hyp_virt_to_pfn(ffa_buf->rx), 1));
 
 		ffa_unmap_hyp_buffers();
 	} else {
@@ -790,7 +808,8 @@ static int ffa_guest_share_ranges(struct ffa_mem_region_addr_range *ranges,
 				  u32 nranges, struct pkvm_hyp_vcpu *vcpu,
 				  struct ffa_composite_mem_region *out_region,
 				  size_t reg_len,
-				  struct ffa_mem_transfer *transfer)
+				  struct ffa_mem_transfer *transfer,
+				  u64 *exit_code)
 {
 	struct pkvm_hyp_vm *vm = pkvm_hyp_vcpu_to_hyp_vm(vcpu);
 	struct ffa_mem_region_addr_range *range;
@@ -813,8 +832,19 @@ static int ffa_guest_share_ranges(struct ffa_mem_region_addr_range *ranges,
 				goto unshare;
 			}
 
-			ret = __handle_mem_protect_err(vcpu, ipa,
-					__pkvm_guest_share_ffa_page(vcpu, ipa, &pa));
+			ret = __pkvm_guest_share_ffa_page(vcpu, ipa, &pa);
+			/*
+			 * The guest replays the HVC once the host has mapped ipa
+			 * (-ENOENT) or split the block holding it (-E2BIG).
+			 */
+			switch (ret) {
+			case -ENOENT:
+				*exit_code = pkvm_request_map(vcpu, ipa, 1);
+				break;
+			case -E2BIG:
+				*exit_code = pkvm_request_split(vcpu, hyp_phys_to_pfn(ipa), 1);
+				break;
+			}
 			if (ret)
 				goto unshare;
 
@@ -887,6 +917,11 @@ static void do_ffa_mem_frag_tx(struct arm_smccc_1_2_regs *res,
 	u64 host_handle = PACK_HANDLE(handle_lo, handle_hi);
 	struct ffa_handle *entry;
 
+	if (ffa_check_unused_args_sbz(ctxt, 5)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
 	if (fraglen > KVM_FFA_MBOX_NR_PAGES * PAGE_SIZE)
 		goto out;
 
@@ -914,9 +949,13 @@ static void do_ffa_mem_frag_tx(struct arm_smccc_1_2_regs *res,
 
 	ret = ffa_host_share_ranges(buf, nr_ranges, is_lend);
 	if (ret) {
-		struct ffa_mem_transfer *transfer = __pkvm_get_vm_ffa_transfer(host_handle);
-		WARN_ON(transfer);
+		if (__pkvm_get_vm_ffa_transfer(host_handle)) {
+			/* The handle is a guest's; the host may not reclaim it */
+			ret = FFA_RET_DENIED;
+			goto out_unlock;
+		}
 
+		ret = linux_errno_to_ffa(ret);
 		/*
 		 * We're effectively aborting the transaction, so we need
 		 * to restore the global state back to what it was prior to
@@ -967,23 +1006,29 @@ static bool is_page_count_valid(struct ffa_composite_mem_region *reg,
 static int __do_ffa_mem_xfer(const u64 func_id,
 			     struct arm_smccc_1_2_regs *res,
 			     struct kvm_cpu_context *ctxt,
-			     struct pkvm_hyp_vcpu *hyp_vcpu)
+			     struct pkvm_hyp_vcpu *hyp_vcpu,
+			     u64 *exit_code)
 {
 	DECLARE_REG(u32, len, ctxt, 1);
 	DECLARE_REG(u32, fraglen, ctxt, 2);
 	DECLARE_REG(u64, addr_mbz, ctxt, 3);
 	DECLARE_REG(u32, npages_mbz, ctxt, 4);
+	u32 offset, nr_ranges, checked_offset, em_mem_access_off;
 	struct ffa_mem_region_attributes *ep_mem_access;
 	struct ffa_composite_mem_region *reg, *temp_reg;
 	struct ffa_mem_region *buf;
 	struct kvm_ffa_buffers *ffa_buf;
-	u32 offset, nr_ranges, checked_offset, em_mem_access_off;
 	int ret = 0;
 	struct ffa_mem_transfer *transfer = NULL;
 	u64 ffa_handle;
 	bool is_lend = func_id == FFA_FN64_MEM_LEND;
 	struct ffa_handle *handle = NULL;
 	size_t mem_region_len = FFA_MEM_REGION_SZ(hyp_ffa_version);
+
+	if (ffa_check_unused_args_sbz(ctxt, 5)) {
+		ffa_to_smccc_error(res, FFA_RET_INVALID_PARAMETERS);
+		return 0;
+	}
 
 	if (addr_mbz || npages_mbz || fraglen > len ||
 	    fraglen > KVM_FFA_MBOX_NR_PAGES * PAGE_SIZE) {
@@ -1039,7 +1084,7 @@ static int __do_ffa_mem_xfer(const u64 func_id,
 	}
 
 	if (check_add_overflow(offset, sizeof(struct ffa_composite_mem_region), &checked_offset)) {
-		ret = FFA_RET_INVALID_PARAMETERS;
+		ffa_to_smccc_error(res, FFA_RET_INVALID_PARAMETERS);
 		goto out_unlock;
 	}
 
@@ -1073,7 +1118,7 @@ static int __do_ffa_mem_xfer(const u64 func_id,
 		temp_reg = ffa_desc_buf.buf + offset;
 		ret = ffa_guest_share_ranges(reg->constituents, nr_ranges, hyp_vcpu,
 					     temp_reg, ffa_desc_buf.len - offset,
-					     transfer);
+					     transfer, exit_code);
 		if (!ret) {
 			/* Re-adjust the size of the transfer after painting with PAs */
 			if (temp_reg->addr_range_cnt > reg->addr_range_cnt) {
@@ -1140,10 +1185,10 @@ err_unshare:
 	goto out_unlock;
 }
 
-#define do_ffa_mem_xfer(fid, res, ctxt, hyp_vcpu)	({\
+#define do_ffa_mem_xfer(fid, res, ctxt, hyp_vcpu, exit_code)	({\
 		BUILD_BUG_ON((fid) != FFA_FN64_MEM_SHARE &&	\
 			     (fid) != FFA_FN64_MEM_LEND);	\
-		__do_ffa_mem_xfer((fid), (res), (ctxt), (hyp_vcpu));\
+		__do_ffa_mem_xfer((fid), (res), (ctxt), (hyp_vcpu), (exit_code));\
 	})
 
 struct ffa_mem_transfer *find_transfer_by_handle(u64 ffa_handle, struct kvm_ffa_buffers *buf)
@@ -1163,9 +1208,9 @@ static void do_ffa_mem_reclaim(struct arm_smccc_1_2_regs *res,
 	DECLARE_REG(u32, handle_lo, ctxt, 1);
 	DECLARE_REG(u32, handle_hi, ctxt, 2);
 	DECLARE_REG(u32, flags, ctxt, 3);
+	u32 offset, len, fraglen, fragoff, em_mem_access_off;
 	struct ffa_mem_region_attributes *ep_mem_access;
 	struct ffa_composite_mem_region *reg;
-	u32 offset, len, fraglen, fragoff, em_mem_access_off;
 	struct ffa_mem_region *buf;
 	int ret = 0;
 	u64 handle;
@@ -1173,6 +1218,11 @@ static void do_ffa_mem_reclaim(struct arm_smccc_1_2_regs *res,
 	struct kvm_ffa_buffers *ffa_buf;
 	struct ffa_handle *entry;
 	bool is_lend = false;
+
+	if (ffa_check_unused_args_sbz(ctxt, 4)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
 
 	handle = PACK_HANDLE(handle_lo, handle_hi);
 
@@ -1186,21 +1236,18 @@ static void do_ffa_mem_reclaim(struct arm_smccc_1_2_regs *res,
 		}
 
 		goto out_reclaim;
-	} else {
-		transfer = __pkvm_get_vm_ffa_transfer(handle);
-
-		/* Prevent the host from replicating a transfer handle used by the guest */
-		WARN_ON(transfer);
-
-		if (pkvm_ffa_unmap_on_lend()) {
-			entry = ffa_host_get_handle(handle);
-			if (!entry) {
-				ret = FFA_RET_INVALID_PARAMETERS;
-				goto out_unlock;
-			}
-
-			is_lend = entry->is_lend;
+	} else if (__pkvm_get_vm_ffa_transfer(handle)) {
+		/* The handle is a guest's; the host may not reclaim it */
+		ret = FFA_RET_DENIED;
+		goto out_unlock;
+	} else if (pkvm_ffa_unmap_on_lend()) {
+		entry = ffa_host_get_handle(handle);
+		if (!entry) {
+			ret = FFA_RET_INVALID_PARAMETERS;
+			goto out_unlock;
 		}
+
+		is_lend = entry->is_lend;
 	}
 
 	buf = hyp_buffers.tx;
@@ -1259,6 +1306,12 @@ static void do_ffa_mem_reclaim(struct arm_smccc_1_2_regs *res,
 		ffa_rx_release(res);
 	}
 
+	reg = (void *)buf + offset;
+	if (offset + CONSTITUENTS_OFFSET(reg->addr_range_cnt) > len) {
+		ret = FFA_RET_ABORTED;
+		goto out_unlock;
+	}
+
 out_reclaim:
 	ffa_mem_reclaim(res, handle_lo, handle_hi, flags);
 	if (res->a0 != FFA_SUCCESS)
@@ -1268,17 +1321,10 @@ out_reclaim:
 	if (hyp_vcpu)
 		ffa_guest_unshare_ranges(hyp_vcpu, transfer);
 	else {
-		reg = (void *)buf + offset;
-		if (pkvm_ffa_unmap_on_lend())
-			ffa_host_clear_handle(handle);
-
-		if (offset + CONSTITUENTS_OFFSET(reg->addr_range_cnt) > len) {
-			ret = FFA_RET_ABORTED;
-			goto out_unlock;
-		}
-
 		WARN_ON(ffa_host_unshare_ranges(reg->constituents,
 						reg->addr_range_cnt, is_lend));
+		if (pkvm_ffa_unmap_on_lend())
+			ffa_host_clear_handle(handle);
 	}
 
 	if (transfer) {
@@ -1311,27 +1357,20 @@ static bool ffa_call_supported(u64 func_id)
 	case FFA_MSG_SEND:
 	case FFA_MSG_POLL:
 	case FFA_MSG_WAIT:
-	/* 32-bit variants of 64-bit calls */
+	/* The host is never the target of a direct request */
 	case FFA_MSG_SEND_DIRECT_RESP:
+	case FFA_FN64_MSG_SEND_DIRECT_RESP:
+	/* 32-bit variants of 64-bit calls */
 	case FFA_RXTX_MAP:
 	case FFA_MEM_DONATE:
 	case FFA_MEM_RETRIEVE_REQ:
-       /* Optional notification interfaces added in FF-A 1.1 */
-	case FFA_NOTIFICATION_BITMAP_CREATE:
-	case FFA_NOTIFICATION_BITMAP_DESTROY:
-	case FFA_NOTIFICATION_BIND:
-	case FFA_NOTIFICATION_UNBIND:
-	case FFA_NOTIFICATION_SET:
-	case FFA_NOTIFICATION_GET:
-	case FFA_NOTIFICATION_INFO_GET:
-		return false;
 	/* Optional interfaces added in FF-A 1.2 */
-	case FFA_MSG_SEND_DIRECT_REQ2:		/* Optional per 7.5.1 */
-		return hyp_ffa_version >= FFA_VERSION_1_2;
 	case FFA_MSG_SEND_DIRECT_RESP2:		/* Optional per 7.5.1 */
 	case FFA_CONSOLE_LOG:			/* Optional per 13.1: not in Table 13.1 */
 	case FFA_PARTITION_INFO_GET_REGS:	/* Optional for virtual instances per 13.1 */
 		return false;
+	case FFA_MSG_SEND_DIRECT_REQ2:		/* Optional per 7.5.1 */
+		return hyp_ffa_version >= FFA_VERSION_1_2;
 	}
 
 	return true;
@@ -1366,8 +1405,7 @@ out_handled:
 	return true;
 }
 
-static void do_ffa_guest_features(struct arm_smccc_1_2_regs *res,
-				  struct kvm_cpu_context *ctxt)
+static void do_ffa_guest_features(struct arm_smccc_1_2_regs *res, struct kvm_cpu_context *ctxt)
 {
 	DECLARE_REG(u32, id, ctxt, 1);
 	u64 prop = 0;
@@ -1409,7 +1447,7 @@ static void do_ffa_part_get_response(struct arm_smccc_1_2_regs *res,
 	int ret;
 	u32 count, partition_sz, copy_sz;
 
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_PARTITION_INFO_GET,
 		.a1 = uuid0,
 		.a2 = uuid1,
@@ -1417,7 +1455,6 @@ static void do_ffa_part_get_response(struct arm_smccc_1_2_regs *res,
 		.a4 = uuid3,
 		.a5 = flags,
 	}, res);
-
 	if (res->a0 != FFA_SUCCESS)
 		return;
 
@@ -1454,7 +1491,7 @@ static int hyp_ffa_post_init(void)
 	size_t min_rxtx_sz;
 	struct arm_smccc_1_2_regs res;
 
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs){
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs){
 		.a0 = FFA_ID_GET,
 	}, &res);
 	if (res.a0 != FFA_SUCCESS)
@@ -1463,7 +1500,7 @@ static int hyp_ffa_post_init(void)
 	if (res.a2 != HOST_FFA_ID)
 		return -EINVAL;
 
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs){
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs){
 		.a0 = FFA_FEATURES,
 		.a1 = FFA_FN64_RXTX_MAP,
 	}, &res);
@@ -1495,6 +1532,11 @@ static void do_ffa_version(struct arm_smccc_1_2_regs *res,
 {
 	DECLARE_REG(u32, ffa_req_version, ctxt, 1);
 
+	if (ffa_check_unused_args_sbz(ctxt, 2)) {
+		res->a0 = FFA_RET_NOT_SUPPORTED;
+		return;
+	}
+
 	if (FFA_MAJOR_VERSION(ffa_req_version) != 1) {
 		res->a0 = FFA_RET_NOT_SUPPORTED;
 		return;
@@ -1514,11 +1556,11 @@ static void do_ffa_version(struct arm_smccc_1_2_regs *res,
 	 * first if TEE supports it.
 	 */
 	if (FFA_MINOR_VERSION(ffa_req_version) < FFA_MINOR_VERSION(hyp_ffa_version)) {
-		nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+		hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 			.a0 = FFA_VERSION,
 			.a1 = ffa_req_version,
 		}, res);
-		if (res->a0 == FFA_RET_NOT_SUPPORTED)
+		if ((s32)res->a0 == FFA_RET_NOT_SUPPORTED)
 			goto unlock;
 
 		hyp_ffa_version = ffa_req_version;
@@ -1544,12 +1586,12 @@ static void do_ffa_guest_version(struct arm_smccc_1_2_regs *res,
 {
 	DECLARE_REG(u32, ffa_req_version, ctxt, 1);
 
-	if (FFA_MAJOR_VERSION(ffa_req_version) != 1) {
-		res->a0 = FFA_RET_NOT_SUPPORTED;
-		return;
-	}
-
 	hyp_spin_lock(&version_lock);
+
+	if (FFA_MAJOR_VERSION(ffa_req_version) != FFA_MAJOR_VERSION(hyp_ffa_version)) {
+		res->a0 = FFA_RET_NOT_SUPPORTED;
+		goto unlock;
+	}
 
 	/* No backwards compatibility for you, please update your guest drivers*/
 	if (FFA_MINOR_VERSION(ffa_req_version) < FFA_MINOR_VERSION(hyp_ffa_version)) {
@@ -1573,6 +1615,11 @@ static void do_ffa_part_get(struct arm_smccc_1_2_regs *res,
 	DECLARE_REG(u32, flags, ctxt, 5);
 	struct kvm_ffa_buffers *ffa_buf;
 
+	if (ffa_check_unused_args_sbz(ctxt, 6)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
 	hyp_spin_lock(&kvm_ffa_hyp_lock);
 	ffa_buf = ffa_get_buffers(hyp_vcpu);
 	if (!ffa_buf->rx) {
@@ -1585,20 +1632,167 @@ out_unlock:
 	hyp_spin_unlock(&kvm_ffa_hyp_lock);
 }
 
-static void do_ffa_direct_msg(struct arm_smccc_1_2_regs *res,
+static void do_ffa_notif_bitmap(struct arm_smccc_1_2_regs *res,
+				struct kvm_cpu_context *ctxt)
+{
+	DECLARE_REG(u32, func_id, ctxt, 0);
+	DECLARE_REG(u32, vmid, ctxt, 1);
+	struct arm_smccc_1_2_regs *args;
+
+	if (ffa_check_unused_args_sbz(ctxt, func_id == FFA_NOTIFICATION_BITMAP_CREATE ? 3 : 2)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (vmid != HOST_FFA_ID) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	args = (void *)&ctxt->regs.regs[0];
+	hyp_smccc_1_2_smc(args, res);
+}
+
+static void do_ffa_notif_bind(struct arm_smccc_1_2_regs *res,
+			      struct kvm_cpu_context *ctxt)
+{
+	DECLARE_REG(u32, endp_id, ctxt, 1);
+	DECLARE_REG(u32, flags, ctxt, 2);
+	struct arm_smccc_1_2_regs *args;
+
+	if (ffa_check_unused_args_sbz(ctxt, 5)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (FIELD_GET(FFA_NOTIF_RECEIVER_ENDP_MASK, endp_id) != HOST_FFA_ID) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (flags > 1) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	args = (void *)&ctxt->regs.regs[0];
+	hyp_smccc_1_2_smc(args, res);
+}
+
+static void do_ffa_notif_unbind(struct arm_smccc_1_2_regs *res,
+				struct kvm_cpu_context *ctxt)
+{
+	DECLARE_REG(u32, endp_id, ctxt, 1);
+	DECLARE_REG(u32, reserved, ctxt, 2);
+	struct arm_smccc_1_2_regs *args;
+
+	if (ffa_check_unused_args_sbz(ctxt, 5) || reserved) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (FIELD_GET(FFA_NOTIF_RECEIVER_ENDP_MASK, endp_id) != HOST_FFA_ID) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	args = (void *)&ctxt->regs.regs[0];
+	hyp_smccc_1_2_smc(args, res);
+}
+
+static void do_ffa_notif_set(struct arm_smccc_1_2_regs *res,
+			     struct kvm_cpu_context *ctxt)
+{
+	DECLARE_REG(u32, endp_id, ctxt, 1);
+	DECLARE_REG(u32, flags, ctxt, 2);
+	struct arm_smccc_1_2_regs *args;
+
+	if (FIELD_GET(FFA_NOTIF_SENDER_ENDP_MASK, endp_id) != HOST_FFA_ID) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (ffa_check_unused_args_sbz(ctxt, 5)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (flags & GENMASK(15, 2)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	args = (void *)&ctxt->regs.regs[0];
+	hyp_smccc_1_2_smc(args, res);
+}
+
+static void do_ffa_notif_get(struct arm_smccc_1_2_regs *res,
+			     struct kvm_cpu_context *ctxt)
+{
+	DECLARE_REG(u32, endp_id, ctxt, 1);
+	DECLARE_REG(u32, flags, ctxt, 2);
+	struct arm_smccc_1_2_regs *args;
+
+	if (FIELD_GET(FFA_NOTIF_RECEIVER_ENDP_MASK, endp_id) != HOST_FFA_ID) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (ffa_check_unused_args_sbz(ctxt, 3)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	if (flags & GENMASK(31, 4)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	args = (void *)&ctxt->regs.regs[0];
+	hyp_smccc_1_2_smc(args, res);
+}
+
+static void do_ffa_notif_info_get(struct arm_smccc_1_2_regs *res,
+				  struct kvm_cpu_context *ctxt)
+{
+	struct arm_smccc_1_2_regs *args;
+
+	if (ffa_check_unused_args_sbz(ctxt, 1)) {
+		ffa_to_smccc_res(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	args = (void *)&ctxt->regs.regs[0];
+	hyp_smccc_1_2_smc(args, res);
+}
+
+static void do_ffa_direct_msg(const u64 func_id,
+			      struct arm_smccc_1_2_regs *res,
 			      struct kvm_cpu_context *ctxt,
 			      u64 vm_handle)
 {
-	DECLARE_REG(u32, endp, ctxt, 1);
+	DECLARE_REG(u64, endp, ctxt, 1);
+	DECLARE_REG(u64, flags, ctxt, 2);
 
 	struct arm_smccc_1_2_regs *args = (void *)&ctxt->regs.regs[0];
 
-	if (FIELD_GET(FFA_SRC_ENDPOINT_MASK, endp) != vm_handle) {
+	if (upper_32_bits(endp) ||
+	    FIELD_GET(FFA_SRC_ENDPOINT_MASK, endp) != vm_handle) {
 		ffa_to_smccc_error(res, FFA_RET_INVALID_PARAMETERS);
 		return;
 	}
 
-	nvhe_arm_smccc_1_2_smc(args, res);
+	/*
+	 * filter out framework messages and validate SBZ/MBZ flag bits.
+	 * FFA_MSG_SEND_DIRECT_REQ2 implies flag-less partition message.
+	 */
+	if ((func_id == FFA_MSG_SEND_DIRECT_REQ ||
+	     func_id == FFA_FN64_MSG_SEND_DIRECT_REQ) && flags) {
+		ffa_to_smccc_error(res, FFA_RET_INVALID_PARAMETERS);
+		return;
+	}
+
+	hyp_smccc_1_2_smc(args, res);
 }
 
 static int kvm_host_ffa_signal_availability(void)
@@ -1680,6 +1874,11 @@ bool kvm_host_ffa_handler(struct kvm_cpu_context *host_ctxt, u32 func_id)
 
 	switch (func_id) {
 	case FFA_FEATURES:
+		if (ffa_check_unused_args_sbz(host_ctxt, 3)) {
+			ffa_to_smccc_res(&res, FFA_RET_INVALID_PARAMETERS);
+			goto out_handled;
+		}
+
 		if (!do_ffa_features(&res, host_ctxt))
 			return false;
 		goto out_handled;
@@ -1692,14 +1891,14 @@ bool kvm_host_ffa_handler(struct kvm_cpu_context *host_ctxt, u32 func_id)
 		goto out_handled;
 	case FFA_MEM_SHARE:
 	case FFA_FN64_MEM_SHARE:
-		do_ffa_mem_xfer(FFA_FN64_MEM_SHARE, &res, host_ctxt, NULL);
+		do_ffa_mem_xfer(FFA_FN64_MEM_SHARE, &res, host_ctxt, NULL, NULL);
 		goto out_handled;
 	case FFA_MEM_RECLAIM:
 		do_ffa_mem_reclaim(&res, host_ctxt, NULL);
 		goto out_handled;
 	case FFA_MEM_LEND:
 	case FFA_FN64_MEM_LEND:
-		do_ffa_mem_xfer(FFA_FN64_MEM_LEND, &res, host_ctxt, NULL);
+		do_ffa_mem_xfer(FFA_FN64_MEM_LEND, &res, host_ctxt, NULL, NULL);
 		goto out_handled;
 	case FFA_MEM_FRAG_TX:
 		do_ffa_mem_frag_tx(&res, host_ctxt, NULL);
@@ -1709,6 +1908,26 @@ bool kvm_host_ffa_handler(struct kvm_cpu_context *host_ctxt, u32 func_id)
 		goto out_handled;
 	case FFA_PARTITION_INFO_GET:
 		do_ffa_part_get(&res, host_ctxt, NULL);
+		goto out_handled;
+	case FFA_NOTIFICATION_BITMAP_CREATE:
+	case FFA_NOTIFICATION_BITMAP_DESTROY:
+		do_ffa_notif_bitmap(&res, host_ctxt);
+		goto out_handled;
+	case FFA_NOTIFICATION_BIND:
+		do_ffa_notif_bind(&res, host_ctxt);
+		goto out_handled;
+	case FFA_NOTIFICATION_UNBIND:
+		do_ffa_notif_unbind(&res, host_ctxt);
+		goto out_handled;
+	case FFA_NOTIFICATION_SET:
+		do_ffa_notif_set(&res, host_ctxt);
+		goto out_handled;
+	case FFA_NOTIFICATION_GET:
+		do_ffa_notif_get(&res, host_ctxt);
+		goto out_handled;
+	case FFA_NOTIFICATION_INFO_GET:
+	case FFA_FN64_NOTIFICATION_INFO_GET:
+		do_ffa_notif_info_get(&res, host_ctxt);
 		goto out_handled;
 	case FFA_RX_RELEASE:
 		hyp_spin_lock(&kvm_ffa_hyp_lock);
@@ -1724,7 +1943,7 @@ bool kvm_host_ffa_handler(struct kvm_cpu_context *host_ctxt, u32 func_id)
 		fallthrough;
 	case FFA_MSG_SEND_DIRECT_REQ:
 	case FFA_FN64_MSG_SEND_DIRECT_REQ:
-		do_ffa_direct_msg(&res, host_ctxt, HOST_FFA_ID);
+		do_ffa_direct_msg(func_id, &res, host_ctxt, HOST_FFA_ID);
 		goto out_handled;
 	}
 
@@ -1740,10 +1959,10 @@ out_handled:
 
 bool kvm_guest_ffa_handler(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code)
 {
+	struct pkvm_hyp_req *req = &hyp_vcpu->host_vcpu->arch.pkvm_hyp_req;
 	struct kvm_vcpu *vcpu = &hyp_vcpu->vcpu;
 	struct kvm_cpu_context *ctxt = &vcpu->arch.ctxt;
 	struct arm_smccc_1_2_regs res = {0};
-	struct kvm_hyp_req *req;
 	int ret;
 
 	DECLARE_REG(u64, func_id, ctxt, 0);
@@ -1751,6 +1970,17 @@ bool kvm_guest_ffa_handler(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code)
 	if (!is_ffa_call(func_id) || !VM_FFA_SUPPORTED(vcpu) ||
 	    !smp_load_acquire(&has_version_negotiated)) {
 		smccc_set_retval(vcpu, SMCCC_RET_NOT_SUPPORTED, 0, 0, 0);
+		return true;
+	}
+
+	if (!VM_FFA_SUPPORTED(vcpu)) {
+		if (func_id == FFA_VERSION) {
+			/* FFA_VERSION cannot return FFA_ERROR */
+			smccc_set_retval(vcpu, FFA_RET_NOT_SUPPORTED, 0, 0, 0);
+		} else {
+			ffa_to_smccc_error(&res, FFA_RET_NOT_SUPPORTED);
+			ffa_set_retval(ctxt, &res);
+		}
 		return true;
 	}
 
@@ -1762,7 +1992,10 @@ bool kvm_guest_ffa_handler(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code)
 		do_ffa_guest_version(&res, ctxt, hyp_vcpu);
 		goto out_guest;
 	case FFA_FN64_RXTX_MAP:
-		ret = do_ffa_rxtx_guest_map(ctxt, hyp_vcpu);
+		ret = do_ffa_rxtx_guest_map(ctxt, hyp_vcpu, exit_code);
+		/* Request armed and ELR rewound: the host acts, the guest retries. */
+		if (ret == -ENOENT || ret == -E2BIG)
+			return false;
 		break;
 	case FFA_RXTX_UNMAP:
 		do_ffa_rxtx_unmap(&res, ctxt, hyp_vcpu);
@@ -1772,15 +2005,21 @@ bool kvm_guest_ffa_handler(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code)
 		goto out_guest;
 	case FFA_MEM_SHARE:
 	case FFA_FN64_MEM_SHARE:
-		ret = do_ffa_mem_xfer(FFA_FN64_MEM_SHARE, &res, ctxt, hyp_vcpu);
+		ret = do_ffa_mem_xfer(FFA_FN64_MEM_SHARE, &res, ctxt, hyp_vcpu, exit_code);
 		if (!ret)
 			goto out_guest;
+		/* Request armed and ELR rewound: the host acts, the guest retries. */
+		if (ret == -ENOENT || ret == -E2BIG)
+			return false;
 		break;
 	case FFA_MEM_LEND:
 	case FFA_FN64_MEM_LEND:
-		ret = do_ffa_mem_xfer(FFA_FN64_MEM_LEND, &res, ctxt, hyp_vcpu);
+		ret = do_ffa_mem_xfer(FFA_FN64_MEM_LEND, &res, ctxt, hyp_vcpu, exit_code);
 		if (!ret)
 			goto out_guest;
+		/* Request armed and ELR rewound: the host acts, the guest retries. */
+		if (ret == -ENOENT || ret == -E2BIG)
+			return false;
 		break;
 	case FFA_ID_GET:
 		ffa_to_smccc_res_prop(&res, FFA_RET_SUCCESS, hyp_vcpu_to_ffa_handle(hyp_vcpu));
@@ -1796,47 +2035,30 @@ bool kvm_guest_ffa_handler(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code)
 	case FFA_MSG_SEND_DIRECT_REQ2:
 		if (!ffa_call_supported(func_id)) {
 			ret = -EOPNOTSUPP;
-			goto out_guest_with_ret;
+			break;
 		}
 		fallthrough;
 	case FFA_MSG_SEND_DIRECT_REQ:
 	case FFA_FN64_MSG_SEND_DIRECT_REQ:
-		do_ffa_direct_msg(&res, ctxt, hyp_vcpu_to_ffa_handle(hyp_vcpu));
+		do_ffa_direct_msg(func_id, &res, ctxt, hyp_vcpu_to_ffa_handle(hyp_vcpu));
 		goto out_guest;
 	default:
 		ret = -EOPNOTSUPP;
 		break;
 	}
 
-	switch (ret) {
-	case -ENOMEM:
-		if (hyp_alloc_errno() != -ENOMEM) {
-			/* Only hyp_alloc() can raise -ENOMEM. Let the HVC fail */
-			ret = hyp_alloc_errno();
-			goto out_guest_with_ret;
-		}
-
-		req = pkvm_hyp_req_reserve(hyp_vcpu, KVM_HYP_REQ_TYPE_MEM);
-		if (!req)
-			goto out_guest_with_ret;
-
-		req->mem.dest = REQ_MEM_DEST_HYP_ALLOC;
-		req->mem.nr_pages = hyp_alloc_missing_donations();
-		fallthrough;
-	case -EFAULT:
-		fallthrough;
-	case -E2BIG:
-		/*
-		 * EFAULT and E2BIG have already been handled earlier with
-		 * __handle_mem_protect_err(). Go back to the host and replay the last guest
-		 * instruction.
-		 */
+	/*
+	 * hyp_alloc() ran dry: the host tops it up, the guest replays the HVC.
+	 * No hyp VA left (-E2BIG) is nothing the host can fix: fail the call.
+	 */
+	if (ret == -ENOMEM && hyp_alloc_errno() == -ENOMEM) {
+		req->type = PKVM_HYP_REQ_HYP_ALLOC;
+		req->mem.nr_pages = hyp_alloc_topup_needed();
 		write_sysreg_el2(read_sysreg_el2(SYS_ELR) - 4, SYS_ELR);
-		*exit_code = ARM_EXCEPTION_HYP_REQ;
+		*exit_code = ARM_EXCEPTION_PKVM_HYP_REQ;
 		return false;
 	}
 
-out_guest_with_ret:
 	ffa_to_smccc_res(&res, linux_errno_to_ffa(ret));
 out_guest:
 	ffa_set_retval(ctxt, &res);
@@ -1933,11 +2155,11 @@ int hyp_ffa_init(void *pages)
 	if (kvm_host_psci_config.smccc_version < ARM_SMCCC_VERSION_1_1)
 		return 0;
 
-	nvhe_arm_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
+	hyp_smccc_1_2_smc(&(struct arm_smccc_1_2_regs) {
 		.a0 = FFA_VERSION,
 		.a1 = FFA_VERSION_1_2,
 	}, &res);
-	if (res.a0 == FFA_RET_NOT_SUPPORTED)
+	if ((s32)res.a0 == FFA_RET_NOT_SUPPORTED)
 		return 0;
 
 	/*
@@ -1971,16 +2193,15 @@ int hyp_ffa_init(void *pages)
 	pages += KVM_FFA_MBOX_NR_PAGES * PAGE_SIZE;
 
 	if (pkvm_ffa_unmap_on_lend()) {
-		BUILD_BUG_ON(sizeof(struct ffa_handle) != KVM_FFA_SPM_HANDLE_SIZE);
-
-		if (num_pages < kvm_ffa_spm_nr_pages)
+		if (num_pages < KVM_FFA_SPM_HANDLE_NR_PAGES)
 			return -ENOMEM;
 
-		num_pages -= kvm_ffa_spm_nr_pages;
+		num_pages -= KVM_FFA_SPM_HANDLE_NR_PAGES;
 		spm_handles = pages;
-		pages += kvm_ffa_spm_nr_pages * PAGE_SIZE;
-		num_spm_handles = kvm_ffa_spm_nr_pages * PAGE_SIZE / sizeof(struct ffa_handle);
-		memset(spm_handles, -1, kvm_ffa_spm_nr_pages * PAGE_SIZE);
+		pages += KVM_FFA_SPM_HANDLE_NR_PAGES * PAGE_SIZE;
+		num_spm_handles = KVM_FFA_SPM_HANDLE_NR_PAGES * PAGE_SIZE /
+			sizeof(struct ffa_handle);
+		memset(spm_handles, -1, KVM_FFA_SPM_HANDLE_NR_PAGES * PAGE_SIZE);
 	}
 
 	if (!num_pages)

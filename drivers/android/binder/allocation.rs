@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-// Copyright (C) 2024 Google LLC.
+// Copyright (C) 2025 Google LLC.
 
 use core::mem::{size_of, size_of_val, MaybeUninit};
 use core::ops::Range;
@@ -9,8 +9,8 @@ use kernel::{
     bindings,
     fs::file::{File, FileDescriptorReservation},
     prelude::*,
-    sync::Arc,
-    types::{ARef, AsBytes, FromBytes},
+    sync::{aref::ARef, Arc},
+    transmute::{AsBytes, FromBytes},
     uaccess::UserSliceReader,
     uapi,
 };
@@ -208,7 +208,7 @@ impl Allocation {
         let num_close_on_free = files.iter().filter(|entry| entry.close_on_free).count();
         let mut close_on_free = KVec::with_capacity(num_close_on_free, GFP_KERNEL)?;
 
-        let mut reservations = KVVec::with_capacity(files.len(), GFP_KERNEL)?;
+        let mut reservations = KVec::with_capacity(files.len(), GFP_KERNEL)?;
         for file_info in files {
             let res = FileDescriptorReservation::get_unused_fd_flags(bindings::O_CLOEXEC)?;
             let fd = res.reserved_fd();
@@ -261,7 +261,7 @@ impl Drop for Allocation {
                 let view = AllocationView::new(self, offsets.start);
                 for i in offsets.step_by(size_of::<u64>()) {
                     if view.cleanup_object(i).is_err() {
-                        pr_warn_ratelimited!("Error cleaning up object at offset {}\n", i)
+                        pr_warn!("Error cleaning up object at offset {}\n", i)
                     }
                 }
             }
@@ -286,7 +286,7 @@ impl Drop for Allocation {
 
             if info.clear_on_free {
                 if let Err(e) = self.fill_zero() {
-                    pr_warn_ratelimited!("Failed to clear data on free: {:?}\n", e);
+                    pr_warn!("Failed to clear data on free: {:?}", e);
                 }
             }
         }
@@ -322,12 +322,6 @@ impl core::ops::Deref for NewAllocation {
 impl core::ops::DerefMut for NewAllocation {
     fn deref_mut(&mut self) -> &mut Allocation {
         &mut self.0
-    }
-}
-
-impl Drop for NewAllocation {
-    fn drop(&mut self) {
-        crate::trace::trace_transaction_failed_buffer_release(self.debug_id);
     }
 }
 
@@ -390,8 +384,8 @@ impl<'a> AllocationView<'a> {
                 BINDER_TYPE_WEAK_BINDER
             };
             newobj.flags = obj.flags;
-            newobj.__bindgen_anon_1.binder = ptr as _;
-            newobj.cookie = cookie as _;
+            newobj.__bindgen_anon_1.binder = ptr as uapi::binder_uintptr_t;
+            newobj.cookie = cookie as uapi::binder_uintptr_t;
             self.write(offset, &newobj)?;
             // Increment the user ref count on the node. It will be decremented as part of the
             // destruction of the buffer, when we see a binder or weak-binder object.
@@ -421,8 +415,6 @@ impl<'a> AllocationView<'a> {
                 return Err(EINVAL);
             }
         }
-
-        crate::trace::trace_transaction_node_send(self.alloc.debug_id, &node, obj, &newobj);
 
         Ok(())
     }
@@ -575,7 +567,7 @@ impl BinderObject {
 
 #[derive(Default)]
 struct FileList {
-    files_to_translate: KVVec<FileEntry>,
+    files_to_translate: KVec<FileEntry>,
     close_on_free: KVec<u32>,
 }
 
@@ -589,7 +581,7 @@ struct FileEntry {
 }
 
 pub(crate) struct TranslatedFds {
-    reservations: KVVec<Reservation>,
+    reservations: KVec<Reservation>,
     /// If commit is called, then these fds should be closed. (If commit is not called, then they
     /// shouldn't be closed.)
     close_on_free: FdsCloseOnFree,
@@ -603,7 +595,7 @@ struct Reservation {
 impl TranslatedFds {
     pub(crate) fn new() -> Self {
         Self {
-            reservations: KVVec::new(),
+            reservations: KVec::new(),
             close_on_free: FdsCloseOnFree(KVec::new()),
         }
     }

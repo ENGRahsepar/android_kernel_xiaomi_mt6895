@@ -40,7 +40,6 @@ int __init kvm_arm_init_sve(void)
 {
 	if (system_supports_sve()) {
 		kvm_sve_max_vl = sve_max_virtualisable_vl();
-		kvm_nvhe_sym(kvm_sve_max_vl) = kvm_sve_max_vl;
 		kvm_host_sve_max_vl = sve_max_vl();
 		kvm_nvhe_sym(kvm_host_sve_max_vl) = kvm_host_sve_max_vl;
 
@@ -52,6 +51,8 @@ int __init kvm_arm_init_sve(void)
 		 */
 		if (WARN_ON(kvm_sve_max_vl > VL_ARCH_MAX))
 			kvm_sve_max_vl = VL_ARCH_MAX;
+
+		kvm_nvhe_sym(kvm_sve_max_vl) = kvm_sve_max_vl;
 
 		/*
 		 * Don't even try to make use of vector lengths that
@@ -77,37 +78,15 @@ static void kvm_vcpu_enable_sve(struct kvm_vcpu *vcpu)
 	set_bit(KVM_ARCH_FLAG_GUEST_HAS_SVE, &vcpu->kvm->arch.flags);
 }
 
-static int alloc_sve_state(struct kvm_vcpu *vcpu)
-{
-	size_t reg_sz = PAGE_ALIGN(vcpu_sve_state_size(vcpu));
-	void *buf;
-	int ret;
-
-	if (kvm_vm_is_protected(vcpu->kvm))
-		return 0;
-
-	buf = alloc_pages_exact(reg_sz, GFP_KERNEL_ACCOUNT);
-	if (!buf)
-		return -ENOMEM;
-
-	ret = kvm_share_hyp(buf, buf + reg_sz);
-	if (ret) {
-		free_pages_exact(buf, reg_sz);
-		return ret;
-	}
-
-	vcpu->arch.sve_state = buf;
-
-	return 0;
-}
-
 /*
  * Finalize vcpu's maximum SVE vector length, allocating
  * vcpu->arch.sve_state as necessary.
  */
 static int kvm_vcpu_finalize_sve(struct kvm_vcpu *vcpu)
 {
+	void *buf;
 	unsigned int vl;
+	size_t reg_sz;
 	int ret;
 
 	vl = vcpu->arch.sve_max_vl;
@@ -121,10 +100,18 @@ static int kvm_vcpu_finalize_sve(struct kvm_vcpu *vcpu)
 		    vl > VL_ARCH_MAX))
 		return -EIO;
 
-	ret = alloc_sve_state(vcpu);
-	if (ret)
-		return ret;
+	reg_sz = vcpu_sve_state_size(vcpu);
+	buf = kzalloc(reg_sz, GFP_KERNEL_ACCOUNT);
+	if (!buf)
+		return -ENOMEM;
 
+	ret = kvm_share_hyp(buf, buf + reg_sz);
+	if (ret) {
+		kfree(buf);
+		return ret;
+	}
+	
+	vcpu->arch.sve_state = buf;
 	vcpu_set_flag(vcpu, VCPU_SVE_FINALIZED);
 	return 0;
 }
@@ -158,23 +145,17 @@ void kvm_arm_vcpu_destroy(struct kvm_vcpu *vcpu)
 	void *sve_state = vcpu->arch.sve_state;
 
 	kvm_unshare_hyp(vcpu, vcpu + 1);
-
-	if (sve_state) {
-		size_t reg_sz = PAGE_ALIGN(vcpu_sve_state_size(vcpu));
-
-		/* sve_allocate within the hypervisor when protected */
-		BUG_ON(kvm_vm_is_protected(vcpu->kvm));
-
-		kvm_unshare_hyp(sve_state, sve_state + reg_sz);
-		free_pages_exact(sve_state, reg_sz);
-	}
-
+	if (sve_state)
+		kvm_unshare_hyp(sve_state, sve_state + vcpu_sve_state_size(vcpu));
+	kfree(sve_state);
+	free_page((unsigned long)vcpu->arch.ctxt.vncr_array);
+	kfree(vcpu->arch.vncr_tlb);
 	kfree(vcpu->arch.ccsidr);
 }
 
 static void kvm_vcpu_reset_sve(struct kvm_vcpu *vcpu)
 {
-	if (!kvm_vm_is_protected(vcpu->kvm) && vcpu_has_sve(vcpu))
+	if (vcpu_has_sve(vcpu))
 		memset(vcpu->arch.sve_state, 0, vcpu_sve_state_size(vcpu));
 }
 
@@ -205,9 +186,6 @@ void kvm_reset_vcpu(struct kvm_vcpu *vcpu)
 	reset_state = vcpu->arch.reset_state;
 	vcpu->arch.reset_state.reset = false;
 	spin_unlock(&vcpu->arch.mp_state_lock);
-
-	/* Reset PMU outside of the non-preemptible section */
-	kvm_pmu_vcpu_reset(vcpu);
 
 	preempt_disable();
 	loaded = (vcpu->cpu != -1);

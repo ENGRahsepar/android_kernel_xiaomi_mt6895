@@ -30,7 +30,9 @@ static __must_check inline bool may_use_simd(void)
 	 * We must make sure that the SVE has been initialized properly
 	 * before using the SIMD in kernel.
 	 */
-	return !in_hardirq() && !irqs_disabled() && !in_nmi();
+	return !WARN_ON(!system_capabilities_finalized()) &&
+	       system_supports_fpsimd() &&
+	       !in_hardirq() && !in_nmi();
 }
 
 #else /* ! CONFIG_KERNEL_MODE_NEON */
@@ -43,8 +45,8 @@ static __must_check inline bool may_use_simd(void) {
 
 DEFINE_LOCK_GUARD_1(ksimd,
 		    struct user_fpsimd_state,
-		    __kernel_neon_begin(_T->lock),
-		    __kernel_neon_end(_T->lock))
+		    kernel_neon_begin(_T->lock),
+		    kernel_neon_end(_T->lock))
 
 #define __scoped_ksimd(_label)					\
 	for (struct user_fpsimd_state __uninitialized __st;	\

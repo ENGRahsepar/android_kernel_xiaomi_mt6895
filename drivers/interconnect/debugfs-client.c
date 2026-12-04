@@ -86,7 +86,7 @@ static int icc_get_set(void *data, u64 val)
 		goto err_free;
 	}
 
-	debugfs_path = kzalloc(sizeof(*debugfs_path), GFP_KERNEL);
+	debugfs_path = kzalloc_obj(*debugfs_path);
 	if (!debugfs_path) {
 		ret = -ENOMEM;
 		goto err_put;
@@ -142,6 +142,8 @@ int icc_debugfs_client_init(struct dentry *icc_dir)
 	int ret;
 
 	pdev = platform_device_alloc("icc-debugfs-client", PLATFORM_DEVID_NONE);
+	if (!pdev)
+		return -ENOMEM;
 
 	ret = platform_device_add(pdev);
 	if (ret) {

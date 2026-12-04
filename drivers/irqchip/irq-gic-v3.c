@@ -20,7 +20,6 @@
 #include <linux/percpu.h>
 #include <linux/refcount.h>
 #include <linux/slab.h>
-#include <linux/syscore_ops.h>
 #include <linux/iopoll.h>
 #include <trace/hooks/gic_v3.h>
 
@@ -36,9 +35,6 @@
 #include <asm/exception.h>
 #include <asm/smp_plat.h>
 #include <asm/virt.h>
-#if IS_ENABLED(CONFIG_ARM64)
-#include <asm/kvm_host.h>
-#endif
 
 #include "irq-gic-common.h"
 
@@ -198,12 +194,12 @@ static void __init gic_prio_init(void)
 
 	/*
 	 * How priority values are used by the GIC depends on two things:
-	 * the security state of the GIC (controlled by the GICD_CTRL.DS bit)
+	 * the security state of the GIC (controlled by the GICD_CTLR.DS bit)
 	 * and if Group 0 interrupts can be delivered to Linux in the non-secure
 	 * world as FIQs (controlled by the SCR_EL3.FIQ bit). These affect the
 	 * way priorities are presented in ICC_PMR_EL1 and in the distributor:
 	 *
-	 * GICD_CTRL.DS | SCR_EL3.FIQ | ICC_PMR_EL1 | Distributor
+	 * GICD_CTLR.DS | SCR_EL3.FIQ | ICC_PMR_EL1 | Distributor
 	 * -------------------------------------------------------
 	 *      1       |      -      |  unchanged  |  unchanged
 	 * -------------------------------------------------------
@@ -231,7 +227,7 @@ static void __init gic_prio_init(void)
 		dist_prio_nmi = __gicv3_prio_to_ns(dist_prio_nmi);
 	}
 
-	pr_info("GICD_CTRL.DS=%d, SCR_EL3.FIQ=%d\n",
+	pr_info("GICD_CTLR.DS=%d, SCR_EL3.FIQ=%d\n",
 		cpus_have_security_disabled,
 		!cpus_have_group0);
 }
@@ -358,11 +354,10 @@ static void gic_do_wait_for_rwp(void __iomem *base, u32 bit)
 }
 
 /* Wait for completion of a distributor change */
-void gic_v3_dist_wait_for_rwp(void)
+static void gic_dist_wait_for_rwp(void)
 {
 	gic_do_wait_for_rwp(gic_data.dist_base, GICD_CTLR_RWP);
 }
-EXPORT_SYMBOL_GPL(gic_v3_dist_wait_for_rwp);
 
 /* Wait for completion of a redistributor change */
 static void gic_redist_wait_for_rwp(void)
@@ -463,7 +458,7 @@ static int gic_peek_irq(struct irq_data *d, u32 offset)
 	u32 index, mask;
 
 	offset = convert_offset_index(d, offset, &index);
-	mask = BIT(index % 32);
+	mask = 1 << (index % 32);
 
 	if (gic_irq_in_rdist(d))
 		base = gic_data_rdist_sgi_base();
@@ -479,7 +474,7 @@ static void gic_poke_irq(struct irq_data *d, u32 offset)
 	u32 index, mask;
 
 	offset = convert_offset_index(d, offset, &index);
-	mask = BIT(index % 32);
+	mask = 1 << (index % 32);
 
 	if (gic_irq_in_rdist(d))
 		base = gic_data_rdist_sgi_base();
@@ -495,7 +490,7 @@ static void gic_mask_irq(struct irq_data *d)
 	if (gic_irq_in_rdist(d))
 		gic_redist_wait_for_rwp();
 	else
-		gic_v3_dist_wait_for_rwp();
+		gic_dist_wait_for_rwp();
 }
 
 static void gic_eoimode1_mask_irq(struct irq_data *d)
@@ -798,7 +793,7 @@ static void gic_deactivate_unhandled(u32 irqnr)
  *     register state is not stale, as these may have been indirectly written
  *     *after* exception entry.
  *
- * (2) Deactivate the interrupt when EOI mode 1 is in use.
+ * (2) Execute an interrupt priority drop when EOI mode 1 is in use.
  */
 static inline void gic_complete_ack(u32 irqnr)
 {
@@ -873,10 +868,7 @@ static void __gic_handle_irq_from_irqson(struct pt_regs *regs)
 		nmi_exit();
 	}
 
-	if (gic_prio_masking_enabled()) {
-		gic_pmr_mask_irqs();
-		gic_arch_enable_irqs();
-	}
+	gic_unmask_pnmis();
 
 	if (!is_nmi)
 		__gic_handle_irq(irqnr, regs);
@@ -926,7 +918,7 @@ static void __exception_irq_entry gic_handle_irq(struct pt_regs *regs)
 		__gic_handle_irq_from_irqson(regs);
 }
 
-void gic_v3_dist_init(void)
+static void __init gic_dist_init(void)
 {
 	unsigned int i;
 	u64 affinity;
@@ -935,7 +927,7 @@ void gic_v3_dist_init(void)
 
 	/* Disable the distributor */
 	writel_relaxed(0, base + GICD_CTLR);
-	gic_v3_dist_wait_for_rwp();
+	gic_dist_wait_for_rwp();
 
 	/*
 	 * Configure SPIs as non-secure Group-1. This will only matter
@@ -973,7 +965,7 @@ void gic_v3_dist_init(void)
 
 	/* Enable distributor with ARE, Group1, and wait for it to drain */
 	writel_relaxed(val, base + GICD_CTLR);
-	gic_v3_dist_wait_for_rwp();
+	gic_dist_wait_for_rwp();
 
 	/*
 	 * Set all global interrupts to the boot CPU only. ARE must be
@@ -986,7 +978,6 @@ void gic_v3_dist_init(void)
 	for (i = 0; i < GIC_ESPI_NR; i++)
 		gic_write_irouter(affinity, base + GICD_IROUTERnE + i * 8);
 }
-EXPORT_SYMBOL_GPL(gic_v3_dist_init);
 
 static int gic_iterate_rdists(int (*fn)(struct redist_region *, void __iomem *))
 {
@@ -1119,19 +1110,6 @@ static int __gic_update_rdist_properties(struct redist_region *region,
 		gic_data.rdists.has_vlpis = false;
 		gic_data.rdists.has_rvpeid = false;
 	}
-
-	/*
-	 * Disable GIC v4.0 features when protected KVM is used. Currently
-	 * pKVM does not have proper sanitization in place to ensure that
-	 * VLPI could not be exploited to compromise hypervisor and
-	 * pVM security.
-	 */
-#if IS_ENABLED(CONFIG_ARM64)
-	if (kvm_get_mode() == KVM_MODE_PROTECTED) {
-		gic_data.rdists.has_vlpis = false;
-		gic_data.rdists.has_rvpeid = false;
-	}
-#endif
 
 	gic_data.ppi_nr = min(GICR_TYPER_NR_PPIS(typer), gic_data.ppi_nr);
 
@@ -1291,7 +1269,7 @@ static int gic_dist_supports_lpis(void)
 		!gicv3_nolpi);
 }
 
-void gic_v3_cpu_init(void)
+static void gic_cpu_init(void)
 {
 	void __iomem *rbase;
 	int i;
@@ -1319,7 +1297,6 @@ void gic_v3_cpu_init(void)
 	/* initialise system registers */
 	gic_cpu_sys_reg_init();
 }
-EXPORT_SYMBOL_GPL(gic_v3_cpu_init);
 
 #ifdef CONFIG_SMP
 
@@ -1341,7 +1318,7 @@ static int gic_check_rdist(unsigned int cpu)
 static int gic_starting_cpu(unsigned int cpu)
 {
 	gic_cpu_sys_reg_enable();
-	gic_v3_cpu_init();
+	gic_cpu_init();
 
 	if (gic_dist_supports_lpis())
 		its_cpu_init();
@@ -1531,27 +1508,6 @@ static void gic_cpu_pm_init(void)
 static inline void gic_cpu_pm_init(void) { }
 #endif /* CONFIG_CPU_PM */
 
-#ifdef CONFIG_PM
-static int gic_v3_suspend(void)
-{
-	int ret = 0;
-	trace_android_vh_gic_v3_suspend(&gic_data, &ret);
-	return ret;
-}
-
-static struct syscore_ops gic_syscore_ops = {
-	.suspend = gic_v3_suspend,
-};
-
-static void gic_syscore_init(void)
-{
-	register_syscore_ops(&gic_syscore_ops);
-}
-
-#else
-static inline void gic_syscore_init(void) { }
-#endif /* CONFIG_PM */
-
 static struct irq_chip gic_chip = {
 	.name			= "GICv3",
 	.irq_mask		= gic_mask_irq,
@@ -1648,15 +1604,23 @@ static int gic_irq_domain_translate(struct irq_domain *d,
 
 		switch (fwspec->param[0]) {
 		case 0:			/* SPI */
+			if (fwspec->param[1] > 987)
+				pr_warn_once("SPI %u out of range (use ESPI?)\n", fwspec->param[1]);
 			*hwirq = fwspec->param[1] + 32;
 			break;
 		case 1:			/* PPI */
+			if (fwspec->param[1] > 15)
+				pr_warn_once("PPI %u out of range (use EPPI?)\n", fwspec->param[1]);
 			*hwirq = fwspec->param[1] + 16;
 			break;
 		case 2:			/* ESPI */
+			if (fwspec->param[1] > 1023)
+				pr_warn_once("ESPI %u out of range\n", fwspec->param[1]);
 			*hwirq = fwspec->param[1] + ESPI_BASE_INTID;
 			break;
 		case 3:			/* EPPI */
+			if (fwspec->param[1] > 63)
+				pr_warn_once("EPPI %u out of range\n", fwspec->param[1]);
 			*hwirq = fwspec->param[1] + EPPI_BASE_INTID;
 			break;
 		case GIC_IRQ_TYPE_LPI:	/* LPI */
@@ -1732,8 +1696,9 @@ static int gic_irq_domain_select(struct irq_domain *d,
 				 struct irq_fwspec *fwspec,
 				 enum irq_domain_bus_token bus_token)
 {
-	unsigned int type, ret;
 	irq_hw_number_t hwirq;
+	unsigned int type;
+	int ret;
 
 	/* Not for us */
 	if (fwspec->fwnode != d->fwnode)
@@ -2084,12 +2049,11 @@ static int __init gic_init_bases(phys_addr_t dist_phys_base,
 
 	gic_cpu_sys_reg_enable();
 	gic_prio_init();
-	gic_v3_dist_init();
-	gic_v3_cpu_init();
+	gic_dist_init();
+	gic_cpu_init();
 	gic_enable_nmi_support();
 	gic_smp_init();
 	gic_cpu_pm_init();
-	gic_syscore_init();
 
 	if (gic_dist_supports_lpis()) {
 		its_init(handle, &gic_data.rdists, gic_data.domain, dist_prio_irq);
@@ -2135,7 +2099,7 @@ static void __init gic_populate_ppi_partitions(struct device_node *gic_node)
 	if (!nr_parts)
 		goto out_put_node;
 
-	parts = kcalloc(nr_parts, sizeof(*parts), GFP_KERNEL);
+	parts = kzalloc_objs(*parts, nr_parts);
 	if (WARN_ON(!parts))
 		goto out_put_node;
 
@@ -2145,7 +2109,7 @@ static void __init gic_populate_ppi_partitions(struct device_node *gic_node)
 
 		part = &parts[part_idx];
 
-		part->partition_id = of_node_to_fwnode(child_part);
+		part->partition_id = of_fwnode_handle(child_part);
 
 		pr_info("GIC: PPI partition %pOFn[%d] { ",
 			child_part, part_idx);
@@ -2263,8 +2227,7 @@ static int __init gic_of_init(struct device_node *node, struct device_node *pare
 	if (of_property_read_u32(node, "#redistributor-regions", &nr_redist_regions))
 		nr_redist_regions = 1;
 
-	rdist_regs = kcalloc(nr_redist_regions, sizeof(*rdist_regs),
-			     GFP_KERNEL);
+	rdist_regs = kzalloc_objs(*rdist_regs, nr_redist_regions);
 	if (!rdist_regs) {
 		err = -ENOMEM;
 		goto out_unmap_dist;
@@ -2298,151 +2261,13 @@ static int __init gic_of_init(struct device_node *node, struct device_node *pare
 
 out_unmap_rdist:
 	for (i = 0; i < nr_redist_regions; i++)
-		if (rdist_regs[i].redist_base && !IS_ERR(rdist_regs[i].redist_base))
+		if (!IS_ERR_OR_NULL(rdist_regs[i].redist_base))
 			iounmap(rdist_regs[i].redist_base);
 	kfree(rdist_regs);
 out_unmap_dist:
 	iounmap(dist_base);
 	return err;
 }
-
-#if IS_ENABLED(CONFIG_ARM64)
-static phys_addr_t gic_pkvm_early_redists[NR_CPUS];
-static size_t gic_pkvm_early_strides[NR_CPUS];
-static int gic_pkvm_nr_early_redists;
-
-static ssize_t __init gic_probe_pkvm_redist(phys_addr_t phys, u64 dt_stride)
-{
-	void __iomem *ptr;
-	ssize_t stride;
-	u64 typer;
-	u32 reg;
-
-	ptr = early_ioremap(phys, SZ_64K);
-	if (!ptr)
-		return -ENOMEM;
-
-	reg = readl_relaxed(ptr + GICR_PIDR2) & GIC_PIDR2_ARCH_MASK;
-	if (reg != GIC_PIDR2_ARCH_GICv3 && reg != GIC_PIDR2_ARCH_GICv4) {
-		early_iounmap(ptr, SZ_64K);
-		return -ENODEV;
-	}
-
-	typer = gic_read_typer(ptr + GICR_TYPER);
-
-	stride = dt_stride;
-	if (!stride) {
-		stride = SZ_64K * 2;
-		if (FIELD_GET(GICR_TYPER_VLPIS, typer))
-			stride += SZ_64K * 2;
-	}
-
-	if (gic_pkvm_nr_early_redists < NR_CPUS) {
-		gic_pkvm_early_redists[gic_pkvm_nr_early_redists] = phys;
-		gic_pkvm_early_strides[gic_pkvm_nr_early_redists++] = stride;
-	} else {
-		WARN_ONCE(true,
-			  "Too many GIC redistributors in the system (> %d). "
-			  "System might not be secure \n",
-			  NR_CPUS);
-		stride = -E2BIG;
-	}
-
-	early_iounmap(ptr, SZ_64K);
-
-	if (typer & GICR_TYPER_LAST)
-		return 0;
-
-	return stride;
-}
-
-static int __init gic_init_pkvm_data(void)
-{
-	struct device_node *node;
-	struct resource res;
-	u32 nr_redist_regions;
-	u64 dt_stride;
-	int i;
-
-	if (gic_pkvm_nr_early_redists)
-		return 0;
-
-	node = of_find_compatible_node(NULL, NULL, "arm,gic-v3");
-	if (!node)
-		return -ENODEV;
-
-	if (of_property_read_u32(node, "#redistributor-regions", &nr_redist_regions))
-		nr_redist_regions = 1;
-
-	if (of_property_read_u64(node, "redistributor-stride", &dt_stride))
-		dt_stride = 0;
-
-	for (i = 0; i < nr_redist_regions; i++) {
-		phys_addr_t phys, phys_end;
-
-		if (of_address_to_resource(node, 1 + i, &res))
-			continue;
-
-		phys = res.start;
-		phys_end = res.start + resource_size(&res);
-
-		while (phys < phys_end) {
-			ssize_t stride = gic_probe_pkvm_redist(phys, dt_stride);
-
-			if (stride == 0)
-				break;
-			else if (stride < 0) {
-				of_node_put(node);
-				return stride;
-			}
-
-			phys += stride;
-		}
-	}
-
-	of_node_put(node);
-	return 0;
-}
-
-int __init gic_pkvm_iter_early_redists(int (*cb)(phys_addr_t, u64))
-{
-	int i, ret;
-
-	if (!gic_pkvm_nr_early_redists) {
-		ret = gic_init_pkvm_data();
-		if (ret)
-			return ret;
-	}
-
-	for (i = 0; i < gic_pkvm_nr_early_redists; i++) {
-		ret = cb(gic_pkvm_early_redists[i], gic_pkvm_early_strides[i]);
-		if (ret)
-			return ret;
-	}
-
-	return 0;
-}
-
-int gic_redist_deprivilege(int (*cb)(phys_addr_t))
-{
-	phys_addr_t phys_base;
-	int i, ret = 0;
-
-	if (WARN_ON(!gic_pkvm_nr_early_redists || !cb))
-		return -ENODEV;
-
-	for (i = gic_pkvm_nr_early_redists - 1; i >= 0; i--) {
-		phys_base = gic_pkvm_early_redists[i];
-
-		ret = cb(phys_base);
-
-		if (ret)
-			return ret;
-	}
-
-	return 0;
-}
-#endif
 
 IRQCHIP_DECLARE(gic_v3, "arm,gic-v3", gic_of_init);
 
@@ -2518,17 +2343,6 @@ gic_acpi_parse_madt_gicc(union acpi_subtable_headers *header,
 		int cpu = get_cpu_for_acpi_id(gicc->uid);
 
 		pr_warn("CPU %u's redistributor is inaccessible: this CPU can't be brought online\n", cpu);
-		if (cpu >= 0)
-			cpumask_set_cpu(cpu, &broken_rdists);
-		return 0;
-	}
-
-	/* Not counted by gic_acpi_match_gicc(), so there is no slot for it */
-	if (!gicc->gicr_base_address) {
-		int cpu = get_cpu_for_acpi_id(gicc->uid);
-
-		pr_warn(FW_BUG "GICC entry with ACPI UID %u has no GICR base address, CPU kept offline\n",
-			gicc->uid);
 		if (cpu >= 0)
 			cpumask_set_cpu(cpu, &broken_rdists);
 		return 0;
@@ -2775,7 +2589,7 @@ gic_acpi_init(union acpi_subtable_headers *header, const unsigned long end)
 	if (err)
 		goto out_fwhandle_free;
 
-	acpi_set_irq_model(ACPI_IRQ_MODEL_GIC, gic_v3_get_gsi_domain_id);
+	acpi_set_irq_model(ACPI_IRQ_MODEL_GIC, gic_v3_get_gsi_domain_id, NULL);
 
 	if (static_branch_likely(&supports_deactivate_key))
 		gic_acpi_setup_kvm_info();

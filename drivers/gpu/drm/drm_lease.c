@@ -15,12 +15,6 @@
 #include "drm_crtc_internal.h"
 #include "drm_internal.h"
 
-/* ANDROID:
- * this is needed to get access to dentry_open, which the drm layer does
- * need to do.
- */
-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
-
 /**
  * DOC: drm leasing
  *
@@ -392,8 +386,7 @@ static int fill_object_idr(struct drm_device *dev,
 	int ret;
 	bool universal_planes = READ_ONCE(lessor_priv->universal_planes);
 
-	objects = kcalloc(object_count, sizeof(struct drm_mode_object *),
-			  GFP_KERNEL);
+	objects = kzalloc_objs(struct drm_mode_object *, object_count);
 	if (!objects)
 		return -ENOMEM;
 

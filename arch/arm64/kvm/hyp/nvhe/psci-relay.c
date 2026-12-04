@@ -8,12 +8,15 @@
 #include <asm/kvm_hyp.h>
 #include <asm/kvm_hypevents.h>
 #include <asm/kvm_mmu.h>
+#include <asm/kvm_pkvm_module.h>
 #include <linux/kvm_host.h>
 #include <uapi/linux/psci.h>
 
 #include <nvhe/arm-smccc.h>
 #include <nvhe/mem_protect.h>
 #include <nvhe/memory.h>
+#include <nvhe/mm.h>
+#include <nvhe/modules.h>
 #include <nvhe/pkvm.h>
 #include <nvhe/trap_handler.h>
 
@@ -24,7 +27,6 @@ void __noreturn __host_enter(struct kvm_cpu_context *host_ctxt);
 
 /* Config options set by the host. */
 struct kvm_host_psci_config __ro_after_init kvm_host_psci_config;
-enum kvm_psci_mem_protect_mode __ro_after_init kvm_psci_mem_protect_mode;
 
 static void (*pkvm_psci_notifier)(enum pkvm_psci_notification, struct user_pt_regs *);
 static void pkvm_psci_notify(enum pkvm_psci_notification notif, struct kvm_cpu_context *host_ctxt)
@@ -86,7 +88,7 @@ static unsigned long psci_call(unsigned long fn, unsigned long arg0,
 {
 	struct arm_smccc_res res;
 
-	arm_smccc_1_1_smc(fn, arg0, arg1, arg2, &res);
+	hyp_smccc_1_1_smc(fn, arg0, arg1, arg2, &res);
 	return res.a0;
 }
 
@@ -174,7 +176,6 @@ static int psci_cpu_suspend(u64 func_id, struct kvm_cpu_context *host_ctxt)
 	DECLARE_REG(u64, power_state, host_ctxt, 1);
 	DECLARE_REG(unsigned long, pc, host_ctxt, 2);
 	DECLARE_REG(unsigned long, r0, host_ctxt, 3);
-	int ret;
 
 	struct psci_boot_args *boot_args;
 	struct kvm_nvhe_init_params *init_params;
@@ -195,11 +196,9 @@ static int psci_cpu_suspend(u64 func_id, struct kvm_cpu_context *host_ctxt)
 	 * Will either return if shallow sleep state, or wake up into the entry
 	 * point if it is a deep sleep state.
 	 */
-	ret = psci_call(func_id, power_state,
-			__hyp_pa(&kvm_hyp_cpu_resume),
-			__hyp_pa(init_params));
-
-	return ret;
+	return psci_call(func_id, power_state,
+			 __hyp_pa(&kvm_hyp_cpu_resume),
+			 __hyp_pa(init_params));
 }
 
 static int psci_system_suspend(u64 func_id, struct kvm_cpu_context *host_ctxt)
@@ -228,33 +227,93 @@ static int psci_system_suspend(u64 func_id, struct kvm_cpu_context *host_ctxt)
 			 __hyp_pa(init_params), 0);
 }
 
-asmlinkage void __noreturn __kvm_host_psci_cpu_entry(bool is_cpu_on)
+static void psci_relax_late_cpu_vector(void)
 {
-	struct psci_boot_args *boot_args;
-	struct kvm_cpu_context *host_ctxt;
+	u64 pfr0;
+	u8 csv2;
 
-	__hyp_enter();
+	pfr0 = read_sysreg_s(SYS_ID_AA64PFR0_EL1);
+	csv2 = cpuid_feature_extract_unsigned_field(pfr0, ID_AA64PFR0_EL1_CSV2_SHIFT);
+	if (csv2 >= ID_AA64PFR0_EL1_CSV2_CSV2_3) {
+		pkvm_cpu_set_vector(HYP_VECTOR_DIRECT);
+	} else if (csv2) {
+		u64 mmfr1 = read_sysreg_s(SYS_ID_AA64MMFR1_EL1);
 
-	host_ctxt = host_data_ptr(host_ctxt);
+		if (cpuid_feature_extract_unsigned_field(mmfr1, ID_AA64MMFR1_EL1_ECBHB_SHIFT))
+			pkvm_cpu_set_vector(HYP_VECTOR_DIRECT);
+	}
+}
 
-	if (is_cpu_on)
-		boot_args = this_cpu_ptr(&cpu_on_args);
-	else
-		boot_args = this_cpu_ptr(&suspend_args);
+static void psci_handle_late_cpu(struct kvm_cpu_context *host_ctxt)
+{
+	if (!host_data_test_flag(PKVM_LATE_CPU))
+		return;
 
-	cpu_reg(host_ctxt, 0) = boot_args->r0;
-	write_sysreg_el2(boot_args->pc, SYS_ELR);
+	kvm_init_host_cpu_context(host_ctxt);
+	kvm_init_host_debug_data();
 
-	if (is_cpu_on)
-		release_boot_args(boot_args);
+	/*
+	 * Sanitised, not local: the condition the EL2 copy of
+	 * finalise_el2_state() cleared this CPU's MPAM traps under.
+	 */
+	if (id_aa64pfr0_mpam(id_aa64pfr0_el1_sys_val) ||
+	    id_aa64pfr1_mpamfrac(id_aa64pfr1_el1_sys_val)) {
+		host_data_set_flag(HAS_MPAM);
+		if (read_sysreg_s(SYS_MPAMIDR_EL1) & MPAMIDR_EL1_HAS_HCR)
+			host_data_set_flag(HAS_MPAM_HCR);
+	}
+	psci_relax_late_cpu_vector();
+
+	host_data_clear_flag(PKVM_LATE_CPU);
+}
+
+static void __noreturn __kvm_host_psci_cpu_entry(unsigned long pc, unsigned long r0)
+{
+	struct kvm_cpu_context *host_ctxt = host_data_ptr(host_ctxt);
+
+	trace_hyp_enter(host_ctxt, HYP_REASON_PSCI);
+	__pkvm_unmask_serror();
+
+	psci_handle_late_cpu(host_ctxt);
+
+	if (static_branch_unlikely(&kvm_vgic_global_state.gicv3_cpuif))
+		__vgic_v3_init_lrs();
+
+	cpu_reg(host_ctxt, 0) = r0;
+	write_sysreg_el2(pc, SYS_ELR);
 
 	write_sysreg_el1(INIT_SCTLR_EL1_MMU_OFF, SYS_SCTLR);
 	write_sysreg(INIT_PSTATE_EL1, SPSR_EL2);
 
+	/* We can't trust the host to reset the LRs */
+	if (hyp_gicv3_nr_lr)
+		__vgic_v3_init_lrs();
+
 	pkvm_psci_notify(PKVM_PSCI_CPU_ENTRY, host_ctxt);
-	__hyp_exit();
+	__pkvm_mask_serror();
+	trace_hyp_exit(host_ctxt, HYP_REASON_ERET);
 	hyp_ftrace_ret_flush();
 	__host_enter(host_ctxt);
+}
+
+asmlinkage void __noreturn __kvm_host_psci_cpu_on_entry(void)
+{
+	struct psci_boot_args *boot_args = this_cpu_ptr(&cpu_on_args);
+	unsigned long pc, r0;
+
+	pc = READ_ONCE(boot_args->pc);
+	r0 = READ_ONCE(boot_args->r0);
+
+	release_boot_args(boot_args);
+
+	__kvm_host_psci_cpu_entry(pc, r0);
+}
+
+asmlinkage void __noreturn __kvm_host_psci_cpu_resume_entry(void)
+{
+	struct psci_boot_args *boot_args = this_cpu_ptr(&suspend_args);
+
+	__kvm_host_psci_cpu_entry(boot_args->pc, boot_args->r0);
 }
 
 static DEFINE_HYP_SPINLOCK(mem_protect_lock);
@@ -266,12 +325,7 @@ static u64 psci_mem_protect(s64 offset)
 
 	hyp_assert_lock_held(&mem_protect_lock);
 
-	if (!offset)
-		return cnt;
-
-	if (kvm_psci_mem_protect_mode == KVM_PSCI_MEM_PROTECT_OFF ||
-	    (kvm_psci_mem_protect_mode != KVM_PSCI_MEM_PROTECT_FORCE &&
-		kvm_host_psci_config.version < PSCI_VERSION(1, 1)))
+	if (!offset || kvm_host_psci_config.version < PSCI_VERSION(1, 1))
 		return cnt;
 
 	if (!cnt || !new)
@@ -302,6 +356,14 @@ void psci_mem_protect_dec(u64 n)
 	hyp_spin_unlock(&mem_protect_lock);
 }
 
+static unsigned long psci_poison_and_freeze(struct kvm_cpu_context *host_ctxt)
+{
+	pkvm_poison_pvmfw_pages();
+	/* Avoid racing with a MEM_PROTECT call. */
+	hyp_spin_lock(&mem_protect_lock);
+	return psci_forward(host_ctxt);
+}
+
 static unsigned long psci_0_1_handler(u64 func_id, struct kvm_cpu_context *host_ctxt)
 {
 	if (is_psci_0_1(cpu_off, func_id) || is_psci_0_1(migrate, func_id))
@@ -330,10 +392,7 @@ static unsigned long psci_0_2_handler(u64 func_id, struct kvm_cpu_context *host_
 	 */
 	case PSCI_0_2_FN_SYSTEM_OFF:
 	case PSCI_0_2_FN_SYSTEM_RESET:
-		pkvm_poison_pvmfw_pages();
-		/* Avoid racing with a MEM_PROTECT call. */
-		hyp_spin_lock(&mem_protect_lock);
-		return psci_forward(host_ctxt);
+		return psci_poison_and_freeze(host_ctxt);
 	case PSCI_0_2_FN64_CPU_SUSPEND:
 		return psci_cpu_suspend(func_id, host_ctxt);
 	case PSCI_0_2_FN64_CPU_ON:
@@ -366,6 +425,9 @@ static unsigned long psci_1_0_handler(u64 func_id, struct kvm_cpu_context *host_
 	case PSCI_1_0_FN_PSCI_FEATURES:
 	case PSCI_1_0_FN_SET_SUSPEND_MODE:
 		return psci_forward(host_ctxt);
+	case PSCI_1_3_FN_SYSTEM_OFF2:
+	case PSCI_1_3_FN64_SYSTEM_OFF2:
+		return psci_poison_and_freeze(host_ctxt);
 	case PSCI_1_0_FN64_SYSTEM_SUSPEND:
 		return psci_system_suspend(func_id, host_ctxt);
 	default:

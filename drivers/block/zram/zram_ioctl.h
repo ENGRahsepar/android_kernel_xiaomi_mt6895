@@ -15,4 +15,3 @@ inline int zram_ioctl(struct block_device *bdev, blk_mode_t mode,
 #endif
 
 #endif /* _ZRAM_IOCTL_H_ */
-

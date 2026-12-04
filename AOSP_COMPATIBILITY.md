@@ -6,6 +6,12 @@ RevenX keeps the Infinity X vendor and its restored camera userspace. The compat
 
 This document describes source and local-image validation only. RevenX has not yet completed a controlled Infinity X device boot.
 
+## Android 18 / 7.3 port status
+
+The compatibility design below is inherited from the RevenX 6.12.119 baseline. Every reference to completed builds, 316 modules, module counts, symbol checks, DTBO merging, and local image rehearsal is **historical 6.12 evidence**, not a 7.3 validation result. These checks must be repeated after the Android 7.3 source merge and driver adaptation. No 7.3 device boot or runtime compatibility is claimed.
+
+The same native-firmware, r54 UK 1.38, Vulkan 1.3, camera, guarded AFBC, legacy HWC, and no-MGLRU requirements remain mandatory for 7.3.
+
 ## Native xaga compatibility changes
 
 ### Android init

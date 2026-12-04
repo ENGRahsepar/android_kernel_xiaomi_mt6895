@@ -1,7 +1,5 @@
 # GKI Directory Tree
-
 The path names here are intended to be concise and unambiguous.
-
 ```none
 gki
 |-- README.md
@@ -16,11 +14,9 @@ gki
 |   +-- afdo
 +-- ...
 ```
-
 The `gki` directory has one subdirectory per
-[Kleaf](https://android.googlesource.com/kernel/build/+/refs/heads/main/kleaf/README.md)
+[Kleaf](https://android.googlesource.com/kernel/build/+/refs/heads/main-kernel/kleaf/README.md)
 architecture. Within each such subdirectory:
-
 * `symbols` - contains symbol list files
    * `base` - a short list of symbols that are essential for ABI safety
    * `$partner` - a symbol list file for a specific partner

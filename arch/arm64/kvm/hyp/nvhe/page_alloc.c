@@ -100,9 +100,12 @@ static void __hyp_attach_page(struct hyp_pool *pool,
 	struct hyp_page *buddy;
 	u8 order = p->order;
 
-	memset(hyp_page_to_virt(p), 0, PAGE_SIZE << p->order);
+	memset(hyp_page_to_virt(p), 0, PAGE_SIZE << order);
 
-	/* Skip coalescing for 'external' pages being freed into the pool. */
+	/*
+	 * 'external' pages are never coalesced. They bypass hyp_pool_init(), so
+	 * their order is set by the code admitting them to the pool.
+	 */
 	if (phys < pool->range_start || phys >= pool->range_end)
 		goto insert;
 
@@ -158,28 +161,15 @@ static struct hyp_page *__hyp_extract_page(struct hyp_pool *pool,
 static void __hyp_put_page(struct hyp_pool *pool, struct hyp_page *p)
 {
 	u64 free_pages;
-	u16 seen_refcount, old_refcount;
 
-	for (old_refcount = READ_ONCE(p->refcount); ; old_refcount = seen_refcount) {
-		WARN_ON(old_refcount == 0);
-		if (old_refcount == 1) {
-			/*
-			 * Acquire the pool lock before we drop the refcount to
-			 * zero, thus avoiding a race with __find_buddy_avail()
-			 * finding us before we initialise our in-page
-			 * list_head.
-			 */
-			hyp_spin_lock(&pool->lock);
-		}
-		seen_refcount = cmpxchg_relaxed(
-			&p->refcount, old_refcount, old_refcount-1);
-		if (seen_refcount == old_refcount)
-			break;
-		if (old_refcount == 1)
-			hyp_spin_unlock(&pool->lock);
-	}
-
-	if (old_refcount == 1) {
+	if (hyp_refcount_dec(p->refcount) == 1) {
+		/*
+		 * The page is now "pending free". The elevated reference count
+		 * prevents anyone from trying to buddy-merge before we have
+		 * initialised the in-page list_head under the pool lock.
+		 */
+		hyp_spin_lock(&pool->lock);
+		WRITE_ONCE(p->refcount, 0);
 		free_pages = pool->free_pages + (1ULL << p->order);
 		__hyp_attach_page(pool, p);
 		WRITE_ONCE(pool->free_pages, free_pages);
@@ -246,11 +236,9 @@ void *hyp_alloc_pages(struct hyp_pool *pool, u8 order)
 }
 
 /*
- * Return how many pages are free at the moment.
- * Instead of walking the free areas list + synchronization
- * we can just keep track for allocation/deallocation in one variable
- * with free_pages size, all updates to this variable are protected only
- * read is not.
+ * Number of free pages, tracked on allocation and free instead of walking the
+ * free areas. Updates are under pool->lock, this read is not, so the value is
+ * a hint.
  */
 u64 hyp_pool_free_pages(struct hyp_pool *pool)
 {
@@ -258,9 +246,8 @@ u64 hyp_pool_free_pages(struct hyp_pool *pool)
 }
 
 /*
- * empty_alloc alloc set true when pool has no pages initially, but we still want
- * to use it in the future, which means nr_pages only has to be valid to init
- * the free areas.
+ * With @empty_alloc the pool starts without pages, which are attached later,
+ * so @nr_pages only sizes the free areas.
  */
 static int __hyp_pool_init(struct hyp_pool *pool, u64 pfn, unsigned int nr_pages,
 			   unsigned int reserved_pages, bool empty_alloc)
@@ -274,6 +261,7 @@ static int __hyp_pool_init(struct hyp_pool *pool, u64 pfn, unsigned int nr_pages
 			      get_order(nr_pages << PAGE_SHIFT));
 	for (i = 0; i <= pool->max_order; i++)
 		INIT_LIST_HEAD(&pool->free_area[i]);
+	pool->free_pages = 0;
 
 	if (empty_alloc) {
 		/* All pages are attached from outside. */
@@ -287,8 +275,10 @@ static int __hyp_pool_init(struct hyp_pool *pool, u64 pfn, unsigned int nr_pages
 
 	/* Init the vmemmap portion */
 	p = hyp_phys_to_page(phys);
-	for (i = 0; i < nr_pages; i++)
+	for (i = 0; i < nr_pages; i++) {
 		hyp_set_page_refcounted(&p[i]);
+		p[i].order = 0;
+	}
 
 	/* Attach the unused pages to the buddy tree */
 	for (i = reserved_pages; i < nr_pages; i++)

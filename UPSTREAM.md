@@ -1,29 +1,48 @@
-# RevenX upstream versions
+# RevenX upstream versions and references
 
 ## Current update target
 
-- RevenX series: **Linux 6.12.119**, Android 16 common LTS
-- KuruKurunel reference tip: `64de200c6f9c197302c0e389ebb0c402edc4057f` (6.12.38)
-- RevenX base import: `7212e60f413f982b90f3b99e52519c8029a2cce8`
-- Xaga merge ancestor: `3c4da6410bcbca1c8cb12e7e65d8b531f7873152` (`ANDROID: Initialize android16-6.12-2025-08`, 6.12.38)
-- Android `android16-6.12-lts` source head: `2b5d34ceceb6f9055905f60332e737525ef2bf8d`
-- Corresponding Linux stable tag: `v6.12.119`, commit `e2e4b92c2b2a3ae78423cb343951cb5d2241b405`
+- RevenX target series: **Linux 7.3.0**, Android 18 common kernel
+- Branch: **`revenx-android18-7.3`**
+- Google branch: **`android18-7.3`**
+- Google branch head inspected on 2026-12-04: `b43d5bddbd59ec6569281ee449aad6478dc33c90`
+- Source archive: `https://android.googlesource.com/kernel/common/+archive/refs/heads/android18-7.3.tar.gz`
+- Archive SHA-256: `aaf5d2698a3124f33e153648dc0d17991e9c0091a8e3935b5c5115ee04aa776e`
+- Local archive-import commit: `7163405b6243b4a472bf4fc7384c31fa85fe9777`
 
-The Android LTS source archive was downloaded from:
+## Three-way merge base
 
-`https://android.googlesource.com/kernel/common/+archive/refs/heads/android16-6.12-lts.tar.gz`
+- Android common source head: `2b5d34ceceb6f9055905f60332e737525ef2bf8d`
+- Version: **6.12.119**
+- Source archive: `https://android.googlesource.com/kernel/common/+archive/2b5d34ceceb6f9055905f60332e737525ef2bf8d.tar.gz`
+- Downloaded archive SHA-256: `a530b26651bf9fb6f069a91d3a3d43b773c0debee3acc050266ff6141769b278`
+- Local archive-import commit: `0732529997172a3b81f927d2e4e5f48680840909`
 
-Archive SHA-256:
+The Android 7.3 import has the Android 6.12.119 import as its parent. This provides an exact upstream delta for three-way merging rather than treating the RevenX vendor changes as upstream code. These are archive-import commits, not claims that their local hashes are Android upstream commit IDs.
 
-`ae8df16ae28aa6b550322889655ebd8e0d59998a016d607edc192b531cca0849`
+## Device and RevenX baselines
 
-For local three-way merging, the archive was imported as local commit `3887a654aefe6c3c19d99f4d921f7cfeaa6b0d90`. This is an archive-import commit, not an Android upstream commit ID. The generated 6.12.38-to-6.12.119 patch contains 12,695 changed paths, 596,057 insertions, and 191,075 deletions.
+- Original ESK/RevenX device baseline: **5.10.274 R54**, `9598a04349e6`
+- Stable RevenX bridge: **6.12.119**, `47607b7e017e` (`17.0-6.12`)
+- RevenX base import in that series: `7212e60f413f`
+- KuruKurunel reference: `64de200c6f9c197302c0e389ebb0c402edc4057f` (6.12.38)
+- RGB888 AFBC legacy-pitch correction: `4bf51f0c4bd7`
 
-## History policy
+The 7.3 branch retains the 5.10 ancestry, links the stable RevenX history, and imports the exact stable RevenX 6.12.119 tree before merging the Android upstream delta. This reuses existing xaga adaptation without treating the older 5.10 drivers as drop-in 7.3 sources.
 
-The full KuruKurunel/Android history remains available in the local source repositories. GitHub rejected the complete upstream pack because it exceeds the 2 GiB pack limit, so RevenX publishes a base import and focused update commits instead of forcing a partial or rewritten upstream history.
+## Porting references
 
-RevenX-specific changes remain separate from the upstream update. The update must preserve:
+References are reviewed by subsystem; none is imported wholesale.
+
+1. **RevenX 6.12.119 and KuruKurunel 6.12.38:** Android-oriented xaga vendor drivers, module layout, r54 graphics, and Infinity X compatibility.
+2. **MT6895-Mainline `7.3-mt6895-xiaomi-xaga`:** same-device Linux 7.3 API and hardware work. Reference head `c2cae7e902b5`; this is Linux 7.3.6 with additional mainline-oriented patches, not an ACK/GKI replacement.
+3. **BkaNeko/ESK xaga 6.12 work:** physical-boot evidence, DSI/PMIF/UFS/SCMI fixes, DTBO and module integration. Physical-boot claims from other trees still require validation on this branch.
+4. **X6871 MT6895 Android 6.18 work:** MediaTek ACK migration patterns only. Board DTS, firmware, and drivers must not be copied wholesale.
+5. **Xiaomi/ESK/XagaForge 5.10 sources:** original xaga hardware behavior and feature provenance.
+
+## Compatibility policy
+
+The update must preserve:
 
 - native xaga DTS, firmware, camera, and module configurations;
 - the guarded RGB888 AFBC correction;
@@ -32,8 +51,6 @@ RevenX-specific changes remain separate from the upstream update. The update mus
 - dependency-closed normal/recovery module manifests;
 - vanilla/rooted variant separation and the no-MGLRU requirement.
 
-## MGLRU policy
+`CONFIG_LRU_GEN`, `CONFIG_LRU_GEN_ENABLED`, and `CONFIG_LRU_GEN_WALKS_MMU` remain disabled in the xaga configuration. MGLRU-specific Android vendor-hook exports are excluded; unrelated Android and RevenX hooks remain intact. New Android 7.3 defaults must not silently re-enable MGLRU.
 
-`CONFIG_LRU_GEN`, `CONFIG_LRU_GEN_ENABLED`, and `CONFIG_LRU_GEN_WALKS_MMU` are disabled in the xaga configuration. The nine MGLRU-specific vendor-hook exports introduced by the newer Android tree are excluded; unrelated Android and RevenX hooks remain intact. No MGLRU integration will be added to RevenX.
-
-Compilation, symbol checks, package verification, and local Infinity image rehearsal are required before the update branch can replace the validated 6.12.38 test candidate. No device boot claim is implied by an upstream version bump.
+Compilation, symbol checks, package verification, and local Infinity image rehearsal are required before this branch can be considered a test candidate. No device boot claim is implied by an upstream version bump, and no flash or release is performed without explicit user confirmation.

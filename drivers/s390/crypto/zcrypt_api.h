@@ -104,33 +104,28 @@ struct zcrypt_card {
 	struct list_head list;		/* Device list. */
 	struct list_head zqueues;	/* List of zcrypt queues */
 	struct kref refcount;		/* device refcounting */
-	struct ap_card *card;		/* The "real" ap card device. */
 	int online;			/* User online/offline */
-
-	int user_space_type;		/* User space device id. */
+	struct ap_card *card;		/* The "real" ap card device. */
 	char *type_string;		/* User space device name. */
+	int user_space_type;		/* User space device id. */
 	int min_mod_size;		/* Min number of bits. */
 	int max_mod_size;		/* Max number of bits. */
 	int max_exp_bit_length;
 	const int *speed_rating;	/* Speed idx of crypto ops. */
 	atomic_t load;			/* Utilization of the crypto device */
-
 	int request_count;		/* # current requests. */
 };
 
 struct zcrypt_queue {
 	struct list_head list;		/* Device list. */
 	struct kref refcount;		/* device refcounting */
+	int online;			/* User online/offline */
 	struct zcrypt_card *zcard;
 	struct zcrypt_ops *ops;		/* Crypto operations. */
 	struct ap_queue *queue;		/* The "real" ap queue device. */
-	int online;			/* User online/offline */
-
-	atomic_t load;			/* Utilization of the crypto device */
-
-	int request_count;		/* # current requests. */
-
 	struct ap_message reply;	/* Per-device reply structure. */
+	atomic_t load;			/* Utilization of the crypto device */
+	int request_count;		/* # current requests. */
 };
 
 /* transport layer rescanning */
@@ -138,6 +133,8 @@ extern atomic_t zcrypt_rescan_req;
 
 extern spinlock_t zcrypt_list_lock;
 extern struct list_head zcrypt_card_list;
+
+extern unsigned int zcrypt_mempool_threshold;
 
 #define for_each_zcrypt_card(_zc) \
 	list_for_each_entry(_zc, &zcrypt_card_list, list)
@@ -170,7 +167,8 @@ int zcrypt_api_init(void);
 void zcrypt_api_exit(void);
 long zcrypt_send_cprb(struct ica_xcRB *xcRB, u32 xflags);
 long zcrypt_send_ep11_cprb(struct ep11_urb *urb, u32 xflags);
-void zcrypt_device_status_mask_ext(struct zcrypt_device_status_ext *devstatus);
+void zcrypt_device_status_mask_ext(struct zcrypt_device_status_ext *devstatus,
+				   int maxcard, int maxqueue);
 int zcrypt_device_status_ext(int card, int queue,
 			     struct zcrypt_device_status_ext *devstatus);
 

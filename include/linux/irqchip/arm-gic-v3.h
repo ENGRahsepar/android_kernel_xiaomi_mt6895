@@ -604,15 +604,13 @@
 
 #include <asm/arch_gicv3.h>
 
-#ifndef __ASSEMBLY__
+#ifndef __ASSEMBLER__
 
 /*
  * We need a value to serve as a irq-type for LPIs. Choose one that will
  * hopefully pique the interest of the reviewer.
  */
 #define GIC_IRQ_TYPE_LPI		0xa110c8ed
-
-#define ITS_ITT_ALIGN		SZ_256
 
 struct rdists {
 	struct {
@@ -634,16 +632,6 @@ struct rdists {
 	bool			has_rvpeid;
 	bool			has_direct_lpi;
 	bool			has_vpend_valid_dirty;
-};
-
-/*
- * The ITS command block, which is what the ITS actually parses.
- */
-struct its_cmd_block {
-	union {
-		u64	raw_cmd[4];
-		__le64	raw_cmd_le[4];
-	};
 };
 
 struct irq_domain;
@@ -669,43 +657,8 @@ static inline bool gic_enable_sre(void)
 	return !!(val & ICC_SRE_EL1_SRE);
 }
 
-void gic_v3_dist_init(void);
-void gic_v3_cpu_init(void);
-void gic_v3_dist_wait_for_rwp(void);
-
-int its_save_disable(void);
-void its_restore_enable(void);
-
-/*
- * The ITS_BASER structure - contains memory information, cached
- * value of BASER register configuration and ITS page size.
- */
-struct its_baser {
-	void		*base;
-	void		*shadow;
-	u64		val;
-	u32		order;
-	u32		psz;
-	/* Inherited from a sibling ITS, not freed here */
-	bool		shared;
-};
-
-struct its_shadow_tables {
-	struct its_baser	tables[GITS_BASER_NR_REGS];
-	void			*cmd_shadow;
-	void			*cmd_original;
-	void			*cmd_write;
-	size_t			cmdq_len;
-};
-
-typedef int (*its_init_emulate)(phys_addr_t its_phys_base, struct its_shadow_tables *shadow);
-
-void its_start_deprivilege(unsigned long *flags);
-int its_end_deprivilege(int ret, unsigned long *flags, its_init_emulate cb);
-
-int __init gic_pkvm_iter_early_redists(int (*cb)(phys_addr_t, u64));
-
-int gic_redist_deprivilege(int (*cb)(phys_addr_t));
+int its_save_disable(void *data);
+void its_restore_enable(void *data);
 
 #endif
 

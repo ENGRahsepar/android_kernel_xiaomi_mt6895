@@ -7,13 +7,13 @@
 use kernel::{
     bindings,
     error::{from_err_ptr, to_result, Result},
-    ffi::{c_int, c_ulong},
     fs::file::{File, LocalFile, Offset},
-    miscdevice::IovIter,
+    iov::IovIterDest,
     mm::virt::{vm_flags_t, VmaNew},
     prelude::*,
     str::CStr,
-    types::{ARef, Opaque},
+    sync::aref::ARef,
+    types::Opaque,
 };
 
 use core::{
@@ -56,7 +56,12 @@ impl ShmemFile {
     pub(crate) fn new(name: &CStr, size: usize, flags: vm_flags_t) -> Result<Self> {
         // SAFETY: The name is a nul-terminated string.
         let vmfile = from_err_ptr(unsafe {
-            bindings::shmem_file_setup(name.as_char_ptr(), size as _, flags)
+            // VmaNew needs to be converted to use the new type vma_flags_t. In the mean time,
+            // let's do the manual translation similar to the C helper vma_flags_set_word(). The
+            // entire bitmap is first zeroed out and then the flags are stored in the first word.
+            let mut vma_flags: bindings::vma_flags_t = core::mem::zeroed();
+            vma_flags.__vma_flags[0] = flags as _;
+            bindings::shmem_file_setup(name.as_char_ptr(), size as _, vma_flags)
         })?;
 
         // SAFETY: The call to `shmem_file_setup` was successful, so `vmfile` is a valid pointer to
@@ -97,7 +102,11 @@ impl ShmemFile {
         }
     }
 
-    pub(crate) fn vfs_iter_read(&self, iov: &mut IovIter, pos: &mut Offset) -> Result<Offset> {
+    pub(crate) fn vfs_iter_read(
+        &self,
+        iov: &mut IovIterDest<'_>,
+        pos: &mut Offset,
+    ) -> Result<Offset> {
         // SAFETY: Just an FFI call. The file and iov is valid.
         let ret = unsafe { bindings::vfs_iter_read(self.inner.as_ptr(), iov.as_raw(), pos, 0) };
 
@@ -207,7 +216,8 @@ unsafe fn get_shmem_fops(
         // immutable.
         let mut new_fops = unsafe { *shmem_fops };
         new_fops.mmap = Some(ashmem_vmfile_mmap);
-        new_fops.get_unmapped_area = Some(ashmem_vmfile_get_unmapped_area);
+        new_fops.mmap_prepare = None;
+        new_fops.get_unmapped_area = Some(bindings::mm_get_unmapped_area);
         // SAFETY: We hold the `SHMEM_FOPS_ONCE` guard, so there are no other writers. The value of
         // `SHMEM_FOPS_ONCE` is false, so there are no readers either.
         unsafe { *fops_ptr = new_fops };
@@ -227,19 +237,6 @@ extern "C" fn ashmem_vmfile_mmap(
     EPERM.to_errno()
 }
 
-unsafe extern "C" fn ashmem_vmfile_get_unmapped_area(
-    file: *mut bindings::file,
-    addr: c_ulong,
-    len: c_ulong,
-    pgoff: c_ulong,
-    flags: c_ulong,
-) -> c_ulong {
-    // SAFETY: The `mm` of current does not change, so it is safe to access.
-    let mm = unsafe { (*bindings::get_current()).mm };
-    // SAFETY: This calls the right get_unmapped_area for a shmem.
-    unsafe { bindings::mm_get_unmapped_area(mm, file, addr, len, pgoff, flags) }
-}
-
 #[pin_data(PinnedDrop)]
 pub(crate) struct DentryNameSnapshot {
     #[pin]
@@ -252,7 +249,7 @@ impl DentryNameSnapshot {
             snapshot <- Opaque::ffi_init(move |ptr| {
                 let file_ptr = file.as_ptr();
                 // SAFETY: It's safe to access a file's dentry.
-                let dentry = unsafe { (*file_ptr).f_path.dentry };
+                let dentry = unsafe { (*file_ptr).__bindgen_anon_1.f_path.dentry };
                 // SAFETY: ptr is valid for writing. dentry is valid by safety requirements.
                 unsafe { bindings::take_dentry_name_snapshot(ptr, dentry) };
             }),

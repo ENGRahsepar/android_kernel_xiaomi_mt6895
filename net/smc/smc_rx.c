@@ -172,17 +172,17 @@ static int smc_rx_splice(struct pipe_inode_info *pipe, char *src, size_t len,
 	nr_pages = !lgr->is_smcd && smc->conn.rmb_desc->is_vm ?
 		   PAGE_ALIGN(len + offset) / PAGE_SIZE : 1;
 
-	pages = kcalloc(nr_pages, sizeof(*pages), GFP_KERNEL);
+	pages = kzalloc_objs(*pages, nr_pages);
 	if (!pages)
 		goto out;
-	partial = kcalloc(nr_pages, sizeof(*partial), GFP_KERNEL);
+	partial = kzalloc_objs(*partial, nr_pages);
 	if (!partial)
 		goto out_page;
-	priv = kcalloc(nr_pages, sizeof(*priv), GFP_KERNEL);
+	priv = kzalloc_objs(*priv, nr_pages);
 	if (!priv)
 		goto out_part;
 	for (i = 0; i < nr_pages; i++) {
-		priv[i] = kzalloc(sizeof(**priv), GFP_KERNEL);
+		priv[i] = kzalloc_obj(**priv);
 		if (!priv[i])
 			goto out_priv;
 	}
@@ -208,7 +208,7 @@ static int smc_rx_splice(struct pipe_inode_info *pipe, char *src, size_t len,
 			partial[i].offset = offset;
 			partial[i].len = size;
 			partial[i].private = (unsigned long)priv[i];
-			buf += size / sizeof(*buf);
+			buf += size;
 			left -= size;
 			offset = 0;
 		}
@@ -284,27 +284,6 @@ int smc_rx_wait(struct smc_sock *smc, long *timeo, size_t peeked,
 	remove_wait_queue(sk_sleep(sk), &wait);
 	sk_clear_bit(SOCKWQ_ASYNC_WAITDATA, sk);
 	return rc;
-}
-
-/* Wait for the pipe to release the spliced data. Unlike smc_rx_wait()
- * it does not end on shutdown or sk_err, the data is already in the
- * RMB; smc_conn_kill() wakes it and the caller checks conn->killed.
- */
-static void smc_rx_wait_splice(struct smc_sock *smc, long *timeo)
-{
-	DEFINE_WAIT_FUNC(wait, woken_wake_function);
-	struct smc_connection *conn = &smc->conn;
-	struct sock *sk = &smc->sk;
-
-	sk_set_bit(SOCKWQ_ASYNC_WAITDATA, sk);
-	add_wait_queue(sk_sleep(sk), &wait);
-	/* pairs with the smp_mb() in wq_has_sleeper(): the release drops
-	 * splice_pending, then looks for a sleeper
-	 */
-	smp_mb();
-	sk_wait_event(sk, timeo, !atomic_read(&conn->splice_pending), &wait);
-	remove_wait_queue(sk_sleep(sk), &wait);
-	sk_clear_bit(SOCKWQ_ASYNC_WAITDATA, sk);
 }
 
 static int smc_rx_recv_urg(struct smc_sock *smc, struct msghdr *msg, int len,
@@ -464,23 +443,7 @@ copy:
 		/* could be just 1 byte, even after waiting on data above */
 		readable = smc_rx_data_available(conn, peeked_bytes);
 		splbytes = atomic_read(&conn->splice_pending);
-		if (msg && splbytes) {
-			/* a pipe holds bytes ahead of these; the copy path
-			 * skips the timeout and signal checks
-			 */
-			if (!read_remaining)
-				break;
-			if (!timeo || signal_pending(current)) {
-				if (!read_done)
-					read_done = timeo ?
-						    sock_intr_errno(timeo) :
-						    -EAGAIN;
-				break;
-			}
-			smc_rx_wait_splice(smc, &timeo);
-			continue;
-		}
-		if (!readable) {
+		if (!readable || (msg && splbytes)) {
 			if (splbytes)
 				func = smc_rx_data_available_and_no_splice_pend;
 			else

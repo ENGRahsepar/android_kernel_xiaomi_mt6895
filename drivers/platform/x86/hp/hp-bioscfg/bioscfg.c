@@ -11,7 +11,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/printk.h>
-#include <linux/string_helpers.h>
+#include <linux/string.h>
 #include <linux/wmi.h>
 #include "bioscfg.h"
 #include "../../firmware_attributes_class.h"
@@ -53,44 +53,74 @@ int hp_get_integer_from_buffer(u8 **buffer, u32 *buffer_size, u32 *integer)
 
 int hp_get_string_from_buffer(u8 **buffer, u32 *buffer_size, char *dst, u32 dst_size)
 {
-	char utf8_buf[MAX_BUFF_SIZE];
 	u16 *src = (u16 *)*buffer;
-	int escaped_len;
-	u16 orig_size;
 	u16 src_size;
-	int utf8_len;
+
+	u16 size;
+	int i;
+	int conv_dst_size;
 
 	if (*buffer_size < sizeof(u16))
 		return -EINVAL;
 
-	src_size = *src;
+	src_size = *(src++);
+	/* size value in u16 chars */
+	size = src_size / sizeof(u16);
 
-	/*
-	 * Ensure there is enough space remaining for the length prefix
-	 * just read plus the string data it describes.
+	/* Ensure there is enough space remaining to read and convert
+	 * the string
 	 */
-	if (*buffer_size < sizeof(u16) + src_size)
+	if (*buffer_size < src_size)
 		return -EINVAL;
 
-	src++;
-	/* size value in u16 chars */
-	orig_size = src_size / sizeof(u16);
+	for (i = 0; i < size; i++)
+		if (src[i] == '\\' ||
+		    src[i] == '\r' ||
+		    src[i] == '\n' ||
+		    src[i] == '\t')
+			size++;
 
-	utf8_len = utf16s_to_utf8s(src, orig_size, UTF16_HOST_ENDIAN,
-				   utf8_buf, sizeof(utf8_buf));
+	/*
+	 * Conversion is limited to destination string max number of
+	 * bytes.
+	 */
+	conv_dst_size = size;
+	if (size >= dst_size)
+		conv_dst_size = dst_size - 1;
 
-	escaped_len = string_escape_mem(utf8_buf, utf8_len, dst, dst_size - 1,
-					ESCAPE_SPACE | ESCAPE_SPECIAL,
-					"\\\r\n\t");
-	if (escaped_len > dst_size - 1)
-		escaped_len = dst_size - 1;
-	dst[escaped_len] = '\0';
-	strreplace(dst, '"', '\'');
+	/*
+	 * convert from UTF-16 unicode to ASCII
+	 */
+	utf16s_to_utf8s(src, src_size, UTF16_HOST_ENDIAN, dst, conv_dst_size);
+	dst[conv_dst_size] = 0;
 
-	*buffer += sizeof(u16) + src_size;
-	*buffer_size -= sizeof(u16) + src_size;
+	for (i = 0; i < conv_dst_size; i++) {
+		if (*src == '\\' ||
+		    *src == '\r' ||
+		    *src == '\n' ||
+		    *src == '\t') {
+			dst[i++] = '\\';
+			if (i == conv_dst_size)
+				break;
+		}
 
-	return escaped_len;
+		if (*src == '\r')
+			dst[i] = 'r';
+		else if (*src == '\n')
+			dst[i] = 'n';
+		else if (*src == '\t')
+			dst[i] = 't';
+		else if (*src == '"')
+			dst[i] = '\'';
+		else
+			dst[i] = *src;
+		src++;
+	}
+
+	*buffer = (u8 *)src;
+	*buffer_size -= size * sizeof(u16);
+
+	return size;
 }
 
 int hp_get_common_data_from_buffer(u8 **buffer_ptr, u32 *buffer_size,
@@ -360,16 +390,13 @@ union acpi_object *hp_get_wmiobj_pointer(int instance_id, const char *guid_strin
  */
 int hp_get_instance_count(const char *guid_string)
 {
-	union acpi_object *wmi_obj = NULL;
-	int i = 0;
+	int ret;
 
-	do {
-		kfree(wmi_obj);
-		wmi_obj = hp_get_wmiobj_pointer(i, guid_string);
-		i++;
-	} while (wmi_obj);
+	ret = wmi_instance_count(guid_string);
+	if (ret < 0)
+		return 0;
 
-	return i - 1;
+	return ret;
 }
 
 /**
@@ -415,12 +442,12 @@ int hp_convert_hexstr_to_str(const char *input, u32 input_len, char **str, int *
 	*len = 0;
 	*str = NULL;
 
-	new_str = kmalloc(2 * DIV_ROUND_UP(input_len, 5) + 1, GFP_KERNEL);
+	new_str = kmalloc(input_len, GFP_KERNEL);
 	if (!new_str)
 		return -ENOMEM;
 
 	for (i = 0; i < input_len; i += 5) {
-		strncpy(tmp, input + i, strlen(tmp));
+		strscpy(tmp, input + i);
 		if (kstrtol(tmp, 16, &ch) == 0) {
 			// escape char
 			if (ch == '\\' ||
@@ -561,7 +588,7 @@ static int hp_add_other_attributes(int attr_type)
 	int ret;
 	char *attr_name;
 
-	attr_name_kobj = kzalloc(sizeof(*attr_name_kobj), GFP_KERNEL);
+	attr_name_kobj = kzalloc_obj(*attr_name_kobj);
 	if (!attr_name_kobj)
 		return -ENOMEM;
 
@@ -689,7 +716,7 @@ static int hp_init_bios_package_attribute(enum hp_wmi_data_type attr_type,
 	}
 
 	/* build attribute */
-	attr_name_kobj = kzalloc(sizeof(*attr_name_kobj), GFP_KERNEL);
+	attr_name_kobj = kzalloc_obj(*attr_name_kobj);
 	if (!attr_name_kobj) {
 		ret = -ENOMEM;
 		goto pack_attr_exit;
@@ -793,7 +820,7 @@ static int hp_init_bios_buffer_attribute(enum hp_wmi_data_type attr_type,
 	}
 
 	/* build attribute */
-	attr_name_kobj = kzalloc(sizeof(*attr_name_kobj), GFP_KERNEL);
+	attr_name_kobj = kzalloc_obj(*attr_name_kobj);
 	if (!attr_name_kobj) {
 		ret = -ENOMEM;
 		goto buff_attr_exit;

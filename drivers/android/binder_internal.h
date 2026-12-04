@@ -3,7 +3,6 @@
 #ifndef _LINUX_BINDER_INTERNAL_H
 #define _LINUX_BINDER_INTERNAL_H
 
-#include <linux/export.h>
 #include <linux/fs.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
@@ -12,18 +11,9 @@
 #include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/uidgid.h>
-#include <linux/android_vendor.h>
 #include <uapi/linux/android/binderfs.h>
 #include "binder_alloc.h"
 #include "dbitmap.h"
-
-extern int binder_use_rust;
-#ifdef CONFIG_ANDROID_BINDERFS
-void unload_binderfs(void);
-int on_binderfs_mount(void);
-#else
-static inline void unload_binderfs(void) {}
-#endif
 
 struct binder_context {
 	struct binder_node *binder_context_mgr_node;
@@ -34,8 +24,7 @@ struct binder_context {
 
 /**
  * struct binder_device - information about a binder device node
- * @hlist:          list of binder devices (only used for devices requested via
- *                  CONFIG_ANDROID_BINDER_DEVICES)
+ * @hlist:          list of binder devices
  * @miscdev:        information about a binder character device node
  * @context:        binder context information
  * @binderfs_inode: This is the inode of the root dentry of the super block
@@ -92,7 +81,6 @@ extern bool is_binderfs_device(const struct inode *inode);
 extern struct dentry *binderfs_create_file(struct dentry *dir, const char *name,
 					   const struct file_operations *fops,
 					   void *data);
-extern void binderfs_remove_file(struct dentry *dentry);
 #else
 static inline bool is_binderfs_device(const struct inode *inode)
 {
@@ -105,7 +93,6 @@ static inline struct dentry *binderfs_create_file(struct dentry *dir,
 {
 	return NULL;
 }
-static inline void binderfs_remove_file(struct dentry *dentry) {}
 #endif
 
 #ifdef CONFIG_ANDROID_BINDERFS
@@ -173,8 +160,6 @@ struct binder_work {
 		BINDER_WORK_FROZEN_BINDER,
 		BINDER_WORK_CLEAR_FREEZE_NOTIFICATION,
 	} type;
-
-	ANDROID_OEM_DATA(1);
 };
 
 struct binder_error {
@@ -358,8 +343,8 @@ struct binder_ref {
 
 /**
  * struct binder_priority - scheduler policy and priority
- * @sched_policy            scheduler policy
- * @prio                    [100..139] for SCHED_NORMAL, [0..99] for FIFO/RT
+ * @sched_policy:           scheduler policy
+ * @prio:                   [100..139] for SCHED_NORMAL, [0..99] for FIFO/RT
  *
  * The binder driver supports inheriting the following scheduler policies:
  * SCHED_NORMAL
@@ -491,58 +476,7 @@ struct binder_proc {
 	spinlock_t outer_lock;
 	struct dentry *binderfs_entry;
 	bool oneway_spam_detection_enabled;
-	ANDROID_OEM_DATA(1);
 };
-
-/**
- * struct binder_proc_wrap - wrapper to preserve KMI in binder_proc
- * @proc:                    binder_proc being wrapped
- * @mutex:                   protects binder_alloc fields
- * @pages:                   array of struct page *
- * @mapped:                  whether the vm area is mapped, each binderinstance
- *                           is allowed a single mapping throughout its lifetime
- */
-struct binder_proc_wrap {
-	struct binder_proc proc;
-	struct binder_alloc_wrap {
-		struct mutex mutex;
-		struct page **pages;
-		bool mapped;
-	} alloc;
-};
-
-static inline
-struct binder_proc_wrap *proc_wrapper(struct binder_proc *proc)
-{
-	return container_of(proc, struct binder_proc_wrap, proc);
-}
-
-static inline
-struct binder_alloc_wrap *alloc_to_wrap(struct binder_alloc *alloc)
-{
-	struct binder_proc *proc;
-
-	proc = container_of(alloc, struct binder_proc, alloc);
-
-	return &proc_wrapper(proc)->alloc;
-}
-
-/**
- * binder_alloc_get_free_async_space() - get free space available for async
- * @alloc:	binder_alloc for this proc
- *
- * Return:	the bytes remaining in the address-space for async transactions
- */
-static inline size_t
-binder_alloc_get_free_async_space(struct binder_alloc *alloc)
-{
-	size_t free_async_space;
-
-	mutex_lock(&alloc_to_wrap(alloc)->mutex);
-	free_async_space = alloc->free_async_space;
-	mutex_unlock(&alloc_to_wrap(alloc)->mutex);
-	return free_async_space;
-}
 
 /**
  * struct binder_thread - binder thread bookkeeping
@@ -641,8 +575,8 @@ struct binder_transaction {
 	struct binder_proc *to_proc;
 	struct binder_thread *to_thread;
 	struct binder_transaction *to_parent;
-	unsigned need_reply:1;
-	/* unsigned is_dead:1; */       /* not used at the moment */
+	unsigned is_async:1;
+	unsigned is_reply:1;
 
 	struct binder_buffer *buffer;
 	unsigned int    code;
@@ -662,8 +596,6 @@ struct binder_transaction {
 	 * during thread teardown
 	 */
 	spinlock_t lock;
-	ANDROID_VENDOR_DATA(1);
-	ANDROID_OEM_DATA(1);
 };
 
 /**
@@ -685,6 +617,22 @@ struct binder_object {
 		struct binder_fd_array_object fdao;
 	};
 };
+
+/**
+ * Add a binder device to binder_devices
+ * @device: the new binder device to add to the global list
+ */
+void binder_add_device(struct binder_device *device);
+
+/**
+ * Remove a binder device to binder_devices
+ * @device: the binder device to remove from the global list
+ */
+void binder_remove_device(struct binder_device *device);
+
+#if IS_ENABLED(CONFIG_KUNIT)
+vm_fault_t binder_vm_fault(struct vm_fault *vmf);
+#endif
 
 int binder_proc_unfreeze(struct binder_proc *proc);
 

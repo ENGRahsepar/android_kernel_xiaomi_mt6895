@@ -7,7 +7,7 @@
 #include <nvhe/memory.h>
 #include <nvhe/spinlock.h>
 
-#define HYP_NO_ORDER	0xff
+#define HYP_NO_ORDER	((u8)(~0))
 
 struct hyp_pool {
 	/* lock protecting concurrent changes to the memory pool. */
@@ -31,6 +31,6 @@ u64 hyp_pool_free_pages(struct hyp_pool *pool);
 int hyp_pool_init(struct hyp_pool *pool, u64 pfn, unsigned int nr_pages,
 		  unsigned int reserved_pages);
 
-/* Init a pool without initial pages*/
+/* Init a pool without initial pages, they are attached at run time. */
 int hyp_pool_init_empty(struct hyp_pool *pool, unsigned int nr_pages);
 #endif /* __KVM_HYP_GFP_H */

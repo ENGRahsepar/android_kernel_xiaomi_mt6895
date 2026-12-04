@@ -1,880 +1,990 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2024 Google LLC
+ * Copyright (C) 2025 Google LLC
  * Author: Vincent Donnefort <vdonnefort@google.com>
  */
 
-#include <linux/arm-smccc.h>
-#include <linux/percpu-defs.h>
-#include <linux/panic_notifier.h>
-#include <linux/trace_events.h>
+#include <linux/cpumask.h>
+#include <linux/glob.h>
+#include <linux/trace_remote.h>
 #include <linux/tracefs.h>
+#include <linux/simple_ring_buffer.h>
+#include <linux/rcupdate.h>
+#include <linux/slab.h>
 
+#include <asm/arch_timer.h>
 #include <asm/kvm_host.h>
 #include <asm/kvm_hyptrace.h>
-#include <asm/kvm_hypevents_defs.h>
+#include <asm/kvm_mmu.h>
 #include <asm/kvm_pkvm.h>
+#include <asm/kvm_pkvm_module.h>
+#include <asm/setup.h>
+#include <asm/text-patching.h>
 
-#include "hyp_constants.h"
 #include "hyp_trace.h"
 
-#define RB_POLL_MS 100
-
 /* Same 10min used by clocksource when width is more than 32-bits */
-#define CLOCK_MAX_CONVERSION_S 600
-#define CLOCK_INIT_MS 100
-#define CLOCK_POLL_MS 500
+#define CLOCK_MAX_CONVERSION_S	600
+/*
+ * Time to give for the clock init. Long enough to get a good mult/shift
+ * estimation. Short enough to not delay the tracing start too much.
+ */
+#define CLOCK_INIT_MS		100
+/*
+ * Time between clock checks. Must be small enough to catch clock deviation when
+ * it is still tiny.
+ */
+#define CLOCK_UPDATE_MS		500
 
-#define TRACEFS_DIR "hypervisor"
-#define TRACEFS_MODE_WRITE 0640
-#define TRACEFS_MODE_READ 0440
-
-struct hyp_trace_clock {
+static struct hyp_trace_clock {
 	u64			cycles;
-	u64			max_delta;
+	u64			cyc_overflow64;
 	u64			boot;
 	u32			mult;
 	u32			shift;
 	struct delayed_work	work;
 	struct completion	ready;
-};
-
-static struct hyp_trace_buffer {
-	struct hyp_trace_desc		*desc;
-	struct ring_buffer_writer	writer;
-	struct trace_buffer		*trace_buffer;
-	size_t				desc_size;
-	bool				tracing_on;
-	int				nr_readers;
-	struct mutex			lock;
-	struct hyp_trace_clock		clock;
-	struct ht_iterator		*printk_iter;
-	bool				printk_on;
-} hyp_trace_buffer = {
-	.lock		= __MUTEX_INITIALIZER(hyp_trace_buffer.lock),
-};
-
-static size_t hyp_trace_buffer_size = 7 << 10;
-
-/* Number of pages the ring-buffer requires to accommodate for size */
-#define NR_PAGES(size) \
-	((PAGE_ALIGN(size) >> PAGE_SHIFT) + 1)
-
-static inline bool hyp_trace_buffer_loaded(struct hyp_trace_buffer *hyp_buffer)
-{
-	return !!hyp_buffer->trace_buffer;
-}
-
-static inline bool hyp_trace_buffer_used(struct hyp_trace_buffer *hyp_buffer)
-{
-	return hyp_buffer->nr_readers || hyp_buffer->tracing_on ||
-		!ring_buffer_empty(hyp_buffer->trace_buffer);
-}
-
-static int set_ht_printk_on(char *str)
-{
-	if ((strcmp(str, "=0") != 0 && strcmp(str, "=off") != 0))
-		hyp_trace_buffer.printk_on = true;
-
-	return 1;
-}
-__setup("hyp_trace_printk", set_ht_printk_on);
+} hyp_clock;
 
 static void __hyp_clock_work(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
-	struct hyp_trace_buffer *hyp_buffer;
 	struct hyp_trace_clock *hyp_clock;
 	struct system_time_snapshot snap;
 	u64 rate, delta_cycles;
 	u64 boot, delta_boot;
-	u64 err = 0;
 
 	hyp_clock = container_of(dwork, struct hyp_trace_clock, work);
-	hyp_buffer = container_of(hyp_clock, struct hyp_trace_buffer, clock);
 
-	ktime_get_snapshot(&snap);
-	boot = ktime_to_ns(snap.boot);
+	ktime_get_snapshot_id(CLOCK_BOOTTIME, &snap);
+	boot = ktime_to_ns(snap.systime);
 
 	delta_boot = boot - hyp_clock->boot;
 	delta_cycles = snap.cycles - hyp_clock->cycles;
 
 	/* Compare hyp clock with the kernel boot clock */
 	if (hyp_clock->mult) {
-		u64 cur = delta_cycles;
+		u64 err, cur = delta_cycles;
 
-		cur *= hyp_clock->mult;
-		cur >>= hyp_clock->shift;
+		WARN_ON_ONCE(cur >= hyp_clock->cyc_overflow64);
+		cur = mul_u64_u32_shr(cur, hyp_clock->mult, hyp_clock->shift);
 		cur += hyp_clock->boot;
 
 		err = abs_diff(cur, boot);
-
 		/* No deviation, only update epoch if necessary */
 		if (!err) {
-			if (delta_cycles >= hyp_clock->max_delta)
-				goto update_hyp;
+			if (delta_cycles >= (hyp_clock->cyc_overflow64 >> 1))
+				goto fast_forward;
 
 			goto resched;
 		}
 
 		/* Warn if the error is above tracing precision (1us) */
-		if (hyp_buffer->tracing_on && err > NSEC_PER_USEC)
+		if (err > NSEC_PER_USEC)
 			pr_warn_ratelimited("hyp trace clock off by %lluus\n",
 					    err / NSEC_PER_USEC);
 	}
 
 	rate = mul_u64_u64_div_u64(delta_cycles, NSEC_PER_SEC, delta_boot);
+
 	clocks_calc_mult_shift(&hyp_clock->mult, &hyp_clock->shift,
 			       rate, NSEC_PER_SEC, CLOCK_MAX_CONVERSION_S);
 
-update_hyp:
-	hyp_clock->max_delta = (U64_MAX / hyp_clock->mult) >> 1;
+	/* Add a comfortable 50% margin */
+	hyp_clock->cyc_overflow64 = (U64_MAX / hyp_clock->mult) >> 1;
+
+fast_forward:
 	hyp_clock->cycles = snap.cycles;
 	hyp_clock->boot = boot;
-	kvm_call_hyp_nvhe(__pkvm_update_clock_tracing, hyp_clock->mult,
+	kvm_call_hyp_nvhe(__tracing_update_clock, hyp_clock->mult,
 			  hyp_clock->shift, hyp_clock->boot, hyp_clock->cycles);
 	complete(&hyp_clock->ready);
 
-	pr_debug("hyp trace clock update mult=%u shift=%u max_delta=%llu err=%llu\n",
-		 hyp_clock->mult, hyp_clock->shift, hyp_clock->max_delta, err);
-
 resched:
 	schedule_delayed_work(&hyp_clock->work,
-			      msecs_to_jiffies(CLOCK_POLL_MS));
+			      msecs_to_jiffies(CLOCK_UPDATE_MS));
 }
 
-static void hyp_clock_start(struct hyp_trace_buffer *hyp_buffer)
+static void hyp_trace_clock_enable(struct hyp_trace_clock *hyp_clock, bool enable)
 {
-	struct hyp_trace_clock *hyp_clock = &hyp_buffer->clock;
 	struct system_time_snapshot snap;
 
-	ktime_get_snapshot(&snap);
+	if (!enable) {
+		cancel_delayed_work_sync(&hyp_clock->work);
+		return;
+	}
 
-	hyp_clock->boot = ktime_to_ns(snap.boot);
+	ktime_get_snapshot_id(CLOCK_BOOTTIME, &snap);
+
+	hyp_clock->boot = ktime_to_ns(snap.systime);
 	hyp_clock->cycles = snap.cycles;
 	hyp_clock->mult = 0;
 
 	init_completion(&hyp_clock->ready);
 	INIT_DELAYED_WORK(&hyp_clock->work, __hyp_clock_work);
 	schedule_delayed_work(&hyp_clock->work, msecs_to_jiffies(CLOCK_INIT_MS));
-}
-
-static void hyp_clock_stop(struct hyp_trace_buffer *hyp_buffer)
-{
-	struct hyp_trace_clock *hyp_clock = &hyp_buffer->clock;
-
-	cancel_delayed_work_sync(&hyp_clock->work);
-}
-
-static void hyp_clock_wait(struct hyp_trace_buffer *hyp_buffer)
-{
-	struct hyp_trace_clock *hyp_clock = &hyp_buffer->clock;
-
 	wait_for_completion(&hyp_clock->ready);
 }
 
-static int __get_reader_page(int cpu)
-{
-	int ret = kvm_call_hyp_nvhe(__pkvm_swap_reader_tracing, cpu);
+/* Access to this struct within the trace_remote_callbacks are protected by the trace_remote lock */
+static struct hyp_trace_buffer {
+	struct hyp_trace_desc	*desc;
+	size_t			desc_size;
+} trace_buffer;
 
-	/* panic occured, hyp already fast-forwarded the reader page */
-	if (ret == -EBUSY)
-		ret = 0;
+static int __map_hyp(void *start, size_t size)
+{
+	if (is_protected_kvm_enabled())
+		return 0;
+
+	return create_hyp_mappings(start, start + size, PAGE_HYP);
+}
+
+static int __share_page(unsigned long va)
+{
+	return kvm_share_hyp((void *)va, (void *)va + 1);
+}
+
+static void __unshare_page(unsigned long va)
+{
+	kvm_unshare_hyp((void *)va, (void *)va + 1);
+}
+
+static int hyp_trace_buffer_alloc_bpages_backing(struct hyp_trace_buffer *trace_buffer, size_t size)
+{
+	unsigned long nr_bpages;
+	size_t backing_size;
+	void *start;
+	int ret;
+
+	if (is_protected_kvm_enabled()) {
+		trace_buffer->desc->bpages_backing_start = 0;
+		trace_buffer->desc->bpages_backing_size = 0;
+		return 0;
+	}
+
+	nr_bpages = __calc_nr_pages_ring_buffer_desc(size);
+	backing_size = PAGE_ALIGN(sizeof(struct simple_buffer_page) * nr_bpages *
+				  num_possible_cpus());
+
+	start = alloc_pages_exact(backing_size, GFP_KERNEL_ACCOUNT);
+	if (!start)
+		return -ENOMEM;
+
+	ret = __map_hyp(start, backing_size);
+	if (ret) {
+		free_pages_exact(start, backing_size);
+		return ret;
+	}
+
+	trace_buffer->desc->bpages_backing_start = (unsigned long)start;
+	trace_buffer->desc->bpages_backing_size = backing_size;
 
 	return ret;
 }
 
-static int __reset(int cpu)
+static void hyp_trace_buffer_free_bpages_backing(struct hyp_trace_buffer *trace_buffer)
 {
-	return kvm_call_hyp_nvhe(__pkvm_reset_tracing, cpu);
+	if (!trace_buffer->desc->bpages_backing_start)
+		return;
+
+	free_pages_exact((void *)trace_buffer->desc->bpages_backing_start,
+			 trace_buffer->desc->bpages_backing_size);
 }
 
-static void hyp_trace_free_pages(struct hyp_trace_desc *desc)
+static void hyp_trace_buffer_unshare_hyp(struct hyp_trace_buffer *trace_buffer, int last_cpu)
 {
-	struct rb_page_desc *rb_desc;
-	int cpu, id;
+	struct ring_buffer_desc *rb_desc;
+	int cpu, p;
 
-	for_each_rb_page_desc(rb_desc, cpu, &desc->page_desc) {
-		free_page(rb_desc->meta_va);
-		for (id = 0; id < rb_desc->nr_page_va; id++)
-			free_page(rb_desc->page_va[id]);
-	}
-}
-
-static int hyp_trace_alloc_pages(struct hyp_trace_desc *desc, size_t size)
-{
-	int err = 0, cpu, id, nr_pages = NR_PAGES(size);
-	struct trace_page_desc *trace_desc;
-	struct rb_page_desc *rb_desc;
-
-	trace_desc = &desc->page_desc;
-	trace_desc->nr_cpus = 0;
-
-	rb_desc = (struct rb_page_desc *)&trace_desc->__data[0];
-
-	for_each_possible_cpu(cpu) {
-		rb_desc->cpu = cpu;
-		rb_desc->nr_page_va = 0;
-		rb_desc->meta_va = (unsigned long)page_to_virt(alloc_page(GFP_KERNEL));
-		if (!rb_desc->meta_va) {
-			err = -ENOMEM;
-			break;
-		}
-		for (id = 0; id < nr_pages; id++) {
-			rb_desc->page_va[id] = (unsigned long)page_to_virt(alloc_page(GFP_KERNEL));
-			if (!rb_desc->page_va[id]) {
-				err = -ENOMEM;
-				break;
-			}
-			rb_desc->nr_page_va++;
-		}
-		trace_desc->nr_cpus++;
-		rb_desc = __next_rb_page_desc(rb_desc);
-	}
-
-	if (err) {
-		hyp_trace_free_pages(desc);
-		return err;
-	}
-
-	return 0;
-}
-
-static int __load_page(unsigned long va)
-{
-	return kvm_call_hyp_nvhe(__pkvm_host_share_hyp, virt_to_pfn((void *)va), 1);
-}
-
-static void __teardown_page(unsigned long va)
-{
-	WARN_ON(kvm_call_hyp_nvhe(__pkvm_host_unshare_hyp, virt_to_pfn((void *)va), 1));
-}
-
-static void hyp_trace_teardown_pages(struct hyp_trace_desc *desc,
-				     int last_cpu)
-{
-	struct rb_page_desc *rb_desc;
-	int cpu, id;
-
-	for_each_rb_page_desc(rb_desc, cpu, &desc->page_desc) {
+	for_each_ring_buffer_desc(rb_desc, cpu, &trace_buffer->desc->trace_buffer_desc) {
 		if (cpu > last_cpu)
 			break;
-		__teardown_page(rb_desc->meta_va);
-		for (id = 0; id < rb_desc->nr_page_va; id++)
-			__teardown_page(rb_desc->page_va[id]);
+
+		__unshare_page(rb_desc->meta_va);
+		for (p = 0; p < rb_desc->nr_page_va; p++)
+			__unshare_page(rb_desc->page_va[p]);
 	}
 }
 
-static int hyp_trace_load_pages(struct hyp_trace_desc *desc)
+static int hyp_trace_buffer_share_hyp(struct hyp_trace_buffer *trace_buffer)
 {
-	int last_loaded_cpu = 0, cpu, id, err = -EINVAL;
-	struct rb_page_desc *rb_desc;
+	struct ring_buffer_desc *rb_desc;
+	int cpu, p, ret = 0;
 
-	for_each_rb_page_desc(rb_desc, cpu, &desc->page_desc) {
-		err = __load_page(rb_desc->meta_va);
-		if (err)
+	for_each_ring_buffer_desc(rb_desc, cpu, &trace_buffer->desc->trace_buffer_desc) {
+		ret = __share_page(rb_desc->meta_va);
+		if (ret)
 			break;
 
-		for (id = 0; id < rb_desc->nr_page_va; id++) {
-			err = __load_page(rb_desc->page_va[id]);
-			if (err)
+		for (p = 0; p < rb_desc->nr_page_va; p++) {
+			ret = __share_page(rb_desc->page_va[p]);
+			if (ret)
 				break;
 		}
 
-		if (!err)
-			continue;
-
-		for (id--; id >= 0; id--)
-			__teardown_page(rb_desc->page_va[id]);
-
-		last_loaded_cpu = cpu - 1;
-
-		break;
+		if (ret) {
+			while (--p >= 0)
+				__unshare_page(rb_desc->page_va[p]);
+			__unshare_page(rb_desc->meta_va);
+			break;
+		}
 	}
 
-	if (!err)
-		return 0;
+	if (ret)
+		hyp_trace_buffer_unshare_hyp(trace_buffer, --cpu);
 
-	hyp_trace_teardown_pages(desc, last_loaded_cpu);
-
-	return err;
+	return ret;
 }
 
-static int hyp_trace_buffer_load(struct hyp_trace_buffer *hyp_buffer, size_t size)
+static struct trace_buffer_desc *hyp_trace_load(unsigned long size, void *priv)
 {
-	int ret, nr_pages = NR_PAGES(size);
-	struct rb_page_desc *rbdesc;
+	struct hyp_trace_buffer *trace_buffer = priv;
+	size_t desc_size, tb_desc_size;
 	struct hyp_trace_desc *desc;
-	size_t desc_size;
+	int ret;
 
-	if (hyp_trace_buffer_loaded(hyp_buffer))
-		return 0;
+	if (WARN_ON(trace_buffer->desc))
+		return ERR_PTR(-EINVAL);
 
-	desc_size = size_add(offsetof(struct hyp_trace_desc, page_desc),
-			     offsetof(struct trace_page_desc, __data));
-	desc_size = size_add(desc_size,
-			     size_mul(num_possible_cpus(),
-				      struct_size(rbdesc, page_va, nr_pages)));
+	tb_desc_size = trace_buffer_desc_size(size, num_possible_cpus());
+	desc_size = size_add(tb_desc_size, offsetof(struct hyp_trace_desc, trace_buffer_desc));
 	if (desc_size == SIZE_MAX)
-		return -E2BIG;
+		return ERR_PTR(-E2BIG);
 
-	/*
-	 * The hypervisor will unmap the descriptor from the host to protect the
-	 * reading. Page granularity for the allocation ensures no other
-	 * useful data will be unmapped.
-	 */
 	desc_size = PAGE_ALIGN(desc_size);
+	if (!desc_size)
+		return ERR_PTR(-E2BIG);
 
 	desc = (struct hyp_trace_desc *)alloc_pages_exact(desc_size, GFP_KERNEL);
 	if (!desc)
-		return -ENOMEM;
+		return ERR_PTR(-ENOMEM);
 
-	ret = hyp_trace_alloc_pages(desc, size);
+	ret = __map_hyp(desc, desc_size);
 	if (ret)
 		goto err_free_desc;
 
-	ret = hyp_trace_load_pages(desc);
+	trace_buffer->desc = desc;
+	trace_buffer->desc_size = desc_size;
+
+	ret = hyp_trace_buffer_alloc_bpages_backing(trace_buffer, size);
 	if (ret)
-		goto err_free_pages;
+		goto err_free_desc;
 
-	ret = kvm_call_refill_hyp_nvhe(__pkvm_load_tracing, (unsigned long)desc,
-				       desc_size);
+	ret = trace_remote_alloc_buffer(&desc->trace_buffer_desc, tb_desc_size, size,
+					cpu_possible_mask);
 	if (ret)
-		goto err_teardown_pages;
+		goto err_free_backing;
 
-	hyp_buffer->writer.pdesc = &desc->page_desc;
-	hyp_buffer->writer.get_reader_page = __get_reader_page;
-	hyp_buffer->writer.reset = __reset;
-	hyp_buffer->trace_buffer = ring_buffer_reader(&hyp_buffer->writer);
-	if (!hyp_buffer->trace_buffer) {
-		ret = -ENOMEM;
-		goto err_teardown_tracing;
-	}
+	ret = hyp_trace_buffer_share_hyp(trace_buffer);
+	if (ret)
+		goto err_free_buffer;
 
-	hyp_buffer->desc = desc;
-	hyp_buffer->desc_size = desc_size;
+	ret = pkvm_call_hyp_req(__tracing_load, desc, desc_size);
+	if (ret)
+		goto err_unload_pages;
 
-	return 0;
+	return &desc->trace_buffer_desc;
 
-err_teardown_tracing:
-	kvm_call_hyp_nvhe(__pkvm_teardown_tracing);
-err_teardown_pages:
-	hyp_trace_teardown_pages(desc, INT_MAX);
-err_free_pages:
-	hyp_trace_free_pages(desc);
+err_unload_pages:
+	hyp_trace_buffer_unshare_hyp(trace_buffer, INT_MAX);
+
+err_free_buffer:
+	trace_remote_free_buffer(&desc->trace_buffer_desc);
+
+err_free_backing:
+	hyp_trace_buffer_free_bpages_backing(trace_buffer);
+
 err_free_desc:
 	free_pages_exact(desc, desc_size);
+	trace_buffer->desc = NULL;
+
+	return ERR_PTR(ret);
+}
+
+static void hyp_trace_unload(struct trace_buffer_desc *desc, void *priv)
+{
+	struct hyp_trace_buffer *trace_buffer = priv;
+
+	if (WARN_ON(desc != &trace_buffer->desc->trace_buffer_desc))
+		return;
+
+	kvm_call_hyp_nvhe(__tracing_unload);
+	hyp_trace_buffer_unshare_hyp(trace_buffer, INT_MAX);
+	trace_remote_free_buffer(desc);
+	hyp_trace_buffer_free_bpages_backing(trace_buffer);
+	free_pages_exact(trace_buffer->desc, trace_buffer->desc_size);
+	trace_buffer->desc = NULL;
+	trace_buffer->desc_size = 0;
+}
+
+static int hyp_trace_enable_tracing(bool enable, void *priv)
+{
+	int ret;
+
+	hyp_trace_clock_enable(&hyp_clock, enable);
+
+	ret = kvm_call_hyp_nvhe(__tracing_enable, enable);
+	if (ret)
+		hyp_trace_clock_enable(&hyp_clock, !enable);
 
 	return ret;
 }
 
-static void hyp_trace_buffer_teardown(struct hyp_trace_buffer *hyp_buffer)
+static int hyp_trace_swap_reader_page(unsigned int cpu, void *priv)
 {
-	struct hyp_trace_desc *desc = hyp_buffer->desc;
-	size_t desc_size = hyp_buffer->desc_size;
-
-	if (!hyp_trace_buffer_loaded(hyp_buffer))
-		return;
-
-	if (hyp_trace_buffer_used(hyp_buffer))
-		return;
-
-	if (kvm_call_hyp_nvhe(__pkvm_teardown_tracing))
-		return;
-
-	ring_buffer_free(hyp_buffer->trace_buffer);
-	hyp_trace_teardown_pages(desc, INT_MAX);
-	hyp_trace_free_pages(desc);
-	free_pages_exact(desc, desc_size);
-	hyp_buffer->trace_buffer = NULL;
+	return kvm_call_hyp_nvhe(__tracing_swap_reader, cpu);
 }
 
-static int hyp_trace_start(void)
+static int hyp_trace_reset(unsigned int cpu, void *priv)
 {
-	struct hyp_trace_buffer *hyp_buffer = &hyp_trace_buffer;
-	int ret = 0;
-
-	mutex_lock(&hyp_buffer->lock);
-
-	if (hyp_buffer->tracing_on)
-		goto out;
-
-	hyp_clock_start(hyp_buffer);
-
-	ret = hyp_trace_buffer_load(hyp_buffer, hyp_trace_buffer_size);
-	if (ret)
-		goto out;
-
-	hyp_clock_wait(hyp_buffer);
-
-	ret = kvm_call_hyp_nvhe(__pkvm_enable_tracing, true);
-	if (ret) {
-		hyp_trace_buffer_teardown(hyp_buffer);
-		goto out;
-	}
-
-	hyp_buffer->tracing_on = true;
-
-out:
-	if (!hyp_buffer->tracing_on)
-		hyp_clock_stop(hyp_buffer);
-
-	mutex_unlock(&hyp_buffer->lock);
-
-	return ret;
+	return kvm_call_hyp_nvhe(__tracing_reset, cpu);
 }
 
-static void hyp_trace_stop(void)
-{
-	struct hyp_trace_buffer *hyp_buffer = &hyp_trace_buffer;
-	int ret;
+static const char *__hyp_enter_exit_str(u8 reason, pid_t vcpu);
 
-	mutex_lock(&hyp_buffer->lock);
-
-	if (!hyp_buffer->tracing_on)
-		goto end;
-
-	ret = kvm_call_hyp_nvhe(__pkvm_enable_tracing, false);
-	if (!ret) {
-		hyp_clock_stop(hyp_buffer);
-		ring_buffer_poll_writer(hyp_buffer->trace_buffer,
-					RING_BUFFER_ALL_CPUS);
-		hyp_buffer->tracing_on = false;
-		hyp_trace_buffer_teardown(hyp_buffer);
-	}
-
-end:
-	mutex_unlock(&hyp_buffer->lock);
-}
-
-static ssize_t hyp_tracing_on(struct file *filp, const char __user *ubuf,
-			      size_t cnt, loff_t *ppos)
-{
-	unsigned long val;
-	int ret;
-
-	ret = kstrtoul_from_user(ubuf, cnt, 10, &val);
-	if (ret)
-		return ret;
-
-	if (val)
-		ret = hyp_trace_start();
-	else
-		hyp_trace_stop();
-
-	return ret ? ret : cnt;
-}
-
-static ssize_t hyp_tracing_on_read(struct file *filp, char __user *ubuf,
-				   size_t cnt, loff_t *ppos)
-{
-	char buf[3];
-	int r;
-
-	mutex_lock(&hyp_trace_buffer.lock);
-	r = sprintf(buf, "%d\n", hyp_trace_buffer.tracing_on);
-	mutex_unlock(&hyp_trace_buffer.lock);
-
-	return simple_read_from_buffer(ubuf, cnt, ppos, buf, r);
-}
-
-static const struct file_operations hyp_tracing_on_fops = {
-	.write	= hyp_tracing_on,
-	.read	= hyp_tracing_on_read,
+struct hyp_table {
+	void		*start;
+	unsigned long	nr_entries;
 };
 
-static ssize_t hyp_buffer_size(struct file *filp, const char __user *ubuf,
-			       size_t cnt, loff_t *ppos)
+struct hyp_mod_tables {
+	struct hyp_table	*tables;
+	unsigned long		nr_tables;
+};
+
+#define nr_entries(__start, __stop) \
+	(((unsigned long)__stop - (unsigned long)__start) / sizeof(*__start))
+
+static int hyp_table_add(struct hyp_mod_tables *mod_tables, void *start,
+			 unsigned long nr_entries)
 {
-	unsigned long val;
+	struct hyp_table *new, *old;
+	int i;
+
+	new = kmalloc_array(mod_tables->nr_tables + 1, sizeof(*new), GFP_KERNEL);
+	if (!new)
+		return -ENOMEM;
+
+	for (i = 0; i < mod_tables->nr_tables; i++) {
+		new[i].start = mod_tables->tables[i].start;
+		new[i].nr_entries = mod_tables->tables[i].nr_entries;
+	}
+	new[i].start = start;
+	new[i].nr_entries = nr_entries;
+
+	old = rcu_replace_pointer(mod_tables->tables, new, true);
+	synchronize_rcu();
+	mod_tables->nr_tables++;
+	kfree(old);
+
+	return 0;
+}
+
+static void *hyp_table_entry(struct hyp_mod_tables *mod_tables,
+			     size_t entry_size, unsigned long id)
+{
+	struct hyp_table *table;
+	void *entry = NULL;
+
+	rcu_read_lock();
+	table = rcu_dereference(mod_tables->tables);
+
+	for (int i = 0; i < mod_tables->nr_tables; i++) {
+		if (table->nr_entries <= id) {
+			id -= table->nr_entries;
+			table++;
+			continue;
+		}
+
+		entry = (void *)((char *)table->start + (id * entry_size));
+		break;
+	}
+	rcu_read_unlock();
+
+	return entry;
+}
+
+static struct hyp_mod_tables hyp_string_fmts_tables;
+static u16 total_printk_fmts;
+
+static const struct hyp_string_fmt *hyp_string_fmt_from_id(u16 fmt_id)
+{
+	u16 nr_fmts = ((struct hyp_string_fmt *)__hyp_string_fmts_end -
+		       (struct hyp_string_fmt *)__hyp_string_fmts_start);
+
+	if (fmt_id < nr_fmts)
+		return __hyp_string_fmts_start + fmt_id;
+
+	return hyp_table_entry(&hyp_string_fmts_tables, sizeof(struct hyp_string_fmt),
+			       fmt_id - nr_fmts);
+}
+
+static const char *__hyp_enter_exit_reason_str(u8 reason);
+
+struct remote_event_format_hyp_printk;
+static void __hyp_trace_printk(struct remote_event_format_hyp_printk *entry, struct trace_seq *seq);
+
+#include <asm/kvm_define_hypevents.h>
+
+static const char *__hyp_enter_exit_str(u8 reason, pid_t vcpu)
+{
+	switch (reason) {
+	case 0 ... ESR_ELx_EC_MAX:
+	case HYP_REASON_IRQ:
+	case HYP_REASON_ERET:
+		return vcpu ? "vcpu" : "host";
+	case HYP_REASON_SMC:
+	case HYP_REASON_PSCI:
+		return "firmware";
+	default:
+		return "unknown";
+	}
+}
+
+static const char *__hyp_enter_exit_reason_str(u8 reason)
+{
+	static const struct trace_print_flags class[] = {
+		kvm_arm_exception_class
+	};
+
+	if (reason <= ESR_ELx_EC_MAX) {
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(class); i++) {
+			if (class[i].mask == reason)
+				return class[i].name;
+		}
+
+		return "UNKNOWN_ESR";
+	}
+
+	switch (reason) {
+	case HYP_REASON_SMC:
+		return "SMC";
+	case HYP_REASON_PSCI:
+		return "PSCI";
+	case HYP_REASON_IRQ:
+		return "IRQ";
+	case HYP_REASON_ERET:
+		return "ERET";
+	default:
+		return "UNKNOWN_REASON";
+	}
+}
+
+static void __hyp_trace_printk(struct remote_event_format_hyp_printk *entry, struct trace_seq *seq)
+{
+	const struct hyp_string_fmt *hyp_str_fmt = hyp_string_fmt_from_id(entry->fmt_id);
+	const char *fmt;
+
+	trace_seq_putc(seq, ' ');
+
+	if (!hyp_str_fmt) {
+		trace_seq_printf(seq, "Unknown hyp_string_fmt ID %u\n", entry->fmt_id);
+		return;
+	}
+
+	fmt = hyp_str_fmt->fmt;
+
+	switch (hyp_str_fmt->nr_args) {
+	case 0:
+		trace_seq_puts(seq, fmt);
+		break;
+	case 1:
+		trace_seq_printf(seq, fmt, entry->args[0]);
+		break;
+	case 2:
+		trace_seq_printf(seq, fmt, entry->args[0], entry->args[1]);
+		break;
+	case 3:
+		trace_seq_printf(seq, fmt, entry->args[0], entry->args[1], entry->args[2]);
+		break;
+	case 4:
+		trace_seq_printf(seq, fmt, entry->args[0], entry->args[1], entry->args[2],
+				 entry->args[3]);
+		break;
+	case 5:
+		trace_seq_printf(seq, fmt, entry->args[0], entry->args[1], entry->args[2],
+				 entry->args[3], entry->args[4]);
+		break;
+	case 6:
+		trace_seq_printf(seq, fmt, entry->args[0], entry->args[1], entry->args[2],
+				 entry->args[3], entry->args[4], entry->args[5]);
+		break;
+	case 7:
+		trace_seq_printf(seq, fmt, entry->args[0], entry->args[1], entry->args[2],
+				 entry->args[3], entry->args[4], entry->args[5], entry->args[6]);
+		break;
+	default:
+		trace_seq_printf(seq, fmt, entry->args[0], entry->args[1],
+				 entry->args[2], entry->args[3], entry->args[4], entry->args[5],
+				 entry->args[6], entry->args[7]);
+		break;
+	}
+
+	if (trace_seq_used(seq) && seq->buffer[trace_seq_used(seq) - 1] != '\n')
+		trace_seq_putc(seq, '\n');
+}
+
+#ifdef CONFIG_PKVM_FTRACE
+extern unsigned long __hyp_patchable_function_entries_start[];
+extern unsigned long __hyp_patchable_function_entries_end[];
+
+static int hyp_ftrace_init_lr_ins(unsigned long addr)
+{
+	u32 old, new;
+
+	if (aarch64_insn_read((void *)addr, &old))
+		return -EFAULT;
+
+	if (old != aarch64_insn_gen_nop())
+		return -EINVAL;
+
+	new = aarch64_insn_gen_move_reg(AARCH64_INSN_REG_9,
+					AARCH64_INSN_REG_LR,
+					AARCH64_INSN_VARIANT_64BIT);
+	if (aarch64_insn_patch_text_nosync((void *)addr, new))
+		return -EPERM;
+
+	return 0;
+}
+
+static unsigned long *hyp_ftrace_funcs_pg;
+static char hyp_ftrace_filter_early[128];
+
+static __init int setup_hyp_ftrace_filter_early_early(char *str)
+{
+	strscpy(hyp_ftrace_filter_early, str, sizeof(hyp_ftrace_filter_early));
+
+	return 1;
+}
+__setup("hyp_ftrace_filter=", setup_hyp_ftrace_filter_early_early);
+
+static DEFINE_MUTEX(hyp_ftrace_funcs_lock);
+
+/* Instructions are word-aligned, let's repurpose the LSB */
+#define func_enable(func)	((func) | 0x1)
+#define func_disable(func)	((func) & (~BIT(0)))
+#define func_is_enabled(func)	((func) & BIT(0))
+
+/* The last 8-bytes store are a pointer to the next page */
+#define funcs_pg_end(pg) ((typeof(pg))((void *)(pg) + PAGE_SIZE - 8))
+
+#define for_each_funcs_pg(pg) \
+	for (pg = hyp_ftrace_funcs_pg; pg; pg = (typeof(pg))*((unsigned long *)funcs_pg_end(pg)))
+
+#define for_each_func(pg, func) \
+	for (func = pg; (void *)func < funcs_pg_end(pg) && *func; func++)
+
+static int hyp_ftrace_func_add(unsigned long entry, bool enable)
+{
+	static void *funcs_pg_end;
+	static void *entry_addr;
+
+	if (!entry_addr) {
+		entry_addr = hyp_ftrace_funcs_pg;
+		funcs_pg_end = funcs_pg_end(entry_addr);
+	}
+
+	if (entry_addr >= funcs_pg_end) {
+		unsigned long new_func_pg;
+
+		new_func_pg = __get_free_page(GFP_KERNEL);
+		if (!new_func_pg)
+			return -ENOMEM;
+
+		memset((char *)new_func_pg, 0, PAGE_SIZE);
+
+		*(unsigned long *)entry_addr = new_func_pg;
+		entry_addr = (unsigned long *)new_func_pg;
+		funcs_pg_end = funcs_pg_end(entry_addr);
+	}
+
+	*(unsigned long *)entry_addr = enable ? func_enable(entry) : entry;
+	entry_addr += sizeof(entry);
+
+	return 0;
+}
+
+static bool hyp_ftrace_func_match(unsigned long kern_addr, const char *regex)
+{
+	char sym[KSYM_SYMBOL_LEN];
+	char *modname;
+
+	if (!strlen(regex))
+		return true;
+
+	kallsyms_lookup(kern_addr, NULL, NULL, &modname, sym);
+
+	return glob_match(regex, sym);
+}
+
+static int hyp_ftrace_funcs_apply_filter(const char *filter, bool enable)
+{
+	bool match = false;
+	void *func_pg;
+
+	for_each_funcs_pg(func_pg) {
+		unsigned long *func;
+
+		for_each_func(func_pg, func) {
+			if (hyp_ftrace_func_match(func_disable(*func), filter)) {
+				*func = enable ? func_enable(*func) : func_disable(*func);
+				match = true;
+			}
+		}
+	}
+
+	return match ? 0 : -EINVAL;
+}
+
+static int hyp_ftrace_filter_show(struct seq_file *m, void *v)
+{
+	void *func_pg;
+
+	guard(mutex)(&hyp_ftrace_funcs_lock);
+
+	for_each_funcs_pg(func_pg) {
+		char sym[KSYM_SYMBOL_LEN];
+		unsigned long *func;
+		char *modname;
+
+		for_each_func(func_pg, func) {
+			if (!func_is_enabled(*func))
+				continue;
+
+			kallsyms_lookup(func_disable(*func), NULL, NULL,
+					&modname, sym);
+			seq_printf(m, "%s\n", sym);
+		}
+	}
+
+	return 0;
+}
+
+static int hyp_ftrace_sync(bool force_enable, bool force_sync)
+{
+	static bool enabled;
+	void *func_pg;
+	bool enable;
 	int ret;
 
-	ret = kstrtoul_from_user(ubuf, cnt, 10, &val);
+	lockdep_assert_held(&hyp_ftrace_funcs_lock);
+
+	enable = remote_event_func.enabled || remote_event_func_ret.enabled || force_enable;
+	force_sync = force_sync && enable;
+
+	if (!force_sync && enable == enabled)
+		return 0;
+
+	if (!enable) {
+		kvm_call_hyp_nvhe(__pkvm_disable_ftrace);
+		enabled = false;
+		return 0;
+	}
+
+	for_each_funcs_pg(func_pg) {
+		ret = kvm_call_hyp_nvhe(__pkvm_sync_ftrace, (unsigned long)func_pg);
+		if (ret) {
+			if (!enabled)
+				kvm_call_hyp_nvhe(__pkvm_disable_ftrace);
+			return ret;
+		}
+	}
+
+	enabled = true;
+
+	return 0;
+}
+
+static ssize_t
+hyp_ftrace_filter_write(struct file *filp, const char __user *ubuf, size_t cnt,
+			loff_t *ppos)
+{
+	struct seq_file *m = filp->private_data;
+	bool enable = (bool)m->private;
+	char regex[128];
+	int ret;
+
+	if (!cnt)
+		return 0;
+
+	if (cnt >= sizeof(regex))
+		return -E2BIG;
+
+	if (copy_from_user(regex, ubuf, cnt))
+		return -EFAULT;
+
+	regex[cnt] = '\0';
+	if (regex[cnt - 1] == '\n')
+		regex[cnt - 1] = '\0';
+
+	guard(mutex)(&hyp_ftrace_funcs_lock);
+
+	ret = hyp_ftrace_funcs_apply_filter(regex, enable);
 	if (ret)
 		return ret;
 
-	if (!val)
-		return -EINVAL;
-
-	mutex_lock(&hyp_trace_buffer.lock);
-	hyp_trace_buffer_size = val << 10; /* KB to B */
-	mutex_unlock(&hyp_trace_buffer.lock);
+	ret = hyp_ftrace_sync(false, true);
+	if (ret)
+		return ret;
 
 	return cnt;
 }
 
-static ssize_t hyp_buffer_size_read(struct file *filp, char __user *ubuf,
-				    size_t cnt, loff_t *ppos)
+static int hyp_ftrace_filter_open(struct inode *inode, struct file *file)
 {
-	char buf[64];
-	int r;
-
-	mutex_lock(&hyp_trace_buffer.lock);
-	r = sprintf(buf, "%lu (%s)\n", hyp_trace_buffer_size >> 10,
-		    hyp_trace_buffer_loaded(&hyp_trace_buffer) ?
-			"loaded" : "unloaded");
-	mutex_unlock(&hyp_trace_buffer.lock);
-
-	return simple_read_from_buffer(ubuf, cnt, ppos, buf, r);
+	return single_open(file, hyp_ftrace_filter_show, inode->i_private);
 }
 
-static const struct file_operations hyp_buffer_size_fops = {
-	.write	= hyp_buffer_size,
-	.read	= hyp_buffer_size_read,
+static const struct file_operations hyp_ftrace_filter_fops = {
+	.open		= hyp_ftrace_filter_open,
+	.read		= seq_read,
+	.write		= hyp_ftrace_filter_write,
+	.llseek		= seq_lseek,
+	.release	= single_release,
 };
 
-static void ht_print_trace_time(struct ht_iterator *iter)
-{
-	unsigned long usecs_rem;
-	u64 ts_ns = iter->ts;
-
-	do_div(ts_ns, 1000);
-	usecs_rem = do_div(ts_ns, USEC_PER_SEC);
-
-	trace_seq_printf(&iter->seq, "%5lu.%06lu: ",
-			 (unsigned long)ts_ns, usecs_rem);
-}
-
-static void ht_print_trace_cpu(struct ht_iterator *iter)
-{
-	trace_seq_printf(&iter->seq, "[%03d]\t", iter->ent_cpu);
-}
-
-static int ht_print_trace_fmt(struct ht_iterator *iter)
-{
-	struct hyp_event *e;
-
-	if (iter->lost_events)
-		trace_seq_printf(&iter->seq, "CPU:%d [LOST %lu EVENTS]\n",
-				 iter->ent_cpu, iter->lost_events);
-
-	ht_print_trace_cpu(iter);
-	ht_print_trace_time(iter);
-
-	e = hyp_trace_find_event(iter->ent->id);
-	if (e)
-		e->trace_func(iter);
-	else
-		trace_seq_printf(&iter->seq, "Unknown event id %d\n", iter->ent->id);
-
-	return trace_seq_has_overflowed(&iter->seq) ? -EOVERFLOW : 0;
+static const struct file_operations hyp_ftrace_notrace_fops = {
+	.open		= hyp_ftrace_filter_open,
+	.write		= hyp_ftrace_filter_write,
+	.release	= single_release,
 };
 
-static struct ring_buffer_event *__ht_next_pipe_event(struct ht_iterator *iter)
+#define HYP_FTRACE_SKIP_FUNC (-1ULL)
+
+static void hyp_ftrace_funcs_init(unsigned long *funcs, unsigned long *funcs_end,
+				  unsigned long hyp_text_start, unsigned long hyp_text_end,
+				  unsigned long hyp_kern_offset, bool clear)
 {
-	struct trace_buffer *trace_buffer = iter->hyp_buffer->trace_buffer;
-	struct ring_buffer_event *evt = NULL;
-	int cpu = iter->cpu;
-
-	if (cpu != RING_BUFFER_ALL_CPUS) {
-		if (ring_buffer_empty_cpu(trace_buffer, cpu))
-			return NULL;
-
-		iter->ent_cpu = cpu;
-
-		return ring_buffer_peek(trace_buffer, cpu, &iter->ts,
-					&iter->lost_events);
-	}
-
-	iter->ts = LLONG_MAX;
-	for_each_possible_cpu(cpu) {
-		struct ring_buffer_event *_evt;
-		unsigned long lost_events;
-		u64 ts;
-
-		if (ring_buffer_empty_cpu(trace_buffer, cpu))
-			continue;
-
-		_evt = ring_buffer_peek(trace_buffer, cpu, &ts,
-					&lost_events);
-		if (!_evt)
-			continue;
-
-		if (ts >= iter->ts)
-			continue;
-
-		iter->ts = ts;
-		iter->ent_cpu = cpu;
-		iter->lost_events = lost_events;
-		evt = _evt;
-	}
-
-	return evt;
-}
-
-static void *ht_next_pipe_event(struct ht_iterator *iter)
-{
-	struct ring_buffer_event *event;
-
-	event = __ht_next_pipe_event(iter);
-	if (!event)
-		return NULL;
-
-	iter->ent = (struct hyp_entry_hdr *)&event->array[1];
-	iter->ent_size = event->array[0];
-
-	return iter;
-}
-
-static ssize_t
-hyp_trace_pipe_read(struct file *file, char __user *ubuf,
-		    size_t cnt, loff_t *ppos)
-{
-	struct ht_iterator *iter = (struct ht_iterator *)file->private_data;
-	struct trace_buffer *trace_buffer = iter->hyp_buffer->trace_buffer;
+	unsigned long *func = funcs;
 	int ret;
 
-copy_to_user:
-	ret = trace_seq_to_user(&iter->seq, ubuf, cnt);
-	if (ret != -EBUSY)
-		return ret;
+	if (clear) {
+		if (funcs < funcs_end)
+			*funcs = 0;
+		return;
+	}
 
-	trace_seq_init(&iter->seq);
+	while (func < funcs_end) {
+		unsigned long kern_addr = *func + hyp_kern_offset;
+		char sym[KSYM_SYMBOL_LEN];
+		bool enable;
 
-	ret = ring_buffer_wait(trace_buffer, iter->cpu, 0, NULL, NULL);
-	if (ret < 0)
-		return ret;
-
-	while (ht_next_pipe_event(iter)) {
-		int prev_len = iter->seq.seq.len;
-
-		if (ht_print_trace_fmt(iter)) {
-			iter->seq.seq.len = prev_len;
+		if (!*func)
 			break;
+
+		sprint_symbol_no_offset(sym, kern_addr);
+		if (!strncmp(sym, "__kvm_nvhe_$", 12))
+			goto skip;
+
+		if (WARN(*func < hyp_text_start || *func >= hyp_text_end,
+			 "Symbol %s not in the text section", sym))
+			goto skip;
+
+		ret = hyp_ftrace_init_lr_ins(kern_addr);
+		if (ret) {
+			pr_warn("Failed to patch %ps (%d)\n", (void *)kern_addr, ret);
+			goto skip;
 		}
 
-		ring_buffer_consume(trace_buffer, iter->ent_cpu, NULL, NULL);
+		enable = hyp_ftrace_func_match(kern_addr, hyp_ftrace_filter_early);
+		if (hyp_ftrace_func_add(kern_addr, enable))
+			goto skip;
+
+		/*
+		 * Tell the hypervisor to enable the function as early as
+		 * possible
+		 */
+		if (enable)
+			*func = func_enable(*func);
+
+		goto next;
+
+skip:
+		*func = HYP_FTRACE_SKIP_FUNC;
+next:
+		func++;
+	}
+}
+
+#define hyp_section_addr(x) kern_hyp_va((unsigned long)lm_alias(x))
+
+void hyp_ftrace_init(void)
+{
+	if (!is_protected_kvm_enabled())
+		return;
+
+	hyp_ftrace_funcs_pg = (unsigned long *)__get_free_page(GFP_KERNEL);
+	if (!hyp_ftrace_funcs_pg)
+		return;
+
+	memset(hyp_ftrace_funcs_pg, 0, PAGE_SIZE);
+
+	hyp_ftrace_funcs_init(__hyp_patchable_function_entries_start,
+			      __hyp_patchable_function_entries_end,
+			      hyp_section_addr(__hyp_text_start),
+			      hyp_section_addr(__hyp_text_end),
+			      (unsigned long)__hyp_text_start -
+			      (unsigned long)hyp_section_addr(__hyp_text_start),
+			      false);
+
+	/* For the hypervisor to compute its hyp_kern_offset */
+	kvm_nvhe_sym(hyp_text_start_kern_va) = (unsigned long)__hyp_text_start;
+}
+
+extern void kvm_nvhe_sym(__hyp_ftrace_tramp)(void);
+
+static int hyp_ftrace_init_mod_tramp(struct pkvm_el2_module *mod)
+{
+	u64 tramp_dst = (u64)kern_hyp_va(lm_alias((unsigned long)kvm_nvhe_sym(__hyp_ftrace_tramp)));
+	enum aarch64_insn_register reg = AARCH64_INSN_REG_16;
+	void *tramp = mod->text.end - 20; /* see module.lds.h */
+	static __le32 insns[5];
+	__le32 *insn = insns;
+	int shift = 0;
+
+	/*
+	 * adrp is not enough for that massive jump between the private and
+	 * linear, it's not a trampoline we need, it's a space shuttle!
+	 *
+	 * XXX: Relocate .hyp.text into the private range
+	 */
+
+	if (*insn)
+		goto write;
+
+	while (shift < 64) {
+		u64 mask = GENMASK(shift + 15, shift);
+
+		*insn = cpu_to_le32(
+			aarch64_insn_gen_movewide(
+				AARCH64_INSN_REG_16,
+				(tramp_dst & mask) >> shift,
+				shift,
+				AARCH64_INSN_VARIANT_64BIT,
+				shift ? AARCH64_INSN_MOVEWIDE_KEEP : AARCH64_INSN_MOVEWIDE_ZERO));
+		shift += 16;
+		insn++;
 	}
 
-	goto copy_to_user;
+	*insn = cpu_to_le32(aarch64_insn_gen_branch_reg(reg, AARCH64_INSN_BRANCH_NOLINK));
+
+write:
+	return aarch64_insn_copy((void *)tramp, insns, sizeof(insns))
+		? 0 : -EINVAL;
 }
 
-static void hyp_trace_buffer_printk(struct hyp_trace_buffer *hyp_buffer);
-
-static void __poll_writer(struct work_struct *work)
+static void hyp_ftrace_init_mod(struct pkvm_el2_module *mod)
 {
-	struct delayed_work *dwork = to_delayed_work(work);
-	struct ht_iterator *iter;
+	unsigned long hyp_kern_offset = mod->sections.start - mod->hyp_va;
+	int ret = -ERANGE;
 
-	iter = container_of(dwork, struct ht_iterator, poll_work);
-
-	ring_buffer_poll_writer(iter->hyp_buffer->trace_buffer, iter->cpu);
-
-	hyp_trace_buffer_printk(iter->hyp_buffer);
-
-	schedule_delayed_work((struct delayed_work *)work,
-			      msecs_to_jiffies(RB_POLL_MS));
-}
-
-static struct ht_iterator *
-ht_iterator_create(struct hyp_trace_buffer *hyp_buffer, int cpu)
-{
-	struct ht_iterator *iter = NULL;
-	int ret;
-
-	WARN_ON(!mutex_is_locked(&hyp_buffer->lock));
-
-	if (hyp_buffer->nr_readers == INT_MAX) {
-		ret = -EBUSY;
-		goto unlock;
+	if (!pkvm_el2_mod_in_mod_direct(mod)) {
+		pr_warn("Module outside direct range, disabling hyp ftrace\n");
+	} else {
+		/* Install a trampoline to reach __hyp_ftrace_tramp */
+		ret = hyp_ftrace_init_mod_tramp(mod);
+		if (ret)
+			pr_warn("Failed to install trampoline for hyp ftrace\n");
 	}
 
-	ret = hyp_trace_buffer_load(hyp_buffer, hyp_trace_buffer_size);
-	if (ret)
-		goto unlock;
+	mutex_lock(&hyp_ftrace_funcs_lock);
 
-	iter = kzalloc(sizeof(*iter), GFP_KERNEL);
-	if (!iter) {
-		ret = -ENOMEM;
-		goto unlock;
-	}
-	iter->hyp_buffer = hyp_buffer;
-	iter->cpu = cpu;
-	trace_seq_init(&iter->seq);
+	hyp_ftrace_funcs_init(mod->patchable_function_entries.start,
+			      mod->patchable_function_entries.end,
+			      (unsigned long)mod->text.start - hyp_kern_offset,
+			      (unsigned long)mod->text.end - hyp_kern_offset,
+			      hyp_kern_offset,
+			      ret);
 
-	ret = ring_buffer_poll_writer(hyp_buffer->trace_buffer, cpu);
-	if (ret)
-		goto unlock;
+	mutex_unlock(&hyp_ftrace_funcs_lock);
 
-	INIT_DELAYED_WORK(&iter->poll_work, __poll_writer);
-	schedule_delayed_work(&iter->poll_work, msecs_to_jiffies(RB_POLL_MS));
-
-	hyp_buffer->nr_readers++;
-
-unlock:
-	if (ret) {
-		hyp_trace_buffer_teardown(hyp_buffer);
-		kfree(iter);
-		iter = NULL;
-	}
-
-	return iter;
+	if (!ret)
+		sync_icache_aliases((unsigned long)mod->text.start,
+				    (unsigned long)mod->text.end);
 }
 
-static int hyp_trace_pipe_open(struct inode *inode, struct file *file)
+static int enable_func_hyp_event(unsigned short id, bool enable)
 {
-	struct hyp_trace_buffer *hyp_buffer = &hyp_trace_buffer;
-	int cpu = (s64)inode->i_private;
+	struct remote_event *event;
+	int ret = 1;
 
-	mutex_lock(&hyp_buffer->lock);
-
-	file->private_data = ht_iterator_create(hyp_buffer, cpu);
-
-	mutex_unlock(&hyp_buffer->lock);
-
-	return file->private_data ? 0 : -EINVAL;
-}
-
-static int hyp_trace_pipe_release(struct inode *inode, struct file *file)
-{
-	struct hyp_trace_buffer *hyp_buffer = &hyp_trace_buffer;
-	struct ht_iterator *iter = file->private_data;
-
-	cancel_delayed_work_sync(&iter->poll_work);
-
-	mutex_lock(&hyp_buffer->lock);
-
-	WARN_ON(--hyp_buffer->nr_readers < 0);
-
-	hyp_trace_buffer_teardown(hyp_buffer);
-
-	mutex_unlock(&hyp_buffer->lock);
-
-	kfree(iter);
-
-	return 0;
-}
-
-static const struct file_operations hyp_trace_pipe_fops = {
-	.open           = hyp_trace_pipe_open,
-	.read           = hyp_trace_pipe_read,
-	.release        = hyp_trace_pipe_release,
-};
-
-static ssize_t
-hyp_trace_raw_read(struct file *file, char __user *ubuf,
-		   size_t cnt, loff_t *ppos)
-{
-	struct ht_iterator *iter = (struct ht_iterator *)file->private_data;
-	size_t size;
-	int ret;
-	void *page_data;
-
-	if (iter->copy_leftover)
-		goto read;
-
-again:
-	ret = ring_buffer_read_page(iter->hyp_buffer->trace_buffer,
-				    (struct buffer_data_read_page *)iter->spare,
-				    cnt, iter->cpu, 0);
-	if (ret < 0) {
-		if (!ring_buffer_empty_cpu(iter->hyp_buffer->trace_buffer,
-					   iter->cpu))
-			return 0;
-
-		ret = ring_buffer_wait(iter->hyp_buffer->trace_buffer,
-				       iter->cpu, 0, NULL, NULL);
-		if (ret < 0)
-			return ret;
-
-		goto again;
-	}
-
-	iter->copy_leftover = 0;
-
-read:
-	size = PAGE_SIZE - iter->copy_leftover;
-	if (size > cnt)
-		size = cnt;
-
-	page_data = ring_buffer_read_page_data(
-		(struct buffer_data_read_page *)iter->spare);
-	ret = copy_to_user(ubuf, page_data + PAGE_SIZE - size, size);
-	if (ret == size)
-		return -EFAULT;
-
-	size -= ret;
-	*ppos += size;
-	iter->copy_leftover = ret;
-
-	return size;
-}
-
-static int hyp_trace_raw_open(struct inode *inode, struct file *file)
-{
-	int ret = hyp_trace_pipe_open(inode, file);
-	struct buffer_data_read_page *spare = NULL;
-	struct ht_iterator *iter;
-
-	if (ret)
-		return ret;
-
-	iter = file->private_data;
-	ret = ring_buffer_alloc_read_page(iter->hyp_buffer->trace_buffer,
-					  iter->cpu, &spare);
-	if (ret)
-		return ret;
-
-	iter->spare = spare;
-
-	return 0;
-}
-
-static int hyp_trace_raw_release(struct inode *inode, struct file *file)
-{
-	struct ht_iterator *iter = file->private_data;
-
-	ring_buffer_free_read_page(iter->hyp_buffer->trace_buffer, iter->cpu,
-				   iter->spare);
-
-	return hyp_trace_pipe_release(inode, file);
-}
-
-static const struct file_operations hyp_trace_raw_fops = {
-	.open           = hyp_trace_raw_open,
-	.read           = hyp_trace_raw_read,
-	.release        = hyp_trace_raw_release,
-};
-
-static void hyp_trace_reset(int cpu)
-{
-	struct hyp_trace_buffer *hyp_buffer = &hyp_trace_buffer;
-
-	mutex_lock(&hyp_buffer->lock);
-
-	if (!hyp_trace_buffer_loaded(hyp_buffer))
-		goto out;
-
-	if (cpu == RING_BUFFER_ALL_CPUS)
-		ring_buffer_reset(hyp_buffer->trace_buffer);
+	if (id == remote_event_func.id)
+		event = &remote_event_func;
+	else if (id == remote_event_func_ret.id)
+		event = &remote_event_func_ret;
 	else
-		ring_buffer_reset_cpu(hyp_buffer->trace_buffer, cpu);
+		return 0;
 
-out:
-	mutex_unlock(&hyp_buffer->lock);
+	if (!is_protected_kvm_enabled())
+		return -EOPNOTSUPP;
+
+	mutex_lock(&hyp_ftrace_funcs_lock);
+
+	if (enable == event->enabled)
+		goto handled;
+
+	if (enable) {
+		ret = hyp_ftrace_sync(true, false);
+		if (ret)
+			goto handled;
+	}
+
+	ret = kvm_call_hyp_nvhe(__tracing_enable_event, id, enable);
+	if (ret) {
+		hyp_ftrace_sync(false, false);
+		goto handled;
+	}
+
+	WRITE_ONCE(event->enabled, enable);
+
+	if (!enable)
+		hyp_ftrace_sync(false, false);
+
+	ret = 1;
+handled:
+	mutex_unlock(&hyp_ftrace_funcs_lock);
+
+	return ret;
 }
-
-static int hyp_trace_open(struct inode *inode, struct file *file)
+#else
+static void hyp_ftrace_init_mod(struct pkvm_el2_module *mod) { }
+static int enable_func_hyp_event(unsigned short id, bool enable)
 {
-	int cpu = (s64)inode->i_private;
+	return 0;
+}
+#endif
 
-	if (file->f_mode & FMODE_WRITE)
-		hyp_trace_reset(cpu);
+static int hyp_trace_enable_event(unsigned short id, bool enable, void *priv)
+{
+	struct hyp_event_id *event_id = lm_alias(&__hyp_event_ids_start[id]);
+	struct page *page;
+	atomic_t *enabled;
+	void *map;
+	int ret;
+
+	ret = enable_func_hyp_event(id, enable);
+	if (ret)
+		return ret > 0 ? 0 : ret;
+
+	if (is_protected_kvm_enabled())
+		return kvm_call_hyp_nvhe(__tracing_enable_event, id, enable);
+
+	enabled = &event_id->enabled;
+	page = virt_to_page(enabled);
+	map = vmap(&page, 1, VM_MAP, PAGE_KERNEL);
+	if (!map)
+		return -ENOMEM;
+
+	enabled = map + offset_in_page(enabled);
+	atomic_set(enabled, enable);
+
+	vunmap(map);
 
 	return 0;
 }
-
-static ssize_t hyp_trace_write(struct file *filp, const char __user *ubuf,
-			       size_t count, loff_t *ppos)
-{
-	return count;
-}
-
-static const struct file_operations hyp_trace_fops = {
-	.open           = hyp_trace_open,
-	.write          = hyp_trace_write,
-	.release        = NULL,
-};
 
 static int hyp_trace_clock_show(struct seq_file *m, void *v)
 {
@@ -884,177 +994,143 @@ static int hyp_trace_clock_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(hyp_trace_clock);
 
-#ifdef CONFIG_PKVM_SELFTESTS
-static int selftest_event_open(struct inode *inode, struct file *file)
+static ssize_t hyp_trace_write_event_write(struct file *f, const char __user *ubuf,
+					   size_t cnt, loff_t *pos)
 {
-	if (file->f_mode & FMODE_WRITE)
-		return kvm_call_hyp_nvhe(__pkvm_selftest_event);
+	unsigned long val;
+	int ret;
 
-	return 0;
-}
+	ret = kstrtoul_from_user(ubuf, cnt, 10, &val);
+	if (ret)
+		return ret;
 
-static ssize_t selftest_event_write(struct file *f, const char __user *buf,
-				    size_t cnt, loff_t *pos)
-{
+	kvm_call_hyp_nvhe(__tracing_write_event, val);
+
 	return cnt;
 }
 
-static const struct file_operations selftest_event_fops = {
-	.open	= selftest_event_open,
-	.write	= selftest_event_write,
+static const struct file_operations hyp_trace_write_event_fops = {
+	.write	= hyp_trace_write_event_write,
 };
 
-static void hyp_trace_init_testing_tracefs(struct dentry *root)
+static int hyp_trace_init_tracefs(struct dentry *d, void *priv)
 {
-	tracefs_create_file("selftest_event", TRACEFS_MODE_WRITE, root, NULL,
-			    &selftest_event_fops);
-}
-#else
-static void hyp_trace_init_testing_tracefs(struct dentry *root) { }
-#endif
-
-static int hyp_trace_buffer_printk_init(struct hyp_trace_buffer *hyp_buffer)
-{
-	int ret = 0;
-
-	mutex_lock(&hyp_buffer->lock);
-
-	if (hyp_buffer->printk_iter)
-		goto unlock;
-
-	hyp_buffer->printk_iter = ht_iterator_create(hyp_buffer,
-						     RING_BUFFER_ALL_CPUS);
-	if (!hyp_buffer->printk_iter)
-		ret = -EINVAL;
-unlock:
-	mutex_unlock(&hyp_buffer->lock);
-
-	return ret;
-}
-
-static void hyp_trace_buffer_printk(struct hyp_trace_buffer *hyp_buffer)
-{
-	struct ht_iterator *ht_iter = hyp_buffer->printk_iter;
-
-	if (!hyp_trace_buffer.printk_on)
-		return;
-
-	trace_seq_init(&ht_iter->seq);
-	while (ht_next_pipe_event(ht_iter)) {
-		ht_print_trace_fmt(ht_iter);
-
-		/* Nothing has been written in the seq_buf */
-		if (!ht_iter->seq.seq.len)
-			return;
-
-		ht_iter->seq.buffer[ht_iter->seq.seq.len] = '\0';
-
-		if (!pr_emerg("%s", ht_iter->seq.buffer))
-			return;
-
-		ht_iter->seq.seq.len = 0;
-		ring_buffer_consume(hyp_buffer->trace_buffer, ht_iter->ent_cpu,
-				    NULL, NULL);
+#ifdef CONFIG_PKVM_FTRACE
+	if (is_protected_kvm_enabled()) {
+		tracefs_create_file("set_ftrace_filter", 0600, d, (void *)true,
+				    &hyp_ftrace_filter_fops);
+		tracefs_create_file("set_ftrace_notrace", 0200, d, (void *)false,
+				    &hyp_ftrace_notrace_fops);
 	}
-}
-
-static int hyp_trace_panic_handler(struct notifier_block *self,
-				   unsigned long ev, void *v)
-{
-#ifdef CONFIG_PKVM_DUMP_TRACE_ON_PANIC
-	if (!hyp_trace_buffer_loaded(&hyp_trace_buffer) ||
-	    !hyp_trace_buffer.printk_iter)
-		return NOTIFY_DONE;
-
-	ring_buffer_poll_writer(hyp_trace_buffer.trace_buffer, RING_BUFFER_ALL_CPUS);
-	hyp_trace_buffer_printk(&hyp_trace_buffer);
 #endif
-	return NOTIFY_DONE;
+	if (!tracefs_create_file("write_event", 0200, d, NULL, &hyp_trace_write_event_fops))
+		return -ENOMEM;
+
+	return tracefs_create_file("trace_clock", 0440, d, NULL, &hyp_trace_clock_fops) ?
+		0 : -ENOMEM;
 }
 
-static struct notifier_block hyp_trace_panic_notifier = {
-	.notifier_call = hyp_trace_panic_handler,
-	.priority = INT_MAX - 1,
+static struct trace_remote_callbacks trace_remote_callbacks = {
+	.init			= hyp_trace_init_tracefs,
+	.load_trace_buffer	= hyp_trace_load,
+	.unload_trace_buffer	= hyp_trace_unload,
+	.enable_tracing		= hyp_trace_enable_tracing,
+	.swap_reader_page	= hyp_trace_swap_reader_page,
+	.reset			= hyp_trace_reset,
+	.enable_event		= hyp_trace_enable_event,
 };
 
-void hyp_trace_enable_event_early(void)
+static struct trace_remote *hyp_trace_remote;
+
+static int hyp_event_table_init(struct remote_event *event,
+				struct hyp_event_id *hyp_event_id, int nr_events)
 {
-	if (hyp_event_early_probe()) {
-		int err = hyp_trace_start();
+	struct remote_event *end = event + nr_events;
+	static unsigned int last_event_id;
 
-		if (err)
-			pr_warn("Failed to start early events tracing: %d\n", err);
-	}
-}
-
-int hyp_trace_init_tracefs(void)
-{
-	struct dentry *root, *per_cpu_root;
-	char per_cpu_name[16];
-	long cpu;
-
-	if (!is_protected_kvm_enabled())
-		return 0;
-
-	root = tracefs_create_dir(TRACEFS_DIR, NULL);
-	if (!root) {
-		pr_err("Failed to create tracefs "TRACEFS_DIR"/\n");
-		return -ENODEV;
-	}
-
-	tracefs_create_file("tracing_on", TRACEFS_MODE_WRITE, root, NULL,
-			    &hyp_tracing_on_fops);
-
-	tracefs_create_file("buffer_size_kb", TRACEFS_MODE_WRITE, root, NULL,
-			    &hyp_buffer_size_fops);
-
-	tracefs_create_file("trace_pipe", TRACEFS_MODE_WRITE, root,
-			    (void *)RING_BUFFER_ALL_CPUS, &hyp_trace_pipe_fops);
-
-	tracefs_create_file("trace", TRACEFS_MODE_WRITE, root,
-			    (void *)RING_BUFFER_ALL_CPUS, &hyp_trace_fops);
-
-	tracefs_create_file("trace_clock", TRACEFS_MODE_READ, root, NULL,
-			    &hyp_trace_clock_fops);
-
-	per_cpu_root = tracefs_create_dir("per_cpu", root);
-	if (!per_cpu_root) {
-		pr_err("Failed to create tracefs folder "TRACEFS_DIR"/per_cpu/\n");
-		return -ENODEV;
-	}
-
-	for_each_possible_cpu(cpu) {
-		struct dentry *per_cpu_dir;
-
-		snprintf(per_cpu_name, sizeof(per_cpu_name), "cpu%ld", cpu);
-		per_cpu_dir = tracefs_create_dir(per_cpu_name, per_cpu_root);
-		if (!per_cpu_dir) {
-			pr_warn("Failed to create tracefs "TRACEFS_DIR"/per_cpu/cpu%ld\n",
-				cpu);
-			continue;
-		}
-
-		tracefs_create_file("trace_pipe", TRACEFS_MODE_READ, per_cpu_dir,
-				    (void *)cpu, &hyp_trace_pipe_fops);
-
-		tracefs_create_file("trace_pipe_raw", TRACEFS_MODE_READ, per_cpu_dir,
-				    (void *)cpu, &hyp_trace_raw_fops);
-
-		tracefs_create_file("trace", TRACEFS_MODE_WRITE, per_cpu_dir,
-				    (void *)cpu, &hyp_trace_fops);
-	}
-
-	hyp_trace_init_event_tracefs(root);
-
-	hyp_trace_enable_event_early();
-
-	hyp_trace_init_testing_tracefs(root);
-
-	if (hyp_trace_buffer.printk_on &&
-	    hyp_trace_buffer_printk_init(&hyp_trace_buffer))
-		pr_warn("Failed to init ht_printk");
-
-	atomic_notifier_chain_register(&panic_notifier_list, &hyp_trace_panic_notifier);
+	for (; event < end; event++, hyp_event_id++, last_event_id++)
+		event->id = hyp_event_id->id = last_event_id;
 
 	return 0;
+}
+
+int hyp_trace_init_mod_events(struct pkvm_el2_module *mod)
+{
+	struct hyp_event_id *hyp_event_id = mod->event_ids.start;
+	struct hyp_string_fmt *fmt = mod->hyp_string_fmts;
+	struct remote_event *event = (struct remote_event *)mod->hyp_events;
+	size_t nr_events = mod->nr_hyp_events;
+	size_t nr_fmts = mod->nr_hyp_string_fmts;
+	int ret;
+
+	hyp_ftrace_init_mod(mod);
+
+	if ((nr_events || nr_fmts) && WARN_ON(!hyp_event_id))
+		return -EINVAL;
+
+	if (nr_fmts) {
+		u16 *hyp_printk_fmt_offsets;
+		int i;
+
+		if (total_printk_fmts + nr_fmts > U16_MAX) {
+			pr_warn("Too many trace_hyp_printk()!\n");
+			return -ENOSPC;
+		}
+
+		ret = hyp_table_add(&hyp_string_fmts_tables, fmt, nr_fmts);
+		if (ret)
+			return ret;
+
+		/* format offsets stored after event_ids (see module.lds.S) */
+		hyp_printk_fmt_offsets = (u16 *)(hyp_event_id + nr_events);
+		for (i = 0; i < nr_fmts; i++, hyp_printk_fmt_offsets++)
+			*hyp_printk_fmt_offsets = total_printk_fmts;
+
+		total_printk_fmts += nr_fmts;
+	}
+
+	ret = hyp_event_table_init(event, hyp_event_id, nr_events);
+	if (ret)
+		return ret;
+
+	if (!hyp_trace_remote)
+		return -ENODEV;
+
+	return trace_remote_register_events(hyp_trace_remote, event, nr_events);
+}
+
+int __init kvm_hyp_trace_init(void)
+{
+	int cpu, ret;
+
+	if (is_kernel_in_hyp_mode())
+		return 0;
+
+	for_each_possible_cpu(cpu) {
+		const struct arch_timer_erratum_workaround *wa =
+			per_cpu(timer_unstable_counter_workaround, cpu);
+
+		if (IS_ENABLED(CONFIG_ARM_ARCH_TIMER_OOL_WORKAROUND) &&
+		    wa && wa->read_cntvct_el0) {
+			pr_warn("hyp trace can't handle CNTVCT workaround '%s'\n", wa->desc);
+			return -EOPNOTSUPP;
+		}
+	}
+
+	WARN(__hyp_string_fmts_end - __hyp_string_fmts_start > U16_MAX + 1,
+	     "Too many trace_hyp_printk() callsites\n");
+
+	total_printk_fmts = ((struct hyp_string_fmt *)__hyp_string_fmts_end -
+			     (struct hyp_string_fmt *)__hyp_string_fmts_start);
+
+	ret = hyp_event_table_init(__hyp_events_start, __hyp_event_ids_start,
+				   __hyp_events_end - __hyp_events_start);
+	if (ret)
+		return ret;
+
+	hyp_trace_remote = trace_remote_register("hypervisor",
+						 &trace_remote_callbacks,
+						 &trace_buffer, __hyp_events_start,
+						 __hyp_events_end - __hyp_events_start);
+	return PTR_ERR_OR_ZERO(hyp_trace_remote);
 }

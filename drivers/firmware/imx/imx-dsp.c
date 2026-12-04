@@ -99,10 +99,8 @@ static int imx_dsp_setup_channels(struct imx_dsp_ipc *dsp_ipc)
 		else
 			chan_name = kasprintf(GFP_KERNEL, "rxdb%d", i - 2);
 
-		if (!chan_name) {
-			ret = -ENOMEM;
-			goto out;
-		}
+		if (!chan_name)
+			return -ENOMEM;
 
 		dsp_chan = &dsp_ipc->chans[i];
 		dsp_chan->name = chan_name;
@@ -182,7 +180,7 @@ static struct platform_driver imx_dsp_driver = {
 		.name = "imx-dsp",
 	},
 	.probe = imx_dsp_probe,
-	.remove_new = imx_dsp_remove,
+	.remove = imx_dsp_remove,
 };
 builtin_platform_driver(imx_dsp_driver);
 

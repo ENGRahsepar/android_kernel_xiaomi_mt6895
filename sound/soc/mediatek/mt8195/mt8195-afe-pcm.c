@@ -286,23 +286,15 @@ mt8195_afe_paired_memif_clk_prepare(struct snd_pcm_substream *substream,
 	struct mt8195_afe_private *afe_priv = afe->platform_priv;
 	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
 	int clk_id;
-	int ret;
 
 	if (id != MT8195_AFE_MEMIF_DL8 && id != MT8195_AFE_MEMIF_DL10)
 		return 0;
 
 	if (enable) {
 		clk_id = MT8195_CLK_AUD_MEMIF_DL10;
-		ret = mt8195_afe_prepare_clk(afe, afe_priv->clk[clk_id]);
-		if (ret)
-			return ret;
+		mt8195_afe_prepare_clk(afe, afe_priv->clk[clk_id]);
 		clk_id = MT8195_CLK_AUD_MEMIF_DL8;
-		ret = mt8195_afe_prepare_clk(afe, afe_priv->clk[clk_id]);
-		if (ret) {
-			clk_id = MT8195_CLK_AUD_MEMIF_DL10;
-			mt8195_afe_unprepare_clk(afe, afe_priv->clk[clk_id]);
-			return ret;
-		}
+		mt8195_afe_prepare_clk(afe, afe_priv->clk[clk_id]);
 	} else {
 		clk_id = MT8195_CLK_AUD_MEMIF_DL8;
 		mt8195_afe_unprepare_clk(afe, afe_priv->clk[clk_id]);
@@ -323,7 +315,6 @@ mt8195_afe_paired_memif_clk_enable(struct snd_pcm_substream *substream,
 	struct mt8195_afe_private *afe_priv = afe->platform_priv;
 	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
 	int clk_id;
-	int ret;
 
 	if (id != MT8195_AFE_MEMIF_DL8 && id != MT8195_AFE_MEMIF_DL10)
 		return 0;
@@ -331,18 +322,11 @@ mt8195_afe_paired_memif_clk_enable(struct snd_pcm_substream *substream,
 	if (enable) {
 		/* DL8_DL10_MEM */
 		clk_id = MT8195_CLK_AUD_MEMIF_DL10;
-		ret = mt8195_afe_enable_clk_atomic(afe, afe_priv->clk[clk_id]);
-		if (ret)
-			return ret;
+		mt8195_afe_enable_clk_atomic(afe, afe_priv->clk[clk_id]);
 		udelay(1);
 		/* DL8_DL10_AGENT */
 		clk_id = MT8195_CLK_AUD_MEMIF_DL8;
-		ret = mt8195_afe_enable_clk_atomic(afe, afe_priv->clk[clk_id]);
-		if (ret) {
-			clk_id = MT8195_CLK_AUD_MEMIF_DL10;
-			mt8195_afe_disable_clk_atomic(afe, afe_priv->clk[clk_id]);
-			return ret;
-		}
+		mt8195_afe_enable_clk_atomic(afe, afe_priv->clk[clk_id]);
 	} else {
 		/* DL8_DL10_AGENT */
 		clk_id = MT8195_CLK_AUD_MEMIF_DL8;
@@ -364,38 +348,24 @@ static int mt8195_afe_fe_startup(struct snd_pcm_substream *substream,
 	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
 	int ret = 0;
 
-	ret = mt8195_afe_paired_memif_clk_prepare(substream, dai, 1);
-	if (ret)
-		return ret;
+	mt8195_afe_paired_memif_clk_prepare(substream, dai, 1);
 
 	ret = mtk_afe_fe_startup(substream, dai);
+
+	snd_pcm_hw_constraint_step(runtime, 0,
+				   SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
+				   MT8195_MEMIF_BUFFER_BYTES_ALIGN);
+
+	if (id != MT8195_AFE_MEMIF_DL7)
+		goto out;
+
+	ret = snd_pcm_hw_constraint_minmax(runtime,
+					   SNDRV_PCM_HW_PARAM_PERIOD_SIZE,
+					   1,
+					   MT8195_MEMIF_DL7_MAX_PERIOD_SIZE);
 	if (ret < 0)
-		goto err_clk_unprepare;
-
-	ret = snd_pcm_hw_constraint_step(runtime, 0,
-					 SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
-					 MT8195_MEMIF_BUFFER_BYTES_ALIGN);
-	if (ret)
-		goto err_fe_shutdow;
-
-	if (id == MT8195_AFE_MEMIF_DL7) {
-		ret = snd_pcm_hw_constraint_minmax(runtime,
-						   SNDRV_PCM_HW_PARAM_PERIOD_SIZE,
-						   1,
-						   MT8195_MEMIF_DL7_MAX_PERIOD_SIZE);
-		if (ret < 0) {
-			dev_dbg(afe->dev, "hw_constraint_minmax failed\n");
-			goto err_fe_shutdow;
-		}
-	}
-
-	return 0;
-
-err_fe_shutdow:
-	mtk_afe_fe_shutdown(substream, dai);
-err_clk_unprepare:
-	mt8195_afe_paired_memif_clk_prepare(substream, dai, 0);
-
+		dev_dbg(afe->dev, "hw_constraint_minmax failed\n");
+out:
 	return ret;
 }
 
@@ -466,14 +436,7 @@ static int mt8195_afe_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
-		if (ret)
-			break;
-
-		ret = mt8195_afe_paired_memif_clk_enable(substream, dai, 1);
-		if (ret) {
-			mtk_afe_fe_trigger(substream, SNDRV_PCM_TRIGGER_STOP, dai);
-			mt8195_afe_enable_cm(afe, cm, false);
-		}
+		mt8195_afe_paired_memif_clk_enable(substream, dai, 1);
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
@@ -1497,8 +1460,7 @@ static const unsigned int mt8195_afe_1x_en_sel_values[] = {
 static int mt8195_memif_1x_en_sel_put(struct snd_kcontrol *kcontrol,
 				      struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 	struct mt8195_afe_private *afe_priv = afe->platform_priv;
 	struct mtk_dai_memif_priv *memif_priv;
@@ -1521,8 +1483,7 @@ static int mt8195_memif_1x_en_sel_put(struct snd_kcontrol *kcontrol,
 static int mt8195_asys_irq_1x_en_sel_put(struct snd_kcontrol *kcontrol,
 					 struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 	struct mt8195_afe_private *afe_priv = afe->platform_priv;
 	unsigned int id = kcontrol->id.device;
@@ -2967,31 +2928,18 @@ static int mt8195_afe_runtime_resume(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
 	struct mt8195_afe_private *afe_priv = afe->platform_priv;
-	int ret;
 
-	ret = mt8195_afe_enable_reg_rw_clk(afe);
-	if (ret)
-		return ret;
+	mt8195_afe_enable_reg_rw_clk(afe);
 
 	if (!afe->regmap || afe_priv->pm_runtime_bypass_reg_ctl)
-		return 0;
+		goto skip_regmap;
 
 	regcache_cache_only(afe->regmap, false);
-	ret = regcache_sync(afe->regmap);
-	if (ret)
-		goto err_restore_cache;
+	regcache_sync(afe->regmap);
 
-	ret = mt8195_afe_enable_main_clock(afe);
-	if (ret)
-		goto err_restore_cache;
-
+	mt8195_afe_enable_main_clock(afe);
+skip_regmap:
 	return 0;
-
-err_restore_cache:
-	regcache_cache_only(afe->regmap, true);
-	mt8195_afe_disable_reg_rw_clk(afe);
-
-	return ret;
 }
 
 static int init_memif_priv_data(struct mtk_base_afe *afe)
@@ -3134,7 +3082,7 @@ static int mt8195_afe_pcm_dev_probe(struct platform_device *pdev)
 	/* request irq */
 	irq_id = platform_get_irq(pdev, 0);
 	if (irq_id < 0)
-		return irq_id;
+		return -ENXIO;
 
 	ret = devm_request_irq(dev, irq_id, mt8195_afe_irq_handler,
 			       IRQF_TRIGGER_NONE, "asys-isr", (void *)afe);
@@ -3226,7 +3174,6 @@ err_pm_put:
 
 static void mt8195_afe_pcm_dev_remove(struct platform_device *pdev)
 {
-	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))
 		mt8195_afe_runtime_suspend(&pdev->dev);
 }
@@ -3238,15 +3185,15 @@ static const struct of_device_id mt8195_afe_pcm_dt_match[] = {
 MODULE_DEVICE_TABLE(of, mt8195_afe_pcm_dt_match);
 
 static const struct dev_pm_ops mt8195_afe_pm_ops = {
-	SET_RUNTIME_PM_OPS(mt8195_afe_runtime_suspend,
-			   mt8195_afe_runtime_resume, NULL)
+	RUNTIME_PM_OPS(mt8195_afe_runtime_suspend,
+		       mt8195_afe_runtime_resume, NULL)
 };
 
 static struct platform_driver mt8195_afe_pcm_driver = {
 	.driver = {
 		   .name = "mt8195-audio",
 		   .of_match_table = mt8195_afe_pcm_dt_match,
-		   .pm = &mt8195_afe_pm_ops,
+		   .pm = pm_ptr(&mt8195_afe_pm_ops),
 	},
 	.probe = mt8195_afe_pcm_dev_probe,
 	.remove = mt8195_afe_pcm_dev_remove,

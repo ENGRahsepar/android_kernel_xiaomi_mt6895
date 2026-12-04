@@ -28,8 +28,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/spinlock_types.h>
-#include <linux/pm_qos.h>
-#include <trace/hooks/power.h>
+#include <trace/events/sched.h>
 
 #define UID_HASH_BITS	10
 #define UID_HASH_NUMS	(1 << UID_HASH_BITS)
@@ -47,18 +46,6 @@ spinlock_t uid_lock[UID_HASH_NUMS];
 #define for_each_uid_entry_safe(uid_entry, tmp, bkt) \
 	hlist_for_each_entry_safe(uid_entry, tmp,\
 			&hash_table[bkt], hash)
-
-#define UPDATE_ANDROID_OEM_DATA(target, source, task, type) \
-	trace_android_vh_update_uid_stats(target, source, task, type)
-
-#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
-#define OEM_DATA(x) ((x)->android_oem_data1)
-#define OEM_DATA_PTR(x) (&(x)->android_oem_data1)
-#else
-static inline u64 *oem_data_ptr(void *x) { return NULL; }
-#define OEM_DATA(x) 0
-#define OEM_DATA_PTR(x) oem_data_ptr(x)
-#endif
 
 static struct proc_dir_entry *cpu_parent;
 static struct proc_dir_entry *io_parent;
@@ -94,8 +81,6 @@ struct uid_entry {
 	int state;
 	struct io_stats io[UID_STATE_SIZE];
 	struct hlist_node hash;
-
-	ANDROID_OEM_DATA(1);
 };
 
 static void init_hash_table_and_lock(void)
@@ -209,7 +194,7 @@ static struct uid_entry *find_or_register_uid(uid_t uid)
 }
 
 static void calc_uid_cputime(struct uid_entry *uid_entry,
-			u64 *total_utime, u64 *total_stime, u64 *android_oem_data)
+			u64 *total_utime, u64 *total_stime)
 {
 	struct user_namespace *user_ns = current_user_ns();
 	struct task_struct *p, *t;
@@ -226,7 +211,6 @@ static void calc_uid_cputime(struct uid_entry *uid_entry,
 		for_each_thread(p, t) {
 			/* avoid double accounting of dying threads */
 			if (!(t->flags & PF_EXITING)) {
-				UPDATE_ANDROID_OEM_DATA(android_oem_data, NULL, t, 3);
 				task_cputime_adjusted(t, &utime, &stime);
 				*total_utime += utime;
 				*total_stime += stime;
@@ -246,14 +230,10 @@ static int uid_cputime_show(struct seq_file *m, void *v)
 		for_each_uid_entry(uid_entry, bkt) {
 			u64 total_utime = uid_entry->utime;
 			u64 total_stime = uid_entry->stime;
-			u64 android_oem_data = OEM_DATA(uid_entry);
 
-			calc_uid_cputime(uid_entry, &total_utime,
-				&total_stime, &android_oem_data);
+			calc_uid_cputime(uid_entry, &total_utime, &total_stime);
 			seq_printf(m, "%d: %llu %llu\n", uid_entry->uid,
 				ktime_to_us(total_utime), ktime_to_us(total_stime));
-			trace_android_vh_append_total_power(m, uid_entry->uid,
-				total_utime, total_stime, android_oem_data);
 		}
 		unlock_uid_by_bkt(bkt);
 	}
@@ -336,7 +316,6 @@ static void __add_uid_io_stats(struct uid_entry *uid_entry,
 	io_slot->write_bytes += compute_write_bytes(ioac);
 	io_slot->rchar += ioac->rchar;
 	io_slot->wchar += ioac->wchar;
-	io_slot->fsync += ioac->syscfs;
 }
 
 static void add_uid_io_stats(struct uid_entry *uid_entry,
@@ -373,7 +352,6 @@ static void update_io_stats_uid(struct uid_entry *uid_entry)
 				io.write_bytes += compute_write_bytes(&t->ioac);
 				io.rchar += t->ioac.rchar;
 				io.wchar += t->ioac.wchar;
-				io.fsync += t->ioac.syscfs;
 			}
 		}
 	}
@@ -486,8 +464,6 @@ struct update_stats_work {
 	u64 utime;
 	u64 stime;
 	struct llist_node node;
-
-	ANDROID_OEM_DATA(1);
 };
 
 static LLIST_HEAD(work_usw);
@@ -508,8 +484,6 @@ static void update_stats_workfn(struct work_struct *work)
 
 		uid_entry->utime += usw->utime;
 		uid_entry->stime += usw->stime;
-		UPDATE_ANDROID_OEM_DATA(OEM_DATA_PTR(uid_entry),
-					OEM_DATA_PTR(usw), NULL, 0);
 
 		__add_uid_io_stats(uid_entry, &usw->ioac, UID_STATE_DEAD_TASKS);
 next:
@@ -520,16 +494,14 @@ next:
 }
 static DECLARE_WORK(update_stats_work, update_stats_workfn);
 
-static int process_notifier(struct notifier_block *self,
-			unsigned long cmd, void *v)
+static void uid_process_exit(void *data, struct task_struct *task, bool group)
 {
-	struct task_struct *task = v;
 	struct uid_entry *uid_entry;
 	u64 utime, stime;
 	uid_t uid;
 
 	if (!task)
-		return NOTIFY_OK;
+		return;
 
 	uid = from_kuid_munged(current_user_ns(), task_uid(task));
 	if (!trylock_uid(uid)) {
@@ -544,14 +516,10 @@ static int process_notifier(struct notifier_block *self,
 			 */
 			usw->ioac = task->ioac;
 			task_cputime_adjusted(task, &usw->utime, &usw->stime);
-#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
-			usw->android_oem_data1 = 0;
-#endif
-			UPDATE_ANDROID_OEM_DATA(NULL, OEM_DATA_PTR(usw), task, 1);
 			llist_add(&usw->node, &work_usw);
 			schedule_work(&update_stats_work);
 		}
-		return NOTIFY_OK;
+		return;
 	}
 
 	uid_entry = find_or_register_uid(uid);
@@ -563,18 +531,12 @@ static int process_notifier(struct notifier_block *self,
 	task_cputime_adjusted(task, &utime, &stime);
 	uid_entry->utime += utime;
 	uid_entry->stime += stime;
-	UPDATE_ANDROID_OEM_DATA(OEM_DATA_PTR(uid_entry), NULL, task, 2);
 
 	add_uid_io_stats(uid_entry, task, UID_STATE_DEAD_TASKS);
 
 exit:
 	unlock_uid(uid);
-	return NOTIFY_OK;
 }
-
-static struct notifier_block process_notifier_block = {
-	.notifier_call	= process_notifier,
-};
 
 static int __init proc_uid_sys_stats_init(void)
 {
@@ -612,7 +574,7 @@ static int __init proc_uid_sys_stats_init(void)
 	proc_create_data("set", 0222, proc_parent,
 		&uid_procstat_fops, NULL);
 
-	profile_event_register(PROFILE_TASK_EXIT, &process_notifier_block);
+	register_trace_sched_process_exit(uid_process_exit, NULL);
 
 	return 0;
 

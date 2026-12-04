@@ -20,7 +20,6 @@
 #include <linux/export.h>
 #include <linux/debugfs.h>
 #include <linux/list.h>
-#include <linux/local_lock.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/seq_file.h>
@@ -30,21 +29,35 @@
 #include <linux/mm.h>
 #include <linux/mount.h>
 #include <linux/pseudo_fs.h>
-#include <linux/fdtable.h>
 
 #include <uapi/linux/dma-buf.h>
 #include <uapi/linux/magic.h>
 
-#include <trace/events/kmem.h>
+#define CREATE_TRACE_POINTS
+#include <trace/events/dma_buf.h>
 
-#include "dma-buf-sysfs-stats.h"
+/*
+ * dmabuf->name must be accessed with holding dmabuf->name_lock.
+ * we need to take the lock around the tracepoint call itself where
+ * it is called in the code.
+ *
+ * Note: FUNC##_enabled() is a static branch that will only
+ *       be set when the trace event is enabled.
+ */
+#define DMA_BUF_TRACE(FUNC, ...)					\
+	do {								\
+		/* Always expose lock if lockdep is enabled */		\
+		if (IS_ENABLED(CONFIG_LOCKDEP) || FUNC##_enabled()) {	\
+			guard(spinlock)(&dmabuf->name_lock);		\
+			FUNC(__VA_ARGS__);				\
+		}							\
+	} while (0)
 
-#include <trace/hooks/dmabuf.h>
-#include <linux/android_kabi.h>
-
-ANDROID_KABI_DECLONLY(files_struct);
-
-DEFINE_STATIC_KEY_TRUE(dmabuf_accounting_key);
+/* Wrapper to hide the sg_table page link from the importer */
+struct dma_buf_sg_table_wrapper {
+	struct sg_table *original;
+	struct sg_table wrapper;
+};
 
 static DEFINE_MUTEX(dmabuf_list_mutex);
 static LIST_HEAD(dmabuf_list);
@@ -65,26 +78,6 @@ static void __dma_buf_list_del(struct dma_buf *dmabuf)
 	list_del(&dmabuf->list_node);
 	mutex_unlock(&dmabuf_list_mutex);
 }
-
-int get_dmabuf_debugfs_data(int (*fn)(const struct dma_buf *, void *),
-			void *private)
-{
-	int ret;
-	struct dma_buf *dmabuf;
-
-	mutex_lock(&dmabuf_list_mutex);
-
-	list_for_each_entry(dmabuf, &dmabuf_list, list_node) {
-		ret = fn(dmabuf, private);
-		if (ret)
-			break;
-	}
-
-	mutex_unlock(&dmabuf_list_mutex);
-
-	return ret;
-}
-EXPORT_SYMBOL_NS_GPL(get_dmabuf_debugfs_data, DMA_BUF);
 
 /**
  * dma_buf_iter_begin - begin iteration through global list of all DMA buffers
@@ -109,7 +102,7 @@ struct dma_buf *dma_buf_iter_begin(void)
 	 */
 	mutex_lock(&dmabuf_list_mutex);
 	list_for_each_entry(dmabuf, &dmabuf_list, list_node) {
-		if (atomic_long_inc_not_zero(&dmabuf->file->f_count)) {
+		if (file_ref_get(&dmabuf->file->f_ref)) {
 			ret = dmabuf;
 			break;
 		}
@@ -117,6 +110,7 @@ struct dma_buf *dma_buf_iter_begin(void)
 	mutex_unlock(&dmabuf_list_mutex);
 	return ret;
 }
+EXPORT_SYMBOL_NS_GPL(dma_buf_iter_begin, "DMA_BUF");
 
 /**
  * dma_buf_iter_next - continue iteration through global list of all DMA buffers
@@ -143,7 +137,7 @@ struct dma_buf *dma_buf_iter_next(struct dma_buf *dmabuf)
 	mutex_lock(&dmabuf_list_mutex);
 	dma_buf_put(dmabuf);
 	list_for_each_entry_continue(dmabuf, &dmabuf_list, list_node) {
-		if (atomic_long_inc_not_zero(&dmabuf->file->f_count)) {
+		if (file_ref_get(&dmabuf->file->f_ref)) {
 			ret = dmabuf;
 			break;
 		}
@@ -151,6 +145,7 @@ struct dma_buf *dma_buf_iter_next(struct dma_buf *dmabuf)
 	mutex_unlock(&dmabuf_list_mutex);
 	return ret;
 }
+EXPORT_SYMBOL_NS_GPL(dma_buf_iter_next, "DMA_BUF");
 
 static char *dmabuffs_dname(struct dentry *dentry, char *buffer, int buflen)
 {
@@ -185,15 +180,10 @@ static void dma_buf_release(struct dentry *dentry)
 	 */
 	BUG_ON(dmabuf->cb_in.active || dmabuf->cb_out.active);
 
-	dma_buf_stats_teardown(dmabuf);
 	dmabuf->ops->release(dmabuf);
 
-	trace_android_vh_dma_buf_release(dmabuf);
 	if (dmabuf->resv == (struct dma_resv *)&dmabuf[1])
 		dma_resv_fini(dmabuf->resv);
-
-	if (atomic64_read(&dmabuf->nr_task_refs))
-		pr_alert("destroying dmabuf with non-zero task refs\n");
 
 	WARN_ON(!list_empty(&dmabuf->attachments));
 	module_put(dmabuf->owner);
@@ -235,590 +225,9 @@ static struct file_system_type dma_buf_fs_type = {
 	.kill_sb = kill_anon_super,
 };
 
-struct task_dma_buf_record_preload {
-	local_trylock_t lock;
-	size_t size;
-	struct list_head list;
-};
-
-static DEFINE_PER_CPU(struct task_dma_buf_record_preload, dmabuf_rec_reloads);
-
-static struct kmem_cache *task_dmabuf_record_cachep;
-
-static void __init init_task_dmabuf_record_pool(void)
-{
-	int cpu;
-
-	task_dmabuf_record_cachep = kmem_cache_create("task_dmabuf_record",
-			sizeof(struct task_dma_buf_record), 0,
-			SLAB_PANIC | SLAB_ACCOUNT, NULL);
-
-	for_each_possible_cpu(cpu) {
-		struct task_dma_buf_record_preload *preload;
-
-		preload = &per_cpu(dmabuf_rec_reloads, cpu);
-		local_trylock_init(&preload->lock);
-		INIT_LIST_HEAD(&preload->list);
-		preload->size = 0;
-	}
-}
-
-/*
- * Load up this CPU's task_dma_buf_record_preload list with requested number of
- * records. On success, returns true, with preemption disabled. On error,
- * return false with preemption not disabled.
- */
-static bool task_dmabuf_records_preload(size_t count)
-{
-	struct task_dma_buf_record_preload *preload;
-
-	local_lock(&dmabuf_rec_reloads.lock);
-	preload = this_cpu_ptr(&dmabuf_rec_reloads);
-	while (preload->size < count) {
-		struct task_dma_buf_record *rec;
-
-		local_unlock(&dmabuf_rec_reloads.lock);
-		rec = kmem_cache_alloc(task_dmabuf_record_cachep, GFP_KERNEL);
-		if (!rec)
-			return false;
-
-		local_lock(&dmabuf_rec_reloads.lock);
-		preload = this_cpu_ptr(&dmabuf_rec_reloads);
-		if (preload->size < count) {
-			list_add(&rec->node, &preload->list);
-			preload->size++;
-		} else {
-			kmem_cache_free(task_dmabuf_record_cachep, rec);
-		}
-	}
-
-	return true;
-}
-
-static inline void task_dmabuf_records_preload_end(void)
-{
-	local_unlock(&dmabuf_rec_reloads.lock);
-}
-
-static struct task_dma_buf_record *alloc_task_dmabuf_record(void)
-{
-	struct task_dma_buf_record_preload *preload;
-	struct task_dma_buf_record *rec = NULL;
-
-	lockdep_assert_held(this_cpu_ptr(&dmabuf_rec_reloads.lock));
-	preload = this_cpu_ptr(&dmabuf_rec_reloads);
-	if (preload->size > 0) {
-		rec = list_first_entry(&preload->list, typeof(*rec), node);
-		list_del(&rec->node);
-		preload->size--;
-	}
-
-	return rec;
-}
-
-#define MAX_PCP_POOL_SIZE 32
-
-static void free_task_dmabuf_record(struct task_dma_buf_record *rec)
-{
-	if (local_trylock(&dmabuf_rec_reloads.lock)) {
-		struct task_dma_buf_record_preload *preload = this_cpu_ptr(&dmabuf_rec_reloads);
-
-		if (preload->size < MAX_PCP_POOL_SIZE) {
-			list_add(&rec->node, &preload->list);
-			preload->size++;
-		} else {
-			kmem_cache_free(task_dmabuf_record_cachep, rec);
-		}
-		local_unlock(&dmabuf_rec_reloads.lock);
-	} else {
-		kmem_cache_free(task_dmabuf_record_cachep, rec);
-	}
-}
-
-static void trim_task_dmabuf_records_locked(void)
-{
-	struct task_dma_buf_record_preload *preload;
-
-	lockdep_assert_held(this_cpu_ptr(&dmabuf_rec_reloads.lock));
-	preload = this_cpu_ptr(&dmabuf_rec_reloads);
-	while (preload->size > MAX_PCP_POOL_SIZE) {
-		struct task_dma_buf_record *rec;
-
-		rec = list_first_entry(&preload->list, typeof(*rec), node);
-		list_del(&rec->node);
-		preload->size--;
-		kmem_cache_free(task_dmabuf_record_cachep, rec);
-	}
-}
-
-static void trim_task_dmabuf_records(void)
-{
-	local_lock(&dmabuf_rec_reloads.lock);
-	trim_task_dmabuf_records_locked();
-	local_unlock(&dmabuf_rec_reloads.lock);
-}
-
-static struct task_dma_buf_record *find_task_dmabuf_record(
-		struct task_dma_buf_info *dmabuf_info, struct dma_buf *dmabuf)
-{
-	struct task_dma_buf_record *rec;
-
-	lockdep_assert_held(&dmabuf_info->lock);
-
-	list_for_each_entry(rec, &dmabuf_info->dmabufs, node)
-		if (dmabuf == rec->dmabuf)
-			return rec;
-
-	return NULL;
-}
-
-static void add_task_dmabuf_record(struct task_dma_buf_info *dmabuf_info,
-				   struct dma_buf *dmabuf,
-				   struct task_dma_buf_record *rec)
-{
-	lockdep_assert_held(&dmabuf_info->lock);
-
-	rec->dmabuf = dmabuf;
-	rec->refcnt = 1;
-	list_add(&rec->node, &dmabuf_info->dmabufs);
-	dmabuf_info->dmabuf_count++;
-	dmabuf_info->rss += dmabuf->size;
-	if (dmabuf_info->rss > dmabuf_info->rss_hwm)
-		dmabuf_info->rss_hwm = dmabuf_info->rss;
-	trace_dmabuf_rss_stat(dmabuf_info->rss, dmabuf->size, dmabuf);
-	atomic64_inc(&dmabuf->nr_task_refs);
-}
-
-static int __dma_buf_account_task(struct dma_buf *dmabuf, struct task_dma_buf_info *dmabuf_info,
-				  bool preload)
-{
-	struct task_dma_buf_record *rec;
-	int ret = 0;
-
-	if (!is_dmabuf_accounting_enabled())
-		return 0;
-
-	if (!dmabuf_info)
-		return 0;
-
-	if (preload && !task_dmabuf_records_preload(1))
-		return -ENOMEM;
-
-	spin_lock(&dmabuf_info->lock);
-	rec = find_task_dmabuf_record(dmabuf_info, dmabuf);
-	if (rec) {
-		++rec->refcnt;
-		if (preload)
-			trim_task_dmabuf_records_locked();
-	} else {
-		rec = alloc_task_dmabuf_record();
-		if (WARN_ON(!rec)) {
-			ret = -ENOMEM;
-			goto err;
-		}
-		add_task_dmabuf_record(dmabuf_info, dmabuf, rec);
-	}
-err:
-	spin_unlock(&dmabuf_info->lock);
-	if (preload)
-		task_dmabuf_records_preload_end();
-
-	return ret;
-}
-
-/**
- * dma_buf_account_task - Account a dmabuf to a task
- * @dmabuf:	[in]	pointer to dma_buf
- * @task:	[in]	pointer to task_struct
- *
- * When a process obtains a dmabuf file descriptor, or maps a dmabuf, this
- * function attributes the provided @dmabuf to the @task. The first time @dmabuf
- * is attributed to @task, the buffer's size is added to the @task's dmabuf RSS.
- *
- * Return:
- * * 0 on success
- * * A negative error code upon error
- */
-int dma_buf_account_task(struct dma_buf *dmabuf, struct task_dma_buf_info *dmabuf_info)
-{
-	return __dma_buf_account_task(dmabuf, dmabuf_info, true);
-}
-
-/**
- * dma_buf_unaccount_task - Unaccount a dmabuf from a task
- * @dmabuf:	[in]	pointer to dma_buf
- * @task:	[in]	pointer to task_struct
- *
- * When a process closes a dmabuf file descriptor, or unmaps a dmabuf, this
- * function removes the provided @dmabuf attribution from the @task. When all
- * references to @dmabuf are removed from @task, the buffer's size is removed
- * from the task's dmabuf RSS.
- */
-void dma_buf_unaccount_task(struct dma_buf *dmabuf, struct task_dma_buf_info *dmabuf_info)
-{
-	struct task_dma_buf_record *rec;
-
-	if (!is_dmabuf_accounting_enabled())
-		return;
-
-	if (!dmabuf_info)
-		return;
-
-	spin_lock(&dmabuf_info->lock);
-	rec = find_task_dmabuf_record(dmabuf_info, dmabuf);
-	if (rec) {
-		if (--rec->refcnt == 0) {
-			list_del(&rec->node);
-			dmabuf_info->dmabuf_count--;
-			dmabuf_info->rss -= dmabuf->size;
-			trace_dmabuf_rss_stat(dmabuf_info->rss, -dmabuf->size, dmabuf);
-			atomic64_dec(&dmabuf->nr_task_refs);
-		} else {
-			rec = NULL;
-		}
-	} else {
-		pr_err("Could not find dmabuf %lu in unaccount\n",
-		       file_inode(dmabuf->file)->i_ino);
-	}
-	spin_unlock(&dmabuf_info->lock);
-	if (rec)
-		free_task_dmabuf_record(rec);
-}
-
-static struct task_dma_buf_info *alloc_task_dma_buf_info(void)
-{
-	struct task_dma_buf_info *dmabuf_info;
-
-	dmabuf_info = kzalloc(sizeof(*dmabuf_info), GFP_KERNEL);
-	if (!dmabuf_info)
-		return NULL;
-
-	refcount_set(&dmabuf_info->refcnt, 1);
-	spin_lock_init(&dmabuf_info->lock);
-	INIT_LIST_HEAD(&dmabuf_info->dmabufs);
-
-	return dmabuf_info;
-}
-
-static size_t count_dmabuf_fds(struct files_struct *files)
-{
-	size_t count = 0;
-	unsigned int max_fds;
-
-	lockdep_assert_held(&files->file_lock);
-
-	max_fds = files_fdtable(files)->max_fds;
-	for (unsigned int fd = 0; fd < max_fds; ++fd) {
-		struct file *file = files_lookup_fd_locked(files, fd);
-
-		if (file && is_dma_buf_file(file))
-			++count;
-	}
-
-	return count;
-}
-
-static struct task_dma_buf_info *compute_dmabuf_info(struct task_struct *task)
-{
-	struct task_dma_buf_info *dmabuf_info;
-	size_t count_fd = 0, count_vma = 0;
-	size_t count;
-	unsigned int max_fds;
-
-	dmabuf_info = alloc_task_dma_buf_info();
-	if (!dmabuf_info)
-		return NULL;
-
-	/*
-	 * file_lock and RCU not actually needed here because task isn't fully formed yet and nobody
-	 * else can access these structures, however lockdep will complain if we don't hold the lock
-	 */
-	if (task->files) {
-		spin_lock(&task->files->file_lock);
-		count_fd = count_dmabuf_fds(task->files);
-		spin_unlock(&task->files->file_lock);
-	}
-
-	if (task->mm) {
-		struct vm_area_struct *vma;
-
-		rcu_read_lock();
-		VMA_ITERATOR(vmi, task->mm, 0);
-
-		for_each_vma(vmi, vma)
-			if (vma->vm_file && is_dma_buf_file(vma->vm_file))
-				++count_vma;
-		rcu_read_unlock();
-	}
-
-	/* count can't change underneath us. See comment above. */
-	count = count_fd + count_vma;
-	if (!count)
-		return dmabuf_info;
-
-	if (!task_dmabuf_records_preload(count)) {
-		kfree(dmabuf_info);
-		return NULL;
-	}
-
-	if (count_fd) {
-		spin_lock(&task->files->file_lock);
-		max_fds = files_fdtable(task->files)->max_fds;
-		for (unsigned int n = 0; count_fd && n < max_fds; ++n) {
-			struct file *file = files_lookup_fd_locked(task->files, n);
-
-			if (file && is_dma_buf_file(file)) {
-				__dma_buf_account_task(file->private_data, dmabuf_info, false);
-				--count_fd;
-			}
-		}
-		spin_unlock(&task->files->file_lock);
-	}
-
-	if (count_vma) {
-		struct vm_area_struct *vma;
-
-		rcu_read_lock();
-		VMA_ITERATOR(vmi, task->mm, 0);
-
-		for_each_vma(vmi, vma) {
-			if (vma->vm_file && is_dma_buf_file(vma->vm_file)) {
-				__dma_buf_account_task(vma->vm_file->private_data, dmabuf_info,
-						       false);
-				if (--count_vma == 0)
-					break;
-			}
-		}
-		rcu_read_unlock();
-	}
-
-	task_dmabuf_records_preload_end();
-
-	return dmabuf_info;
-}
-
-int copy_dmabuf_info(u64 clone_flags, struct task_struct *task)
-{
-	struct task_dma_buf_info *parent_dmabuf_info;
-	struct task_dma_buf_info *child_dmabuf_info;
-	bool share_vm = clone_flags & CLONE_VM;
-	bool share_fs = clone_flags & CLONE_FILES;
-
-	if (!is_dmabuf_accounting_enabled())
-		return 0;
-
-	/* kthreads are not supported */
-	if (task->flags & PF_KTHREAD) {
-		task->dmabuf_info = NULL;
-		return 0;
-	}
-
-	/*
-	 * Non-kthread direct descendants of pid 0 are roots of their own task_dma_buf_info trees,
-	 * even if they want to partially share with pid 0. Init does this. We assume no dmabuf
-	 * sharing will actually occur through pid 0.
-	 */
-	if (unlikely(!task_pid_nr(current))) {
-		task->dmabuf_info = alloc_task_dma_buf_info();
-		if (!task->dmabuf_info)
-			return -ENOMEM;
-
-		return 0;
-	}
-
-	task_lock(current);
-	parent_dmabuf_info = current->dmabuf_info;
-	if (parent_dmabuf_info)
-		get_dmabuf_info(parent_dmabuf_info);
-	task_unlock(current);
-
-	/* Children of tasks with no accounting info are not supported. */
-	if (!parent_dmabuf_info) {
-		task->dmabuf_info = NULL;
-		return 0;
-	}
-
-	/* Partial sharing is not supported. */
-	if (share_vm != share_fs) {
-		task->dmabuf_info = NULL;
-		put_dmabuf_info(parent_dmabuf_info);
-		return 0;
-	}
-
-	/*
-	 * Full sharing: Both MM and FD references to dmabufs are shared with
-	 * the parent, so they can both share the same dmabuf_info.
-	 */
-	if (share_vm && share_fs) {
-		/* task takes the parent_dmabuf_info with the elevated refcount. */
-		task->dmabuf_info = parent_dmabuf_info;
-		return 0;
-	}
-
-	/*
-	 * No sharing: Both MM and FD references to dmabufs were already duplicated in the child by
-	 * copy_files and copy_mm. The parent's dmabuf_info has not been synchronized with the child
-	 * since that occurred, and VM_DONTCOPY can also prevent a parent's VMAs from propagating to
-	 * the child. Construct the dmabuf accounting info for the child here based on what actually
-	 * made it into the child's files_struct and mm_struct.
-	 */
-	put_dmabuf_info(parent_dmabuf_info);
-	child_dmabuf_info = compute_dmabuf_info(task);
-	if (!child_dmabuf_info)
-		return -ENOMEM;
-
-	task->dmabuf_info = child_dmabuf_info;
-
-	if (task->mm) {
-		get_dmabuf_info(child_dmabuf_info);
-		task->mm->dmabuf_info = child_dmabuf_info;
-	}
-	if (task->files) {
-		get_dmabuf_info(child_dmabuf_info);
-		task->files->dmabuf_info = child_dmabuf_info;
-	}
-
-	return 0;
-}
-
-void get_dmabuf_info(struct task_dma_buf_info *dmabuf_info)
-{
-	refcount_inc(&dmabuf_info->refcnt);
-}
-
-void put_dmabuf_info(struct task_dma_buf_info *dmabuf_info)
-{
-	if (!dmabuf_info)
-		return;
-
-	if (!refcount_dec_and_test(&dmabuf_info->refcnt))
-		return;
-
-	if (dmabuf_info->rss)
-		pr_alert("destroying task_dma_buf_info with non-zero dmabuf rss %lu\n",
-			 dmabuf_info->rss);
-
-	if (!list_empty(&dmabuf_info->dmabufs) || dmabuf_info->dmabuf_count > 0)
-		pr_alert("destroying task with non-empty dmabuf list %zu %u\n",
-			 list_count_nodes(&dmabuf_info->dmabufs),
-			 dmabuf_info->dmabuf_count);
-
-	kfree(dmabuf_info);
-}
-
-/*
- * begin_new_exec is the starting point for the execution of a new program. It involves unsharing
- * files_struct (possibly creating a new one), and installs a new mm_struct. Since this modifies the
- * existing (task, mm, files) accounting relationship a new task_dma_buf_info is required for use by
- * the new files_struct and mm_struct that are about to be used by the current task. The MM will be
- * empty of dmabufs, but any dmabufs already accounted via file descriptors need to be accounted to
- * the new files_struct.
- */
-int dma_buf_begin_new_exec(struct files_struct *old_files)
-{
-	struct task_dma_buf_info *new_dmabuf_info;
-	struct task_dma_buf_info *old_dmabuf_info;
-	struct files_struct *my_files = current->files;
-
-	if (!is_dmabuf_accounting_enabled())
-		return 0;
-
-	new_dmabuf_info = alloc_task_dma_buf_info();
-	if (!new_dmabuf_info)
-		return -ENOMEM;
-
-	/* Any dmabufs need to be accounted to new_dmabuf_info */
-	if (my_files) {
-		size_t num_dmabuf_fds, num_dmabuf_fds_check;
-		unsigned int retries = 0;
-		unsigned int max_fds;
-
-		/* Count dmabuf FDs before allocating */
-		spin_lock(&my_files->file_lock);
-		num_dmabuf_fds = count_dmabuf_fds(my_files);
-		spin_unlock(&my_files->file_lock);
-
-retry:
-		if (!task_dmabuf_records_preload(num_dmabuf_fds))
-			goto err_prealloc;
-
-		spin_lock(&my_files->file_lock);
-
-		/* First make sure we have enough preallocated records */
-		num_dmabuf_fds_check = count_dmabuf_fds(my_files);
-
-		if (num_dmabuf_fds_check > num_dmabuf_fds) {
-			spin_unlock(&my_files->file_lock);
-
-			if (retries++ > 5) {
-				trim_task_dmabuf_records_locked();
-				task_dmabuf_records_preload_end();
-				goto err_retries;
-			}
-
-			task_dmabuf_records_preload_end();
-			num_dmabuf_fds = num_dmabuf_fds_check;
-			goto retry;
-		}
-
-		max_fds = files_fdtable(my_files)->max_fds;
-		for (unsigned int n = 0; n < max_fds; n++) {
-			struct file *file = files_lookup_fd_locked(my_files, n);
-			int err;
-
-			if (!file || !is_dma_buf_file(file))
-				continue;
-
-			err = __dma_buf_account_task(file->private_data, new_dmabuf_info, false);
-			if (err) {
-				pr_err("dmabuf accounting failed during begin_new_exec, err %d\n",
-				       err);
-				continue;
-			}
-
-			/*
-			 * No put_files_struct in this case, so buffers don't get closed and
-			 * unaccounted from the old dmabuf_info.
-			 */
-			if (my_files == old_files)
-				dma_buf_unaccount_task(file->private_data, my_files->dmabuf_info);
-		}
-
-		/*
-		 * put_files_struct puts the dmabuf_info, but not if we're reusing the original
-		 * files_struct.
-		 */
-		if (my_files == old_files)
-			put_dmabuf_info(my_files->dmabuf_info);
-
-		/* Finally swap over to the new dmabuf info */
-		get_dmabuf_info(new_dmabuf_info);
-		my_files->dmabuf_info = new_dmabuf_info;
-		spin_unlock(&my_files->file_lock);
-
-		trim_task_dmabuf_records_locked();
-		task_dmabuf_records_preload_end();
-	}
-
-	task_lock(current);
-	old_dmabuf_info = current->dmabuf_info;
-	current->dmabuf_info = new_dmabuf_info; // refcount from alloc_task_dma_buf_info
-	task_unlock(current);
-	put_dmabuf_info(old_dmabuf_info);
-
-	return 0;
-
-err_prealloc:
-	trim_task_dmabuf_records();
-err_retries:
-	kfree(new_dmabuf_info);
-	return -ENOMEM;
-}
-
 static int dma_buf_mmap_internal(struct file *file, struct vm_area_struct *vma)
 {
 	struct dma_buf *dmabuf;
-	int ret;
 
 	if (!is_dma_buf_file(file))
 		return -EINVAL;
@@ -834,22 +243,9 @@ static int dma_buf_mmap_internal(struct file *file, struct vm_area_struct *vma)
 	    dmabuf->size >> PAGE_SHIFT)
 		return -EINVAL;
 
-	ret = dmabuf->ops->mmap(dmabuf, vma);
-	if (!ret && vma->vm_file == file) {
-		/*
-		 * dmabuf VMAs must not be mergeable. If the exporter forgot to set a VM_SPECIAL
-		 * flag, force one now.
-		 */
-		if (WARN_ON(!(vma->vm_flags & VM_SPECIAL)))
-			vm_flags_set(vma, VM_DONTEXPAND);
+	DMA_BUF_TRACE(trace_dma_buf_mmap_internal, dmabuf);
 
-		int err = dma_buf_account_task(dmabuf, vma->vm_mm->dmabuf_info);
-
-		if (err)
-			pr_err("dmabuf accounting failed during mmap operation, err %d\n", err);
-	}
-
-	return ret;
+	return dmabuf->ops->mmap(dmabuf, vma);
 }
 
 static loff_t dma_buf_llseek(struct file *file, loff_t offset, int whence)
@@ -863,8 +259,9 @@ static loff_t dma_buf_llseek(struct file *file, loff_t offset, int whence)
 	dmabuf = file->private_data;
 
 	/* only support discovering the end of the buffer,
-	   but also allow SEEK_SET to maintain the idiomatic
-	   SEEK_END(0), SEEK_CUR(0) pattern */
+	 * but also allow SEEK_SET to maintain the idiomatic
+	 * SEEK_END(0), SEEK_CUR(0) pattern.
+	 */
 	if (whence == SEEK_END)
 		base = dmabuf->size;
 	else if (whence == SEEK_SET)
@@ -1007,14 +404,6 @@ static __poll_t dma_buf_poll(struct file *file, poll_table *poll)
 	return events;
 }
 
-static void _dma_buf_set_name(struct dma_buf *dmabuf, const char *name)
-{
-	spin_lock(&dmabuf->name_lock);
-	kfree(dmabuf->name);
-	dmabuf->name = name;
-	spin_unlock(&dmabuf->name_lock);
-}
-
 /**
  * dma_buf_set_name - Set a name to a specific dma_buf to track the usage.
  * It could support changing the name of the dma-buf if the same
@@ -1028,26 +417,17 @@ static void _dma_buf_set_name(struct dma_buf *dmabuf, const char *name)
  * devices, return -EBUSY.
  *
  */
-long dma_buf_set_name(struct dma_buf *dmabuf, const char *name)
-{
-	char *buf = kstrndup(name, DMA_BUF_NAME_LEN, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	_dma_buf_set_name(dmabuf, buf);
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(dma_buf_set_name);
-
-static long dma_buf_set_name_user(struct dma_buf *dmabuf, const char __user *buf)
+static long dma_buf_set_name(struct dma_buf *dmabuf, const char __user *buf)
 {
 	char *name = strndup_user(buf, DMA_BUF_NAME_LEN);
 
 	if (IS_ERR(name))
 		return PTR_ERR(name);
 
-	_dma_buf_set_name(dmabuf, name);
+	spin_lock(&dmabuf->name_lock);
+	kfree(dmabuf->name);
+	dmabuf->name = name;
+	spin_unlock(&dmabuf->name_lock);
 
 	return 0;
 }
@@ -1198,7 +578,7 @@ static long dma_buf_ioctl(struct file *file,
 
 	case DMA_BUF_SET_NAME_A:
 	case DMA_BUF_SET_NAME_B:
-		return dma_buf_set_name_user(dmabuf, (const char __user *)arg);
+		return dma_buf_set_name(dmabuf, (const char __user *)arg);
 
 #if IS_ENABLED(CONFIG_SYNC_FILE)
 	case DMA_BUF_IOCTL_EXPORT_SYNC_FILE:
@@ -1225,6 +605,7 @@ static void dma_buf_show_fdinfo(struct seq_file *m, struct file *file)
 		seq_printf(m, "name:\t%s\n", dmabuf->name);
 	spin_unlock(&dmabuf->name_lock);
 }
+
 static const struct file_operations dma_buf_fops = {
 	.release	= dma_buf_file_release,
 	.mmap		= dma_buf_mmap_internal,
@@ -1242,7 +623,7 @@ int is_dma_buf_file(struct file *file)
 {
 	return file->f_op == &dma_buf_fops;
 }
-EXPORT_SYMBOL_NS_GPL(is_dma_buf_file, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(is_dma_buf_file, "DMA_BUF");
 
 static struct file *dma_buf_getfile(size_t size, int flags)
 {
@@ -1262,7 +643,7 @@ static struct file *dma_buf_getfile(size_t size, int flags)
 	 * Override ->i_ino with the unique and dmabuffs specific
 	 * value.
 	 */
-	inode->i_ino = atomic64_add_return(1, &dmabuf_inode);
+	inode->i_ino = atomic64_inc_return(&dmabuf_inode);
 	flags &= O_ACCMODE | O_NONBLOCK;
 	file = alloc_file_pseudo(inode, dma_buf_mnt, "dmabuf",
 				 flags, &dma_buf_fops);
@@ -1339,10 +720,6 @@ struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info)
 		    || !exp_info->ops->release))
 		return ERR_PTR(-EINVAL);
 
-	if (WARN_ON(exp_info->ops->cache_sgt_mapping &&
-		    (exp_info->ops->pin || exp_info->ops->unpin)))
-		return ERR_PTR(-EINVAL);
-
 	if (WARN_ON(!exp_info->ops->pin != !exp_info->ops->unpin))
 		return ERR_PTR(-EINVAL);
 
@@ -1384,35 +761,23 @@ struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info)
 		dmabuf->resv = resv;
 	}
 
-	atomic64_set(&dmabuf->nr_task_refs, 0);
-
 	file->private_data = dmabuf;
 	file->f_path.dentry->d_fsdata = dmabuf;
 	dmabuf->file = file;
 
 	__dma_buf_list_add(dmabuf);
 
-	ret = dma_buf_stats_setup(dmabuf, file);
-	if (ret)
-		goto err_sysfs;
+	DMA_BUF_TRACE(trace_dma_buf_export, dmabuf);
 
 	return dmabuf;
 
-err_sysfs:
-	__dma_buf_list_del(dmabuf);
-	dmabuf->file = NULL;
-	file->f_path.dentry->d_fsdata = NULL;
-	file->private_data = NULL;
-	if (!resv)
-		dma_resv_fini(dmabuf->resv);
-	kfree(dmabuf);
 err_file:
 	fput(file);
 err_module:
 	module_put(exp_info->owner);
 	return ERR_PTR(ret);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_export, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_export, "DMA_BUF");
 
 /**
  * dma_buf_fd - returns a file descriptor for the given struct dma_buf
@@ -1432,11 +797,32 @@ int dma_buf_fd(struct dma_buf *dmabuf, int flags)
 	if (fd < 0)
 		return fd;
 
-	fd_install(fd, dmabuf->file);
+	DMA_BUF_TRACE(trace_dma_buf_fd, dmabuf, fd);
 
+	fd_install(fd, dmabuf->file);
 	return fd;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_fd, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_fd, "DMA_BUF");
+
+/**
+ * dma_buf_fd_install - install a reserved fd for a dma-buf
+ * @dmabuf:	[in]	pointer to dma_buf
+ * @fd:		[in]	fd reserved with get_unused_fd_flags()
+ *
+ * Publishes a previously reserved fd into the caller's fd table.
+ * Must only be called after all fallible work (e.g. copy_to_user)
+ * has succeeded, as it cannot be undone safely once called.
+ *
+ * The caller is responsible for having emitted the trace event
+ * (via dma_buf_fd() or get_unused_fd_flags() + this function)
+ * before calling this.
+ */
+void dma_buf_fd_install(struct dma_buf *dmabuf, int fd)
+{
+	DMA_BUF_TRACE(trace_dma_buf_fd, dmabuf, fd);
+	fd_install(fd, dmabuf->file);
+}
+EXPORT_SYMBOL_NS_GPL(dma_buf_fd_install, "DMA_BUF");
 
 /**
  * dma_buf_get - returns the struct dma_buf related to an fd
@@ -1449,6 +835,7 @@ EXPORT_SYMBOL_NS_GPL(dma_buf_fd, DMA_BUF);
 struct dma_buf *dma_buf_get(int fd)
 {
 	struct file *file;
+	struct dma_buf *dmabuf;
 
 	file = fget(fd);
 
@@ -1460,9 +847,13 @@ struct dma_buf *dma_buf_get(int fd)
 		return ERR_PTR(-EINVAL);
 	}
 
-	return file->private_data;
+	dmabuf = file->private_data;
+
+	DMA_BUF_TRACE(trace_dma_buf_get, dmabuf, fd);
+
+	return dmabuf;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_get, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_get, "DMA_BUF");
 
 /**
  * dma_buf_put - decreases refcount of the buffer
@@ -1479,48 +870,77 @@ void dma_buf_put(struct dma_buf *dmabuf)
 	if (WARN_ON(!dmabuf || !dmabuf->file))
 		return;
 
+	DMA_BUF_TRACE(trace_dma_buf_put, dmabuf);
 	fput(dmabuf->file);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_put, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_put, "DMA_BUF");
 
-static void mangle_sg_table(struct sg_table *sg_table)
+static int dma_buf_wrap_sg_table(struct sg_table **sg_table)
 {
-#ifdef CONFIG_DMABUF_DEBUG
-	int i;
-	struct scatterlist *sg;
+	struct scatterlist *to_sg, *from_sg;
+	struct sg_table *from = *sg_table;
+	struct dma_buf_sg_table_wrapper *to;
+	int i, ret;
 
-	/* To catch abuse of the underlying struct page by importers mix
-	 * up the bits, but take care to preserve the low SG_ bits to
-	 * not corrupt the sgt. The mixing is undone in __unmap_dma_buf
-	 * before passing the sgt back to the exporter. */
-	for_each_sgtable_sg(sg_table, sg, i)
-		sg->page_link ^= ~0xffUL;
-#endif
+	if (!IS_ENABLED(CONFIG_DMABUF_DEBUG))
+		return 0;
 
-}
-static struct sg_table * __map_dma_buf(struct dma_buf_attachment *attach,
-				       enum dma_data_direction direction)
-{
-	struct sg_table *sg_table;
-	signed long ret;
+	/*
+	 * To catch abuse of the underlying struct page by importers copy the
+	 * sg_table without copying the page_link and give only the copy back to
+	 * the importer.
+	 */
+	to = kzalloc_obj(*to);
+	if (!to)
+		return -ENOMEM;
 
-	sg_table = attach->dmabuf->ops->map_dma_buf(attach, direction);
-	if (IS_ERR_OR_NULL(sg_table))
-		return sg_table;
+	ret = sg_alloc_table(&to->wrapper, from->nents, GFP_KERNEL);
+	if (ret)
+		goto free_to;
 
-	if (!dma_buf_attachment_is_dynamic(attach)) {
-		ret = dma_resv_wait_timeout(attach->dmabuf->resv,
-					    DMA_RESV_USAGE_KERNEL, true,
-					    MAX_SCHEDULE_TIMEOUT);
-		if (ret < 0) {
-			attach->dmabuf->ops->unmap_dma_buf(attach, sg_table,
-							   direction);
-			return ERR_PTR(ret);
-		}
+	to_sg = to->wrapper.sgl;
+	for_each_sgtable_dma_sg(from, from_sg, i) {
+		to_sg->offset = 0;
+		to_sg->length = 0;
+		sg_assign_page(to_sg, NULL);
+		sg_dma_address(to_sg) = sg_dma_address(from_sg);
+		sg_dma_len(to_sg) = sg_dma_len(from_sg);
+		to_sg = sg_next(to_sg);
 	}
 
-	mangle_sg_table(sg_table);
-	return sg_table;
+	to->original = from;
+	*sg_table = &to->wrapper;
+	return 0;
+
+free_to:
+	kfree(to);
+	return ret;
+}
+
+static void dma_buf_unwrap_sg_table(struct sg_table **sg_table)
+{
+	struct dma_buf_sg_table_wrapper *copy;
+
+	if (!IS_ENABLED(CONFIG_DMABUF_DEBUG))
+		return;
+
+	copy = container_of(*sg_table, typeof(*copy), wrapper);
+	*sg_table = copy->original;
+	sg_free_table(&copy->wrapper);
+	kfree(copy);
+}
+
+static inline bool
+dma_buf_attachment_is_dynamic(struct dma_buf_attachment *attach)
+{
+	return !!attach->importer_ops;
+}
+
+static bool
+dma_buf_pin_on_map(struct dma_buf_attachment *attach)
+{
+	return attach->dmabuf->ops->pin &&
+	       !dma_buf_attachment_is_dynamic(attach);
 }
 
 /**
@@ -1584,7 +1004,7 @@ static struct sg_table * __map_dma_buf(struct dma_buf_attachment *attach,
  * 3. Exporters must hold the dma-buf reservation lock when calling these
  *    functions:
  *
- *     - dma_buf_move_notify()
+ *     - dma_buf_invalidate_mappings()
  */
 
 /**
@@ -1620,10 +1040,7 @@ dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev,
 	if (WARN_ON(!dmabuf || !dev))
 		return ERR_PTR(-EINVAL);
 
-	if (WARN_ON(importer_ops && !importer_ops->move_notify))
-		return ERR_PTR(-EINVAL);
-
-	attach = kzalloc(sizeof(*attach), GFP_KERNEL);
+	attach = kzalloc_obj(*attach);
 	if (!attach)
 		return ERR_PTR(-ENOMEM);
 
@@ -1643,50 +1060,16 @@ dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev,
 	list_add(&attach->node, &dmabuf->attachments);
 	dma_resv_unlock(dmabuf->resv);
 
-	/* When either the importer or the exporter can't handle dynamic
-	 * mappings we cache the mapping here to avoid issues with the
-	 * reservation object lock.
-	 */
-	if (dma_buf_attachment_is_dynamic(attach) !=
-	    dma_buf_is_dynamic(dmabuf)) {
-		struct sg_table *sgt;
-
-		dma_resv_lock(attach->dmabuf->resv, NULL);
-		if (dma_buf_is_dynamic(attach->dmabuf)) {
-			ret = dmabuf->ops->pin(attach);
-			if (ret)
-				goto err_unlock;
-		}
-
-		sgt = __map_dma_buf(attach, DMA_BIDIRECTIONAL);
-		if (!sgt)
-			sgt = ERR_PTR(-ENOMEM);
-		if (IS_ERR(sgt)) {
-			ret = PTR_ERR(sgt);
-			goto err_unpin;
-		}
-		dma_resv_unlock(attach->dmabuf->resv);
-		attach->sgt = sgt;
-		attach->dir = DMA_BIDIRECTIONAL;
-	}
+	DMA_BUF_TRACE(trace_dma_buf_dynamic_attach, dmabuf, attach,
+		dma_buf_attachment_is_dynamic(attach), dev);
 
 	return attach;
 
 err_attach:
 	kfree(attach);
 	return ERR_PTR(ret);
-
-err_unpin:
-	if (dma_buf_is_dynamic(attach->dmabuf))
-		dmabuf->ops->unpin(attach);
-
-err_unlock:
-	dma_resv_unlock(attach->dmabuf->resv);
-
-	dma_buf_detach(dmabuf, attach);
-	return ERR_PTR(ret);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_dynamic_attach, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_dynamic_attach, "DMA_BUF");
 
 /**
  * dma_buf_attach - Wrapper for dma_buf_dynamic_attach
@@ -1701,17 +1084,7 @@ struct dma_buf_attachment *dma_buf_attach(struct dma_buf *dmabuf,
 {
 	return dma_buf_dynamic_attach(dmabuf, dev, NULL, NULL);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_attach, DMA_BUF);
-
-static void __unmap_dma_buf(struct dma_buf_attachment *attach,
-			    struct sg_table *sg_table,
-			    enum dma_data_direction direction)
-{
-	/* uses XOR, hence this unmangles */
-	mangle_sg_table(sg_table);
-
-	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
-}
+EXPORT_SYMBOL_NS_GPL(dma_buf_attach, "DMA_BUF");
 
 /**
  * dma_buf_detach - Remove the given attachment from dmabuf's attachments list
@@ -1728,24 +1101,18 @@ void dma_buf_detach(struct dma_buf *dmabuf, struct dma_buf_attachment *attach)
 		return;
 
 	dma_resv_lock(dmabuf->resv, NULL);
-
-	if (attach->sgt) {
-
-		__unmap_dma_buf(attach, attach->sgt, attach->dir);
-
-		if (dma_buf_is_dynamic(attach->dmabuf))
-			dmabuf->ops->unpin(attach);
-	}
 	list_del(&attach->node);
-
 	dma_resv_unlock(dmabuf->resv);
 
 	if (dmabuf->ops->detach)
 		dmabuf->ops->detach(dmabuf, attach);
 
+	DMA_BUF_TRACE(trace_dma_buf_detach, dmabuf, attach,
+		dma_buf_attachment_is_dynamic(attach), attach->dev);
+
 	kfree(attach);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_detach, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_detach, "DMA_BUF");
 
 /**
  * dma_buf_pin - Lock down the DMA-buf
@@ -1766,7 +1133,7 @@ int dma_buf_pin(struct dma_buf_attachment *attach)
 	struct dma_buf *dmabuf = attach->dmabuf;
 	int ret = 0;
 
-	WARN_ON(!dma_buf_attachment_is_dynamic(attach));
+	WARN_ON(!attach->importer_ops);
 
 	dma_resv_assert_held(dmabuf->resv);
 
@@ -1775,7 +1142,7 @@ int dma_buf_pin(struct dma_buf_attachment *attach)
 
 	return ret;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_pin, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_pin, "DMA_BUF");
 
 /**
  * dma_buf_unpin - Unpin a DMA-buf
@@ -1783,20 +1150,20 @@ EXPORT_SYMBOL_NS_GPL(dma_buf_pin, DMA_BUF);
  *
  * This unpins a buffer pinned by dma_buf_pin() and allows the exporter to move
  * any mapping of @attach again and inform the importer through
- * &dma_buf_attach_ops.move_notify.
+ * &dma_buf_attach_ops.invalidate_mappings.
  */
 void dma_buf_unpin(struct dma_buf_attachment *attach)
 {
 	struct dma_buf *dmabuf = attach->dmabuf;
 
-	WARN_ON(!dma_buf_attachment_is_dynamic(attach));
+	WARN_ON(!attach->importer_ops);
 
 	dma_resv_assert_held(dmabuf->resv);
 
 	if (dmabuf->ops->unpin)
 		dmabuf->ops->unpin(attach);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_unpin, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_unpin, "DMA_BUF");
 
 /**
  * dma_buf_map_attachment - Returns the scatterlist table of the attachment;
@@ -1823,7 +1190,7 @@ struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *attach,
 					enum dma_data_direction direction)
 {
 	struct sg_table *sg_table;
-	int r;
+	signed long ret;
 
 	might_sleep();
 
@@ -1832,41 +1199,38 @@ struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *attach,
 
 	dma_resv_assert_held(attach->dmabuf->resv);
 
-	if (attach->sgt) {
+	if (dma_buf_pin_on_map(attach)) {
+		ret = attach->dmabuf->ops->pin(attach);
 		/*
-		 * Two mappings with different directions for the same
-		 * attachment are not allowed.
+		 * Catch exporters making buffers inaccessible even when
+		 * attachments preventing that exist.
 		 */
-		if (attach->dir != direction &&
-		    attach->dir != DMA_BIDIRECTIONAL)
-			return ERR_PTR(-EBUSY);
-
-		return attach->sgt;
+		WARN_ON_ONCE(ret == -EBUSY);
+		if (ret)
+			return ERR_PTR(ret);
 	}
 
-	if (dma_buf_is_dynamic(attach->dmabuf)) {
-		if (!IS_ENABLED(CONFIG_DMABUF_MOVE_NOTIFY)) {
-			r = attach->dmabuf->ops->pin(attach);
-			if (r)
-				return ERR_PTR(r);
-		}
-	}
-
-	sg_table = __map_dma_buf(attach, direction);
+	sg_table = attach->dmabuf->ops->map_dma_buf(attach, direction);
 	if (!sg_table)
 		sg_table = ERR_PTR(-ENOMEM);
+	if (IS_ERR(sg_table))
+		goto error_unpin;
 
-	if (IS_ERR(sg_table) && dma_buf_is_dynamic(attach->dmabuf) &&
-	     !IS_ENABLED(CONFIG_DMABUF_MOVE_NOTIFY))
-		attach->dmabuf->ops->unpin(attach);
-
-	if (!IS_ERR(sg_table) && attach->dmabuf->ops->cache_sgt_mapping) {
-		attach->sgt = sg_table;
-		attach->dir = direction;
+	/*
+	 * Importers with static attachments don't wait for fences.
+	 */
+	if (!dma_buf_attachment_is_dynamic(attach)) {
+		ret = dma_resv_wait_timeout(attach->dmabuf->resv,
+					    DMA_RESV_USAGE_KERNEL, true,
+					    MAX_SCHEDULE_TIMEOUT);
+		if (ret < 0)
+			goto error_unmap;
 	}
+	ret = dma_buf_wrap_sg_table(&sg_table);
+	if (ret)
+		goto error_unmap;
 
-#ifdef CONFIG_DMA_API_DEBUG
-	if (!IS_ERR(sg_table)) {
+	if (IS_ENABLED(CONFIG_DMA_API_DEBUG)) {
 		struct scatterlist *sg;
 		u64 addr;
 		int len;
@@ -1878,13 +1242,23 @@ struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *attach,
 			if (!PAGE_ALIGNED(addr) || !PAGE_ALIGNED(len)) {
 				pr_debug("%s: addr %llx or len %x is not page aligned!\n",
 					 __func__, addr, len);
+				break;
 			}
 		}
 	}
-#endif /* CONFIG_DMA_API_DEBUG */
+	return sg_table;
+
+error_unmap:
+	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
+	sg_table = ERR_PTR(ret);
+
+error_unpin:
+	if (dma_buf_pin_on_map(attach))
+		attach->dmabuf->ops->unpin(attach);
+
 	return sg_table;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_map_attachment, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_map_attachment, "DMA_BUF");
 
 /**
  * dma_buf_map_attachment_unlocked - Returns the scatterlist table of the attachment;
@@ -1912,7 +1286,7 @@ dma_buf_map_attachment_unlocked(struct dma_buf_attachment *attach,
 
 	return sg_table;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_map_attachment_unlocked, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_map_attachment_unlocked, "DMA_BUF");
 
 /**
  * dma_buf_unmap_attachment - unmaps and decreases usecount of the buffer;might
@@ -1935,16 +1309,13 @@ void dma_buf_unmap_attachment(struct dma_buf_attachment *attach,
 
 	dma_resv_assert_held(attach->dmabuf->resv);
 
-	if (attach->sgt == sg_table)
-		return;
+	dma_buf_unwrap_sg_table(&sg_table);
+	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
 
-	__unmap_dma_buf(attach, sg_table, direction);
-
-	if (dma_buf_is_dynamic(attach->dmabuf) &&
-	    !IS_ENABLED(CONFIG_DMABUF_MOVE_NOTIFY))
-		dma_buf_unpin(attach);
+	if (dma_buf_pin_on_map(attach))
+		attach->dmabuf->ops->unpin(attach);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_attachment, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_attachment, "DMA_BUF");
 
 /**
  * dma_buf_unmap_attachment_unlocked - unmaps and decreases usecount of the buffer;might
@@ -1969,27 +1340,75 @@ void dma_buf_unmap_attachment_unlocked(struct dma_buf_attachment *attach,
 	dma_buf_unmap_attachment(attach, sg_table, direction);
 	dma_resv_unlock(attach->dmabuf->resv);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_attachment_unlocked, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_attachment_unlocked, "DMA_BUF");
 
 /**
- * dma_buf_move_notify - notify attachments that DMA-buf is moving
+ * dma_buf_attach_revocable - check if a DMA-buf importer implements
+ * revoke semantics.
+ * @attach: the DMA-buf attachment to check
+ *
+ * Returns true if the DMA-buf importer can support the revoke sequence
+ * explained in dma_buf_invalidate_mappings() within bounded time. Meaning the
+ * importer implements invalidate_mappings() and ensures that unmap is called as
+ * a result.
+ */
+bool dma_buf_attach_revocable(struct dma_buf_attachment *attach)
+{
+	return attach->importer_ops &&
+	       attach->importer_ops->invalidate_mappings;
+}
+EXPORT_SYMBOL_NS_GPL(dma_buf_attach_revocable, "DMA_BUF");
+
+/**
+ * dma_buf_invalidate_mappings - notify attachments that DMA-buf is moving
  *
  * @dmabuf:	[in]	buffer which is moving
  *
  * Informs all attachments that they need to destroy and recreate all their
- * mappings.
+ * mappings. If the attachment is dynamic then the dynamic importer is expected
+ * to invalidate any caches it has of the mapping result and perform a new
+ * mapping request before allowing HW to do any further DMA.
+ *
+ * If the attachment is pinned then this informs the pinned importer that the
+ * underlying mapping is no longer available. Pinned importers may take this is
+ * as a permanent revocation and never establish new mappings so exporters
+ * should not trigger it lightly.
+ *
+ * Upon return importers may continue to access the DMA-buf memory. The caller
+ * must do two additional waits to ensure that the memory is no longer being
+ * accessed:
+ *
+ *  1) Until dma_resv_wait_timeout() retires fences the importer is allowed to
+ *     fully access the memory.
+ *  2) Until the importer calls unmap it is allowed to speculatively
+ *     read-and-discard the memory. It must not write to the memory.
+ *
+ * A caller wishing to use dma_buf_invalidate_mappings() to fully stop access to
+ * the DMA-buf must wait for both. Dynamic callers can often use just the first.
+ *
+ * All importers providing a invalidate_mappings() op must ensure that unmap is
+ * called within bounded time after the op.
+ *
+ * Pinned importers that do not support a invalidate_mappings() op will
+ * eventually perform unmap when they are done with the buffer, which may be an
+ * ubounded time from calling this function. dma_buf_attach_revocable() can be
+ * used to prevent such importers from attaching.
+ *
+ * Importers are free to request a new mapping in parallel as this function
+ * returns.
  */
-void dma_buf_move_notify(struct dma_buf *dmabuf)
+void dma_buf_invalidate_mappings(struct dma_buf *dmabuf)
 {
 	struct dma_buf_attachment *attach;
 
 	dma_resv_assert_held(dmabuf->resv);
 
 	list_for_each_entry(attach, &dmabuf->attachments, node)
-		if (attach->importer_ops)
-			attach->importer_ops->move_notify(attach);
+		if (attach->importer_ops &&
+		    attach->importer_ops->invalidate_mappings)
+			attach->importer_ops->invalidate_mappings(attach);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_move_notify, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_invalidate_mappings, "DMA_BUF");
 
 /**
  * DOC: cpu access
@@ -2006,10 +1425,12 @@ EXPORT_SYMBOL_NS_GPL(dma_buf_move_notify, DMA_BUF);
  *   vmap interface is introduced. Note that on very old 32-bit architectures
  *   vmalloc space might be limited and result in vmap calls failing.
  *
- *   Interfaces::
+ *   Interfaces:
  *
- *      void \*dma_buf_vmap(struct dma_buf \*dmabuf, struct iosys_map \*map)
- *      void dma_buf_vunmap(struct dma_buf \*dmabuf, struct iosys_map \*map)
+ *   .. code-block:: c
+ *
+ *     void *dma_buf_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
+ *     void dma_buf_vunmap(struct dma_buf *dmabuf, struct iosys_map *map)
  *
  *   The vmap call can fail if there is no vmap support in the exporter, or if
  *   it runs out of vmalloc space. Note that the dma-buf layer keeps a reference
@@ -2066,10 +1487,11 @@ EXPORT_SYMBOL_NS_GPL(dma_buf_move_notify, DMA_BUF);
  *   enough, since adding interfaces to intercept pagefaults and allow pte
  *   shootdowns would increase the complexity quite a bit.
  *
- *   Interface::
+ *   Interface:
  *
- *      int dma_buf_mmap(struct dma_buf \*, struct vm_area_struct \*,
- *		       unsigned long);
+ *   .. code-block:: c
+ *
+ *     int dma_buf_mmap(struct dma_buf *, struct vm_area_struct *, unsigned long);
  *
  *   If the importing subsystem simply provides a special-purpose mmap call to
  *   set up a mapping in userspace, calling do_mmap with &dma_buf.file will
@@ -2134,7 +1556,7 @@ int dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 
 	return ret;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_begin_cpu_access, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_begin_cpu_access, "DMA_BUF");
 
 int dma_buf_begin_cpu_access_partial(struct dma_buf *dmabuf,
 				     enum dma_data_direction direction,
@@ -2186,7 +1608,7 @@ int dma_buf_end_cpu_access(struct dma_buf *dmabuf,
 
 	return ret;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_end_cpu_access, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_end_cpu_access, "DMA_BUF");
 
 int dma_buf_end_cpu_access_partial(struct dma_buf *dmabuf,
 				   enum dma_data_direction direction,
@@ -2221,8 +1643,6 @@ EXPORT_SYMBOL_GPL(dma_buf_end_cpu_access_partial);
 int dma_buf_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma,
 		 unsigned long pgoff)
 {
-	int ret;
-
 	if (WARN_ON(!dmabuf || !vma))
 		return -EINVAL;
 
@@ -2243,24 +1663,11 @@ int dma_buf_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma,
 	vma_set_file(vma, dmabuf->file);
 	vma->vm_pgoff = pgoff;
 
-	ret = dmabuf->ops->mmap(dmabuf, vma);
-	if (!ret && vma->vm_file == dmabuf->file) {
-		/*
-		 * dmabuf VMAs must not be mergeable. If the exporter forgot to set a VM_SPECIAL
-		 * flag, force one now.
-		 */
-		if (WARN_ON(!(vma->vm_flags & VM_SPECIAL)))
-			vm_flags_set(vma, VM_DONTEXPAND);
+	DMA_BUF_TRACE(trace_dma_buf_mmap, dmabuf);
 
-		int err = dma_buf_account_task(dmabuf, vma->vm_mm->dmabuf_info);
-
-		if (err)
-			pr_err("dmabuf accounting failed during mmap operation, err %d\n", err);
-	}
-
-	return ret;
+	return dmabuf->ops->mmap(dmabuf, vma);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_mmap, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_mmap, "DMA_BUF");
 
 /**
  * dma_buf_vmap - Create virtual mapping for the buffer object into kernel
@@ -2303,7 +1710,7 @@ int dma_buf_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
 	BUG_ON(iosys_map_is_set(&dmabuf->vmap_ptr));
 
 	ret = dmabuf->ops->vmap(dmabuf, &ptr);
-	if (WARN_ON_ONCE(ret))
+	if (ret)
 		return ret;
 
 	dmabuf->vmap_ptr = ptr;
@@ -2313,7 +1720,7 @@ int dma_buf_vmap(struct dma_buf *dmabuf, struct iosys_map *map)
 
 	return 0;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_vmap, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_vmap, "DMA_BUF");
 
 /**
  * dma_buf_vmap_unlocked - Create virtual mapping for the buffer object into kernel
@@ -2340,7 +1747,7 @@ int dma_buf_vmap_unlocked(struct dma_buf *dmabuf, struct iosys_map *map)
 
 	return ret;
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_vmap_unlocked, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_vmap_unlocked, "DMA_BUF");
 
 /**
  * dma_buf_vunmap - Unmap a vmap obtained by dma_buf_vmap.
@@ -2364,7 +1771,7 @@ void dma_buf_vunmap(struct dma_buf *dmabuf, struct iosys_map *map)
 		iosys_map_clear(&dmabuf->vmap_ptr);
 	}
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_vunmap, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_vunmap, "DMA_BUF");
 
 /**
  * dma_buf_vunmap_unlocked - Unmap a vmap obtained by dma_buf_vmap.
@@ -2380,7 +1787,7 @@ void dma_buf_vunmap_unlocked(struct dma_buf *dmabuf, struct iosys_map *map)
 	dma_buf_vunmap(dmabuf, map);
 	dma_resv_unlock(dmabuf->resv);
 }
-EXPORT_SYMBOL_NS_GPL(dma_buf_vunmap_unlocked, DMA_BUF);
+EXPORT_SYMBOL_NS_GPL(dma_buf_vunmap_unlocked, "DMA_BUF");
 
 int dma_buf_get_flags(struct dma_buf *dmabuf, unsigned long *flags)
 {
@@ -2422,7 +1829,7 @@ static int dma_buf_debug_show(struct seq_file *s, void *unused)
 
 
 		spin_lock(&buf_obj->name_lock);
-		seq_printf(s, "%08zu\t%08x\t%08x\t%08ld\t%s\t%08lu\t%s\n",
+		seq_printf(s, "%08zu\t%08x\t%08x\t%08ld\t%s\t%08llu\t%s\n",
 				buf_obj->size,
 				buf_obj->file->f_flags, buf_obj->file->f_mode,
 				file_count(buf_obj->file),
@@ -2474,7 +1881,7 @@ static int dma_buf_init_debugfs(void)
 
 	dma_buf_debugfs_dir = d;
 
-	d = debugfs_create_file("bufinfo", S_IRUGO, dma_buf_debugfs_dir,
+	d = debugfs_create_file("bufinfo", 0444, dma_buf_debugfs_dir,
 				NULL, &dma_buf_debug_fops);
 	if (IS_ERR(d)) {
 		pr_debug("dma_buf: debugfs: failed to create node bufinfo\n");
@@ -2500,37 +1907,12 @@ static inline void dma_buf_uninit_debugfs(void)
 }
 #endif
 
-static int __init setup_early_dmabuf_accounting(char *str)
-{
-	bool enable;
-
-	if (kstrtobool(str, &enable))
-		return -EINVAL;
-
-	if (enable != is_dmabuf_accounting_enabled()) {
-		if (enable)
-			static_branch_enable(&dmabuf_accounting_key);
-		else
-			static_branch_disable(&dmabuf_accounting_key);
-	}
-
-	return 0;
-}
-early_param("dmabuf_accounting", setup_early_dmabuf_accounting);
-
 static int __init dma_buf_init(void)
 {
-	int ret;
-
-	ret = dma_buf_init_sysfs_statistics();
-	if (ret)
-		return ret;
-
 	dma_buf_mnt = kern_mount(&dma_buf_fs_type);
 	if (IS_ERR(dma_buf_mnt))
 		return PTR_ERR(dma_buf_mnt);
 
-	init_task_dmabuf_record_pool();
 	dma_buf_init_debugfs();
 	return 0;
 }
@@ -2540,6 +1922,5 @@ static void __exit dma_buf_deinit(void)
 {
 	dma_buf_uninit_debugfs();
 	kern_unmount(dma_buf_mnt);
-	dma_buf_uninit_sysfs_statistics();
 }
 __exitcall(dma_buf_deinit);

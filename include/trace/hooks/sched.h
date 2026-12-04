@@ -19,28 +19,14 @@ DECLARE_RESTRICTED_HOOK(android_rvh_select_task_rq_rt,
 	TP_PROTO(struct task_struct *p, int prev_cpu, int sd_flag, int wake_flags, int *new_cpu),
 	TP_ARGS(p, prev_cpu, sd_flag, wake_flags, new_cpu), 1);
 
-DECLARE_RESTRICTED_HOOK(android_rvh_select_task_rq_dl,
-	TP_PROTO(struct task_struct *p, int prev_cpu, int sd_flag, int wake_flags, int *new_cpu),
-	TP_ARGS(p, prev_cpu, sd_flag, wake_flags, new_cpu), 1);
-
 DECLARE_RESTRICTED_HOOK(android_rvh_select_fallback_rq,
 	TP_PROTO(int cpu, struct task_struct *p, int *new_cpu),
 	TP_ARGS(cpu, p, new_cpu), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh___set_task_cpu,
-	TP_PROTO(struct task_struct *p, unsigned int new_cpu),
-	TP_ARGS(p, new_cpu), 1);
 
 struct rq;
 DECLARE_HOOK(android_vh_scheduler_tick,
 	TP_PROTO(struct rq *rq),
 	TP_ARGS(rq));
-
-struct sched_class;
-DECLARE_HOOK(android_vh_setscheduler_class,
-	TP_PROTO(const struct sched_class **class, int *should_scx,
-		 struct task_struct *p, int policy, int prio),
-	TP_ARGS(class, should_scx, p, policy, prio));
 
 DECLARE_RESTRICTED_HOOK(android_rvh_enqueue_task,
 	TP_PROTO(struct rq *rq, struct task_struct *p, int flags),
@@ -83,10 +69,6 @@ DECLARE_RESTRICTED_HOOK(android_rvh_get_nohz_timer_target,
 	TP_PROTO(int *cpu, bool *done),
 	TP_ARGS(cpu, done), 1);
 
-DECLARE_RESTRICTED_HOOK(android_rvh_set_user_nice,
-	TP_PROTO(struct task_struct *p, long *nice),
-	TP_ARGS(p, nice), 1);
-
 DECLARE_RESTRICTED_HOOK(android_rvh_set_user_nice_locked,
 	TP_PROTO(struct task_struct *p, long *nice, bool *allowed),
 	TP_ARGS(p, nice, allowed), 1);
@@ -99,19 +81,10 @@ DECLARE_RESTRICTED_HOOK(android_rvh_setscheduler_prio,
 	TP_PROTO(struct task_struct *p),
 	TP_ARGS(p), 1);
 
-DECLARE_RESTRICTED_HOOK(android_rvh_replace_next_task_fair,
-	TP_PROTO(struct rq *rq, struct task_struct **p, struct task_struct *prev),
-	TP_ARGS(rq, p, prev), 1);
-
 struct sched_group;
 DECLARE_RESTRICTED_HOOK(android_rvh_sched_balance_find_src_group,
 	TP_PROTO(struct sched_group *busiest, struct rq *dst_rq, int *out_balance),
 		TP_ARGS(busiest, dst_rq, out_balance), 1);
-
-DECLARE_HOOK(android_vh_dump_throttled_rt_tasks,
-	TP_PROTO(int cpu, u64 clock, ktime_t rt_period, u64 rt_runtime,
-			s64 rt_period_timer_expires),
-	TP_ARGS(cpu, clock, rt_period, rt_runtime, rt_period_timer_expires));
 
 DECLARE_HOOK(android_vh_jiffies_update,
 	TP_PROTO(void *unused),
@@ -162,10 +135,6 @@ DECLARE_RESTRICTED_HOOK(android_rvh_set_task_cpu,
 DECLARE_RESTRICTED_HOOK(android_rvh_try_to_wake_up,
 	TP_PROTO(struct task_struct *p),
 	TP_ARGS(p), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_try_to_wake_up_begin,
-	TP_PROTO(struct task_struct *p, unsigned int state, int *wake_flags),
-	TP_ARGS(p, state, wake_flags), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_try_to_wake_up_success,
 	TP_PROTO(struct task_struct *p),
@@ -224,12 +193,6 @@ DECLARE_RESTRICTED_HOOK(android_rvh_update_misfit_status,
 	TP_PROTO(struct task_struct *p, struct rq *rq, bool *need_update),
 	TP_ARGS(p, rq, need_update), 1);
 
-struct cpuset;
-DECLARE_RESTRICTED_HOOK(android_rvh_update_cpus_allowed,
-	TP_PROTO(struct task_struct *p, struct cpuset *cs,
-		 const struct cpumask *new_mask, int *ret),
-	TP_ARGS(p, cs, new_mask, ret), 1);
-
 DECLARE_RESTRICTED_HOOK(android_rvh_sched_fork_init,
 	TP_PROTO(struct task_struct *p),
 	TP_ARGS(p), 1);
@@ -239,8 +202,8 @@ DECLARE_RESTRICTED_HOOK(android_rvh_ttwu_cond,
 	TP_ARGS(cpu, cond), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_schedule_bug,
-	TP_PROTO(void *unused),
-	TP_ARGS(unused), 1);
+	TP_PROTO(struct task_struct *p),
+	TP_ARGS(p), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_sched_exec,
 	TP_PROTO(bool *cond),
@@ -256,22 +219,9 @@ DECLARE_RESTRICTED_HOOK(android_rvh_check_preempt_tick,
 			unsigned int granularity),
 	TP_ARGS(p, ideal_runtime, skip_preempt, delta_exec, cfs_rq, curr, granularity), 1);
 
-DECLARE_RESTRICTED_HOOK(android_rvh_check_preempt_wakeup_ignore,
-	TP_PROTO(struct task_struct *p, bool *ignore),
-	TP_ARGS(p, ignore), 1);
-
 DECLARE_RESTRICTED_HOOK(android_rvh_sched_balance_rt,
 	TP_PROTO(struct rq *rq, struct task_struct *p, int *done),
 	TP_ARGS(rq, p, done), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_check_preempt_wakeup_fair,
-	TP_PROTO(struct rq *rq, struct task_struct *p, bool *preempt, bool *nopreempt,
-			int wake_flags, struct sched_entity *se, struct sched_entity *pse),
-	TP_ARGS(rq, p, preempt, nopreempt, wake_flags, se, pse), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_update_deadline,
-	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se, bool *skip_preempt),
-	TP_ARGS(cfs_rq, se, skip_preempt), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_set_cpus_allowed_by_task,
 	TP_PROTO(const struct cpumask *cpu_valid_mask, const struct cpumask *new_mask,
@@ -289,23 +239,6 @@ DECLARE_RESTRICTED_HOOK(android_rvh_before_do_sched_yield,
 DECLARE_HOOK(android_vh_free_task,
 	TP_PROTO(struct task_struct *p),
 	TP_ARGS(p));
-
-DECLARE_HOOK(android_vh_mmap_lock_init,
-	TP_PROTO(struct rw_semaphore *sem),
-	TP_ARGS(sem));
-
-DECLARE_HOOK(android_vh_mmap_lock_free,
-	TP_PROTO(struct rw_semaphore *sem),
-	TP_ARGS(sem));
-
-DECLARE_HOOK(android_vh_irqtime_account_process_tick,
-	TP_PROTO(struct task_struct *p, struct rq *rq, int user_tick, int ticks),
-	TP_ARGS(p, rq, user_tick, ticks));
-
-DECLARE_HOOK(android_vh_copy_process,
-	TP_PROTO(struct task_struct *p, int nr_threads),
-	TP_ARGS(p, nr_threads));
-
 
 enum uclamp_id;
 struct uclamp_se;
@@ -345,10 +278,6 @@ DECLARE_RESTRICTED_HOOK(android_rvh_dequeue_task_fair,
 	TP_PROTO(struct rq *rq, struct task_struct *p, int flags),
 	TP_ARGS(rq, p, flags), 1);
 
-DECLARE_RESTRICTED_HOOK(android_rvh_util_est_update,
-	TP_PROTO(struct cfs_rq *cfs_rq, struct task_struct *p, bool task_sleep, int *ret),
-	TP_ARGS(cfs_rq, p, task_sleep, ret), 1);
-
 DECLARE_HOOK(android_vh_setscheduler_uclamp,
 	TP_PROTO(struct task_struct *tsk, int clamp_id, unsigned int value),
 	TP_ARGS(tsk, clamp_id, value));
@@ -374,123 +303,9 @@ DECLARE_HOOK(android_vh_set_wake_flags,
 	TP_PROTO(int *wake_flags, unsigned int *mode),
 	TP_ARGS(wake_flags, mode));
 
-DECLARE_RESTRICTED_HOOK(android_rvh_find_new_ilb,
-	TP_PROTO(struct cpumask *nohz_idle_cpus_mask, int *new_ilb),
-	TP_ARGS(nohz_idle_cpus_mask, new_ilb), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_cpu_util_cfs_boost,
-	TP_PROTO(int cpu, unsigned long *util),
-	TP_ARGS(cpu, util), 1);
-
 DECLARE_HOOK(android_vh_dup_task_struct,
 	TP_PROTO(struct task_struct *tsk, struct task_struct *orig),
 	TP_ARGS(tsk, orig));
-
-DECLARE_HOOK(android_vh_sched_pelt_multiplier,
-	TP_PROTO(unsigned int old, unsigned int cur, int *ret),
-	TP_ARGS(old, cur, ret));
-
-DECLARE_RESTRICTED_HOOK(android_rvh_post_init_entity_util_avg,
-	TP_PROTO(struct sched_entity *se),
-	TP_ARGS(se), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_attach_entity_load_avg,
-	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se),
-	TP_ARGS(cfs_rq, se), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_detach_entity_load_avg,
-	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se),
-	TP_ARGS(cfs_rq, se), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_update_load_avg,
-	TP_PROTO(u64 now, struct cfs_rq *cfs_rq, struct sched_entity *se),
-	TP_ARGS(now, cfs_rq, se), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_remove_entity_load_avg,
-	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se),
-	TP_ARGS(cfs_rq, se), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_before_pick_task_fair,
-	TP_PROTO(struct rq *rq, struct task_struct **p,
-		 struct task_struct *prev, struct rq_flags *rf),
-	TP_ARGS(rq, p, prev, rf), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_balance_fair,
-	TP_PROTO(struct rq *rq, struct task_struct *prev, struct rq_flags *rf),
-	TP_ARGS(rq, prev, rf), 1);
-
-struct affinity_context;
-DECLARE_RESTRICTED_HOOK(android_rvh_set_cpus_allowed_ptr,
-	TP_PROTO(struct task_struct *p, struct affinity_context *ctx, bool *skip_user_ptr),
-	TP_ARGS(p, ctx, skip_user_ptr), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_update_blocked_fair,
-	TP_PROTO(struct rq *rq),
-	TP_ARGS(rq), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_set_task_comm,
-	TP_PROTO(struct task_struct *tsk, bool exec),
-	TP_ARGS(tsk, exec), 1);
-
-DECLARE_HOOK(android_vh_move_entity,
-	TP_PROTO(int *move, unsigned int flags),
-	TP_ARGS(move, flags));
-
-DECLARE_HOOK(android_vh_sca_migrate_same,
-	TP_PROTO(struct task_struct *p, struct affinity_context *ctx),
-	TP_ARGS(p, ctx));
-
-DECLARE_HOOK(android_vh_scx_restore_flags,
-	TP_PROTO(const struct sched_class *prev_class,
-		 const struct sched_class *next_class,
-		 int *flags),
-	TP_ARGS(prev_class, next_class, flags));
-
-struct scx_dispatch_q;
-DECLARE_HOOK(android_vh_enq_to_priq,
-	TP_PROTO(struct rq *rq, struct scx_dispatch_q *dsq, struct task_struct *p, bool *enq_priq),
-	TP_ARGS(rq, dsq, p, enq_priq));
-
-DECLARE_HOOK(android_vh_scx_switch_repeat_skip,
-	TP_PROTO(struct task_struct *p, bool *skip, int *repeat),
-	TP_ARGS(p, skip, repeat));
-
-DECLARE_HOOK(android_vh_task_should_scx,
-	TP_PROTO(int *should_scx, int policy, int prio),
-	TP_ARGS(should_scx, policy, prio));
-DECLARE_HOOK(android_vh_scx_ops_consider_migration,
-	TP_PROTO(bool *consider_migration),
-	TP_ARGS(consider_migration));
-DECLARE_HOOK(android_vh_scx_fix_prev_slice,
-	TP_PROTO(struct task_struct *p),
-	TP_ARGS(p));
-DECLARE_HOOK(android_vh_scx_ops_enable_state,
-	TP_PROTO(int state),
-	TP_ARGS(state));
-DECLARE_HOOK(android_vh_scx_enabled,
-	TP_PROTO(int enabled),
-	TP_ARGS(enabled));
-DECLARE_HOOK(android_vh_scx_set_cpus_allowed,
-	TP_PROTO(struct task_struct *p, struct affinity_context *ac, int *done),
-	TP_ARGS(p, ac, done));
-DECLARE_HOOK(android_vh_scx_task_switch_finish,
-	TP_PROTO(struct task_struct *p, int enable),
-	TP_ARGS(p, enable));
-DECLARE_HOOK(android_vh_scx_task_can_run_on,
-	TP_PROTO(bool *disallow, struct task_struct *p, struct rq *rq),
-	TP_ARGS(disallow, p, rq));
-DECLARE_HOOK(android_rvh_check_class_changing,
-	TP_PROTO(struct rq *rq, struct task_struct *p, const struct sched_class *prev_class),
-	TP_ARGS(rq, p, prev_class));
-
-struct scx_exit_info;
-DECLARE_HOOK(android_vh_scx_exit_on_abnormal,
-	TP_PROTO(struct scx_exit_info *ei),
-	TP_ARGS(ei));
-
-DECLARE_HOOK(android_vh_switching_to_scx,
-	TP_PROTO(struct rq *rq, struct task_struct *p),
-	TP_ARGS(rq, p));
 
 DECLARE_RESTRICTED_HOOK(android_rvh_update_rq_clock_pelt,
 	TP_PROTO(struct rq *rq, s64 delta, int *ret),
@@ -516,28 +331,15 @@ DECLARE_RESTRICTED_HOOK(android_rvh_update_rt_rq_load_avg_internal,
 	TP_PROTO(u64 now, struct rq *rq, int running, int *ret),
 	TP_ARGS(now, rq, running, ret), 1);
 
-DECLARE_HOOK(android_vh_account_task_time,
-	TP_PROTO(struct task_struct *p, struct rq *rq, int user_tick),
-	TP_ARGS(p, rq, user_tick));
+struct sched_dl_entity;
+DECLARE_HOOK(android_vh_dump_dl_server,
+	TP_PROTO(struct sched_dl_entity *dl_se, struct task_struct *p),
+	TP_ARGS(dl_se, p));
 
-struct cpufreq_policy;
-DECLARE_HOOK(android_vh_map_util_freq,
-	TP_PROTO(unsigned long util, unsigned long freq,
-		unsigned long cap, unsigned long *next_freq, struct cpufreq_policy *policy,
-		bool *need_freq_update),
-	TP_ARGS(util, freq, cap, next_freq, policy, need_freq_update));
-
-DECLARE_RESTRICTED_HOOK(android_rvh_set_cpus_allowed_comm,
-	TP_PROTO(struct task_struct *p, const struct cpumask *new_mask),
-	TP_ARGS(p, new_mask), 1);
-
-DECLARE_HOOK(android_vh_sched_setaffinity_early,
-	TP_PROTO(struct task_struct *p, const struct cpumask *new_mask, bool *retval),
-	TP_ARGS(p, new_mask, retval));
-
-DECLARE_HOOK(android_vh_reweight_entity,
-	TP_PROTO(struct sched_entity *se, unsigned long *weight),
-	TP_ARGS(se, weight));
+struct affinity_context;
+DECLARE_RESTRICTED_HOOK(android_rvh_set_cpus_allowed_ptr,
+	TP_PROTO(struct task_struct *p, struct affinity_context *ctx, bool *skip_user_ptr),
+	TP_ARGS(p, ctx, skip_user_ptr), 1);
 
 struct cgroup_subsys_state;
 DECLARE_HOOK(android_vh_sched_move_task,
@@ -553,57 +355,60 @@ DECLARE_HOOK(android_vh_cpu_cgroup_css_free,
 	TP_PROTO(struct cgroup_subsys_state *css),
 	TP_ARGS(css));
 
-DECLARE_RESTRICTED_HOOK(android_rvh_dequeue_entity_delayed,
-	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se, bool *delay),
-	TP_ARGS(cfs_rq, se, delay), 1);
-
-DECLARE_HOOK(android_vh_tick_nohz_idle_stop_tick,
-	TP_PROTO(void *unused),
-	TP_ARGS(unused));
-DECLARE_HOOK(android_vh_mmput,
-	TP_PROTO(struct mm_struct *mm),
-	TP_ARGS(mm));
-
-DECLARE_HOOK(android_vh_prio_inheritance,
-	TP_PROTO(struct task_struct *p, int *saved_prio, bool *prio_inherited),
-	TP_ARGS(p, saved_prio, prio_inherited));
-
-DECLARE_HOOK(android_vh_prio_restore,
-	TP_PROTO(int saved_prio),
-	TP_ARGS(saved_prio));
-
 DECLARE_RESTRICTED_HOOK(android_rvh_update_rt_rq_load_avg,
 	TP_PROTO(u64 now, struct rq *rq, struct task_struct *tsk, int running),
 	TP_ARGS(now, rq, tsk, running), 1);
-
-struct sched_attr;
-
-DECLARE_RESTRICTED_HOOK(android_rvh_set_iowait,
-	TP_PROTO(struct task_struct *p, struct rq *rq, int *should_iowait_boost),
-	TP_ARGS(p, rq, should_iowait_boost), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_util_fits_cpu,
 	TP_PROTO(unsigned long util, unsigned long uclamp_min, unsigned long uclamp_max,
 		 int cpu, bool *fits, bool *done),
 	TP_ARGS(util, uclamp_min, uclamp_max, cpu, fits, done), 1);
 
-struct sched_dl_entity;
-DECLARE_HOOK(android_vh_dump_dl_server,
-	TP_PROTO(struct sched_dl_entity *dl_se, struct task_struct *p),
-	TP_ARGS(dl_se, p));
-
-DECLARE_HOOK(android_vh_chk_task,
-	TP_PROTO(struct task_struct **pp, struct rq *rq),
-	TP_ARGS(pp, rq));
-
-DECLARE_HOOK(android_vh_put_task,
-	TP_PROTO(struct task_struct *p),
-	TP_ARGS(p));
-
 DECLARE_RESTRICTED_HOOK(android_rvh_task_fits_cpu,
 	TP_PROTO(struct task_struct *tsk, unsigned long util, unsigned long uclamp_min,
 		 unsigned long uclamp_max, int cpu, bool *fits, bool *done),
 	TP_ARGS(tsk, util, uclamp_min, uclamp_max, cpu, fits, done), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_check_preempt_wakeup_fair,
+	TP_PROTO(struct rq *rq, struct task_struct *p, bool *preempt, bool *nopreempt,
+		 int wake_flags, struct sched_entity *se, struct sched_entity *pse),
+	TP_ARGS(rq, p, preempt, nopreempt, wake_flags, se, pse), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_set_iowait,
+	TP_PROTO(struct task_struct *p, struct rq *rq, int *should_iowait_boost),
+	TP_ARGS(p, rq, should_iowait_boost), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_post_init_entity_util_avg,
+	TP_PROTO(struct sched_entity *se),
+	TP_ARGS(se), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_util_est_update,
+	TP_PROTO(struct cfs_rq *cfs_rq, struct task_struct *p, bool task_sleep, int *ret),
+	TP_ARGS(cfs_rq, p, task_sleep, ret), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_attach_entity_load_avg,
+	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se),
+	TP_ARGS(cfs_rq, se), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_detach_entity_load_avg,
+	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se),
+	TP_ARGS(cfs_rq, se), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_update_load_avg,
+	TP_PROTO(u64 now, struct cfs_rq *cfs_rq, struct sched_entity *se),
+	TP_ARGS(now, cfs_rq, se), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_remove_entity_load_avg,
+	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se),
+	TP_ARGS(cfs_rq, se), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_update_blocked_fair,
+	TP_PROTO(struct rq *rq),
+	TP_ARGS(rq), 1);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_dequeue_task_idle,
+	TP_PROTO(struct task_struct *p),
+	TP_ARGS(p), 1);
 
 /* macro versions of hooks are no longer required */
 

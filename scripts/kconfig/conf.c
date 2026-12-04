@@ -186,23 +186,12 @@ static void conf_set_all_new_symbols(enum conf_def_mode mode)
 
 	if (mode == def_random) {
 		int n, p[3];
-		bool warned = false;
 		char *env = getenv("KCONFIG_PROBABILITY");
 
 		n = 0;
 		while (env && *env) {
 			char *endp;
-			long tmp = strtol(env, &endp, 10);
-
-			if (!isdigit((unsigned char)*env) ||
-			    (*endp && *endp != ':') ||
-			    (*endp == ':' && (!endp[1] || n == 2))) {
-				if (!warned) {
-					fprintf(stderr,
-						"warning: KCONFIG_PROBABILITY has malformed format\n");
-					warned = true;
-				}
-			}
+			int tmp = strtol(env, &endp, 10);
 
 			if (tmp >= 0 && tmp <= 100) {
 				p[n++] = tmp;
@@ -238,9 +227,6 @@ static void conf_set_all_new_symbols(enum conf_def_mode mode)
 			perror("KCONFIG_PROBABILITY");
 			exit(1);
 		}
-
-		if (warned && getenv("KCONFIG_WERROR"))
-			exit(1);
 	}
 
 	menu_for_each_entry(menu) {
@@ -483,9 +469,6 @@ static void conf_choice(struct menu *menu)
 			}
 			printf("\n");
 		}
-		/* Nothing to ask if none of the choice values is visible. */
-		if (!cnt)
-			return;
 		printf("%*schoice", indent - 1, "");
 		if (cnt == 1) {
 			printf("[1]: 1\n");
@@ -626,7 +609,7 @@ static void check_conf(struct menu *menu)
 		default:
 			if (!conf_cnt++)
 				printf("*\n* Restart config...\n*\n");
-			rootEntry = menu_get_parent_menu(menu);
+			rootEntry = menu_get_menu_or_parent_menu(menu);
 			conf(rootEntry);
 			break;
 		}
@@ -660,7 +643,7 @@ static const struct option long_opts[] = {
 
 static void conf_usage(const char *progname)
 {
-	printf("Usage: %s [options] <kconfig-file>\n", progname);
+	printf("Usage: %s [options] kconfig_file\n", progname);
 	printf("\n");
 	printf("Generic options:\n");
 	printf("  -h, --help              Print this message and exit.\n");
@@ -685,6 +668,9 @@ static void conf_usage(const char *progname)
 	printf("  --mod2yesconfig         Change answers from mod to yes if possible\n");
 	printf("  --mod2noconfig          Change answers from mod to no if possible\n");
 	printf("  (If none of the above is given, --oldaskconfig is the default)\n");
+	printf("\n");
+	printf("Arguments:\n");
+	printf("  kconfig_file            Top-level Kconfig file.\n");
 }
 
 int main(int ac, char **av)

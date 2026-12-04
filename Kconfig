@@ -31,6 +31,8 @@ source "lib/Kconfig.debug"
 
 source "Documentation/Kconfig"
 
+source "io_uring/Kconfig"
+
 # ANDROID: Set KCONFIG_EXT_PREFIX to decend into an external project.
 source "Kconfig-mtk.ext"
 

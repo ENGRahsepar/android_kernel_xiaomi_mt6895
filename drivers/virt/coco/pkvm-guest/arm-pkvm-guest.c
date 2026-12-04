@@ -9,82 +9,67 @@
 
 #include <linux/arm-smccc.h>
 #include <linux/array_size.h>
+#include <linux/cacheflush.h>
+#include <linux/init.h>
 #include <linux/io.h>
 #include <linux/mem_encrypt.h>
 #include <linux/memblock.h>
+#include <linux/memory.h>
 #include <linux/mm.h>
 #include <linux/pgtable.h>
+#include <linux/string.h>
 #include <linux/virtio_balloon.h>
 
 #include <asm/hypervisor.h>
 
-static size_t pkvm_granule;
-static bool pkvm_func_range;
+static size_t __ro_after_init pkvm_granule;
+static bool __ro_after_init pkvm_func_range;
+DEFINE_STATIC_KEY_FALSE_RO(pkvm_guest);
 
-static int __arm_smccc_do(u32 func_id, phys_addr_t phys, int numgranules)
+static int arm_smccc_do_range(u32 func_id, phys_addr_t phys, size_t size)
 {
-	while (numgranules--) {
-		struct arm_smccc_res res;
-
-		arm_smccc_1_1_invoke(func_id, phys, 0, 0, &res);
-		if (res.a0 != SMCCC_RET_SUCCESS)
-			return -EPERM;
-
-		phys += pkvm_granule;
-	}
-
-	return 0;
-}
-
-static int __arm_smccc_do_range(u32 func_id, phys_addr_t phys, int numgranules)
-{
-	while (numgranules) {
-		struct arm_smccc_res res;
-
-		arm_smccc_1_1_invoke(func_id, phys, numgranules, 0, &res);
-		if (res.a0 != SMCCC_RET_SUCCESS)
-			return -EPERM;
-
-		phys += pkvm_granule * res.a1;
-		numgranules -= res.a1;
-	}
-
-	return 0;
-}
-
-/*
- * Apply func_id on the range [phys : phys + numpages * PAGE_SIZE)
- */
-static int arm_smccc_do_range(u32 func_id, phys_addr_t phys, int numpages,
-			      bool func_has_range)
-{
-	size_t size = numpages * PAGE_SIZE;
-	int numgranules;
-
-	if (!IS_ALIGNED(phys, PAGE_SIZE))
-		return -EINVAL;
+	size_t nr_granules;
 
 	if (!IS_ALIGNED(phys | size, pkvm_granule))
 		return -EINVAL;
 
-	numgranules = size / pkvm_granule;
+	for (nr_granules = size / pkvm_granule; nr_granules; ) {
+		struct arm_smccc_res res;
+		size_t done = 1;
 
-	if (func_has_range)
-		return __arm_smccc_do_range(func_id, phys, numgranules);
+		arm_smccc_1_1_invoke(func_id, phys, pkvm_func_range ? nr_granules : 0, 0, &res);
+		if (res.a0 != SMCCC_RET_SUCCESS)
+			return -EPERM;
+		if (pkvm_func_range)
+			done = res.a1;
 
-	return __arm_smccc_do(func_id, phys, numgranules);
+		phys += done * pkvm_granule;
+		nr_granules -= done;
+	}
+
+	return 0;
 }
 
 static int pkvm_set_memory_encrypted(unsigned long addr, int numpages)
 {
 	return arm_smccc_do_range(ARM_SMCCC_VENDOR_HYP_KVM_MEM_UNSHARE_FUNC_ID,
-				  virt_to_phys((void *)addr), numpages, pkvm_func_range);
+				  virt_to_phys((void *)addr),
+				  numpages * PAGE_SIZE);
 }
 
 static int pkvm_set_memory_decrypted(unsigned long addr, int numpages)
 {
+	size_t size = numpages * PAGE_SIZE;
+
+	/*
+	 * The host can read the pages as soon as they are shared, possibly
+	 * through a Non-cacheable mapping. No caller relies on their contents.
+	 */
+	memset((void *)addr, 0, size);
+	dcache_clean_poc(addr, addr + size);
+
 	return arm_smccc_do_range(ARM_SMCCC_VENDOR_HYP_KVM_MEM_SHARE_FUNC_ID,
-				  virt_to_phys((void *)addr), numpages, pkvm_func_range);
+				  virt_to_phys((void *)addr), size);
 }
 
 static const struct arm64_mem_crypt_ops pkvm_crypt_ops = {
@@ -95,11 +80,10 @@ static const struct arm64_mem_crypt_ops pkvm_crypt_ops = {
 static int mmio_guard_ioremap_hook(phys_addr_t phys, size_t size,
 				   pgprot_t *prot)
 {
-	pteval_t protval = pgprot_val(*prot);
-	u32 func_id = pkvm_func_range ?
-		ARM_SMCCC_VENDOR_HYP_KVM_MMIO_RGUARD_MAP_FUNC_ID :
-		ARM_SMCCC_VENDOR_HYP_KVM_MMIO_GUARD_MAP_FUNC_ID;
+	u32 func_id = pkvm_func_range ? ARM_SMCCC_VENDOR_HYP_KVM_MMIO_RGUARD_MAP_FUNC_ID :
+					ARM_SMCCC_VENDOR_HYP_KVM_MMIO_GUARD_MAP_FUNC_ID;
 	phys_addr_t end;
+	pteval_t protval = pgprot_val(*prot);
 
 	/*
 	 * We only expect MMIO emulation for regions mapped with device
@@ -108,21 +92,50 @@ static int mmio_guard_ioremap_hook(phys_addr_t phys, size_t size,
 	if (protval != PROT_DEVICE_nGnRE && protval != PROT_DEVICE_nGnRnE)
 		return 0;
 
-	end = ALIGN(phys + size, PAGE_SIZE);
-	phys = ALIGN_DOWN(phys, PAGE_SIZE);
-	size = end - phys;
-
 	/*
-	 * It is fine to overshoot MMIO guard requests. Its sole purpose is to
-	 * indicate the hypervisor where are the MMIO regions and we have
+	 * It is fine to overshoot MMIO_GUARD requests. Its sole purpose is to
+	 * indicate to the hypervisor where the MMIO regions are and we have
 	 * validated the alignment of the memory regions beforehand.
 	 */
-	end = ALIGN(phys + size, pkvm_granule);
-	phys = ALIGN_DOWN(phys, pkvm_granule);
+	end = ALIGN(phys + size, max(pkvm_granule, PAGE_SIZE));
+	phys = ALIGN_DOWN(phys, max(pkvm_granule, PAGE_SIZE));
 
-	WARN_ON_ONCE(arm_smccc_do_range(func_id, phys, (end - phys) >> PAGE_SHIFT,
-					pkvm_func_range));
+	if (arm_smccc_do_range(func_id, phys, end - phys))
+		pr_warn_once("MMIO guard map failed, not enrolled?\n");
 	return 0;
+}
+
+/*
+ * Return true if the MMIO_GUARD service is available and if overshooting is
+ * safe, which it is if the memory regions are aligned with pkvm_granule.
+ */
+static bool __init mmio_guard_available(void)
+{
+	struct memblock_region *region;
+	phys_addr_t prev_end = 0;
+
+	if (!kvm_arm_hyp_service_available(ARM_SMCCC_KVM_FUNC_MMIO_GUARD_MAP))
+		return false;
+
+	if (pkvm_granule <= PAGE_SIZE)
+		return true;
+
+	if (IS_ENABLED(CONFIG_MEMORY_HOTPLUG) &&
+	    pkvm_granule > memory_block_size_bytes())
+		return false;
+
+	for_each_mem_region(region) {
+		if (prev_end == region->base)
+			goto contiguous;
+
+		if (!IS_ALIGNED(prev_end | region->base, pkvm_granule))
+			return false;
+
+contiguous:
+		prev_end = region->base + region->size;
+	}
+
+	return IS_ALIGNED(prev_end, pkvm_granule);
 }
 
 #ifdef CONFIG_VIRTIO_BALLOON_HYP_OPS
@@ -131,7 +144,7 @@ static bool mem_relinquish_available;
 
 static bool pkvm_page_relinquish_disallowed(void)
 {
-	return mem_relinquish_available && (pkvm_granule > PAGE_SIZE);
+	return WARN_ON(mem_relinquish_available && (pkvm_granule > PAGE_SIZE));
 }
 
 static void pkvm_page_relinquish(struct page *page, unsigned int nr)
@@ -162,33 +175,7 @@ static struct virtio_balloon_hyp_ops pkvm_virtio_balloon_hyp_ops = {
 
 #endif
 
-static bool __dram_is_aligned(size_t pkvm_granule)
-{
-	struct memblock_region *region, *prev = NULL;
-
-	for_each_mem_region(region) {
-		phys_addr_t prev_end;
-
-		if (!prev)
-			goto discontinuous;
-
-		prev_end = prev->base + prev->size;
-		if (prev_end == region->base)
-			goto contiguous;
-
-		if (!IS_ALIGNED(prev_end, pkvm_granule))
-			return false;
-discontinuous:
-		if (!IS_ALIGNED(region->base, pkvm_granule))
-			return false;
-contiguous:
-		prev = region;
-	}
-
-	return IS_ALIGNED(region->base + region->size, pkvm_granule);
-}
-
-void pkvm_init_hyp_services(void)
+void __init pkvm_init_hyp_services(void)
 {
 	struct arm_smccc_res res;
 
@@ -197,18 +184,21 @@ void pkvm_init_hyp_services(void)
 
 	arm_smccc_1_1_invoke(ARM_SMCCC_VENDOR_HYP_KVM_HYP_MEMINFO_FUNC_ID,
 			     0, 0, 0, &res);
-	if ((long)res.a0 < 0)
+	if ((long)res.a0 <= 0)
 		return;
 
 	pkvm_granule = res.a0;
 	pkvm_func_range = !!res.a1;
+	if (pkvm_granule > PAGE_SIZE)
+		pr_info("pKVM: sharing memory in %zu-byte granules\n", pkvm_granule);
 
 	if (kvm_arm_hyp_service_available(ARM_SMCCC_KVM_FUNC_MEM_SHARE) &&
-	    kvm_arm_hyp_service_available(ARM_SMCCC_KVM_FUNC_MEM_UNSHARE))
-	    arm64_mem_crypt_ops_register(&pkvm_crypt_ops);
+	    kvm_arm_hyp_service_available(ARM_SMCCC_KVM_FUNC_MEM_UNSHARE)) {
+		arm64_mem_crypt_ops_register(&pkvm_crypt_ops);
+		static_branch_enable(&pkvm_guest);
+	}
 
-	if (kvm_arm_hyp_service_available(ARM_SMCCC_KVM_FUNC_MMIO_GUARD_MAP) &&
-	    __dram_is_aligned(pkvm_granule))
+	if (mmio_guard_available())
 		arm64_ioremap_prot_hook_register(&mmio_guard_ioremap_hook);
 
 #ifdef CONFIG_VIRTIO_BALLOON_HYP_OPS

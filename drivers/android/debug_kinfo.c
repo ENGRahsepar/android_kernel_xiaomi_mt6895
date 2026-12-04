@@ -31,9 +31,6 @@ extern const u8 kallsyms_seqs_of_names[] __weak;
 extern const unsigned int kallsyms_num_syms __weak
 __section(".rodata");
 
-extern const unsigned long kallsyms_relative_base __weak
-__section(".rodata");
-
 extern const u8 kallsyms_token_table[] __weak;
 extern const u16 kallsyms_token_index[] __weak;
 
@@ -134,13 +131,12 @@ static int debug_kinfo_probe(struct platform_device *pdev)
 	info = &(all_info->info);
 	info->enabled_all = IS_ENABLED(CONFIG_KALLSYMS_ALL);
 	info->enabled_absolute_percpu = IS_ENABLED(CONFIG_KALLSYMS_ABSOLUTE_PERCPU);
-	info->enabled_cfi_clang = IS_ENABLED(CONFIG_CFI_CLANG);
+	info->enabled_cfi_clang = IS_ENABLED(CONFIG_CFI);
 	info->num_syms = kallsyms_num_syms;
 	info->name_len = KSYM_NAME_LEN;
 	info->bit_per_long = BITS_PER_LONG;
 	info->module_name_len = MODULE_NAME_LEN;
 	info->symbol_len = KSYM_SYMBOL_LEN;
-	info->_relative_pa = (u64)__pa_symbol((volatile void *)kallsyms_relative_base);
 	info->_offsets_pa = (u64)__pa_symbol((volatile void *)kallsyms_offsets);
 	info->_text_pa = (u64)__pa_symbol(_text);
 	info->_stext_pa = (u64)__pa_symbol(_stext);
@@ -179,12 +175,6 @@ static struct platform_driver debug_kinfo_driver = {
 	},
 };
 module_platform_driver(debug_kinfo_driver);
-
-/*
- * For type visibility
- */
-const struct kernel_all_info *const ANDROID_GKI_struct_kernel_all_info;
-EXPORT_SYMBOL_GPL(ANDROID_GKI_struct_kernel_all_info);
 
 MODULE_AUTHOR("Jone Chou <jonechou@google.com>");
 MODULE_DESCRIPTION("Debug Kinfo Driver");

@@ -17,13 +17,17 @@
 #include <linux/seq_file.h>
 #include <linux/memblock.h>
 #include <linux/mutex.h>
+#include <linux/string_helpers.h>
+
+#include <linux/libfdt.h>
+#include <linux/kexec_handover.h>
+#include <linux/kho/abi/memblock.h>
 
 #include <asm/sections.h>
 #include <linux/io.h>
-#include <linux/sort.h>
-#include <linux/proc_fs.h>
 
 #include "internal.h"
+#include "mm_init.h"
 
 #define INIT_MEMBLOCK_REGIONS			128
 #define INIT_PHYSMEM_REGIONS			4
@@ -109,6 +113,13 @@ unsigned long min_low_pfn;
 unsigned long max_pfn;
 unsigned long long max_possible_pfn;
 
+#ifdef CONFIG_MEMBLOCK_KHO_SCRATCH
+/* When set to true, only allocate from MEMBLOCK_KHO_SCRATCH ranges */
+static bool kho_scratch_only;
+#else
+#define kho_scratch_only false
+#endif
+
 static struct memblock_region memblock_memory_init_regions[INIT_MEMBLOCK_MEMORY_REGIONS] __initdata_memblock;
 static struct memblock_region memblock_reserved_init_regions[INIT_MEMBLOCK_RESERVED_REGIONS] __initdata_memblock;
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
@@ -135,9 +146,6 @@ struct memblock_type physmem = {
 	.name			= "physmem",
 };
 #endif
-
-static long memsize_kinit;
-static bool memblock_memsize_tracking __initdata_memblock = true;
 
 /*
  * keep a pointer to &memblock.memory in the text section to use it in
@@ -171,6 +179,10 @@ bool __init_memblock memblock_has_mirror(void)
 
 static enum memblock_flags __init_memblock choose_memblock_flags(void)
 {
+	/* skip non-scratch memory for kho early boot allocations */
+	if (kho_scratch_only)
+		return MEMBLOCK_KHO_SCRATCH;
+
 	return system_has_some_mirror ? MEMBLOCK_MIRROR : MEMBLOCK_NONE;
 }
 
@@ -372,26 +384,27 @@ static void __init_memblock memblock_remove_region(struct memblock_type *type, u
  */
 void __init memblock_discard(void)
 {
-	phys_addr_t addr, size;
+	phys_addr_t size;
+	void *addr;
 
 	if (memblock.reserved.regions != memblock_reserved_init_regions) {
-		addr = __pa(memblock.reserved.regions);
+		addr = memblock.reserved.regions;
 		size = PAGE_ALIGN(sizeof(struct memblock_region) *
 				  memblock.reserved.max);
 		if (memblock_reserved_in_slab)
-			kfree(memblock.reserved.regions);
+			kfree(addr);
 		else
-			memblock_free_late(addr, size);
+			memblock_free(addr, size);
 	}
 
 	if (memblock.memory.regions != memblock_memory_init_regions) {
-		addr = __pa(memblock.memory.regions);
+		addr = memblock.memory.regions;
 		size = PAGE_ALIGN(sizeof(struct memblock_region) *
 				  memblock.memory.max);
 		if (memblock_memory_in_slab)
-			kfree(memblock.memory.regions);
+			kfree(addr);
 		else
-			memblock_free_late(addr, size);
+			memblock_free(addr, size);
 	}
 
 	memblock_memory = NULL;
@@ -504,7 +517,7 @@ static int __init_memblock memblock_double_array(struct memblock_type *type,
 	 * needn't do it
 	 */
 	if (!use_slab)
-		BUG_ON(memblock_reserve(addr, new_alloc_size));
+		BUG_ON(memblock_reserve_kern(addr, new_alloc_size));
 
 	/* Update slab flag */
 	*in_slab = use_slab;
@@ -603,7 +616,6 @@ static int __init_memblock memblock_add_range(struct memblock_type *type,
 	phys_addr_t end = base + memblock_cap_size(base, &size);
 	int idx, nr_new, start_rgn = -1, end_rgn;
 	struct memblock_region *rgn;
-	phys_addr_t new_size = 0;
 
 	if (!size)
 		return 0;
@@ -617,8 +629,7 @@ static int __init_memblock memblock_add_range(struct memblock_type *type,
 		memblock_set_region_node(&type->regions[0], nid);
 		type->total_size = size;
 		type->cnt = 1;
-		new_size = size;
-		goto done;
+		return 0;
 	}
 
 	/*
@@ -656,7 +667,7 @@ repeat:
 #ifdef CONFIG_NUMA
 			WARN_ON(nid != memblock_get_region_node(rgn));
 #endif
-			WARN_ON(flags != rgn->flags);
+			WARN_ON(flags != MEMBLOCK_NONE && flags != rgn->flags);
 			nr_new++;
 			if (insert) {
 				if (start_rgn == -1)
@@ -665,7 +676,6 @@ repeat:
 				memblock_insert_region(type, idx++, base,
 						       rbase - base, nid,
 						       flags);
-				new_size += rbase - base;
 			}
 		}
 		/* area below @rend is dealt with, forget about it */
@@ -681,7 +691,6 @@ repeat:
 			end_rgn = idx + 1;
 			memblock_insert_region(type, idx, base, end - base,
 					       nid, flags);
-			new_size += end - base;
 		}
 	}
 
@@ -700,16 +709,8 @@ repeat:
 		goto repeat;
 	} else {
 		memblock_merge_regions(type, start_rgn, end_rgn);
+		return 0;
 	}
-done:
-	if (memblock_memsize_tracking) {
-		if (new_size && type == &memblock.reserved) {
-			memblock_dbg("%s: kernel %lu %+ld\n", __func__,
-				     memsize_kinit, (unsigned long)new_size);
-			memsize_kinit += size;
-		}
-	}
-	return 0;
 }
 
 /**
@@ -774,16 +775,16 @@ bool __init_memblock memblock_validate_numa_coverage(unsigned long threshold_byt
 	unsigned long start_pfn, end_pfn, mem_size_mb;
 	int nid, i;
 
-	/* calculate lose page */
+	/* calculate lost page */
 	for_each_mem_pfn_range(i, MAX_NUMNODES, &start_pfn, &end_pfn, &nid) {
 		if (!numa_valid_node(nid))
 			nr_pages += end_pfn - start_pfn;
 	}
 
 	if ((nr_pages << PAGE_SHIFT) > threshold_bytes) {
-		mem_size_mb = memblock_phys_mem_size() >> 20;
+		mem_size_mb = memblock_phys_mem_size() / SZ_1M;
 		pr_err("NUMA: no nodes coverage for %luMB of %luMB RAM\n",
-		       (nr_pages << PAGE_SHIFT) >> 20, mem_size_mb);
+		       (nr_pages << PAGE_SHIFT) / SZ_1M, mem_size_mb);
 		return false;
 	}
 
@@ -880,13 +881,6 @@ static int __init_memblock memblock_remove_range(struct memblock_type *type,
 
 	for (i = end_rgn - 1; i >= start_rgn; i--)
 		memblock_remove_region(type, i);
-	if (memblock_memsize_tracking) {
-		if (type == &memblock.reserved) {
-			memblock_dbg("%s: kernel %lu %+ld\n", __func__,
-				     memsize_kinit, (unsigned long)size);
-			memsize_kinit -= size;
-		}
-	}
 	return 0;
 }
 
@@ -900,13 +894,81 @@ int __init_memblock memblock_remove(phys_addr_t base, phys_addr_t size)
 	return memblock_remove_range(&memblock.memory, base, size);
 }
 
+static unsigned long __free_reserved_area(phys_addr_t start, phys_addr_t end,
+					  int poison)
+{
+	unsigned long pages = 0, pfn;
+
+	if (deferred_pages_enabled()) {
+		WARN(1, "Cannot free reserved memory because of deferred initialization of the memory map");
+		return 0;
+	}
+
+	for_each_valid_pfn(pfn, PFN_UP(start), PFN_DOWN(end)) {
+		struct page *page = pfn_to_page(pfn);
+		void *direct_map_addr;
+
+		/*
+		 * 'direct_map_addr' might be different from the kernel virtual
+		 * address because some architectures use aliases.
+		 * Going via physical address, pfn_to_page() and page_address()
+		 * ensures that we get a _writeable_ alias for the memset().
+		 */
+		direct_map_addr = page_address(page);
+		/*
+		 * Perform a kasan-unchecked memset() since this memory
+		 * has not been initialized.
+		 */
+		direct_map_addr = kasan_reset_tag(direct_map_addr);
+		if ((unsigned int)poison <= 0xFF)
+			memset(direct_map_addr, poison, PAGE_SIZE);
+
+		free_reserved_page(page);
+		pages++;
+	}
+	return pages;
+}
+
+unsigned long free_reserved_area(void *start, void *end, int poison, const char *s)
+{
+	phys_addr_t start_pa, end_pa;
+	unsigned long pages;
+
+	/*
+	 * end is the first address past the region and it may be beyond what
+	 * __pa() or __pa_symbol() can handle.
+	 * Use the address included in the range for the conversion and add back
+	 * 1 afterwards.
+	 */
+	if (__is_kernel((unsigned long)start)) {
+		start_pa = __pa_symbol(start);
+		end_pa = __pa_symbol(end - 1) + 1;
+	} else {
+		start_pa = __pa(start);
+		end_pa = __pa(end - 1) + 1;
+	}
+
+	if (IS_ENABLED(CONFIG_ARCH_KEEP_MEMBLOCK)) {
+		if (start_pa < end_pa)
+			memblock_remove_range(&memblock.reserved,
+					      start_pa, end_pa - start_pa);
+	}
+
+	pages = __free_reserved_area(start_pa, end_pa, poison);
+	if (pages && s)
+		pr_info("Freeing %s memory: %ldK\n", s, K(pages));
+
+	return pages;
+}
+
 /**
  * memblock_free - free boot memory allocation
  * @ptr: starting address of the  boot memory allocation
  * @size: size of the boot memory block in bytes
  *
  * Free boot memory block previously allocated by memblock_alloc_xx() API.
- * The freeing memory will not be released to the buddy allocator.
+ * If called after the buddy allocator is available, the memory is released to
+ * the buddy allocator.
  */
 void __init_memblock memblock_free(void *ptr, size_t size)
 {
@@ -920,30 +982,37 @@ void __init_memblock memblock_free(void *ptr, size_t size)
  * @size: size of the boot memory block in bytes
  *
  * Free boot memory block previously allocated by memblock_phys_alloc_xx() API.
- * The freeing memory will not be released to the buddy allocator.
+ * If called after the buddy allocator is available, the memory is released to
+ * the buddy allocator.
  */
 int __init_memblock memblock_phys_free(phys_addr_t base, phys_addr_t size)
 {
 	phys_addr_t end = base + size - 1;
+	int ret = 0;
 
 	memblock_dbg("%s: [%pa-%pa] %pS\n", __func__,
 		     &base, &end, (void *)_RET_IP_);
 
 	kmemleak_free_part_phys(base, size);
-	return memblock_remove_range(&memblock.reserved, base, size);
-}
-#ifdef CONFIG_ARCH_KEEP_MEMBLOCK
-EXPORT_SYMBOL_GPL(memblock_free);
-#endif
 
-int __init_memblock memblock_reserve(phys_addr_t base, phys_addr_t size)
+	if (!slab_is_available() || IS_ENABLED(CONFIG_ARCH_KEEP_MEMBLOCK))
+		ret = memblock_remove_range(&memblock.reserved, base, size);
+
+	if (slab_is_available())
+		__free_reserved_area(base, base + size, -1);
+
+	return ret;
+}
+
+int __init_memblock __memblock_reserve(phys_addr_t base, phys_addr_t size,
+				       int nid, enum memblock_flags flags)
 {
 	phys_addr_t end = base + size - 1;
 
-	memblock_dbg("%s: [%pa-%pa] %pS\n", __func__,
-		     &base, &end, (void *)_RET_IP_);
+	memblock_dbg("%s: [%pa-%pa] nid=%d flags=%x %pS\n", __func__,
+		     &base, &end, nid, flags, (void *)_RET_IP_);
 
-	return memblock_add_range(&memblock.reserved, base, size, MAX_NUMNODES, 0);
+	return memblock_add_range(&memblock.reserved, base, size, nid, flags);
 }
 
 #ifdef CONFIG_HAVE_MEMBLOCK_PHYS_MAP
@@ -1067,13 +1136,20 @@ int __init_memblock memblock_clear_nomap(phys_addr_t base, phys_addr_t size)
 
 /**
  * memblock_reserved_mark_noinit - Mark a reserved memory region with flag
- * MEMBLOCK_RSRV_NOINIT which results in the struct pages not being initialized
- * for this region.
+ * MEMBLOCK_RSRV_NOINIT
+ *
  * @base: the base phys addr of the region
  * @size: the size of the region
  *
- * struct pages will not be initialized for reserved memory regions marked with
- * %MEMBLOCK_RSRV_NOINIT.
+ * The struct pages for the reserved regions marked %MEMBLOCK_RSRV_NOINIT will
+ * not be fully initialized to allow the caller optimize their initialization.
+ *
+ * When %CONFIG_DEFERRED_STRUCT_PAGE_INIT is enabled, setting this flag
+ * completely bypasses the initialization of struct pages for such region.
+ *
+ * When %CONFIG_DEFERRED_STRUCT_PAGE_INIT is disabled, struct pages in this
+ * region will be initialized with default values but won't be marked as
+ * reserved.
  *
  * Return: 0 on success, -errno on failure.
  */
@@ -1081,6 +1157,51 @@ int __init_memblock memblock_reserved_mark_noinit(phys_addr_t base, phys_addr_t 
 {
 	return memblock_setclr_flag(&memblock.reserved, base, size, 1,
 				    MEMBLOCK_RSRV_NOINIT);
+}
+
+/**
+ * memblock_reserved_mark_kern - Mark a reserved memory region with flag
+ * MEMBLOCK_RSRV_KERN
+ *
+ * @base: the base phys addr of the region
+ * @size: the size of the region
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+int __init_memblock memblock_reserved_mark_kern(phys_addr_t base, phys_addr_t size)
+{
+	return memblock_setclr_flag(&memblock.reserved, base, size, 1,
+				    MEMBLOCK_RSRV_KERN);
+}
+
+/**
+ * memblock_mark_kho_scratch - Mark a memory region as MEMBLOCK_KHO_SCRATCH.
+ * @base: the base phys addr of the region
+ * @size: the size of the region
+ *
+ * Only memory regions marked with %MEMBLOCK_KHO_SCRATCH will be considered
+ * for allocations during early boot with kexec handover.
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+__init int memblock_mark_kho_scratch(phys_addr_t base, phys_addr_t size)
+{
+	return memblock_setclr_flag(&memblock.memory, base, size, 1,
+				    MEMBLOCK_KHO_SCRATCH);
+}
+
+/**
+ * memblock_clear_kho_scratch - Clear MEMBLOCK_KHO_SCRATCH flag for a
+ * specified region.
+ * @base: the base phys addr of the region
+ * @size: the size of the region
+ *
+ * Return: 0 on success, -errno on failure.
+ */
+__init int memblock_clear_kho_scratch(phys_addr_t base, phys_addr_t size)
+{
+	return memblock_setclr_flag(&memblock.memory, base, size, 0,
+				    MEMBLOCK_KHO_SCRATCH);
 }
 
 static bool should_skip_region(struct memblock_type *type,
@@ -1112,6 +1233,13 @@ static bool should_skip_region(struct memblock_type *type,
 
 	/* skip driver-managed memory unless we were asked for it explicitly */
 	if (!(flags & MEMBLOCK_DRIVER_MANAGED) && memblock_is_driver_managed(m))
+		return true;
+
+	/*
+	 * In early alloc during kexec handover, we can only consider
+	 * MEMBLOCK_KHO_SCRATCH regions for the allocations
+	 */
+	if ((flags & MEMBLOCK_KHO_SCRATCH) && !memblock_is_kho_scratch(m))
 		return true;
 
 	return false;
@@ -1377,69 +1505,31 @@ int __init_memblock memblock_set_node(phys_addr_t base, phys_addr_t size,
 	return 0;
 }
 
-#ifdef CONFIG_DEFERRED_STRUCT_PAGE_INIT
-/**
- * __next_mem_pfn_range_in_zone - iterator for for_each_*_range_in_zone()
- *
- * @idx: pointer to u64 loop variable
- * @zone: zone in which all of the memory blocks reside
- * @out_spfn: ptr to ulong for start pfn of the range, can be %NULL
- * @out_epfn: ptr to ulong for end pfn of the range, can be %NULL
- *
- * This function is meant to be a zone/pfn specific wrapper for the
- * for_each_mem_range type iterators. Specifically they are used in the
- * deferred memory init routines and as such we were duplicating much of
- * this logic throughout the code. So instead of having it in multiple
- * locations it seemed like it would make more sense to centralize this to
- * one new iterator that does everything they need.
- */
-void __init_memblock
-__next_mem_pfn_range_in_zone(u64 *idx, struct zone *zone,
-			     unsigned long *out_spfn, unsigned long *out_epfn)
+static void memblock_prep_allocation(phys_addr_t start, phys_addr_t size,
+				     bool kmemleak_trace)
 {
-	int zone_nid = zone_to_nid(zone);
-	phys_addr_t spa, epa;
-
-	__next_mem_range(idx, zone_nid, MEMBLOCK_NONE,
-			 &memblock.memory, &memblock.reserved,
-			 &spa, &epa, NULL);
-
-	while (*idx != U64_MAX) {
-		unsigned long epfn = PFN_DOWN(epa);
-		unsigned long spfn = PFN_UP(spa);
-
+	/*
+	 * Skip kmemleak for those places like kasan_init() and
+	 * early_pgtable_alloc() due to high volume.
+	 */
+	if (kmemleak_trace)
 		/*
-		 * Verify the end is at least past the start of the zone and
-		 * that we have at least one PFN to initialize.
+		 * Memblock allocated blocks are never reported as
+		 * leaks. This is because many of these blocks are
+		 * only referred via the physical address which is
+		 * not looked up by kmemleak.
 		 */
-		if (zone->zone_start_pfn < epfn && spfn < epfn) {
-			/* if we went too far just stop searching */
-			if (zone_end_pfn(zone) <= spfn) {
-				*idx = U64_MAX;
-				break;
-			}
+		kmemleak_alloc_phys(start, size, 0);
 
-			if (out_spfn)
-				*out_spfn = max(zone->zone_start_pfn, spfn);
-			if (out_epfn)
-				*out_epfn = min(zone_end_pfn(zone), epfn);
-
-			return;
-		}
-
-		__next_mem_range(idx, zone_nid, MEMBLOCK_NONE,
-				 &memblock.memory, &memblock.reserved,
-				 &spa, &epa, NULL);
-	}
-
-	/* signal end of iteration */
-	if (out_spfn)
-		*out_spfn = ULONG_MAX;
-	if (out_epfn)
-		*out_epfn = 0;
+	/*
+	 * Some Virtual Machine platforms, such as Intel TDX or AMD SEV-SNP,
+	 * require memory to be accepted before it can be used by the
+	 * guest.
+	 *
+	 * Accept the memory of the allocated buffer.
+	 */
+	accept_memory(start, size);
 }
-
-#endif /* CONFIG_DEFERRED_STRUCT_PAGE_INIT */
 
 /**
  * memblock_alloc_range_nid - allocate boot memory block
@@ -1494,14 +1584,14 @@ phys_addr_t __init memblock_alloc_range_nid(phys_addr_t size,
 again:
 	found = memblock_find_in_range_node(size, align, start, end, nid,
 					    flags);
-	if (found && !memblock_reserve(found, size))
+	if (found && !__memblock_reserve(found, size, nid, MEMBLOCK_RSRV_KERN))
 		goto done;
 
 	if (numa_valid_node(nid) && !exact_nid) {
 		found = memblock_find_in_range_node(size, align, start,
 						    end, NUMA_NO_NODE,
 						    flags);
-		if (found && !memblock_reserve(found, size))
+		if (found && !memblock_reserve_kern(found, size))
 			goto done;
 	}
 
@@ -1515,28 +1605,7 @@ again:
 	return 0;
 
 done:
-	/*
-	 * Skip kmemleak for those places like kasan_init() and
-	 * early_pgtable_alloc() due to high volume.
-	 */
-	if (end != MEMBLOCK_ALLOC_NOLEAKTRACE)
-		/*
-		 * Memblock allocated blocks are never reported as
-		 * leaks. This is because many of these blocks are
-		 * only referred via the physical address which is
-		 * not looked up by kmemleak.
-		 */
-		kmemleak_alloc_phys(found, size, 0);
-
-	/*
-	 * Some Virtual Machine platforms, such as Intel TDX or AMD SEV-SNP,
-	 * require memory to be accepted before it can be used by the
-	 * guest.
-	 *
-	 * Accept the memory of the allocated buffer.
-	 */
-	accept_memory(found, size);
-
+	memblock_prep_allocation(found, size, end != MEMBLOCK_ALLOC_NOLEAKTRACE);
 	return found;
 }
 
@@ -1692,6 +1761,77 @@ void * __init memblock_alloc_try_nid_raw(
 }
 
 /**
+ * memblock_alloc_hugetlb - allocate boot memory for HugeTLB pages
+ * @size:      size of the memory to be allocated in bytes
+ * @nid:       nid of the free memory to find, %NUMA_NO_NODE for any node
+ * @exact_nid: only allocate from the specified nid. If %false, the specified
+ *             nid is tried first, and then all nodes are tried as fallback.
+ *
+ * HugeTLB pages are always aligned by their size, so the alignment matches
+ * @size. Since the memory is for userspace, mirrored memory is not used. The
+ * memory is not zeroed. Does not panic if request cannot be satisfied.
+ *
+ * Return:
+ * Virtual address of allocated memory block on success, %NULL on failure.
+ */
+void * __init memblock_alloc_hugetlb(phys_addr_t size, int nid, bool exact_nid)
+{
+	enum memblock_flags flags = choose_memblock_flags();
+	phys_addr_t addr, start = 0, end = MEMBLOCK_ALLOC_ACCESSIBLE;
+
+	memblock_dbg("%s: %llu bytes, nid=%d, exact_nid=%d %pS\n", __func__,
+		     (u64)size, nid, exact_nid, (void *)_RET_IP_);
+
+	/* Don't waste mirrored memory on HugeTLB pages. */
+	flags &= ~MEMBLOCK_MIRROR;
+retry:
+	/* HugeTLB pages are always aligned by their size. */
+	addr = memblock_find_in_range_node(size, size, start, end, nid, flags);
+	if (addr)
+		goto found;
+
+	/* Try all nodes if allowed. */
+	if (numa_valid_node(nid) && !exact_nid) {
+		nid = NUMA_NO_NODE;
+		/*
+		 * If a previous candidate overlapped with KHO scratch, it would
+		 * update start or end. Now that the search is opening to all
+		 * nodes, reset them.
+		 */
+		start = 0;
+		end = MEMBLOCK_ALLOC_ACCESSIBLE;
+
+		goto retry;
+	}
+
+	/* Found nothing... :-( */
+	return NULL;
+
+found:
+	/*
+	 * HugeTLB pages can be preserved with KHO and no preserved memory can
+	 * be in scratch. So retry if found address overlaps with scratch.
+	 *
+	 * Scratch areas are normally not very large, so this shouldn't take too
+	 * many retries.
+	 */
+	if (kho_scratch_overlap(addr, size)) {
+		if (memblock_bottom_up())
+			start = addr + size;
+		else
+			end = addr;
+
+		goto retry;
+	}
+
+	if (__memblock_reserve(addr, size, nid, MEMBLOCK_RSRV_KERN | MEMBLOCK_RSRV_HUGETLB))
+		return NULL;
+
+	memblock_prep_allocation(addr, size, true);
+	return phys_to_virt(addr);
+}
+
+/**
  * memblock_alloc_try_nid - allocate boot memory block
  * @size: size of memory block to be allocated in bytes
  * @align: alignment of the region and block's size
@@ -1727,31 +1867,23 @@ void * __init memblock_alloc_try_nid(
 }
 
 /**
- * memblock_free_late - free pages directly to buddy allocator
- * @base: phys starting address of the  boot memory block
- * @size: size of the boot memory block in bytes
+ * __memblock_alloc_or_panic - Try to allocate memory and panic on failure
+ * @size: size of memory block to be allocated in bytes
+ * @align: alignment of the region and block's size
+ * @func: caller func name
  *
- * This is only useful when the memblock allocator has already been torn
- * down, but we are still initializing the system.  Pages are released directly
- * to the buddy allocator.
+ * This function attempts to allocate memory using memblock_alloc,
+ * and in case of failure, it calls panic with the formatted message.
+ * This function should not be used directly, please use the macro memblock_alloc_or_panic.
  */
-void __init memblock_free_late(phys_addr_t base, phys_addr_t size)
+void *__init __memblock_alloc_or_panic(phys_addr_t size, phys_addr_t align,
+				       const char *func)
 {
-	phys_addr_t cursor, end;
+	void *addr = memblock_alloc(size, align);
 
-	end = base + size - 1;
-	memblock_dbg("%s: [%pa-%pa] %pS\n",
-		     __func__, &base, &end, (void *)_RET_IP_);
-	kmemleak_free_part_phys(base, size);
-	cursor = PFN_UP(base);
-	end = PFN_DOWN(base + size);
-
-	memblock_memsize_mod_kernel_size(-1 * ((long)(end - cursor) << PAGE_SHIFT));
-
-	for (; cursor < end; cursor++) {
-		memblock_free_pages(pfn_to_page(cursor), cursor, 0);
-		totalram_pages_inc();
-	}
+	if (unlikely(!addr))
+		panic("%s: Failed to allocate %pap bytes\n", func, &size);
+	return addr;
 }
 
 /*
@@ -1768,6 +1900,50 @@ phys_addr_t __init_memblock memblock_reserved_size(void)
 	return memblock.reserved.total_size;
 }
 
+phys_addr_t __init_memblock memblock_reserved_hugetlb_size(phys_addr_t limit, int nid)
+{
+	struct memblock_region *r;
+	phys_addr_t total = 0;
+
+	for_each_reserved_mem_region(r) {
+		phys_addr_t size = r->size;
+
+		if (r->base > limit)
+			break;
+
+		if (r->base + r->size > limit)
+			size = limit - r->base;
+
+		if (nid == memblock_get_region_node(r) || !numa_valid_node(nid))
+			if (r->flags & MEMBLOCK_RSRV_HUGETLB)
+				total += size;
+	}
+
+	return total;
+}
+
+phys_addr_t __init_memblock memblock_reserved_kern_size(phys_addr_t limit, int nid)
+{
+	struct memblock_region *r;
+	phys_addr_t total = 0;
+
+	for_each_reserved_mem_region(r) {
+		phys_addr_t size = r->size;
+
+		if (r->base > limit)
+			break;
+
+		if (r->base + r->size > limit)
+			size = limit - r->base;
+
+		if (nid == memblock_get_region_node(r) || !numa_valid_node(nid))
+			if (r->flags & MEMBLOCK_RSRV_KERN)
+				total += size;
+	}
+
+	return total;
+}
+
 /**
  * memblock_estimated_nr_free_pages - return estimated number of free pages
  * from memblock point of view
@@ -1782,7 +1958,8 @@ phys_addr_t __init_memblock memblock_reserved_size(void)
  */
 unsigned long __init memblock_estimated_nr_free_pages(void)
 {
-	return PHYS_PFN(memblock_phys_mem_size() - memblock_reserved_size());
+	return PHYS_PFN(memblock_phys_mem_size() -
+			memblock_reserved_kern_size(MEMBLOCK_ALLOC_ANYWHERE, NUMA_NO_NODE));
 }
 
 /* lowest address */
@@ -1797,7 +1974,6 @@ phys_addr_t __init_memblock memblock_end_of_DRAM(void)
 
 	return (memblock.memory.regions[idx].base + memblock.memory.regions[idx].size);
 }
-EXPORT_SYMBOL_GPL(memblock_end_of_DRAM);
 
 static phys_addr_t __init_memblock __find_max_addr(phys_addr_t limit)
 {
@@ -2072,283 +2248,6 @@ static int __init early_memblock(char *p)
 }
 early_param("memblock", early_memblock);
 
-#define NAME_SIZE	100
-struct memsize_rgn_struct {
-	phys_addr_t	base;
-	long		size;
-	bool		nomap;			/*  1/32 byte */
-	bool		reusable;		/*  1/32 byte */
-	char		name[NAME_SIZE];	/* 30/32 byte */
-};
-
-#define MAX_MEMBLOCK_MEMSIZE	100
-
-static struct memsize_rgn_struct memsize_rgn[MAX_MEMBLOCK_MEMSIZE] __initdata_memblock;
-static int memsize_rgn_count __initdata_memblock;
-static long memsize_memmap;
-static unsigned long memsize_code __initdata_memblock;
-static unsigned long memsize_data __initdata_memblock;
-static unsigned long memsize_ro __initdata_memblock;
-static unsigned long memsize_bss __initdata_memblock;
-static long memsize_reusable_size;
-
-enum memblock_memsize_state {
-	MEMBLOCK_MEMSIZE_NONE = 0,
-	MEMBLOCK_MEMSIZE_DEBUGFS,
-	MEMBLOCK_MEMSIZE_PROCFS,
-};
-
-static enum memblock_memsize_state memsize_state __initdata_memblock = MEMBLOCK_MEMSIZE_NONE;
-
-static int __init early_memblock_memsize(char *str)
-{
-	if (!str)
-		return -EINVAL;
-	if (strcmp(str, "none") == 0)
-		memsize_state = MEMBLOCK_MEMSIZE_NONE;
-	else if (strcmp(str, "debugfs") == 0)
-		memsize_state = MEMBLOCK_MEMSIZE_DEBUGFS;
-	else if (strcmp(str, "procfs") == 0)
-		memsize_state = MEMBLOCK_MEMSIZE_PROCFS;
-	else
-		return -EINVAL;
-	return 0;
-}
-early_param("memblock_memsize", early_memblock_memsize);
-
-void __init memblock_memsize_enable_tracking(void)
-{
-	memblock_memsize_tracking = true;
-}
-
-void __init memblock_memsize_disable_tracking(void)
-{
-	memblock_memsize_tracking = false;
-}
-
-void __init memblock_memsize_mod_memmap_size(long size)
-{
-	memsize_memmap += size;
-}
-
-void memblock_memsize_mod_kernel_size(long size)
-{
-	memsize_kinit += size;
-}
-
-void __init memblock_memsize_kernel_code_data(unsigned long code, unsigned long data,
-		unsigned long ro, unsigned long bss)
-{
-	memsize_code = code;
-	memsize_data = data;
-	memsize_ro = ro;
-	memsize_bss = bss;
-}
-
-static void __init_memblock memsize_get_valid_name(char *valid_name, const char *name)
-{
-	char *head, *tail, *found;
-	int valid_size;
-
-	head = (char *)name;
-	tail = head + strlen(name);
-
-	/* get tail position after valid char */
-	found = strchr(name, '@');
-	if (found)
-		tail = found;
-
-	valid_size = tail - head + 1;
-	if (valid_size > NAME_SIZE)
-		valid_size = NAME_SIZE;
-	strscpy(valid_name, head, valid_size);
-}
-
-void memblock_memsize_mod_reusable_size(long size)
-{
-	memsize_reusable_size += size;
-}
-
-static inline struct memsize_rgn_struct * __init_memblock memsize_get_new_rgn(void)
-{
-	if (memsize_rgn_count == ARRAY_SIZE(memsize_rgn)) {
-		pr_err("not enough space on memsize_rgn\n");
-		return NULL;
-	}
-	return &memsize_rgn[memsize_rgn_count++];
-}
-
-static bool __init_memblock memsize_update_nomap_region(const char *name, phys_addr_t base,
-					phys_addr_t size, bool nomap)
-{
-	int i;
-	struct memsize_rgn_struct *rmem_rgn, *new_rgn;
-
-	if (!name)
-		return false;
-
-	for (i = 0; i < memsize_rgn_count; i++)	{
-		rmem_rgn = &memsize_rgn[i];
-
-		/* skip either !nomap, !unknown, !overlap */
-		if (!rmem_rgn->nomap)
-			continue;
-		if (strcmp(rmem_rgn->name, "unknown"))
-			continue;
-		if (base + size <= rmem_rgn->base)
-			continue;
-		if (base >= rmem_rgn->base + rmem_rgn->size)
-			continue;
-
-		/* exactly same */
-		if (base == rmem_rgn->base && size == rmem_rgn->size) {
-			memsize_get_valid_name(rmem_rgn->name, name);
-			return true;
-		}
-
-		/* bigger */
-		if (base <= rmem_rgn->base &&
-				base + size >= rmem_rgn->base + rmem_rgn->size) {
-			memsize_get_valid_name(rmem_rgn->name, name);
-			rmem_rgn->base = base;
-			rmem_rgn->size = size;
-			return true;
-		}
-
-		/* intersect */
-		if (base < rmem_rgn->base ||
-				base + size > rmem_rgn->base + rmem_rgn->size) {
-			new_rgn = memsize_get_new_rgn();
-			if (!new_rgn)
-				return true;
-			new_rgn->base = base;
-			new_rgn->size = size;
-			new_rgn->nomap = nomap;
-			new_rgn->reusable = false;
-			memsize_get_valid_name(new_rgn->name, name);
-
-			if (base < rmem_rgn->base) {
-				rmem_rgn->size -= base + size - rmem_rgn->base;
-				rmem_rgn->base = base + size;
-			} else {
-				rmem_rgn->size -= rmem_rgn->base
-							+ rmem_rgn->size - base;
-			}
-			return true;
-		}
-
-		/* smaller */
-		new_rgn = memsize_get_new_rgn();
-		if (!new_rgn)
-			return true;
-		new_rgn->base = base;
-		new_rgn->size = size;
-		new_rgn->nomap = nomap;
-		new_rgn->reusable = false;
-		memsize_get_valid_name(new_rgn->name, name);
-
-		if (base == rmem_rgn->base && size < rmem_rgn->size) {
-			rmem_rgn->base = base + size;
-			rmem_rgn->size -= size;
-		} else if (base + size == rmem_rgn->base + rmem_rgn->size) {
-			rmem_rgn->size -= size;
-		} else {
-			new_rgn = memsize_get_new_rgn();
-			if (!new_rgn)
-				return true;
-			new_rgn->base = base + size;
-			new_rgn->size = (rmem_rgn->base + rmem_rgn->size)
-					- (base + size);
-			new_rgn->nomap = nomap;
-			new_rgn->reusable = false;
-			strscpy(new_rgn->name, "unknown", sizeof(new_rgn->name));
-			rmem_rgn->size = base - rmem_rgn->base;
-		}
-		return true;
-	}
-
-	return false;
-}
-
-void __init_memblock memblock_memsize_record(const char *name, phys_addr_t base,
-			     phys_addr_t size, bool nomap, bool reusable)
-{
-	struct memsize_rgn_struct *rgn;
-	phys_addr_t end;
-
-	if (name && memsize_state == MEMBLOCK_MEMSIZE_NONE)
-		return;
-
-	if (memsize_rgn_count == MAX_MEMBLOCK_MEMSIZE) {
-		pr_err("not enough space on memsize_rgn\n");
-		return;
-	}
-
-	if (memsize_update_nomap_region(name, base, size, nomap))
-		return;
-
-	rgn = memsize_get_new_rgn();
-	if (!rgn)
-		return;
-
-	rgn->base = base;
-	rgn->size = size;
-	rgn->nomap = nomap;
-	rgn->reusable = reusable;
-
-	if (!name)
-		strscpy(rgn->name, "unknown", sizeof(rgn->name));
-	else
-		memsize_get_valid_name(rgn->name, name);
-	end = base + size - 1;
-	memblock_dbg("%s %pa..%pa nomap:%d reusable:%d\n",
-		     __func__, &base, &end, nomap, reusable);
-}
-
-void __init memblock_memsize_detect_hole(void)
-{
-	phys_addr_t base, end;
-	phys_addr_t prev_end, hole_sz;
-	int idx;
-	struct memblock_region *rgn;
-	int memblock_cnt = (int)memblock.memory.cnt;
-
-	/* assume that the hole size is less than 1 GB */
-	for_each_memblock_type(idx, (&memblock.memory), rgn) {
-		prev_end = (idx == 0) ? round_down(rgn->base, SZ_1G) : end;
-		base = rgn->base;
-		end = rgn->base + rgn->size;
-
-		/* only for the last region, check a hole after the region */
-		if (idx + 1 == memblock_cnt) {
-			hole_sz = round_up(end, SZ_1G) - end;
-			if (hole_sz)
-				memblock_memsize_record(NULL, end, hole_sz,
-							true, false);
-		}
-
-		/* for each region, check a hole prior to the region */
-		hole_sz = base - prev_end;
-		if (!hole_sz)
-			continue;
-		if (hole_sz < SZ_1G) {
-			memblock_memsize_record(NULL, prev_end, hole_sz, true,
-						false);
-		} else {
-			phys_addr_t hole_sz1, hole_sz2;
-
-			hole_sz1 = round_up(prev_end, SZ_1G) - prev_end;
-			if (hole_sz1)
-				memblock_memsize_record(NULL, prev_end,
-							hole_sz1, true, false);
-			hole_sz2 = base % SZ_1G;
-			if (hole_sz2)
-				memblock_memsize_record(NULL, base - hole_sz2,
-							hole_sz2, true, false);
-		}
-	}
-}
-
 static void __init free_memmap(unsigned long start_pfn, unsigned long end_pfn)
 {
 	struct page *start_pg, *end_pg;
@@ -2422,10 +2321,8 @@ static void __init free_unused_memmap(void)
 	}
 
 #ifdef CONFIG_SPARSEMEM
-	if (!IS_ALIGNED(prev_end, PAGES_PER_SECTION)) {
-		prev_end = pageblock_align(end);
+	if (!IS_ALIGNED(prev_end, PAGES_PER_SECTION))
 		free_memmap(prev_end, ALIGN(prev_end, PAGES_PER_SECTION));
-	}
 #endif
 }
 
@@ -2449,7 +2346,7 @@ static void __init __free_pages_memory(unsigned long start, unsigned long end)
 		while (start + (1UL << order) > end)
 			order--;
 
-		memblock_free_pages(pfn_to_page(start), start, order);
+		memblock_free_pages(start, order);
 
 		start += (1UL << order);
 	}
@@ -2459,26 +2356,42 @@ static unsigned long __init __free_memory_core(phys_addr_t start,
 				 phys_addr_t end)
 {
 	unsigned long start_pfn = PFN_UP(start);
-	unsigned long end_pfn = min_t(unsigned long,
-				      PFN_DOWN(end), max_low_pfn);
+	unsigned long end_pfn = PFN_DOWN(end);
 
-	unsigned long start_align_up = PFN_ALIGN(start);
-	unsigned long end_align_down = PFN_PHYS(end_pfn);
+	if (!IS_ENABLED(CONFIG_HIGHMEM) && end_pfn > max_low_pfn)
+		end_pfn = max_low_pfn;
 
-	if (start_pfn >= end_pfn) {
-		memblock_memsize_mod_kernel_size(end - start);
-	} else {
-		if (start_align_up > start)
-			memblock_memsize_mod_kernel_size(start_align_up - start);
-		if (end_pfn != max_low_pfn && end_align_down < end)
-			memblock_memsize_mod_kernel_size(end - end_align_down);
-	}
 	if (start_pfn >= end_pfn)
 		return 0;
 
 	__free_pages_memory(start_pfn, end_pfn);
 
 	return end_pfn - start_pfn;
+}
+
+/*
+ * Initialised pages do not have PageReserved set. This function is called
+ * for each reserved range and marks the pages PageReserved.
+ * When deferred initialization of struct pages is enabled it also ensures
+ * that struct pages are properly initialised.
+ */
+static void __init memmap_init_reserved_range(phys_addr_t start,
+					      phys_addr_t end, int nid)
+{
+	unsigned long pfn;
+
+	for_each_valid_pfn(pfn, PFN_DOWN(start), PFN_UP(end)) {
+		struct page *page = pfn_to_page(pfn);
+
+		init_deferred_page(pfn, nid);
+
+		/*
+		 * no need for atomic set_bit because the struct
+		 * page is not visible yet so nobody should
+		 * access it yet.
+		 */
+		__SetPageReserved(page);
+	}
 }
 
 static void __init memmap_init_reserved_pages(void)
@@ -2500,7 +2413,7 @@ repeat:
 		end = start + region->size;
 
 		if (memblock_is_nomap(region))
-			reserve_bootmem_region(start, end, nid);
+			memmap_init_reserved_range(start, end, nid);
 
 		memblock_set_node(start, region->size, &memblock.reserved, nid);
 	}
@@ -2525,7 +2438,7 @@ repeat:
 			if (!numa_valid_node(nid))
 				nid = early_pfn_to_nid(PFN_DOWN(start));
 
-			reserve_bootmem_region(start, end, nid);
+			memmap_init_reserved_range(start, end, nid);
 		}
 	}
 }
@@ -2585,10 +2498,9 @@ void __init memblock_free_all(void)
 	free_unused_memmap();
 	reset_all_zones_managed_pages();
 
+	memblock_clear_kho_scratch_only();
 	pages = free_low_memory_core_early();
 	totalram_pages_add(pages);
-
-	memblock_memsize_disable_tracking();
 }
 
 /* Keep a table to reserve named memory */
@@ -2630,22 +2542,6 @@ static struct reserve_mem_table *reserve_mem_find_by_name_nolock(const char *nam
 	return NULL;
 }
 
-const char *reserve_mem_find_name(phys_addr_t addr)
-{
-	struct reserve_mem_table *map;
-	int i;
-
-	for (i = 0; i < reserved_mem_count; i++) {
-		map = &reserved_mem_table[i];
-		if (!map->size)
-			continue;
-		if (map->start <= (unsigned long)addr &&
-		    (unsigned long)addr < map->start + map->size)
-			return map->name;
-	}
-	return NULL;
-}
-
 /**
  * reserve_mem_find_by_name - Find reserved memory region with a given name
  * @name: The name that is attached to a reserved memory region
@@ -2673,7 +2569,7 @@ EXPORT_SYMBOL_GPL(reserve_mem_find_by_name);
 
 /**
  * reserve_mem_release_by_name - Release reserved memory region with a given name
- * @name: The name that is attatched to a reserved memory region
+ * @name: The name that is attached to a reserved memory region
  *
  * Forcibly release the pages in the reserved memory region so that those memory
  * can be used as free memory. After released the reserved region size becomes 0.
@@ -2700,6 +2596,207 @@ int reserve_mem_release_by_name(const char *name)
 	return 1;
 }
 
+#ifdef CONFIG_MEMBLOCK_KHO_SCRATCH
+__init void memblock_set_kho_scratch_only(void)
+{
+	kho_scratch_only = true;
+}
+
+__init void memblock_clear_kho_scratch_only(void)
+{
+	kho_scratch_only = false;
+}
+#endif
+
+#ifdef CONFIG_KEXEC_HANDOVER
+
+static int __init reserved_mem_preserve(void)
+{
+	unsigned int nr_preserved = 0;
+	int err;
+
+	for (unsigned int i = 0; i < reserved_mem_count; i++, nr_preserved++) {
+		struct reserve_mem_table *map = &reserved_mem_table[i];
+		struct page *page = phys_to_page(map->start);
+		unsigned int nr_pages = map->size >> PAGE_SHIFT;
+
+		err = kho_preserve_pages(page, nr_pages);
+		if (err)
+			goto err_unpreserve;
+	}
+
+	return 0;
+
+err_unpreserve:
+	for (unsigned int i = 0; i < nr_preserved; i++) {
+		struct reserve_mem_table *map = &reserved_mem_table[i];
+		struct page *page = phys_to_page(map->start);
+		unsigned int nr_pages = map->size >> PAGE_SHIFT;
+
+		kho_unpreserve_pages(page, nr_pages);
+	}
+
+	return err;
+}
+
+static int __init prepare_kho_fdt(void)
+{
+	struct page *fdt_page;
+	void *fdt;
+	int err;
+
+	fdt_page = alloc_page(GFP_KERNEL);
+	if (!fdt_page) {
+		err = -ENOMEM;
+		goto err_report;
+	}
+
+	fdt = page_to_virt(fdt_page);
+	err = kho_preserve_pages(fdt_page, 1);
+	if (err)
+		goto err_free_fdt;
+
+	err |= fdt_create(fdt, PAGE_SIZE);
+	err |= fdt_finish_reservemap(fdt);
+	err |= fdt_begin_node(fdt, "");
+	err |= fdt_property_string(fdt, "compatible", MEMBLOCK_KHO_NODE_COMPATIBLE);
+
+	for (unsigned int i = 0; !err && i < reserved_mem_count; i++) {
+		struct reserve_mem_table *map = &reserved_mem_table[i];
+
+		err |= fdt_begin_node(fdt, map->name);
+		err |= fdt_property_string(fdt, "compatible", RESERVE_MEM_KHO_NODE_COMPATIBLE);
+		err |= fdt_property(fdt, "start", &map->start, sizeof(map->start));
+		err |= fdt_property(fdt, "size", &map->size, sizeof(map->size));
+		err |= fdt_end_node(fdt);
+	}
+	err |= fdt_end_node(fdt);
+	err |= fdt_finish(fdt);
+
+	if (err)
+		goto err_unpreserve_fdt;
+
+	err = kho_add_subtree(MEMBLOCK_KHO_FDT, fdt, fdt_totalsize(fdt));
+	if (err)
+		goto err_unpreserve_fdt;
+
+	err = reserved_mem_preserve();
+	if (err)
+		goto err_remove_subtree;
+
+	return 0;
+
+err_remove_subtree:
+	kho_remove_subtree(fdt);
+err_unpreserve_fdt:
+	kho_unpreserve_pages(fdt_page, 1);
+err_free_fdt:
+	put_page(fdt_page);
+err_report:
+	pr_err("failed to prepare memblock FDT for KHO: %d\n", err);
+
+	return err;
+}
+
+static int __init reserve_mem_init(void)
+{
+	int err;
+
+	if (!kho_is_enabled() || !reserved_mem_count)
+		return 0;
+
+	err = prepare_kho_fdt();
+	if (err)
+		return err;
+	return err;
+}
+late_initcall(reserve_mem_init);
+
+static void *__init reserve_mem_kho_retrieve_fdt(void)
+{
+	phys_addr_t fdt_phys;
+	static void *fdt;
+	int err;
+
+	if (fdt)
+		return fdt;
+
+	err = kho_retrieve_subtree(MEMBLOCK_KHO_FDT, &fdt_phys, NULL);
+	if (err) {
+		if (err != -ENOENT)
+			pr_warn("failed to retrieve FDT '%s' from KHO: %d\n",
+				MEMBLOCK_KHO_FDT, err);
+		return NULL;
+	}
+
+	fdt = phys_to_virt(fdt_phys);
+
+	err = fdt_node_check_compatible(fdt, 0, MEMBLOCK_KHO_NODE_COMPATIBLE);
+	if (err) {
+		pr_warn("FDT '%s' is incompatible with '%s': %d\n",
+			MEMBLOCK_KHO_FDT, MEMBLOCK_KHO_NODE_COMPATIBLE, err);
+		fdt = NULL;
+	}
+
+	return fdt;
+}
+
+static bool __init reserve_mem_kho_revive(const char *name, phys_addr_t size,
+					  phys_addr_t align)
+{
+	int err, len_start, len_size, offset;
+	const phys_addr_t *p_start, *p_size;
+	const void *fdt;
+
+	fdt = reserve_mem_kho_retrieve_fdt();
+	if (!fdt)
+		return false;
+
+	offset = fdt_subnode_offset(fdt, 0, name);
+	if (offset < 0) {
+		pr_warn("FDT '%s' has no child '%s': %d\n",
+			MEMBLOCK_KHO_FDT, name, offset);
+		return false;
+	}
+	err = fdt_node_check_compatible(fdt, offset, RESERVE_MEM_KHO_NODE_COMPATIBLE);
+	if (err) {
+		pr_warn("Node '%s' is incompatible with '%s': %d\n",
+			name, RESERVE_MEM_KHO_NODE_COMPATIBLE, err);
+		return false;
+	}
+
+	p_start = fdt_getprop(fdt, offset, "start", &len_start);
+	p_size = fdt_getprop(fdt, offset, "size", &len_size);
+	if (!p_start || len_start != sizeof(*p_start) || !p_size ||
+	    len_size != sizeof(*p_size)) {
+		return false;
+	}
+
+	if (*p_start & (align - 1)) {
+		pr_warn("KHO reserve-mem '%s' has wrong alignment (0x%lx, 0x%lx)\n",
+			name, (long)align, (long)*p_start);
+		return false;
+	}
+
+	if (*p_size != size) {
+		pr_warn("KHO reserve-mem '%s' has wrong size (0x%lx != 0x%lx)\n",
+			name, (long)*p_size, (long)size);
+		return false;
+	}
+
+	reserved_mem_add(*p_start, size, name);
+	pr_info("Revived memory reservation '%s' from KHO\n", name);
+
+	return true;
+}
+#else
+static bool __init reserve_mem_kho_revive(const char *name, phys_addr_t size,
+					  phys_addr_t align)
+{
+	return false;
+}
+#endif /* CONFIG_KEXEC_HANDOVER */
+
 /*
  * Parse reserve_mem=nn:align:name
  */
@@ -2711,23 +2808,25 @@ static int __init reserve_mem(char *p)
 	int len;
 
 	if (!p)
-		return -EINVAL;
+		goto err_param;
 
 	/* Check if there's room for more reserved memory */
-	if (reserved_mem_count >= RESERVE_MEM_MAX_ENTRIES)
+	if (reserved_mem_count >= RESERVE_MEM_MAX_ENTRIES) {
+		pr_err("reserve_mem: no more room for reserved memory\n");
 		return -EBUSY;
+	}
 
 	oldp = p;
 	size = memparse(p, &p);
 	if (!size || p == oldp)
-		return -EINVAL;
+		goto err_param;
 
 	if (*p != ':')
-		return -EINVAL;
+		goto err_param;
 
 	align = memparse(p+1, &p);
 	if (*p != ':')
-		return -EINVAL;
+		goto err_param;
 
 	/*
 	 * memblock_phys_alloc() doesn't like a zero size align,
@@ -2741,7 +2840,7 @@ static int __init reserve_mem(char *p)
 
 	/* name needs to have length but not too big */
 	if (!len || len >= RESERVE_MEM_NAME_SIZE)
-		return -EINVAL;
+		goto err_param;
 
 	/* Make sure that name has text */
 	for (p = name; *p; p++) {
@@ -2749,29 +2848,45 @@ static int __init reserve_mem(char *p)
 			break;
 	}
 	if (!*p)
-		return -EINVAL;
+		goto err_param;
 
 	/* Make sure the name is not already used */
-	if (reserve_mem_find_by_name(name, &start, &tmp))
+	if (reserve_mem_find_by_name(name, &start, &tmp)) {
+		pr_err("reserve_mem: name \"%s\" was already used\n", name);
 		return -EBUSY;
+	}
 
+	/* Pick previous allocations up from KHO if available */
+	if (reserve_mem_kho_revive(name, size, align))
+		return 1;
+
+	/* TODO: Allocation must be outside of scratch region */
 	start = memblock_phys_alloc(size, align);
-	if (!start)
+	if (!start) {
+		pr_err("reserve_mem: memblock allocation failed\n");
 		return -ENOMEM;
+	}
 
 	reserved_mem_add(start, size, name);
 
 	return 1;
+err_param:
+	pr_err("reserve_mem: empty or malformed parameter\n");
+	return -EINVAL;
 }
 __setup("reserve_mem=", reserve_mem);
 
-#if defined(CONFIG_DEBUG_FS) && defined(CONFIG_ARCH_KEEP_MEMBLOCK)
+#ifdef CONFIG_DEBUG_FS
+#ifdef CONFIG_ARCH_KEEP_MEMBLOCK
 static const char * const flagname[] = {
 	[ilog2(MEMBLOCK_HOTPLUG)] = "HOTPLUG",
 	[ilog2(MEMBLOCK_MIRROR)] = "MIRROR",
 	[ilog2(MEMBLOCK_NOMAP)] = "NOMAP",
 	[ilog2(MEMBLOCK_DRIVER_MANAGED)] = "DRV_MNG",
 	[ilog2(MEMBLOCK_RSRV_NOINIT)] = "RSV_NIT",
+	[ilog2(MEMBLOCK_RSRV_KERN)] = "RSV_KERN",
+	[ilog2(MEMBLOCK_KHO_SCRATCH)] = "KHO_SCRATCH",
+	[ilog2(MEMBLOCK_RSRV_HUGETLB)] = "RSV_HUGETLB",
 };
 
 static int memblock_debug_show(struct seq_file *m, void *private)
@@ -2814,164 +2929,8 @@ static int memblock_debug_show(struct seq_file *m, void *private)
 }
 DEFINE_SHOW_ATTRIBUTE(memblock_debug);
 
-/* assume that freeing region is NOT bigger than the previous region */
-static void memblock_memsize_free(phys_addr_t free_base,
-						  phys_addr_t free_size)
+static inline void memblock_debugfs_expose_arrays(struct dentry *root)
 {
-	int i;
-	struct memsize_rgn_struct *rgn;
-	phys_addr_t free_end, end;
-
-	free_end = free_base + free_size - 1;
-	memblock_dbg("%s %pa..%pa\n",
-		     __func__, &free_base, &free_end);
-
-	for (i = 0; i < memsize_rgn_count; i++) {
-		rgn = &memsize_rgn[i];
-
-		end = rgn->base + rgn->size;
-		if (free_base < rgn->base ||
-		    free_base >= end)
-			continue;
-
-		free_end = free_base + free_size;
-		if (free_base == rgn->base) {
-			rgn->size -= free_size;
-			if (rgn->size != 0)
-				rgn->base += free_size;
-		} else if (free_end == end) {
-			rgn->size -= free_size;
-		} else {
-			memblock_memsize_record(rgn->name, free_end,
-				end - free_end, rgn->nomap, rgn->reusable);
-			rgn->size = free_base - rgn->base;
-		}
-	}
-}
-
-static int memsize_rgn_cmp(const void *a, const void *b)
-{
-	const struct memsize_rgn_struct *ra = a, *rb = b;
-
-	if (ra->base > rb->base)
-		return -1;
-
-	if (ra->base < rb->base)
-		return 1;
-
-	return 0;
-}
-
-/* assume that freed size is always 64 KB aligned */
-static inline void memblock_memsize_check_size(struct memsize_rgn_struct *rgn)
-{
-	phys_addr_t phy, end, freed = 0;
-	bool has_freed = false;
-	struct page *page;
-
-	if (rgn->reusable || rgn->nomap)
-		return;
-
-	phy = rgn->base;
-	end = rgn->base + rgn->size;
-	while (phy < end) {
-		unsigned long pfn = __phys_to_pfn(phy);
-
-		if (!pfn_valid(pfn))
-			return;
-		page = pfn_to_page(pfn);
-		if (!has_freed && !PageReserved(page)) {
-			has_freed = true;
-			freed = phy;
-		} else if (has_freed && PageReserved(page)) {
-			has_freed = false;
-			memblock_memsize_free(freed, phy - freed);
-		}
-
-		if (has_freed && (phy + SZ_64K >= end))
-			memblock_memsize_free(freed, end - freed);
-
-		/* check the first page only */
-		phy += SZ_64K;
-	}
-}
-
-static int memblock_memsize_show(struct seq_file *m, void *private)
-{
-	int i;
-	struct memsize_rgn_struct *rgn;
-	unsigned long reserved = 0, reusable = 0, total;
-	unsigned long system = totalram_pages() << PAGE_SHIFT;
-	unsigned long etc;
-
-	etc = memsize_kinit;
-	etc -= memsize_code + memsize_data + memsize_ro + memsize_bss +
-		memsize_memmap;
-
-	system += memsize_reusable_size;
-	sort(memsize_rgn, memsize_rgn_count,
-	     sizeof(memsize_rgn[0]), memsize_rgn_cmp, NULL);
-	for (i = 0; i < memsize_rgn_count; i++) {
-		phys_addr_t base, end;
-		long size;
-
-		rgn = &memsize_rgn[i];
-		memblock_memsize_check_size(rgn);
-		base = rgn->base;
-		size = rgn->size;
-		end = base + size;
-
-		seq_printf(m, "0x%pK-0x%pK 0x%08lx ( %7lu KB ) %s %s %s\n",
-			   (void *)base, (void *)end,
-			   size, DIV_ROUND_UP(size, SZ_1K),
-			   rgn->nomap ? "nomap" : "  map",
-			   rgn->reusable ? "reusable" : "unusable",
-			   rgn->name);
-		if (rgn->reusable)
-			reusable += (unsigned long)rgn->size;
-		else
-			reserved += (unsigned long)rgn->size;
-	}
-
-	total = memsize_kinit + reserved + system;
-
-	seq_puts(m, "\n");
-	seq_printf(m, "Reserved    : %7lu KB\n",
-		   DIV_ROUND_UP(memsize_kinit + reserved, SZ_1K));
-	seq_printf(m, " .kernel    : %7lu KB\n",
-		   DIV_ROUND_UP(memsize_kinit, SZ_1K));
-	seq_printf(m, "  .text     : %7lu KB\n"
-		      "  .rwdata   : %7lu KB\n"
-		      "  .rodata   : %7lu KB\n"
-		      "  .bss      : %7lu KB\n"
-		      "  .memmap   : %7lu KB\n"
-		      "  .etc      : %7lu KB\n",
-			DIV_ROUND_UP(memsize_code, SZ_1K),
-			DIV_ROUND_UP(memsize_data, SZ_1K),
-			DIV_ROUND_UP(memsize_ro, SZ_1K),
-			DIV_ROUND_UP(memsize_bss, SZ_1K),
-			DIV_ROUND_UP(memsize_memmap, SZ_1K),
-			DIV_ROUND_UP(etc, SZ_1K));
-	seq_printf(m, " .unusable  : %7lu KB\n",
-		   DIV_ROUND_UP(reserved, SZ_1K));
-	seq_printf(m, "System      : %7lu KB\n",
-		   DIV_ROUND_UP(system, SZ_1K));
-	seq_printf(m, " .common    : %7lu KB\n",
-		   DIV_ROUND_UP(system - reusable, SZ_1K));
-	seq_printf(m, " .reusable  : %7lu KB\n",
-		   DIV_ROUND_UP(reusable, SZ_1K));
-	seq_printf(m, "Total       : %7lu KB ( %5lu.%02lu MB )\n",
-		   DIV_ROUND_UP(total, SZ_1K),
-		   total >> 20, ((total % SZ_1M) * 100) >> 20);
-	return 0;
-}
-
-DEFINE_SHOW_ATTRIBUTE(memblock_memsize);
-
-static int __init memblock_init_debugfs(void)
-{
-	struct dentry *root = debugfs_create_dir("memblock", NULL);
-
 	debugfs_create_file("memory", 0444, root,
 			    &memblock.memory, &memblock_debug_fops);
 	debugfs_create_file("reserved", 0444, root,
@@ -2980,13 +2939,48 @@ static int __init memblock_init_debugfs(void)
 	debugfs_create_file("physmem", 0444, root, &physmem,
 			    &memblock_debug_fops);
 #endif
-	if (memsize_state == MEMBLOCK_MEMSIZE_DEBUGFS)
-		debugfs_create_file("memsize", 0444, root, NULL,
-				    &memblock_memsize_fops);
-	else if (memsize_state == MEMBLOCK_MEMSIZE_PROCFS)
-		proc_create_single("memsize", 0, NULL,
-				    memblock_memsize_show);
+}
 
+#else
+
+static inline void memblock_debugfs_expose_arrays(struct dentry *root) { }
+
+#endif /* CONFIG_ARCH_KEEP_MEMBLOCK */
+
+static int memblock_reserve_mem_show(struct seq_file *m, void *private)
+{
+	struct reserve_mem_table *map;
+	char txtsz[16];
+
+	guard(mutex)(&reserve_mem_lock);
+	for (int i = 0; i < reserved_mem_count; i++) {
+		map = &reserved_mem_table[i];
+		if (!map->size)
+			continue;
+
+		memset(txtsz, 0, sizeof(txtsz));
+		string_get_size(map->size, 1, STRING_UNITS_2, txtsz, sizeof(txtsz));
+		seq_printf(m, "%s\t\t(%s)\n", map->name, txtsz);
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(memblock_reserve_mem);
+
+static int __init memblock_init_debugfs(void)
+{
+	struct dentry *root;
+
+	if (!IS_ENABLED(CONFIG_ARCH_KEEP_MEMBLOCK) && !reserved_mem_count)
+		return 0;
+
+	root = debugfs_create_dir("memblock", NULL);
+
+	if (reserved_mem_count)
+		debugfs_create_file("reserve_mem_param", 0444, root, NULL,
+				    &memblock_reserve_mem_fops);
+
+	memblock_debugfs_expose_arrays(root);
 	return 0;
 }
 __initcall(memblock_init_debugfs);

@@ -3,11 +3,6 @@
  * Archs are free to supply their own linker scripts.  ld will
  * combine them automatically.
  */
-#ifdef CONFIG_UNWIND_TABLES
-#define DISCARD_EH_FRAME
-#else
-#define DISCARD_EH_FRAME	*(.eh_frame)
-#endif
 
 #include <asm-generic/codetag.lds.h>
 
@@ -16,12 +11,12 @@ SECTIONS {
 		*(.discard)
 		*(.discard.*)
 		*(.export_symbol)
+		*(.no_trim_symbol)
 	}
 
-	__ksymtab		0 : { *(SORT(___ksymtab+*)) }
-	__ksymtab_gpl		0 : { *(SORT(___ksymtab_gpl+*)) }
-	__kcrctab		0 : { *(SORT(___kcrctab+*)) }
-	__kcrctab_gpl		0 : { *(SORT(___kcrctab_gpl+*)) }
+	__ksymtab		0 : ALIGN(8) { *(SORT(___ksymtab+*)) }
+	__kcrctab		0 : ALIGN(4) { *(SORT(___kcrctab+*)) }
+	__kflagstab		0 : ALIGN(1) { *(SORT(___kflagstab+*)) }
 
 	.ctors			0 : ALIGN(8) { *(SORT(.ctors.*)) *(.ctors) }
 	.init_array		0 : ALIGN(8) { *(SORT(.init_array.*)) *(.init_array) }
@@ -29,64 +24,36 @@ SECTIONS {
 	.altinstructions	0 : ALIGN(8) { KEEP(*(.altinstructions)) }
 	__bug_table		0 : ALIGN(8) { KEEP(*(__bug_table)) }
 	__jump_table		0 : ALIGN(8) { KEEP(*(__jump_table)) }
+	__ex_table		0 : ALIGN(4) { KEEP(*(__ex_table)) }
 
-	__patchable_function_entries : { *(__patchable_function_entries) }
+	__patchable_function_entries 0 : { *(__patchable_function_entries) }
+
+	.init.klp_funcs		0 : ALIGN(8) { KEEP(*(.init.klp_funcs)) }
+	.init.klp_objects	0 : ALIGN(8) { KEEP(*(.init.klp_objects)) }
 
 #ifdef CONFIG_ARCH_USES_CFI_TRAPS
-	__kcfi_traps 		: { KEEP(*(.kcfi_traps)) }
+	__kcfi_traps		0 : { KEEP(*(.kcfi_traps)) }
 #endif
 
-#if IS_ENABLED(CONFIG_CRYPTO_FIPS140_MOD)
-	/*
-	 * The FIPS140 module incorporates copies of builtin code, which gets
-	 * integrity checked at module load time, and registered in a way that
-	 * ensures that the integrity checked versions supersede the builtin
-	 * ones.  These objects are compiled as builtin code, and so their init
-	 * hooks will be exported from the binary in the same way as builtin
-	 * initcalls are, i.e., annotated with a level that defines the order
-	 * in which the hooks are expected to be invoked.
-	 */
-#define INIT_CALLS_LEVEL(level)						\
-		KEEP(*(.initcall##level##.init*))			\
-		KEEP(*(.initcall##level##s.init*))
-
-	.initcalls : {
-		*(.initcalls._start)
-		INIT_CALLS_LEVEL(0)
-		INIT_CALLS_LEVEL(1)
-		INIT_CALLS_LEVEL(2)
-		INIT_CALLS_LEVEL(3)
-		INIT_CALLS_LEVEL(4)
-		INIT_CALLS_LEVEL(5)
-		INIT_CALLS_LEVEL(rootfs)
-		INIT_CALLS_LEVEL(6)
-		INIT_CALLS_LEVEL(7)
-		*(.initcalls._end)
+#ifndef CONFIG_ARCH_WANTS_MODULES_TEXT_SECTIONS
+	.text			0 : {
+		*(.text .text.[0-9a-zA-Z_]*)
 	}
 #endif
 
-	.bss : {
+	.bss			0 : {
 		*(.bss .bss.[0-9a-zA-Z_]*)
 		*(.bss..L*)
 	}
 
-	.data : {
+	.data			0 : {
 		*(.data .data.[0-9a-zA-Z_]*)
 		*(.data..L*)
 	}
 
-	.rodata : {
-		*(.rodata.._start)
+	.rodata			0 : {
 		*(.rodata .rodata.[0-9a-zA-Z_]*)
 		*(.rodata..L*)
-		*(.rodata.._end)
-	}
-
-	.text : {
-		*(.text.._start)
-		*(.text .text.[0-9a-zA-Z_]*)
-		*(.text.._end)
-		*(.text.._fips140_unchecked)
 	}
 
 	MOD_SEPARATE_CODETAG_SECTIONS()

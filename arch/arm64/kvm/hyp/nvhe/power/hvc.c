@@ -11,37 +11,52 @@ struct hvc_power_domain {
 	const struct kvm_power_domain_ops	*ops;
 };
 
-struct hvc_power_domain handlers[MAX_POWER_DOMAINS];
+/*
+ * Written once per domain at driver init, read by host HVCs on any CPU: @ops
+ * is published last, with release semantics.
+ */
+static struct hvc_power_domain handlers[MAX_POWER_DOMAINS];
 
 int pkvm_init_hvc_pd(struct kvm_power_domain *pd,
 		     const struct kvm_power_domain_ops *ops)
 {
+	struct hvc_power_domain *handler;
+
 	if (pd->device_id >= MAX_POWER_DOMAINS)
 		return -E2BIG;
 
-	handlers[pd->device_id].ops = ops;
-	handlers[pd->device_id].pd = pd;
+	if (!ops || !ops->power_on || !ops->power_off)
+		return -EINVAL;
+
+	handler = &handlers[pd->device_id];
+	if (handler->ops)
+		return -EBUSY;
+
+	handler->pd = pd;
+	/* Publish after @pd, paired with pkvm_host_hvc_pd() */
+	smp_store_release(&handler->ops, ops);
 
 	return 0;
 }
 
 int pkvm_host_hvc_pd(u64 device_id, u64 on)
 {
-	struct hvc_power_domain *pd;
+	const struct kvm_power_domain_ops *ops;
+	struct hvc_power_domain *handler;
 
 	if (device_id >= MAX_POWER_DOMAINS)
 		return -E2BIG;
 
 	device_id = array_index_nospec(device_id, MAX_POWER_DOMAINS);
-	pd = &handlers[device_id];
+	handler = &handlers[device_id];
 
-	if (!pd->ops)
+	/* Paired with the release in pkvm_init_hvc_pd(), @pd is valid after it */
+	ops = smp_load_acquire(&handler->ops);
+	if (!ops)
 		return -ENOENT;
 
 	if (on)
-		pd->ops->power_on(pd->pd);
-	else
-		pd->ops->power_off(pd->pd);
+		return ops->power_on(handler->pd);
 
-	return 0;
+	return ops->power_off(handler->pd);
 }

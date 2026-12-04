@@ -5,21 +5,19 @@
  * Simple module for pKVM SMC filtering.
  */
 
+#include <linux/kvm_host.h>
 #include <asm/kvm_pkvm_module.h>
 #include <linux/arm-smccc.h>
 #include <linux/bsearch.h>
 
 #include "events.h"
-#define HYP_EVENT_FILE ../../../../drivers/misc/pkvm-smc/pkvm/events.h
-#include <nvhe/define_events.h>
+#define HYP_EVENT_FILE "events.h"
+#include <nvhe/trace/define_events.h>
 
 const struct pkvm_module_ops *pkvm_ops;
 bool permissive;
 
-#ifdef CONFIG_TRACING
-extern char __hyp_event_ids_start[];
-extern char __hyp_event_ids_end[];
-
+#ifdef CONFIG_NVHE_EL2_TRACING
 void *tracing_reserve_entry(unsigned long length)
 {
 	return pkvm_ops->tracing_reserve_entry(length);
@@ -109,7 +107,7 @@ static inline int match_smc(const void *key, const void *elt)
  * Block all by default.
  * return false will allow the SMC to be forwarded.
  */
-bool filter_smc(struct user_pt_regs *regs)
+static bool filter_smc(struct user_pt_regs *regs)
 {
 	u64 smc_id = regs->regs[0];
 	/*
@@ -131,6 +129,8 @@ bool filter_smc(struct user_pt_regs *regs)
 
 	return entry->cb ? entry->cb(regs) : false;
 }
+
+int pkvm_smc_filter_hyp_init(const struct pkvm_module_ops *ops);
 
 int pkvm_smc_filter_hyp_init(const struct pkvm_module_ops *ops)
 {

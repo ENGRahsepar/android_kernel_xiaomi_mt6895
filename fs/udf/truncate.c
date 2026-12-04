@@ -124,8 +124,8 @@ void udf_discard_prealloc(struct inode *inode)
 {
 	struct extent_position epos = {};
 	struct extent_position prev_epos = {};
-	struct kernel_lb_addr eloc, tmpeloc;
-	uint32_t elen, tmpelen;
+	struct kernel_lb_addr eloc;
+	uint32_t elen;
 	uint64_t lbcount = 0;
 	int8_t etype = -1;
 	struct udf_inode_info *iinfo = UDF_I(inode);
@@ -141,8 +141,7 @@ void udf_discard_prealloc(struct inode *inode)
 
 	/* Find the last extent in the file */
 	while (1) {
-		ret = udf_next_aext(inode, &epos, &tmpeloc, &tmpelen,
-				    &tmpetype, 0);
+		ret = udf_next_aext(inode, &epos, &eloc, &elen, &tmpetype, 0);
 		if (ret < 0)
 			goto out;
 		if (ret == 0)
@@ -187,7 +186,7 @@ static void udf_update_alloc_ext_desc(struct inode *inode,
 		len += lenalloc;
 
 	udf_update_tag(epos->bh->b_data, len);
-	mark_buffer_dirty_inode(epos->bh, inode);
+	mmb_mark_buffer_dirty(epos->bh, &UDF_I(inode)->i_metadata_bhs);
 }
 
 /*

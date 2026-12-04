@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-// Copyright (C) 2024 Google LLC.
+// Copyright (C) 2025 Google LLC.
 
 //! This module defines the `Process` type, which represents a process using a particular binder
 //! context.
@@ -16,6 +16,7 @@ use core::mem::take;
 
 use kernel::{
     bindings,
+    bits::bit_u8,
     cred::Credential,
     error::Error,
     fs::file::{self, File},
@@ -28,12 +29,12 @@ use kernel::{
     seq_print,
     sync::poll::PollTable,
     sync::{
+        aref::ARef,
         lock::{spinlock::SpinLockBackend, Guard},
         poll::PollCondVarBox,
         Arc, ArcBorrow, CondVar, CondVarTimeoutResult, SetOnce, SpinLock, UniqueArc,
     },
-    task::Task,
-    types::{ARef, Either},
+    task::{Pid, Task},
     uaccess::{UserSlice, UserSliceReader},
     uapi,
     workqueue::{self, Work},
@@ -46,7 +47,7 @@ use crate::{
     error::{BinderError, BinderResult},
     node::{CouldNotDeliverCriticalIncrement, CritIncrWrapper, Node, NodeDeath, NodeRef},
     page_range::ShrinkablePageRange,
-    prio::{self, BinderPriority},
+    prio,
     range_alloc::{RangeAllocator, ReserveNew, ReserveNewArgs},
     stats::BinderStats,
     thread::{PushWorkRes, Thread},
@@ -72,9 +73,18 @@ impl Mapping {
     }
 }
 
-// bitflags for defer_work.
-const PROC_DEFER_FLUSH: u8 = 1;
-const PROC_DEFER_RELEASE: u8 = 2;
+kernel::impl_flags!(
+    /// Represents multiple deferred work flags.
+    #[derive(Debug, Clone, Default, Copy, PartialEq, Eq)]
+    pub struct DeferWorks(u8);
+
+    /// Represents a single deferred work category.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DeferWork {
+        Flush = bit_u8(0),
+        Release = bit_u8(1),
+    }
+);
 
 #[derive(Copy, Clone)]
 pub(crate) enum IsFrozen {
@@ -123,7 +133,7 @@ pub(crate) struct ProcessInner {
     started_thread_count: u32,
 
     /// Bitmap of deferred work to do.
-    defer_work: u8,
+    defer_work: DeferWorks,
 
     /// Number of transactions to be transmitted before processes in freeze_wait
     /// are woken up.
@@ -153,7 +163,7 @@ impl ProcessInner {
             requested_thread_count: 0,
             max_threads: 0,
             started_thread_count: 0,
-            defer_work: 0,
+            defer_work: DeferWorks::default(),
             outstanding_txns: 0,
             is_frozen: IsFrozen::No,
             sync_recv: false,
@@ -263,7 +273,7 @@ impl ProcessInner {
         let push = match wrapper {
             None => node
                 .incr_refcount_allow_zero2one(strong, self)?
-                .map(|node| node as _),
+                .map(|node| node as DLArc<dyn DeliverToRead>),
             Some(wrapper) => node.incr_refcount_allow_zero2one_with_wrapper(strong, wrapper, self),
         };
         if let Some(node) = push {
@@ -317,7 +327,7 @@ impl ProcessInner {
         if let Some(death) = ListArc::try_from_arc_or_drop(death) {
             self.delivered_deaths.push_back(death);
         } else {
-            pr_warn_ratelimited!("Notification added to `delivered_deaths` twice.\n");
+            pr_warn!("Notification added to `delivered_deaths` twice.");
         }
     }
 
@@ -382,16 +392,13 @@ impl NodeRefInfo {
     }
 }
 
-kernel::list::impl_has_list_links! {
-    impl HasListLinks<{Self::LIST_NODE}> for NodeRefInfo { self.links }
-}
 kernel::list::impl_list_arc_safe! {
     impl ListArcSafe<{Self::LIST_NODE}> for NodeRefInfo { untracked; }
     impl ListArcSafe<{Self::LIST_PROC}> for NodeRefInfo { untracked; }
 }
 kernel::list::impl_list_item! {
     impl ListItem<{Self::LIST_NODE}> for NodeRefInfo {
-        using ListLinks;
+        using ListLinks { self.links };
     }
 }
 
@@ -431,10 +438,6 @@ use kernel::bindings::rb_process_layout;
 pub(crate) const PROCESS_LAYOUT: rb_process_layout = rb_process_layout {
     arc_offset: Arc::<Process>::DATA_OFFSET,
     task: offset_of!(Process, task),
-    __kabi_reserved_backport0: 0,
-    __kabi_reserved_backport1: 0,
-    __kabi_reserved_backport2: 0,
-    __kabi_reserved_backport3: 0,
 };
 
 /// A process using binder.
@@ -454,8 +457,6 @@ pub(crate) struct Process {
 
     #[pin]
     pub(crate) inner: SpinLock<ProcessInner>,
-
-    pub(crate) default_priority: BinderPriority,
 
     #[pin]
     pub(crate) pages: ShrinkablePageRange,
@@ -485,21 +486,20 @@ pub(crate) struct Process {
     links: ListLinks,
 
     pub(crate) stats: BinderStats,
+
+    pub(crate) default_priority: prio::BinderPriority,
 }
 
 kernel::impl_has_work! {
     impl HasWork<Process> for Process { self.defer_work }
 }
 
-kernel::list::impl_has_list_links! {
-    impl HasListLinks<0> for Process { self.links }
-}
 kernel::list::impl_list_arc_safe! {
     impl ListArcSafe<0> for Process { untracked; }
 }
 kernel::list::impl_list_item! {
     impl ListItem<0> for Process {
-        using ListLinks;
+        using ListLinks { self.links };
     }
 }
 
@@ -511,13 +511,13 @@ impl workqueue::WorkItem for Process {
         {
             let mut inner = me.inner.lock();
             defer = inner.defer_work;
-            inner.defer_work = 0;
+            inner.defer_work = DeferWorks::default();
         }
 
-        if defer & PROC_DEFER_FLUSH != 0 {
+        if defer.contains(DeferWork::Flush) {
             me.deferred_flush();
         }
-        if defer & PROC_DEFER_RELEASE != 0 {
+        if defer.contains(DeferWork::Release) {
             me.deferred_release();
         }
     }
@@ -530,7 +530,6 @@ impl Process {
             try_pin_init!(Process {
                 ctx,
                 cred,
-                default_priority: prio::get_default_prio_from_task(current),
                 inner <- kernel::new_spinlock!(ProcessInner::new(), "Process::inner"),
                 pages <- ShrinkablePageRange::new(&super::BINDER_SHRINKER),
                 node_refs <- kernel::new_spinlock!(ProcessNodeRefs::new(), "Process::node_refs"),
@@ -540,6 +539,7 @@ impl Process {
                 links <- ListLinks::new(),
                 stats: BinderStats::new(),
                 poll: SetOnce::new(),
+                default_priority: prio::get_default_prio_from_task(&current),
             }),
             GFP_KERNEL,
         )?;
@@ -602,13 +602,7 @@ impl Process {
     }
 
     #[inline(never)]
-    pub(crate) fn debug_print(
-        &self,
-        m: &SeqFile,
-        ctx: &Context,
-        print_all: bool,
-        hashed: bool,
-    ) -> Result {
+    pub(crate) fn debug_print(&self, m: &SeqFile, ctx: &Context, print_all: bool) -> Result<()> {
         seq_print!(m, "proc {}\n", self.pid_in_current_ns());
         seq_print!(m, "context {}\n", &*ctx.name);
 
@@ -640,13 +634,13 @@ impl Process {
         }
 
         for thread in all_threads {
-            thread.debug_print(m, print_all, hashed)?;
+            thread.debug_print(m, print_all)?;
         }
 
         let mut inner = self.inner.lock();
         for node in all_nodes {
             if print_all || node.has_oneway_transaction(&mut inner) {
-                node.full_debug_print(m, &mut inner, hashed)?;
+                node.full_debug_print(m, &mut inner)?;
             }
         }
         drop(inner);
@@ -661,17 +655,17 @@ impl Process {
 
                 seq_print!(
                     m,
-                    "  ref {}: desc {} {}node {debug_id} s {strong} w {weak}\n",
+                    "  ref {}: desc {} {}node {debug_id} s {strong} w {weak}",
                     r.debug_id,
                     r.handle,
-                    if dead { "dead " } else { "" },
+                    if dead { "dead " } else { "" }
                 );
             }
         }
 
         let inner = self.inner.lock();
         for work in &inner.work {
-            work.debug_print(m, "  ", "  pending transaction ", hashed)?;
+            work.debug_print(m, "  ", "  pending transaction ")?;
         }
         for _death in &inner.delivered_deaths {
             seq_print!(m, "  has delivered dead binder\n");
@@ -698,30 +692,22 @@ impl Process {
     pub(crate) fn get_work_or_register<'a>(
         &'a self,
         thread: &'a Arc<Thread>,
-        thread_has_deferred_work: bool,
-    ) -> Either<DLArc<dyn DeliverToRead>, Registration<'a>> {
+    ) -> GetWorkOrRegister<'a> {
         let mut inner = self.inner.lock();
-
-        if thread_has_deferred_work && !inner.work.is_empty() {
-            if let Some(work) = thread.pop_work_even_if_deferred() {
-                return Either::Left(work);
-            }
-        }
-
         // Try to get work from the process queue.
         if let Some(work) = inner.work.pop_front() {
-            return Either::Left(work);
+            return GetWorkOrRegister::Work(work);
         }
 
         // Register the thread as ready.
-        Either::Right(Registration::new(thread, &mut inner))
+        GetWorkOrRegister::Register(Registration::new(thread, &mut inner))
     }
 
     fn get_current_thread(self: ArcBorrow<'_, Self>) -> Result<Arc<Thread>> {
         let id = {
             let current = kernel::current!();
             if self.task != current.group_leader() {
-                pr_err_ratelimited!("get_current_thread was called from the wrong process.\n");
+                pr_err!("get_current_thread was called from the wrong process.");
                 return Err(EINVAL);
             }
             current.pid()
@@ -745,7 +731,7 @@ impl Process {
                 Ok(ta)
             }
             rbtree::Entry::Occupied(_entry) => {
-                pr_err_ratelimited!("Cannot create two threads with the same id.\n");
+                pr_err!("Cannot create two threads with the same id.");
                 Err(EINVAL)
             }
         }
@@ -779,7 +765,7 @@ impl Process {
         } else {
             (0, 0, 0)
         };
-        let node_ref = self.get_node(ptr, cookie, flags as _, true, thread)?;
+        let node_ref = self.get_node(ptr, cookie, flags, true, thread)?;
         let node = node_ref.node.clone();
         self.ctx.set_manager_node(node_ref)?;
         self.inner.lock().is_manager = true;
@@ -881,10 +867,9 @@ impl Process {
                 match refs.by_handle.entry(res.as_u32()) {
                     rbtree::Entry::Vacant(entry) => break (res, entry),
                     rbtree::Entry::Occupied(_) => {
-                        pr_err_ratelimited!(
-                            "Detected mismatch between handle_is_present and by_handle\n"
-                        );
+                        pr_err!("Detected mismatch between handle_is_present and by_handle");
                         res.acquire();
+                        kernel::warn_on!(true);
                         return Err(EINVAL);
                     }
                 }
@@ -1015,7 +1000,8 @@ impl Process {
                 // Remove reference from process tables, and from the node's `refs` list.
 
                 // SAFETY: We are removing the `NodeRefInfo` from the right node.
-                unsafe { info.node_ref2().node.remove_node_info(&info) };
+                unsafe { info.node_ref2().node.remove_node_info(info) };
+
                 let id = info.node_ref().node.global_id();
 
                 if let Some(freeze) = *info.freeze() {
@@ -1086,10 +1072,7 @@ impl Process {
 
         let (new_alloc, addr) = loop {
             let mut inner = self.inner.lock();
-            let mapping = inner
-                .mapping
-                .as_mut()
-                .ok_or_else(|| BinderError::new_dead())?;
+            let mapping = inner.mapping.as_mut().ok_or_else(BinderError::new_dead)?;
             let alloc_request = match mapping.alloc.reserve_new(reserve_new_args)? {
                 ReserveNew::Success(new_alloc) => break (new_alloc, mapping.address),
                 ReserveNew::NeedAlloc(request) => request,
@@ -1120,11 +1103,11 @@ impl Process {
         // currently own.
         match self.pages.use_range(
             new_alloc.offset / PAGE_SIZE,
-            (new_alloc.offset + size + (PAGE_SIZE - 1)) / PAGE_SIZE,
+            (new_alloc.offset + size).div_ceil(PAGE_SIZE),
         ) {
             Ok(()) => {}
             Err(err) => {
-                pr_warn_ratelimited!("use_range failure {:?}\n", err);
+                pr_warn!("use_range failure {:?}", err);
                 return Err(err.into());
             }
         }
@@ -1155,7 +1138,7 @@ impl Process {
             let freed_range = match mapping.alloc.reservation_abort(offset) {
                 Ok(freed_range) => freed_range,
                 Err(_) => {
-                    pr_warn_ratelimited!(
+                    pr_warn!(
                         "Pointer {:x} failed to free, base = {:x}\n",
                         ptr,
                         mapping.address
@@ -1177,7 +1160,7 @@ impl Process {
         let mut inner = self.inner.lock();
         if let Some(ref mut mapping) = &mut inner.mapping {
             if mapping.alloc.reservation_commit(offset, &mut data).is_err() {
-                pr_warn_ratelimited!("Offset {} failed to be marked freeable\n", offset);
+                pr_warn!("Offset {} failed to be marked freeable\n", offset);
             }
         }
     }
@@ -1229,13 +1212,13 @@ impl Process {
         let ptr = reader.read::<BinderNodeDebugInfo>()?.ptr;
         let mut out = BinderNodeDebugInfo::default();
 
-        if let Some(start_ptr) = ptr.checked_add(1) {
-            let mut inner = self.inner.lock();
-            // cursor_lower_bound retrieves the "key" passed or the next existing larger key
-            if let Some(cursor) = inner.nodes.cursor_lower_bound(&start_ptr) {
-                let (_, node) = cursor.current();
-                let node = node.clone();
-                node.populate_debug_info(&mut out, &inner);
+        {
+            let inner = self.inner.lock();
+            for (node_ptr, node) in &inner.nodes {
+                if *node_ptr > ptr {
+                    node.populate_debug_info(&mut out, &inner);
+                    break;
+                }
             }
         }
 
@@ -1292,13 +1275,12 @@ impl Process {
         let cookie: u64 = reader.read()?;
 
         // Queue BR_ERROR if we can't allocate memory for the death notification.
-        let death = UniqueArc::new_uninit(GFP_KERNEL).map_err(|err| {
+        let death = UniqueArc::new_uninit(GFP_KERNEL).inspect_err(|_| {
             thread.push_return_work(BR_ERROR);
             binder_debug!(
                 DeathNotification,
                 "BC_REQUEST_DEATH_NOTIFICATION failed due to memory allocation failure"
             );
-            err
         })?;
         let mut refs = self.node_refs.lock();
         let Some(info) = refs.by_handle.get_mut(&handle) else {
@@ -1464,7 +1446,7 @@ impl Process {
         {
             while let Some(node) = {
                 let mut lock = self.inner.lock();
-                lock.nodes.cursor_front().map(|c| c.remove_current().1)
+                lock.nodes.cursor_front_mut().map(|c| c.remove_current().1)
             } {
                 node.to_key_value().1.release();
             }
@@ -1473,7 +1455,7 @@ impl Process {
         // Clean up death listeners and remove nodes from external node info lists.
         for info in self.node_refs.lock().by_handle.values_mut() {
             // SAFETY: We are removing the `NodeRefInfo` from the right node.
-            unsafe { info.node_ref2().node.remove_node_info(&info) };
+            unsafe { info.node_ref2().node.remove_node_info(info) };
 
             // Clear death notifications from the nodes (that belong to a different process).
             // No need to remove them from `info` as we clear info below.
@@ -1540,7 +1522,7 @@ impl Process {
         let wake = {
             let mut inner = self.inner.lock();
             if inner.outstanding_txns == 0 {
-                pr_err_ratelimited!("outstanding_txns underflow\n");
+                pr_err!("outstanding_txns underflow");
                 return;
             }
             inner.outstanding_txns -= 1;
@@ -1636,13 +1618,13 @@ fn get_frozen_status(data: UserSlice) -> Result {
 
     for ctx in crate::context::get_all_contexts()? {
         ctx.for_each_proc(|proc| {
-            if proc.task.pid() == info.pid as _ {
+            if proc.task.pid() == info.pid as Pid {
                 found = true;
                 let inner = proc.inner.lock();
                 let txns_pending = inner.txns_pending_locked();
-                info.async_recv |= inner.async_recv as u32;
-                info.sync_recv |= inner.sync_recv as u32;
-                info.sync_recv |= (txns_pending as u32) << 1;
+                info.async_recv |= u32::from(inner.async_recv);
+                info.sync_recv |= u32::from(inner.sync_recv);
+                info.sync_recv |= u32::from(txns_pending) << 1;
             }
         });
     }
@@ -1744,8 +1726,8 @@ impl Process {
         let should_schedule;
         {
             let mut inner = this.inner.lock();
-            should_schedule = inner.defer_work == 0;
-            inner.defer_work |= PROC_DEFER_RELEASE;
+            should_schedule = inner.defer_work == DeferWorks::empty();
+            inner.defer_work |= DeferWork::Release;
             binderfs_file = inner.binderfs_file.take();
         }
 
@@ -1762,8 +1744,8 @@ impl Process {
         let should_schedule;
         {
             let mut inner = this.inner.lock();
-            should_schedule = inner.defer_work == 0;
-            inner.defer_work |= PROC_DEFER_FLUSH;
+            should_schedule = inner.defer_work == DeferWorks::empty();
+            inner.defer_work |= DeferWork::Flush;
         }
 
         if should_schedule {
@@ -1778,9 +1760,9 @@ impl Process {
         use kernel::ioctl::{_IOC_DIR, _IOC_SIZE};
         use kernel::uapi::{_IOC_READ, _IOC_WRITE};
 
-        crate::trace::trace_ioctl(cmd, arg as usize);
+        crate::trace::trace_ioctl(cmd, arg);
 
-        let user_slice = UserSlice::new(arg, _IOC_SIZE(cmd));
+        let user_slice = UserSlice::new(UserPtr::from_addr(arg), _IOC_SIZE(cmd));
 
         const _IOC_READ_WRITE: u32 = _IOC_READ | _IOC_WRITE;
 
@@ -1827,10 +1809,7 @@ impl Process {
                     break poll;
                 }
 
-                let poll = PollCondVarBox::new(
-                    kernel::c_str!("Process::poll"),
-                    kernel::static_lock_class!(),
-                )?;
+                let poll = PollCondVarBox::new(c"Process::poll", kernel::static_lock_class!())?;
                 // Reuse our existing lock to synchronize callers initializing.
                 let _guard = this.node_refs.lock();
                 this.poll.populate(poll);
@@ -1863,7 +1842,7 @@ impl<'a> Registration<'a> {
             // It is an error to hit this branch, and it should not be reachable. We try to do
             // something reasonable when the failure path happens. Most likely, the thread in
             // question will sleep forever.
-            pr_err_ratelimited!("Same thread registered with `ready_threads` twice.\n");
+            pr_err!("Same thread registered with `ready_threads` twice.");
         }
         Self { thread }
     }
@@ -1888,7 +1867,12 @@ impl Drop for WithNodes<'_> {
     fn drop(&mut self) {
         core::mem::swap(&mut self.nodes, &mut self.inner.nodes);
         if self.nodes.iter().next().is_some() {
-            pr_err_ratelimited!("nodes array was modified while using lock_with_nodes\n");
+            pr_err!("nodes array was modified while using lock_with_nodes\n");
         }
     }
+}
+
+pub(crate) enum GetWorkOrRegister<'a> {
+    Work(DLArc<dyn DeliverToRead>),
+    Register(Registration<'a>),
 }

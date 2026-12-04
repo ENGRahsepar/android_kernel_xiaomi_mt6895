@@ -10,16 +10,15 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/i2c.h>
-#include <linux/iopoll.h>
 #include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
-#include <linux/time.h>
 #include <linux/units.h>
 
 #include <linux/iio/iio.h>
@@ -43,9 +42,6 @@
 
 static const int ads1100_data_rate[] = { 128, 32, 16, 8 };
 static const int ads1100_data_rate_bits[] = { 12, 14, 15, 16 };
-
-/* Timeout based on the minimum sample rate of 8 SPS (7500ms) */
-#define ADS1100_MAX_DRDY_TIMEOUT_US	(7500 * USEC_PER_MSEC)
 
 struct ads1100_data {
 	struct i2c_client *client;
@@ -109,7 +105,6 @@ static int ads1100_get_adc_result(struct ads1100_data *data, int chan, int *val)
 
 	ret = i2c_master_recv(data->client, (char *)&buffer, sizeof(buffer));
 
-	pm_runtime_mark_last_busy(&data->client->dev);
 	pm_runtime_put_autosuspend(&data->client->dev);
 
 	if (ret < 0) {
@@ -128,86 +123,10 @@ static int ads1100_get_adc_result(struct ads1100_data *data, int chan, int *val)
 	return 0;
 }
 
-static int ads1100_conversion_busy(struct ads1100_data *data)
-{
-	u8 buffer[3];
-	int ret;
-
-	ret = i2c_master_recv(data->client, (char *)&buffer, sizeof(buffer));
-	if (ret < 0) {
-		dev_err(&data->client->dev, "I2C read fail: %d\n", ret);
-		return ret;
-	}
-
-	return FIELD_GET(ADS1100_CFG_ST_BSY, buffer[2]);
-}
-
-static int ads1100_wait_single_conversion(struct ads1100_data *data)
-{
-	int data_rate_index = FIELD_GET(ADS1100_DR_MASK, data->config);
-	int data_rate_Hz = ads1100_data_rate[data_rate_index];
-	unsigned long poll_us = DIV_ROUND_CLOSEST(USEC_PER_SEC, data_rate_Hz) / 4;
-	int busy;
-	int ret;
-
-	ret = readx_poll_timeout(ads1100_conversion_busy, data,
-				 busy, busy <= 0,
-				 poll_us, ADS1100_MAX_DRDY_TIMEOUT_US);
-	if (busy < 0)
-		return busy;
-
-	return ret;
-}
-
-static int ads1100_start_single_conversion(struct ads1100_data *data)
-{
-	u8 config = data->config | ADS1100_CFG_SC;
-	int ret;
-
-	ret = i2c_master_send(data->client, &config, sizeof(config));
-	if (ret < 0) {
-		dev_err(&data->client->dev, "I2C write fail: %d\n", ret);
-		return ret;
-	}
-	/* Need to wait because of change from continuous to single mode */
-	ret = ads1100_wait_single_conversion(data);
-	if (ret)
-		return ret;
-
-	config |= ADS1100_CFG_ST_BSY;
-
-	ret = i2c_master_send(data->client, &config, sizeof(config));
-	if (ret < 0) {
-		dev_err(&data->client->dev, "I2C write fail: %d\n", ret);
-		return ret;
-	}
-
-	/* No need to cache it, it's status bit */
-	data->config = config & ~ADS1100_CFG_ST_BSY;
-
-	return 0;
-}
-
-static int ads1100_poll_data_ready(struct ads1100_data *data)
-{
-	int ret;
-
-	ret = ads1100_start_single_conversion(data);
-	if (ret)
-		return ret;
-
-	ret = ads1100_wait_single_conversion(data);
-	if (ret)
-		return ret;
-
-	return ads1100_set_config_bits(data, ADS1100_CFG_SC, ADS1100_CONTINUOUS);
-}
-
 static int ads1100_set_scale(struct ads1100_data *data, int val, int val2)
 {
 	int microvolts;
 	int gain;
-	int ret;
 
 	/* With Vdd between 2.7 and 5V, the scale is always below 1 */
 	if (val)
@@ -215,10 +134,6 @@ static int ads1100_set_scale(struct ads1100_data *data, int val, int val2)
 
 	if (!val2)
 		return -EINVAL;
-
-	ret = pm_runtime_resume_and_get(&data->client->dev);
-	if (ret)
-		return ret;
 
 	microvolts = regulator_get_voltage(data->reg_vdd);
 	/*
@@ -229,51 +144,27 @@ static int ads1100_set_scale(struct ads1100_data *data, int val, int val2)
 	 * bitshift so everything fits in 32-bits yields this formula.
 	 */
 	gain = DIV_ROUND_CLOSEST(microvolts, BIT(15)) * MILLI / val2;
-	if (gain < BIT(0) || gain > BIT(3)) {
-		ret = -EINVAL;
-		goto out;
-	}
+	if (gain < BIT(0) || gain > BIT(3))
+		return -EINVAL;
 
 	ads1100_set_config_bits(data, ADS1100_PGA_MASK, ffs(gain) - 1);
 
-	ret = ads1100_poll_data_ready(data);
-out:
-	pm_runtime_mark_last_busy(&data->client->dev);
-	pm_runtime_put_autosuspend(&data->client->dev);
-
-	return ret;
+	return 0;
 }
 
 static int ads1100_set_data_rate(struct ads1100_data *data, int chan, int rate)
 {
 	unsigned int i;
 	unsigned int size;
-	int ret;
 
 	size = data->supports_data_rate ? ARRAY_SIZE(ads1100_data_rate) : 1;
 	for (i = 0; i < size; i++) {
 		if (ads1100_data_rate[i] == rate)
-			break;
+			return ads1100_set_config_bits(data, ADS1100_DR_MASK,
+						       FIELD_PREP(ADS1100_DR_MASK, i));
 	}
 
-	if (i == size)
-		return -EINVAL;
-
-	ret = pm_runtime_resume_and_get(&data->client->dev);
-	if (ret)
-		return ret;
-
-	ret = ads1100_set_config_bits(data, ADS1100_DR_MASK,
-				      FIELD_PREP(ADS1100_DR_MASK, i));
-	if (ret)
-		goto out;
-
-	ret = ads1100_poll_data_ready(data);
-out:
-	pm_runtime_mark_last_busy(&data->client->dev);
-	pm_runtime_put_autosuspend(&data->client->dev);
-
-	return ret;
+	return -EINVAL;
 }
 
 static int ads1100_get_vdd_millivolts(struct ads1100_data *data)
@@ -328,36 +219,30 @@ static int ads1100_read_raw(struct iio_dev *indio_dev,
 	int ret;
 	struct ads1100_data *data = iio_priv(indio_dev);
 
-	mutex_lock(&data->lock);
+	guard(mutex)(&data->lock);
 	switch (mask) {
 	case IIO_CHAN_INFO_RAW:
-		ret = iio_device_claim_direct_mode(indio_dev);
-		if (ret)
-			break;
+		if (!iio_device_claim_direct(indio_dev))
+			return -EBUSY;
 
 		ret = ads1100_get_adc_result(data, chan->address, val);
-		if (ret >= 0)
-			ret = IIO_VAL_INT;
-		iio_device_release_direct_mode(indio_dev);
-		break;
+		iio_device_release_direct(indio_dev);
+		if (ret < 0)
+			return ret;
+
+		return IIO_VAL_INT;
 	case IIO_CHAN_INFO_SCALE:
 		/* full-scale is the supply voltage in millivolts */
 		*val = ads1100_get_vdd_millivolts(data);
 		*val2 = 15 + FIELD_GET(ADS1100_PGA_MASK, data->config);
-		ret = IIO_VAL_FRACTIONAL_LOG2;
-		break;
+		return IIO_VAL_FRACTIONAL_LOG2;
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		*val = ads1100_data_rate[FIELD_GET(ADS1100_DR_MASK,
 						   data->config)];
-		ret = IIO_VAL_INT;
-		break;
+		return IIO_VAL_INT;
 	default:
-		ret = -EINVAL;
-		break;
+		return -EINVAL;
 	}
-	mutex_unlock(&data->lock);
-
-	return ret;
 }
 
 static int ads1100_write_raw(struct iio_dev *indio_dev,
@@ -365,23 +250,16 @@ static int ads1100_write_raw(struct iio_dev *indio_dev,
 			     int val2, long mask)
 {
 	struct ads1100_data *data = iio_priv(indio_dev);
-	int ret;
 
-	mutex_lock(&data->lock);
+	guard(mutex)(&data->lock);
 	switch (mask) {
 	case IIO_CHAN_INFO_SCALE:
-		ret = ads1100_set_scale(data, val, val2);
-		break;
+		return ads1100_set_scale(data, val, val2);
 	case IIO_CHAN_INFO_SAMP_FREQ:
-		ret = ads1100_set_data_rate(data, chan->address, val);
-		break;
+		return ads1100_set_data_rate(data, chan->address, val);
 	default:
-		ret = -EINVAL;
-		break;
+		return -EINVAL;
 	}
-	mutex_unlock(&data->lock);
-
-	return ret;
 }
 
 static const struct iio_info ads1100_info = {
@@ -522,8 +400,8 @@ static DEFINE_RUNTIME_DEV_PM_OPS(ads1100_pm_ops,
 				 NULL);
 
 static const struct i2c_device_id ads1100_id[] = {
-	{ "ads1100" },
-	{ "ads1000" },
+	{ .name = "ads1100" },
+	{ .name = "ads1000" },
 	{ }
 };
 

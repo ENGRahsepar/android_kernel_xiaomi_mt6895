@@ -1,13 +1,14 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2025 MediaTek Inc.
- * Author: Alice Chao <alice.chao@mediatek.com>
- *
+ * Copyright (c) 2025 MediaTek Inc.
+ *               Alice Chao <alice.chao@mediatek.com>
+ * Copyright (c) 2026 Jolla Mobile Ltd
+ *               Nikolai Burov <nikolai.burov@jolla.com>
  */
 
 #include <linux/module.h>
 #include "pinctrl-mtk-mt6858.h"
-#include "pinctrl-paris-mtk.h"
+#include "pinctrl-paris.h"
 
 /* MT6858 have multiple bases to program pin configuration listed as the below:
  * GPIO_BASE: 0x10005000
@@ -27,238 +28,21 @@
 	PIN_FIELD_CALC(s_pin, e_pin, i_base, s_addr, x_addrs, s_bit, x_bits, \
 			32, 0)
 
-#define PINS_FIELD_BASE(s_pin, e_pin, i_base, s_addr, x_addrs, s_bit, x_bits) \
-	PIN_FIELD_CALC(s_pin, e_pin, i_base, s_addr, x_addrs, s_bit, x_bits,  \
-			32, 1)
-
 static const struct mtk_pin_field_calc mt6858_pin_mode_range[] = {
-	PIN_FIELD_BASE(0, 0, 0, 0x0300, 0x10, 0, 5),
-	PIN_FIELD_BASE(1, 1, 0, 0x0300, 0x10, 8, 5),
-	PIN_FIELD_BASE(2, 2, 0, 0x0300, 0x10, 16, 5),
-	PIN_FIELD_BASE(3, 3, 0, 0x0300, 0x10, 24, 5),
-	PIN_FIELD_BASE(4, 4, 0, 0x0310, 0x10, 0, 5),
-	PIN_FIELD_BASE(5, 5, 0, 0x0310, 0x10, 8, 5),
-	PIN_FIELD_BASE(6, 6, 0, 0x0310, 0x10, 16, 5),
-	PIN_FIELD_BASE(7, 7, 0, 0x0310, 0x10, 24, 5),
-	PIN_FIELD_BASE(8, 8, 0, 0x0320, 0x10, 0, 5),
-	PIN_FIELD_BASE(9, 9, 0, 0x0320, 0x10, 8, 5),
-	PIN_FIELD_BASE(10, 10, 0, 0x0320, 0x10, 16, 5),
-	PIN_FIELD_BASE(11, 11, 0, 0x0320, 0x10, 24, 5),
-	PIN_FIELD_BASE(12, 12, 0, 0x0330, 0x10, 0, 5),
-	PIN_FIELD_BASE(13, 13, 0, 0x0330, 0x10, 8, 5),
-	PIN_FIELD_BASE(14, 14, 0, 0x0330, 0x10, 16, 5),
-	PIN_FIELD_BASE(15, 15, 0, 0x0330, 0x10, 24, 5),
-	PIN_FIELD_BASE(16, 16, 0, 0x0340, 0x10, 0, 5),
-	PIN_FIELD_BASE(17, 17, 0, 0x0340, 0x10, 8, 5),
-	PIN_FIELD_BASE(18, 18, 0, 0x0340, 0x10, 16, 5),
-	PIN_FIELD_BASE(19, 19, 0, 0x0340, 0x10, 24, 5),
-	PIN_FIELD_BASE(20, 20, 0, 0x0350, 0x10, 0, 5),
-	PIN_FIELD_BASE(21, 21, 0, 0x0350, 0x10, 8, 5),
-	PIN_FIELD_BASE(22, 22, 0, 0x0350, 0x10, 16, 5),
-	PIN_FIELD_BASE(23, 23, 0, 0x0350, 0x10, 24, 5),
-	PIN_FIELD_BASE(24, 24, 0, 0x0360, 0x10, 0, 5),
-	PIN_FIELD_BASE(25, 25, 0, 0x0360, 0x10, 8, 5),
-	PIN_FIELD_BASE(26, 26, 0, 0x0360, 0x10, 16, 5),
-	PIN_FIELD_BASE(27, 27, 0, 0x0360, 0x10, 24, 5),
-	PIN_FIELD_BASE(28, 28, 0, 0x0370, 0x10, 0, 5),
-	PIN_FIELD_BASE(29, 29, 0, 0x0370, 0x10, 8, 5),
-	PIN_FIELD_BASE(30, 30, 0, 0x0370, 0x10, 16, 5),
-	PIN_FIELD_BASE(31, 31, 0, 0x0370, 0x10, 24, 5),
-	PIN_FIELD_BASE(32, 32, 0, 0x0380, 0x10, 0, 5),
-	PIN_FIELD_BASE(33, 33, 0, 0x0380, 0x10, 8, 5),
-	PIN_FIELD_BASE(34, 34, 0, 0x0380, 0x10, 16, 5),
-	PIN_FIELD_BASE(35, 35, 0, 0x0380, 0x10, 24, 5),
-	PIN_FIELD_BASE(36, 36, 0, 0x0390, 0x10, 0, 5),
-	PIN_FIELD_BASE(37, 37, 0, 0x0390, 0x10, 8, 5),
-	PIN_FIELD_BASE(38, 38, 0, 0x0390, 0x10, 16, 5),
-	PIN_FIELD_BASE(39, 39, 0, 0x0390, 0x10, 24, 5),
-	PIN_FIELD_BASE(40, 40, 0, 0x03a0, 0x10, 0, 5),
-	PIN_FIELD_BASE(41, 41, 0, 0x03a0, 0x10, 8, 5),
-	PIN_FIELD_BASE(42, 42, 0, 0x03a0, 0x10, 16, 5),
-	PIN_FIELD_BASE(43, 43, 0, 0x03a0, 0x10, 24, 5),
-	PIN_FIELD_BASE(44, 44, 0, 0x03b0, 0x10, 0, 5),
-	PIN_FIELD_BASE(45, 45, 0, 0x03b0, 0x10, 8, 5),
-	PIN_FIELD_BASE(46, 46, 0, 0x03b0, 0x10, 16, 5),
-	PIN_FIELD_BASE(47, 47, 0, 0x03b0, 0x10, 24, 5),
-	PIN_FIELD_BASE(48, 48, 0, 0x03c0, 0x10, 0, 5),
-	PIN_FIELD_BASE(49, 49, 0, 0x03c0, 0x10, 8, 5),
-	PIN_FIELD_BASE(50, 50, 0, 0x03c0, 0x10, 16, 5),
-	PIN_FIELD_BASE(51, 51, 0, 0x03c0, 0x10, 24, 5),
-	PIN_FIELD_BASE(52, 52, 0, 0x03d0, 0x10, 0, 5),
-	PIN_FIELD_BASE(53, 53, 0, 0x03d0, 0x10, 8, 5),
-	PIN_FIELD_BASE(54, 54, 0, 0x03d0, 0x10, 16, 5),
-	PIN_FIELD_BASE(55, 55, 0, 0x03d0, 0x10, 24, 5),
-	PIN_FIELD_BASE(56, 56, 0, 0x03e0, 0x10, 0, 5),
-	PIN_FIELD_BASE(57, 57, 0, 0x03e0, 0x10, 8, 5),
-	PIN_FIELD_BASE(58, 58, 0, 0x03e0, 0x10, 16, 5),
-	PIN_FIELD_BASE(59, 59, 0, 0x03e0, 0x10, 24, 5),
-	PIN_FIELD_BASE(60, 60, 0, 0x03f0, 0x10, 0, 5),
-	PIN_FIELD_BASE(61, 61, 0, 0x03f0, 0x10, 8, 5),
-	PIN_FIELD_BASE(62, 62, 0, 0x03f0, 0x10, 16, 5),
-	PIN_FIELD_BASE(63, 63, 0, 0x03f0, 0x10, 24, 5),
-	PIN_FIELD_BASE(64, 64, 0, 0x0400, 0x10, 0, 5),
-	PIN_FIELD_BASE(65, 65, 0, 0x0400, 0x10, 8, 5),
-	PIN_FIELD_BASE(66, 66, 0, 0x0400, 0x10, 16, 5),
-	PIN_FIELD_BASE(67, 67, 0, 0x0400, 0x10, 24, 5),
-	PIN_FIELD_BASE(68, 68, 0, 0x0410, 0x10, 0, 5),
-	PIN_FIELD_BASE(69, 69, 0, 0x0410, 0x10, 8, 5),
-	PIN_FIELD_BASE(70, 70, 0, 0x0410, 0x10, 16, 5),
-	PIN_FIELD_BASE(71, 71, 0, 0x0410, 0x10, 24, 5),
-	PIN_FIELD_BASE(72, 72, 0, 0x0420, 0x10, 0, 5),
-	PIN_FIELD_BASE(73, 73, 0, 0x0420, 0x10, 8, 5),
-	PIN_FIELD_BASE(74, 74, 0, 0x0420, 0x10, 16, 5),
-	PIN_FIELD_BASE(75, 75, 0, 0x0420, 0x10, 24, 5),
-	PIN_FIELD_BASE(76, 76, 0, 0x0430, 0x10, 0, 5),
-	PIN_FIELD_BASE(77, 77, 0, 0x0430, 0x10, 8, 5),
-	PIN_FIELD_BASE(78, 78, 0, 0x0430, 0x10, 16, 5),
-	PIN_FIELD_BASE(79, 79, 0, 0x0430, 0x10, 24, 5),
-	PIN_FIELD_BASE(80, 80, 0, 0x0440, 0x10, 0, 5),
-	PIN_FIELD_BASE(81, 81, 0, 0x0440, 0x10, 8, 5),
-	PIN_FIELD_BASE(82, 82, 0, 0x0440, 0x10, 16, 5),
-	PIN_FIELD_BASE(83, 83, 0, 0x0440, 0x10, 24, 5),
-	PIN_FIELD_BASE(84, 84, 0, 0x0450, 0x10, 0, 5),
-	PIN_FIELD_BASE(85, 85, 0, 0x0450, 0x10, 8, 5),
-	PIN_FIELD_BASE(86, 86, 0, 0x0450, 0x10, 16, 5),
-	PIN_FIELD_BASE(87, 87, 0, 0x0450, 0x10, 24, 5),
-	PIN_FIELD_BASE(88, 88, 0, 0x0460, 0x10, 0, 5),
-	PIN_FIELD_BASE(89, 89, 0, 0x0460, 0x10, 8, 5),
-	PIN_FIELD_BASE(90, 90, 0, 0x0460, 0x10, 16, 5),
-	PIN_FIELD_BASE(91, 91, 0, 0x0460, 0x10, 24, 5),
-	PIN_FIELD_BASE(92, 92, 0, 0x0470, 0x10, 0, 5),
-	PIN_FIELD_BASE(93, 93, 0, 0x0470, 0x10, 8, 5),
-	PIN_FIELD_BASE(94, 94, 0, 0x0470, 0x10, 16, 5),
-	PIN_FIELD_BASE(95, 95, 0, 0x0470, 0x10, 24, 5),
-	PIN_FIELD_BASE(96, 96, 0, 0x0480, 0x10, 0, 5),
-	PIN_FIELD_BASE(97, 97, 0, 0x0480, 0x10, 8, 5),
-	PIN_FIELD_BASE(98, 98, 0, 0x0480, 0x10, 16, 5),
-	PIN_FIELD_BASE(99, 99, 0, 0x0480, 0x10, 24, 5),
-	PIN_FIELD_BASE(100, 100, 0, 0x0490, 0x10, 0, 5),
-	PIN_FIELD_BASE(101, 101, 0, 0x0490, 0x10, 8, 5),
-	PIN_FIELD_BASE(102, 102, 0, 0x0490, 0x10, 16, 5),
-	PIN_FIELD_BASE(103, 103, 0, 0x0490, 0x10, 24, 5),
-	PIN_FIELD_BASE(104, 104, 0, 0x04a0, 0x10, 0, 5),
-	PIN_FIELD_BASE(105, 105, 0, 0x04a0, 0x10, 8, 5),
-	PIN_FIELD_BASE(106, 106, 0, 0x04a0, 0x10, 16, 5),
-	PIN_FIELD_BASE(107, 107, 0, 0x04a0, 0x10, 24, 5),
-	PIN_FIELD_BASE(108, 108, 0, 0x04b0, 0x10, 0, 5),
-	PIN_FIELD_BASE(109, 109, 0, 0x04b0, 0x10, 8, 5),
-	PIN_FIELD_BASE(110, 110, 0, 0x04b0, 0x10, 16, 5),
-	PIN_FIELD_BASE(111, 111, 0, 0x04b0, 0x10, 24, 5),
-	PIN_FIELD_BASE(112, 112, 0, 0x04c0, 0x10, 0, 5),
-	PIN_FIELD_BASE(113, 113, 0, 0x04c0, 0x10, 8, 5),
-	PIN_FIELD_BASE(114, 114, 0, 0x04c0, 0x10, 16, 5),
-	PIN_FIELD_BASE(115, 115, 0, 0x04c0, 0x10, 24, 5),
-	PIN_FIELD_BASE(116, 116, 0, 0x04d0, 0x10, 0, 5),
-	PIN_FIELD_BASE(117, 117, 0, 0x04d0, 0x10, 8, 5),
-	PIN_FIELD_BASE(118, 118, 0, 0x04d0, 0x10, 16, 5),
-	PIN_FIELD_BASE(119, 119, 0, 0x04d0, 0x10, 24, 5),
-	PIN_FIELD_BASE(120, 120, 0, 0x04e0, 0x10, 0, 5),
-	PIN_FIELD_BASE(121, 121, 0, 0x04e0, 0x10, 8, 5),
-	PIN_FIELD_BASE(122, 122, 0, 0x04e0, 0x10, 16, 5),
-	PIN_FIELD_BASE(123, 123, 0, 0x04e0, 0x10, 24, 5),
-	PIN_FIELD_BASE(124, 124, 0, 0x04f0, 0x10, 0, 5),
-	PIN_FIELD_BASE(125, 125, 0, 0x04f0, 0x10, 8, 5),
-	PIN_FIELD_BASE(126, 126, 0, 0x04f0, 0x10, 16, 5),
-	PIN_FIELD_BASE(127, 127, 0, 0x04f0, 0x10, 24, 5),
-	PIN_FIELD_BASE(128, 128, 0, 0x0500, 0x10, 0, 5),
-	PIN_FIELD_BASE(129, 129, 0, 0x0500, 0x10, 8, 5),
-	PIN_FIELD_BASE(130, 130, 0, 0x0500, 0x10, 16, 5),
-	PIN_FIELD_BASE(131, 131, 0, 0x0500, 0x10, 24, 5),
-	PIN_FIELD_BASE(132, 132, 0, 0x0510, 0x10, 0, 5),
-	PIN_FIELD_BASE(133, 133, 0, 0x0510, 0x10, 8, 5),
-	PIN_FIELD_BASE(134, 134, 0, 0x0510, 0x10, 16, 5),
-	PIN_FIELD_BASE(135, 135, 0, 0x0510, 0x10, 24, 5),
-	PIN_FIELD_BASE(136, 136, 0, 0x0520, 0x10, 0, 5),
-	PIN_FIELD_BASE(137, 137, 0, 0x0520, 0x10, 8, 5),
-	PIN_FIELD_BASE(138, 138, 0, 0x0520, 0x10, 16, 5),
-	PIN_FIELD_BASE(139, 139, 0, 0x0520, 0x10, 24, 5),
-	PIN_FIELD_BASE(140, 140, 0, 0x0530, 0x10, 0, 5),
-	PIN_FIELD_BASE(141, 141, 0, 0x0530, 0x10, 8, 5),
-	PIN_FIELD_BASE(142, 142, 0, 0x0530, 0x10, 16, 5),
-	PIN_FIELD_BASE(143, 143, 0, 0x0530, 0x10, 24, 5),
-	PIN_FIELD_BASE(144, 144, 0, 0x0540, 0x10, 0, 5),
-	PIN_FIELD_BASE(145, 145, 0, 0x0540, 0x10, 8, 5),
-	PIN_FIELD_BASE(146, 146, 0, 0x0540, 0x10, 16, 5),
-	PIN_FIELD_BASE(147, 147, 0, 0x0540, 0x10, 24, 5),
-	PIN_FIELD_BASE(148, 148, 0, 0x0550, 0x10, 0, 5),
-	PIN_FIELD_BASE(149, 149, 0, 0x0550, 0x10, 8, 5),
-	PIN_FIELD_BASE(150, 150, 0, 0x0550, 0x10, 16, 5),
-	PIN_FIELD_BASE(151, 151, 0, 0x0550, 0x10, 24, 5),
-	PIN_FIELD_BASE(152, 152, 0, 0x0560, 0x10, 0, 5),
-	PIN_FIELD_BASE(153, 153, 0, 0x0560, 0x10, 8, 5),
-	PIN_FIELD_BASE(154, 154, 0, 0x0560, 0x10, 16, 5),
-	PIN_FIELD_BASE(155, 155, 0, 0x0560, 0x10, 24, 5),
-	PIN_FIELD_BASE(156, 156, 0, 0x0570, 0x10, 0, 5),
-	PIN_FIELD_BASE(157, 157, 0, 0x0570, 0x10, 8, 5),
-	PIN_FIELD_BASE(158, 158, 0, 0x0570, 0x10, 16, 5),
-	PIN_FIELD_BASE(159, 159, 0, 0x0570, 0x10, 24, 5),
-	PIN_FIELD_BASE(160, 160, 0, 0x0580, 0x10, 0, 5),
-	PIN_FIELD_BASE(161, 161, 0, 0x0580, 0x10, 8, 5),
-	PIN_FIELD_BASE(162, 162, 0, 0x0580, 0x10, 16, 5),
-	PIN_FIELD_BASE(163, 163, 0, 0x0580, 0x10, 24, 5),
-	PIN_FIELD_BASE(164, 164, 0, 0x0590, 0x10, 0, 5),
-	PIN_FIELD_BASE(165, 165, 0, 0x0590, 0x10, 8, 5),
-	PIN_FIELD_BASE(166, 166, 0, 0x0590, 0x10, 16, 5),
-	PIN_FIELD_BASE(167, 167, 0, 0x0590, 0x10, 24, 5),
-	PIN_FIELD_BASE(168, 168, 0, 0x05a0, 0x10, 0, 5),
-	PIN_FIELD_BASE(169, 169, 0, 0x05a0, 0x10, 8, 5),
-	PIN_FIELD_BASE(170, 170, 0, 0x05a0, 0x10, 16, 5),
-	PIN_FIELD_BASE(171, 171, 0, 0x05a0, 0x10, 24, 5),
-	PIN_FIELD_BASE(172, 172, 0, 0x05b0, 0x10, 0, 5),
-	PIN_FIELD_BASE(173, 173, 0, 0x05b0, 0x10, 8, 5),
-	PIN_FIELD_BASE(174, 174, 0, 0x05b0, 0x10, 16, 5),
-	PIN_FIELD_BASE(175, 175, 0, 0x05b0, 0x10, 24, 5),
-	PIN_FIELD_BASE(176, 176, 0, 0x05c0, 0x10, 0, 5),
-	PIN_FIELD_BASE(177, 177, 0, 0x05c0, 0x10, 8, 5),
-	PIN_FIELD_BASE(178, 178, 0, 0x05c0, 0x10, 16, 5),
-	PIN_FIELD_BASE(179, 179, 0, 0x05c0, 0x10, 24, 5),
-	PIN_FIELD_BASE(180, 180, 0, 0x05d0, 0x10, 0, 5),
-	PIN_FIELD_BASE(181, 181, 0, 0x05d0, 0x10, 8, 5),
-	PIN_FIELD_BASE(182, 182, 0, 0x05d0, 0x10, 16, 5),
-	PIN_FIELD_BASE(183, 183, 0, 0x05d0, 0x10, 24, 5),
-	PIN_FIELD_BASE(184, 184, 0, 0x05e0, 0x10, 0, 5),
-	PIN_FIELD_BASE(185, 185, 0, 0x05e0, 0x10, 8, 5),
-	PIN_FIELD_BASE(186, 186, 0, 0x05e0, 0x10, 16, 5),
-	PIN_FIELD_BASE(187, 187, 0, 0x05e0, 0x10, 24, 5),
-	PIN_FIELD_BASE(188, 188, 0, 0x05f0, 0x10, 0, 5),
-	PIN_FIELD_BASE(189, 189, 0, 0x05f0, 0x10, 8, 5),
-	PIN_FIELD_BASE(190, 190, 0, 0x05f0, 0x10, 16, 5),
-	PIN_FIELD_BASE(191, 191, 0, 0x05f0, 0x10, 24, 5),
-	PIN_FIELD_BASE(192, 192, 0, 0x0600, 0x10, 0, 5),
-	PIN_FIELD_BASE(193, 193, 0, 0x0600, 0x10, 8, 5),
-	PIN_FIELD_BASE(194, 194, 0, 0x0600, 0x10, 16, 5),
-	PIN_FIELD_BASE(195, 195, 0, 0x0600, 0x10, 24, 5),
-	PIN_FIELD_BASE(196, 196, 0, 0x0610, 0x10, 0, 5),
+	/* Pin mode field is 5 bits with 8 bit stride */
+	PIN_FIELD(0, 196, 0x0300, 0x10, 0, 8),
 };
 
 static const struct mtk_pin_field_calc mt6858_pin_dir_range[] = {
-	PIN_FIELD_BASE(0, 31, 0, 0x0000, 0x10, 0, 1),
-	PIN_FIELD_BASE(32, 63, 0, 0x0010, 0x10, 0, 1),
-	PIN_FIELD_BASE(64, 95, 0, 0x0020, 0x10, 0, 1),
-	PIN_FIELD_BASE(96, 127, 0, 0x0030, 0x10, 0, 1),
-	PIN_FIELD_BASE(128, 159, 0, 0x0040, 0x10, 0, 1),
-	PIN_FIELD_BASE(160, 191, 0, 0x0050, 0x10, 0, 1),
-	PIN_FIELD_BASE(192, 196, 0, 0x0060, 0x10, 0, 1),
+	PIN_FIELD(0, 196, 0x0000, 0x10, 0, 1),
 };
 
 static const struct mtk_pin_field_calc mt6858_pin_di_range[] = {
-	PIN_FIELD_BASE(0, 31, 0, 0x0200, 0x10, 0, 1),
-	PIN_FIELD_BASE(32, 63, 0, 0x0210, 0x10, 0, 1),
-	PIN_FIELD_BASE(64, 95, 0, 0x0220, 0x10, 0, 1),
-	PIN_FIELD_BASE(96, 127, 0, 0x0230, 0x10, 0, 1),
-	PIN_FIELD_BASE(128, 159, 0, 0x0240, 0x10, 0, 1),
-	PIN_FIELD_BASE(160, 191, 0, 0x0250, 0x10, 0, 1),
-	PIN_FIELD_BASE(192, 196, 0, 0x0260, 0x10, 0, 1),
+	PIN_FIELD(0, 196, 0x0200, 0x10, 0, 1),
 };
 
 static const struct mtk_pin_field_calc mt6858_pin_do_range[] = {
-	PIN_FIELD_BASE(0, 31, 0, 0x0100, 0x10, 0, 1),
-	PIN_FIELD_BASE(32, 63, 0, 0x0110, 0x10, 0, 1),
-	PIN_FIELD_BASE(64, 95, 0, 0x0120, 0x10, 0, 1),
-	PIN_FIELD_BASE(96, 127, 0, 0x0130, 0x10, 0, 1),
-	PIN_FIELD_BASE(128, 159, 0, 0x0140, 0x10, 0, 1),
-	PIN_FIELD_BASE(160, 191, 0, 0x0150, 0x10, 0, 1),
-	PIN_FIELD_BASE(192, 196, 0, 0x0160, 0x10, 0, 1),
+	PIN_FIELD(0, 196, 0x0100, 0x10, 0, 1),
 };
 
 static const struct mtk_pin_field_calc mt6858_pin_ies_range[] = {
@@ -1285,7 +1069,7 @@ static const struct mtk_pin_field_calc mt6858_pin_drv_range[] = {
 	PIN_FIELD_BASE(196, 196, 6, 0x0000, 0x10, 9, 3),
 };
 
-static const struct mtk_pin_field_calc mt6858_pin_eh_range[] = {
+static const struct mtk_pin_field_calc mt6858_pin_drv_adv_range[] = {
 	PIN_FIELD_BASE(36, 36, 8, 0x0030, 0x10, 0, 5),
 	PIN_FIELD_BASE(37, 37, 8, 0x0030, 0x10, 5, 5),
 	PIN_FIELD_BASE(38, 38, 8, 0x0030, 0x10, 10, 5),
@@ -1352,76 +1136,203 @@ static const struct mtk_pin_field_calc mt6858_pin_rsel_range[] = {
 };
 
 static const unsigned int mt6858_pull_type[] = {
-	1 /* 0 */, 1 /* 1 */, 1 /* 2 */, 1 /* 3 */, 1 /* 4 */,
-	1 /* 5 */, 1 /* 6 */, 1 /* 7 */, 1 /* 8 */, 1 /* 9 */,
-	1 /* 10 */, 1 /* 11 */, 1 /* 12 */, 1 /* 13 */, 1 /* 14 */,
-	1 /* 15 */, 1 /* 16 */, 1 /* 17 */, 4 /* 18 */, 4 /* 19 */,
-	4 /* 20 */, 1 /* 21 */, 1 /* 22 */, 1 /* 23 */, 1 /* 24 */,
-	1 /* 25 */, 1 /* 26 */, 1 /* 27 */, 1 /* 28 */, 1 /* 29 */,
-	1 /* 30 */, 1 /* 31 */, 1 /* 32 */, 1 /* 33 */, 1 /* 34 */,
-	1 /* 35 */, 1 /* 36 */, 1 /* 37 */, 1 /* 38 */, 1 /* 39 */,
-	1 /* 40 */, 1 /* 41 */, 1 /* 42 */, 1 /* 43 */, 1 /* 44 */,
-	1 /* 45 */, 1 /* 46 */, 1 /* 47 */, 1 /* 48 */, 1 /* 49 */,
-	1 /* 50 */, 1 /* 51 */, 1 /* 52 */, 1 /* 53 */, 1 /* 54 */,
-	1 /* 55 */, 1 /* 56 */, 1 /* 57 */, 1 /* 58 */, 1 /* 59 */,
-	1 /* 60 */, 1 /* 61 */, 1 /* 62 */, 1 /* 63 */, 1 /* 64 */,
-	1 /* 65 */, 1 /* 66 */, 1 /* 67 */, 1 /* 68 */, 1 /* 69 */,
-	1 /* 70 */, 1 /* 71 */, 1 /* 72 */, 1 /* 73 */, 1 /* 74 */,
-	1 /* 75 */, 1 /* 76 */, 1 /* 77 */, 1 /* 78 */, 1 /* 79 */,
-	1 /* 80 */, 1 /* 81 */, 4 /* 82 */, 4 /* 83 */, 4 /* 84 */,
-	4 /* 85 */, 4 /* 86 */, 4 /* 87 */, 4 /* 88 */, 4 /* 89 */,
-	4 /* 90 */, 4 /* 91 */, 4 /* 92 */, 4 /* 93 */, 1 /* 94 */,
-	1 /* 95 */, 1 /* 96 */, 1 /* 97 */, 1 /* 98 */, 1 /* 99 */,
-	1 /* 100 */, 1 /* 101 */, 1 /* 102 */, 1 /* 103 */, 1 /* 104 */,
-	1 /* 105 */, 1 /* 106 */, 1 /* 107 */, 1 /* 108 */, 1 /* 109 */,
-	1 /* 110 */, 1 /* 111 */, 1 /* 112 */, 1 /* 113 */, 1 /* 114 */,
-	1 /* 115 */, 1 /* 116 */, 1 /* 117 */, 1 /* 118 */, 1 /* 119 */,
-	1 /* 120 */, 1 /* 121 */, 1 /* 122 */, 1 /* 123 */, 1 /* 124 */,
-	1 /* 125 */, 1 /* 126 */, 1 /* 127 */, 1 /* 128 */, 1 /* 129 */,
-	1 /* 130 */, 1 /* 131 */, 1 /* 132 */, 1 /* 133 */, 1 /* 134 */,
-	1 /* 135 */, 1 /* 136 */, 1 /* 137 */, 1 /* 138 */, 9 /* 139 */,
-	9 /* 140 */, 9 /* 141 */, 9 /* 142 */, 9 /* 143 */, 9 /* 144 */,
-	9 /* 145 */, 9 /* 146 */, 9 /* 147 */, 9 /* 148 */, 9 /* 149 */,
-	9 /* 150 */, 9 /* 151 */, 9 /* 152 */, 9 /* 153 */, 9 /* 154 */,
-	9 /* 155 */, 9 /* 156 */, 9 /* 157 */, 9 /* 158 */, 9 /* 159 */,
-	9 /* 160 */, 9 /* 161 */, 9 /* 162 */, 9 /* 163 */, 9 /* 164 */,
-	1 /* 165 */, 1 /* 166 */, 1 /* 167 */, 1 /* 168 */, 1 /* 169 */,
-	1 /* 170 */, 1 /* 171 */, 1 /* 172 */, 1 /* 173 */, 1 /* 174 */,
-	1 /* 175 */, 1 /* 176 */, 1 /* 177 */, 1 /* 178 */, 1 /* 179 */,
-	1 /* 180 */, 1 /* 181 */, 1 /* 182 */, 1 /* 183 */, 1 /* 184 */,
-	1 /* 185 */, 1 /* 186 */, 1 /* 187 */, 1 /* 188 */, 1 /* 189 */,
-	1 /* 190 */, 1 /* 191 */, 1 /* 192 */, 1 /* 193 */, 1 /* 194 */,
-	1 /* 195 */, 1 /* 196 */,
-};
-
-static const struct mtk_eh_pin_pinmux mt6858_eh_pin_pinmux_list[] = {
-	/* pin number, pinmux number */
-	{139, 1},
-	{140, 1},
-	{141, 1},
-	{141, 2},
-	{142, 1},
-	{142, 2},
-	{143, 1},
-	{144, 1},
-	{145, 1},
-	{146, 1},
-	{147, 1},
-	{148, 1},
-	{149, 1},
-	{150, 1},
-	{151, 1},
-	{151, 2},
-	{152, 1},
-	{152, 2},
-	{153, 1},
-	{154, 1},
-	{155, 1},
-	{156, 1},
-	{161, 2},
-	{162, 2},
-	{163, 2},
-	{164, 2},
+	MTK_PULL_PU_PD_TYPE, /* 0 */
+	MTK_PULL_PU_PD_TYPE, /* 1 */
+	MTK_PULL_PU_PD_TYPE, /* 2 */
+	MTK_PULL_PU_PD_TYPE, /* 3 */
+	MTK_PULL_PU_PD_TYPE, /* 4 */
+	MTK_PULL_PU_PD_TYPE, /* 5 */
+	MTK_PULL_PU_PD_TYPE, /* 6 */
+	MTK_PULL_PU_PD_TYPE, /* 7 */
+	MTK_PULL_PU_PD_TYPE, /* 8 */
+	MTK_PULL_PU_PD_TYPE, /* 9 */
+	MTK_PULL_PU_PD_TYPE, /* 10 */
+	MTK_PULL_PU_PD_TYPE, /* 11 */
+	MTK_PULL_PU_PD_TYPE, /* 12 */
+	MTK_PULL_PU_PD_TYPE, /* 13 */
+	MTK_PULL_PU_PD_TYPE, /* 14 */
+	MTK_PULL_PU_PD_TYPE, /* 15 */
+	MTK_PULL_PU_PD_TYPE, /* 16 */
+	MTK_PULL_PU_PD_TYPE, /* 17 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 18 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 19 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 20 */
+	MTK_PULL_PU_PD_TYPE, /* 21 */
+	MTK_PULL_PU_PD_TYPE, /* 22 */
+	MTK_PULL_PU_PD_TYPE, /* 23 */
+	MTK_PULL_PU_PD_TYPE, /* 24 */
+	MTK_PULL_PU_PD_TYPE, /* 25 */
+	MTK_PULL_PU_PD_TYPE, /* 26 */
+	MTK_PULL_PU_PD_TYPE, /* 27 */
+	MTK_PULL_PU_PD_TYPE, /* 28 */
+	MTK_PULL_PU_PD_TYPE, /* 29 */
+	MTK_PULL_PU_PD_TYPE, /* 30 */
+	MTK_PULL_PU_PD_TYPE, /* 31 */
+	MTK_PULL_PU_PD_TYPE, /* 32 */
+	MTK_PULL_PU_PD_TYPE, /* 33 */
+	MTK_PULL_PU_PD_TYPE, /* 34 */
+	MTK_PULL_PU_PD_TYPE, /* 35 */
+	MTK_PULL_PU_PD_TYPE, /* 36 */
+	MTK_PULL_PU_PD_TYPE, /* 37 */
+	MTK_PULL_PU_PD_TYPE, /* 38 */
+	MTK_PULL_PU_PD_TYPE, /* 39 */
+	MTK_PULL_PU_PD_TYPE, /* 40 */
+	MTK_PULL_PU_PD_TYPE, /* 41 */
+	MTK_PULL_PU_PD_TYPE, /* 42 */
+	MTK_PULL_PU_PD_TYPE, /* 43 */
+	MTK_PULL_PU_PD_TYPE, /* 44 */
+	MTK_PULL_PU_PD_TYPE, /* 45 */
+	MTK_PULL_PU_PD_TYPE, /* 46 */
+	MTK_PULL_PU_PD_TYPE, /* 47 */
+	MTK_PULL_PU_PD_TYPE, /* 48 */
+	MTK_PULL_PU_PD_TYPE, /* 49 */
+	MTK_PULL_PU_PD_TYPE, /* 50 */
+	MTK_PULL_PU_PD_TYPE, /* 51 */
+	MTK_PULL_PU_PD_TYPE, /* 52 */
+	MTK_PULL_PU_PD_TYPE, /* 53 */
+	MTK_PULL_PU_PD_TYPE, /* 54 */
+	MTK_PULL_PU_PD_TYPE, /* 55 */
+	MTK_PULL_PU_PD_TYPE, /* 56 */
+	MTK_PULL_PU_PD_TYPE, /* 57 */
+	MTK_PULL_PU_PD_TYPE, /* 58 */
+	MTK_PULL_PU_PD_TYPE, /* 59 */
+	MTK_PULL_PU_PD_TYPE, /* 60 */
+	MTK_PULL_PU_PD_TYPE, /* 61 */
+	MTK_PULL_PU_PD_TYPE, /* 62 */
+	MTK_PULL_PU_PD_TYPE, /* 63 */
+	MTK_PULL_PU_PD_TYPE, /* 64 */
+	MTK_PULL_PU_PD_TYPE, /* 65 */
+	MTK_PULL_PU_PD_TYPE, /* 66 */
+	MTK_PULL_PU_PD_TYPE, /* 67 */
+	MTK_PULL_PU_PD_TYPE, /* 68 */
+	MTK_PULL_PU_PD_TYPE, /* 69 */
+	MTK_PULL_PU_PD_TYPE, /* 70 */
+	MTK_PULL_PU_PD_TYPE, /* 71 */
+	MTK_PULL_PU_PD_TYPE, /* 72 */
+	MTK_PULL_PU_PD_TYPE, /* 73 */
+	MTK_PULL_PU_PD_TYPE, /* 74 */
+	MTK_PULL_PU_PD_TYPE, /* 75 */
+	MTK_PULL_PU_PD_TYPE, /* 76 */
+	MTK_PULL_PU_PD_TYPE, /* 77 */
+	MTK_PULL_PU_PD_TYPE, /* 78 */
+	MTK_PULL_PU_PD_TYPE, /* 79 */
+	MTK_PULL_PU_PD_TYPE, /* 80 */
+	MTK_PULL_PU_PD_TYPE, /* 81 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 82 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 83 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 84 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 85 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 86 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 87 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 88 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 89 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 90 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 91 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 92 */
+	MTK_PULL_PUPD_R1R0_TYPE, /* 93 */
+	MTK_PULL_PU_PD_TYPE, /* 94 */
+	MTK_PULL_PU_PD_TYPE, /* 95 */
+	MTK_PULL_PU_PD_TYPE, /* 96 */
+	MTK_PULL_PU_PD_TYPE, /* 97 */
+	MTK_PULL_PU_PD_TYPE, /* 98 */
+	MTK_PULL_PU_PD_TYPE, /* 99 */
+	MTK_PULL_PU_PD_TYPE, /* 100 */
+	MTK_PULL_PU_PD_TYPE, /* 101 */
+	MTK_PULL_PU_PD_TYPE, /* 102 */
+	MTK_PULL_PU_PD_TYPE, /* 103 */
+	MTK_PULL_PU_PD_TYPE, /* 104 */
+	MTK_PULL_PU_PD_TYPE, /* 105 */
+	MTK_PULL_PU_PD_TYPE, /* 106 */
+	MTK_PULL_PU_PD_TYPE, /* 107 */
+	MTK_PULL_PU_PD_TYPE, /* 108 */
+	MTK_PULL_PU_PD_TYPE, /* 109 */
+	MTK_PULL_PU_PD_TYPE, /* 110 */
+	MTK_PULL_PU_PD_TYPE, /* 111 */
+	MTK_PULL_PU_PD_TYPE, /* 112 */
+	MTK_PULL_PU_PD_TYPE, /* 113 */
+	MTK_PULL_PU_PD_TYPE, /* 114 */
+	MTK_PULL_PU_PD_TYPE, /* 115 */
+	MTK_PULL_PU_PD_TYPE, /* 116 */
+	MTK_PULL_PU_PD_TYPE, /* 117 */
+	MTK_PULL_PU_PD_TYPE, /* 118 */
+	MTK_PULL_PU_PD_TYPE, /* 119 */
+	MTK_PULL_PU_PD_TYPE, /* 120 */
+	MTK_PULL_PU_PD_TYPE, /* 121 */
+	MTK_PULL_PU_PD_TYPE, /* 122 */
+	MTK_PULL_PU_PD_TYPE, /* 123 */
+	MTK_PULL_PU_PD_TYPE, /* 124 */
+	MTK_PULL_PU_PD_TYPE, /* 125 */
+	MTK_PULL_PU_PD_TYPE, /* 126 */
+	MTK_PULL_PU_PD_TYPE, /* 127 */
+	MTK_PULL_PU_PD_TYPE, /* 128 */
+	MTK_PULL_PU_PD_TYPE, /* 129 */
+	MTK_PULL_PU_PD_TYPE, /* 130 */
+	MTK_PULL_PU_PD_TYPE, /* 131 */
+	MTK_PULL_PU_PD_TYPE, /* 132 */
+	MTK_PULL_PU_PD_TYPE, /* 133 */
+	MTK_PULL_PU_PD_TYPE, /* 134 */
+	MTK_PULL_PU_PD_TYPE, /* 135 */
+	MTK_PULL_PU_PD_TYPE, /* 136 */
+	MTK_PULL_PU_PD_TYPE, /* 137 */
+	MTK_PULL_PU_PD_TYPE, /* 138 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 139 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 140 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 141 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 142 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 143 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 144 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 145 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 146 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 147 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 148 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 149 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 150 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 151 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 152 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 153 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 154 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 155 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 156 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 157 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 158 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 159 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 160 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 161 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 162 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 163 */
+	MTK_PULL_PU_PD_RSEL_TYPE, /* 164 */
+	MTK_PULL_PU_PD_TYPE, /* 165 */
+	MTK_PULL_PU_PD_TYPE, /* 166 */
+	MTK_PULL_PU_PD_TYPE, /* 167 */
+	MTK_PULL_PU_PD_TYPE, /* 168 */
+	MTK_PULL_PU_PD_TYPE, /* 169 */
+	MTK_PULL_PU_PD_TYPE, /* 170 */
+	MTK_PULL_PU_PD_TYPE, /* 171 */
+	MTK_PULL_PU_PD_TYPE, /* 172 */
+	MTK_PULL_PU_PD_TYPE, /* 173 */
+	MTK_PULL_PU_PD_TYPE, /* 174 */
+	MTK_PULL_PU_PD_TYPE, /* 175 */
+	MTK_PULL_PU_PD_TYPE, /* 176 */
+	MTK_PULL_PU_PD_TYPE, /* 177 */
+	MTK_PULL_PU_PD_TYPE, /* 178 */
+	MTK_PULL_PU_PD_TYPE, /* 179 */
+	MTK_PULL_PU_PD_TYPE, /* 180 */
+	MTK_PULL_PU_PD_TYPE, /* 181 */
+	MTK_PULL_PU_PD_TYPE, /* 182 */
+	MTK_PULL_PU_PD_TYPE, /* 183 */
+	MTK_PULL_PU_PD_TYPE, /* 184 */
+	MTK_PULL_PU_PD_TYPE, /* 185 */
+	MTK_PULL_PU_PD_TYPE, /* 186 */
+	MTK_PULL_PU_PD_TYPE, /* 187 */
+	MTK_PULL_PU_PD_TYPE, /* 188 */
+	MTK_PULL_PU_PD_TYPE, /* 189 */
+	MTK_PULL_PU_PD_TYPE, /* 190 */
+	MTK_PULL_PU_PD_TYPE, /* 191 */
+	MTK_PULL_PU_PD_TYPE, /* 192 */
+	MTK_PULL_PU_PD_TYPE, /* 193 */
+	MTK_PULL_PU_PD_TYPE, /* 194 */
+	MTK_PULL_PU_PD_TYPE, /* 195 */
+	MTK_PULL_PU_PD_TYPE, /* 196 */
 };
 
 static const struct mtk_pin_reg_calc mt6858_reg_cals[PINCTRL_PIN_REG_MAX] = {
@@ -1429,7 +1340,6 @@ static const struct mtk_pin_reg_calc mt6858_reg_cals[PINCTRL_PIN_REG_MAX] = {
 	[PINCTRL_PIN_REG_DIR] = MTK_RANGE(mt6858_pin_dir_range),
 	[PINCTRL_PIN_REG_DI] = MTK_RANGE(mt6858_pin_di_range),
 	[PINCTRL_PIN_REG_DO] = MTK_RANGE(mt6858_pin_do_range),
-	[PINCTRL_PIN_REG_SR] = MTK_RANGE(mt6858_pin_dir_range),
 	[PINCTRL_PIN_REG_SMT] = MTK_RANGE(mt6858_pin_smt_range),
 	[PINCTRL_PIN_REG_IES] = MTK_RANGE(mt6858_pin_ies_range),
 	[PINCTRL_PIN_REG_PU] = MTK_RANGE(mt6858_pin_pu_range),
@@ -1438,8 +1348,20 @@ static const struct mtk_pin_reg_calc mt6858_reg_cals[PINCTRL_PIN_REG_MAX] = {
 	[PINCTRL_PIN_REG_PUPD] = MTK_RANGE(mt6858_pin_pupd_range),
 	[PINCTRL_PIN_REG_R0] = MTK_RANGE(mt6858_pin_r0_range),
 	[PINCTRL_PIN_REG_R1] = MTK_RANGE(mt6858_pin_r1_range),
-	[PINCTRL_PIN_REG_DRV_EH] = MTK_RANGE(mt6858_pin_eh_range),
+	[PINCTRL_PIN_REG_DRV_ADV] = MTK_RANGE(mt6858_pin_drv_adv_range),
 	[PINCTRL_PIN_REG_RSEL] = MTK_RANGE(mt6858_pin_rsel_range),
+};
+
+static const char * const mt6858_pinctrl_register_base_names[] = {
+	"base", "lm", "rb", "bm2", "bm", "bm1", "lt", "lt1", "rt", "rt1",
+};
+
+static const struct mtk_eint_hw mt6858_eint_hw = {
+	.port_mask = 0xf,
+	.ports     = 3,
+	.ap_num    = 217,
+	.db_cnt    = 36,
+	.db_time   = debounce_time_mt6878,
 };
 
 static const struct mtk_pin_soc mt6858_data = {
@@ -1447,29 +1369,32 @@ static const struct mtk_pin_soc mt6858_data = {
 	.pins = mtk_pins_mt6858,
 	.npins = ARRAY_SIZE(mtk_pins_mt6858),
 	.ngrps = ARRAY_SIZE(mtk_pins_mt6858),
+	.eint_hw = &mt6858_eint_hw,
+	.eint_pin = eint_pins_mt6858,
 	.nfuncs = 16,
 	.gpio_m = 0,
-	.capability_flags = FLAG_RACE_FREE_ACCESS
-				| FLAG_DRIVE_SET_RAW,
+	.base_names = mt6858_pinctrl_register_base_names,
+	.nbase_names = ARRAY_SIZE(mt6858_pinctrl_register_base_names),
 	.pull_type = mt6858_pull_type,
-	.eh_pin_pinmux = mt6858_eh_pin_pinmux_list,
-	.neh_pins = ARRAY_SIZE(mt6858_eh_pin_pinmux_list),
 	.bias_set_combo = mtk_pinconf_bias_set_combo,
 	.bias_get_combo = mtk_pinconf_bias_get_combo,
-	.adv_drive_get = mtk_pinconf_adv_drive_get,
-	.adv_drive_set = mtk_pinconf_adv_drive_set,
+	.drive_set = mtk_pinconf_drive_set_rev1,
+	.drive_get = mtk_pinconf_drive_get_rev1,
+	.adv_drive_get = mtk_pinconf_adv_drive_get_raw,
+	.adv_drive_set = mtk_pinconf_adv_drive_set_raw,
 };
 
 static const struct of_device_id mt6858_pinctrl_of_match[] = {
 	{ .compatible = "mediatek,mt6858-pinctrl", .data = &mt6858_data },
-	{ }
+	{ /* sentinel */ }
 };
+MODULE_DEVICE_TABLE(of, mt6858_pinctrl_of_match);
 
 static struct platform_driver mt6858_pinctrl_driver = {
 	.driver = {
 		.name = "mt6858-pinctrl",
 		.of_match_table = mt6858_pinctrl_of_match,
-		.pm = &mtk_paris_pinctrl_pm_ops,
+		.pm = pm_sleep_ptr(&mtk_paris_pinctrl_pm_ops),
 	},
 	.probe = mtk_paris_pinctrl_probe,
 };
@@ -1480,5 +1405,5 @@ static int __init mt6858_pinctrl_init(void)
 }
 arch_initcall(mt6858_pinctrl_init);
 
-MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("MediaTek MT6858 Pinctrl Driver");
+MODULE_LICENSE("GPL v2");

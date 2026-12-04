@@ -1,16 +1,24 @@
-// SPDX-License-Identifier: GPL-2.0-only
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Copyright (C) 2023 Google LLC
+ * Copyright (C) 2022 Google LLC.
+ * Author: Quentin Perret <qperret@google.com>
  */
 
 #include <nvhe/mm.h>
 #include <nvhe/mem_protect.h>
-#include <nvhe/trace.h>
+#include <nvhe/trace/trace.h>
 
-#include <nvhe/define_events.h>
+#include <asm/kvm_hypevents.h>
 
-extern struct hyp_event_id __hyp_event_ids_start[];
-extern struct hyp_event_id __hyp_event_ids_end[];
+#include <nvhe/trace/define_events.h>
+
+#include <nvhe/spinlock.h>
+
+/*
+ * The hyp_printk event is not declared with HYP_EVENT in kvm_hypevents.h,
+ * so we manually add the boilerplate here.
+ */
+HYP_EVENT(hyp_printk, 0, 0, 0, 0);
 
 #define MAX_MOD_EVENTS 16 /* Max number of modules with events */
 
@@ -24,7 +32,6 @@ static struct {
 	struct {
 		unsigned long		*start;
 		unsigned long		*end;
-		unsigned long		offset_idx;
 		void			*tramp;
 	} funcs;
 } hyp_mod_events[MAX_MOD_EVENTS];
@@ -38,6 +45,9 @@ int __pkvm_sync_ftrace(unsigned long host_funcs_pg)
 	void *func;
 	int ret;
 
+	if (!is_protected_kvm_enabled())
+		return -EOPNOTSUPP;
+
 	ret = __pkvm_host_donate_hyp(pfn, 1);
 	if (ret)
 		return ret;
@@ -46,25 +56,22 @@ int __pkvm_sync_ftrace(unsigned long host_funcs_pg)
 	hyp_spin_lock(&hyp_mod_events_lock);
 
 	/* Look into core */
-	func = hyp_ftrace_find_host_func(*funcs_pg, NULL, NULL, 0);
+	func = hyp_ftrace_find_host_func(*funcs_pg, NULL, NULL);
 	if (func)
-		funcs_pg = hyp_ftrace_sync(funcs_pg, func, NULL, 0, NULL);
+		funcs_pg = hyp_ftrace_sync(funcs_pg, func, NULL, NULL);
 
 	/* Look into modules */
 	for (mod = 0; mod < nr_mods; mod++) {
 		unsigned long *start = hyp_mod_events[mod].funcs.start;
 		unsigned long *end = hyp_mod_events[mod].funcs.end;
-		unsigned long offset_idx = hyp_mod_events[mod].funcs.offset_idx;
 		void *tramp = hyp_mod_events[mod].funcs.tramp;
 
 		if (!funcs_pg)
 			break;
 
-		func = hyp_ftrace_find_host_func(*funcs_pg, start, end,
-						 offset_idx);
+		func = hyp_ftrace_find_host_func(*funcs_pg, start, end);
 		if (func)
-			funcs_pg = hyp_ftrace_sync(funcs_pg, func, end,
-						  offset_idx, tramp);
+			funcs_pg = hyp_ftrace_sync(funcs_pg, func, end, tramp);
 	}
 
 	hyp_spin_unlock(&hyp_mod_events_lock);
@@ -76,7 +83,10 @@ int __pkvm_sync_ftrace(unsigned long host_funcs_pg)
 
 int __pkvm_disable_ftrace(void)
 {
-	int mod, nr_mods = atomic_read(&num_hyp_event_mods);
+	int mod, nr_mods = atomic_read_acquire(&num_hyp_event_mods);
+
+	if (!is_protected_kvm_enabled())
+		return -EOPNOTSUPP;
 
 	hyp_ftrace_disable(NULL, NULL);
 
@@ -90,7 +100,7 @@ int __pkvm_disable_ftrace(void)
 
 static void hyp_set_key(atomic_t *key, int val)
 {
-	atomic_t *__key = hyp_fixmap_map(__pkvm_private_range_pa(key));
+	atomic_t *__key = hyp_fixmap_map(pkvm_private_va_range_pa(key));
 
 	atomic_set(__key, val);
 	hyp_fixmap_unmap();
@@ -100,16 +110,11 @@ static bool __try_set_event(unsigned short id, bool enable,
 			    struct hyp_event_id *event_id,
 			    struct hyp_event_id *end)
 {
-	atomic_t *enable_key;
-
 	for (; event_id < end; event_id++) {
-		if (event_id->id != id)
-			continue;
-
-		enable_key = (atomic_t *)event_id->data;
-		hyp_set_key(enable_key, enable);
-
-		return true;
+		if (event_id->id == id) {
+			hyp_set_key(&event_id->enabled, enable);
+			return true;
+		}
 	}
 
 	return false;
@@ -117,8 +122,14 @@ static bool __try_set_event(unsigned short id, bool enable,
 
 static bool try_set_event(unsigned short id, bool enable)
 {
-	return __try_set_event(id, enable, __hyp_event_ids_start,
-			       __hyp_event_ids_end);
+	struct hyp_event_id *event_id = &__hyp_event_ids_start[id];
+
+	if (event_id < __hyp_event_ids_end) {
+		hyp_set_key(&event_id->enabled, enable);
+		return true;
+	}
+
+	return false;
 }
 
 static bool try_set_mod_event(unsigned short id, bool enable)
@@ -127,7 +138,7 @@ static bool try_set_mod_event(unsigned short id, bool enable)
 
 	/*
 	 * Order access between num_hyp_event_mods and hyp_mod_events.
-	 * Paired with register_hyp_event_ids()
+	 * Paired with register_hyp_mod_events()
 	 */
 	nr_mods = atomic_read_acquire(&num_hyp_event_mods);
 
@@ -143,8 +154,7 @@ static bool try_set_mod_event(unsigned short id, bool enable)
 
 int register_hyp_mod_events(void *event_ids, size_t nr_events,
 			    void *funcs, void *funcs_end,
-			    void *tramp,
-			    size_t hyp_kern_offset)
+			    void *tramp, unsigned long hyp_kern_offset)
 {
 	size_t nr_funcs = funcs_end - funcs;
 	int mod, ret = -ENOMEM;
@@ -156,6 +166,8 @@ int register_hyp_mod_events(void *event_ids, size_t nr_events,
 
 	mod = atomic_read(&num_hyp_event_mods);
 	if (mod < MAX_MOD_EVENTS) {
+		hyp_ftrace_setup(funcs, funcs_end, hyp_kern_offset, tramp);
+
 		hyp_mod_events[mod].event_ids.start =
 			(struct hyp_event_id *)event_ids;
 		hyp_mod_events[mod].event_ids.end =
@@ -166,7 +178,7 @@ int register_hyp_mod_events(void *event_ids, size_t nr_events,
 
 		/*
 		 * Order access between num_hyp_event_mods and hyp_mod_events.
-		 * Paired with try_set_mod_event()
+		 * Paired with try_set_mod_event() and __pkvm_disable_ftrace().
 		 */
 		atomic_set_release(&num_hyp_event_mods, mod + 1);
 		ret = 0;
@@ -174,16 +186,10 @@ int register_hyp_mod_events(void *event_ids, size_t nr_events,
 
 	hyp_spin_unlock(&hyp_mod_events_lock);
 
-	if (!ret) {
-		ret = hyp_ftrace_setup(funcs, funcs_end, hyp_kern_offset, tramp);
-		if (ret >= 0)
-			hyp_mod_events[mod].funcs.offset_idx = ret;
-	}
-
 	return ret;
 }
 
-int __pkvm_enable_event(unsigned short id, bool enable)
+int __tracing_enable_event(unsigned short id, bool enable)
 {
 	if (try_set_event(id, enable))
 		return 0;

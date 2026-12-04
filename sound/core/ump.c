@@ -8,7 +8,6 @@
 #include <linux/module.h>
 #include <linux/export.h>
 #include <linux/mm.h>
-#include <linux/srcu.h>
 #include <sound/core.h>
 #include <sound/rawmidi.h>
 #include <sound/ump.h>
@@ -18,31 +17,6 @@
 #define ump_warn(ump, fmt, args...)	dev_warn((ump)->core.dev, fmt, ##args)
 #define ump_info(ump, fmt, args...)	dev_info((ump)->core.dev, fmt, ##args)
 #define ump_dbg(ump, fmt, args...)	dev_dbg((ump)->core.dev, fmt, ##args)
-
-#if IS_ENABLED(CONFIG_SND_SEQUENCER)
-DEFINE_STATIC_SRCU(ump_seq_srcu);
-
-static const struct snd_seq_ump_ops *seq_ops_load(struct snd_ump_endpoint *ump)
-{
-	/* Pair with publication after seq_client has been initialized. */
-	return smp_load_acquire(&ump->seq_ops);
-}
-
-/**
- * snd_ump_detach_seq - stop callbacks to a sequencer binding
- * @ump: UMP endpoint
- *
- * Withdraw the binding and wait for all callbacks already in progress.
- * The caller can then drain binding work and free the sequencer client.
- * Must not be called from one of the binding callbacks.
- */
-void snd_ump_detach_seq(struct snd_ump_endpoint *ump)
-{
-	WRITE_ONCE(ump->seq_ops, NULL);
-	synchronize_srcu(&ump_seq_srcu);
-}
-EXPORT_SYMBOL_GPL(snd_ump_detach_seq);
-#endif
 
 static int snd_ump_dev_register(struct snd_rawmidi *rmidi);
 static int snd_ump_dev_unregister(struct snd_rawmidi *rmidi);
@@ -92,7 +66,7 @@ static void safe_copy_string(void *dst, size_t max_dst_size,
 
 	if (!max_dst_size--)
 		return;
-	for (s = src; max_dst_size && max_src_size-- && *s; s++) {
+	for (s = src; max_dst_size && *s && max_src_size--; s++) {
 		if (!isascii(*s) || !isprint(*s))
 			continue;
 		*d++ = *s;
@@ -192,7 +166,7 @@ int snd_ump_endpoint_new(struct snd_card *card, char *id, int device,
 	if (input && output)
 		info_flags |= SNDRV_RAWMIDI_INFO_DUPLEX;
 
-	ump = kzalloc(sizeof(*ump), GFP_KERNEL);
+	ump = kzalloc_obj(*ump);
 	if (!ump)
 		return -ENOMEM;
 	INIT_LIST_HEAD(&ump->block_list);
@@ -374,13 +348,8 @@ int snd_ump_receive(struct snd_ump_endpoint *ump, const u32 *buffer, int count)
 			continue;
 		ump_handle_stream_msg(ump, ump->input_buf, n);
 #if IS_ENABLED(CONFIG_SND_SEQUENCER)
-		scoped_guard(srcu, &ump_seq_srcu) {
-			const struct snd_seq_ump_ops *ops;
-
-			ops = seq_ops_load(ump);
-			if (ops)
-				ops->input_receive(ump, ump->input_buf, n);
-		}
+		if (ump->seq_ops)
+			ump->seq_ops->input_receive(ump, ump->input_buf, n);
 #endif
 		process_legacy_input(ump, ump->input_buf, n);
 	}
@@ -433,13 +402,13 @@ int snd_ump_block_new(struct snd_ump_endpoint *ump, unsigned int blk,
 {
 	struct snd_ump_block *fb, *p;
 
-	if (blk < 0 || blk >= SNDRV_UMP_MAX_BLOCKS)
+	if (blk >= SNDRV_UMP_MAX_BLOCKS)
 		return -EINVAL;
 
 	if (snd_ump_get_block(ump, blk))
 		return -EBUSY;
 
-	fb = kzalloc(sizeof(*fb), GFP_KERNEL);
+	fb = kzalloc_obj(*fb);
 	if (!fb)
 		return -ENOMEM;
 
@@ -454,7 +423,7 @@ int snd_ump_block_new(struct snd_ump_endpoint *ump, unsigned int blk,
 	fb->info.first_group = first_group;
 	fb->info.num_groups = num_groups;
 	/* fill the default name, may be overwritten to a better name */
-	snprintf(fb->info.name, sizeof(fb->info.name), "Group %d-%d",
+	snprintf(fb->info.name, sizeof(fb->info.name), "Group %u-%u",
 		 first_group + 1, first_group + num_groups);
 
 	/* put the entry in the ordered list */
@@ -730,12 +699,8 @@ static void choose_default_protocol(struct snd_ump_endpoint *ump)
 static void seq_notify_ep_change(struct snd_ump_endpoint *ump)
 {
 #if IS_ENABLED(CONFIG_SND_SEQUENCER)
-	const struct snd_seq_ump_ops *ops;
-
-	guard(srcu)(&ump_seq_srcu);
-	ops = seq_ops_load(ump);
-	if (ump->parsed && ops && ops->notify_ep_change)
-		ops->notify_ep_change(ump);
+	if (ump->parsed && ump->seq_ops && ump->seq_ops->notify_ep_change)
+		ump->seq_ops->notify_ep_change(ump);
 #endif
 }
 
@@ -832,12 +797,8 @@ static int ump_handle_product_id_msg(struct snd_ump_endpoint *ump,
 static void seq_notify_protocol(struct snd_ump_endpoint *ump)
 {
 #if IS_ENABLED(CONFIG_SND_SEQUENCER)
-	const struct snd_seq_ump_ops *ops;
-
-	guard(srcu)(&ump_seq_srcu);
-	ops = seq_ops_load(ump);
-	if (ops && ops->switch_protocol)
-		ops->switch_protocol(ump);
+	if (ump->seq_ops && ump->seq_ops->switch_protocol)
+		ump->seq_ops->switch_protocol(ump);
 #endif /* CONFIG_SND_SEQUENCER */
 }
 
@@ -932,12 +893,8 @@ static void seq_notify_fb_change(struct snd_ump_endpoint *ump,
 				 struct snd_ump_block *fb)
 {
 #if IS_ENABLED(CONFIG_SND_SEQUENCER)
-	const struct snd_seq_ump_ops *ops;
-
-	guard(srcu)(&ump_seq_srcu);
-	ops = seq_ops_load(ump);
-	if (ops && ops->notify_fb_change)
-		ops->notify_fb_change(ump, fb);
+	if (ump->seq_ops && ump->seq_ops->notify_fb_change)
+		ump->seq_ops->notify_fb_change(ump, fb);
 #endif
 }
 
@@ -1200,10 +1157,11 @@ static int snd_ump_legacy_open(struct snd_rawmidi_substream *substream)
 		return -ENODEV;
 	if (dir == SNDRV_RAWMIDI_STREAM_OUTPUT) {
 		if (!ump->legacy_out_opens) {
-			err = snd_rawmidi_kernel_open(&ump->core, 0,
-						      SNDRV_RAWMIDI_LFLG_OUTPUT |
-						      SNDRV_RAWMIDI_LFLG_APPEND,
-						      &ump->legacy_out_rfile);
+			err = snd_rawmidi_kernel_open_nested(&ump->core, 0,
+							     SNDRV_RAWMIDI_LFLG_OUTPUT |
+							     SNDRV_RAWMIDI_LFLG_APPEND,
+							     &ump->legacy_out_rfile,
+							     SINGLE_DEPTH_NESTING);
 			if (err < 0)
 				return err;
 		}
@@ -1226,7 +1184,8 @@ static int snd_ump_legacy_close(struct snd_rawmidi_substream *substream)
 		ump->legacy_substreams[dir][group] = NULL;
 	if (dir == SNDRV_RAWMIDI_STREAM_OUTPUT) {
 		if (!--ump->legacy_out_opens)
-			snd_rawmidi_kernel_release(&ump->legacy_out_rfile);
+			snd_rawmidi_kernel_release_nested(&ump->legacy_out_rfile,
+							  SINGLE_DEPTH_NESTING);
 	}
 	return 0;
 }
@@ -1399,8 +1358,7 @@ int snd_ump_attach_legacy_rawmidi(struct snd_ump_endpoint *ump,
 	bool input, output;
 	int err, num;
 
-	ump->out_cvts = kcalloc(SNDRV_UMP_MAX_GROUPS,
-				sizeof(*ump->out_cvts), GFP_KERNEL);
+	ump->out_cvts = kzalloc_objs(*ump->out_cvts, SNDRV_UMP_MAX_GROUPS);
 	if (!ump->out_cvts)
 		return -ENOMEM;
 
@@ -1430,8 +1388,7 @@ int snd_ump_attach_legacy_rawmidi(struct snd_ump_endpoint *ump,
 	ump_legacy_set_rawmidi_name(ump);
 	update_legacy_names(ump);
 
-	rmidi->tied_device = ump->core.device;
-	ump->core.tied_device = rmidi->device;
+	snd_rawmidi_tie_devices(rmidi, &ump->core);
 
 	ump_dbg(ump, "Created a legacy rawmidi #%d (%s)\n", device, id);
 	return 0;

@@ -47,8 +47,14 @@ static int display_trace(void)
 		if (c == '\n') {
 			printf("%s\n", line);
 			line[0] = 0;
-		} else
-			sprintf(line + strlen(line), "%c", c);
+		} else {
+			size_t len = strlen(line);
+
+			if (len + 1 < sizeof(line)) {
+				line[len] = c;
+				line[len + 1] = 0;
+			}
+		}
 	}
 out:
 	if (pid == 0) {
@@ -196,6 +202,7 @@ int main(int argc, char *argv[])
 {
 	int result = TEST_FAILURE;
 	int trace_pid = -1;
+	pid_t daemon_pid;
 	char *mount_dir = NULL;
 	char *src_dir = NULL;
 	int bpf_fd = -1;
@@ -240,7 +247,8 @@ int main(int argc, char *argv[])
 
 	TESTEQUAL(mount_fuse(mount_dir, bpf_fd, src_fd, &fuse_dev), 0);
 
-	if (fork())
+	TEST(daemon_pid = fork(), daemon_pid != -1);
+	if (daemon_pid > 0)
 		return 0;
 
 	for (;;) {
@@ -288,7 +296,7 @@ out:
 	free(mount_dir);
 	delete_dir_tree(src_dir, true);
 	free(src_dir);
-	if (trace_pid != -1)
+	if (trace_pid > 0)
 		kill(trace_pid, SIGKILL);
 	return result;
 }

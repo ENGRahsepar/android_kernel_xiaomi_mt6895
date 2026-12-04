@@ -72,8 +72,8 @@ static int config_contains(const char *pat)
 
 static bool cmdline_contains(const char *pat)
 {
-	int fd, cnt, ret = false;
 	char cmdline[4096], *c;
+	int fd, ret = false;
 
 	fd = open("/proc/cmdline", O_RDONLY);
 	if (fd < 0) {
@@ -81,15 +81,14 @@ static bool cmdline_contains(const char *pat)
 		return false;
 	}
 
-	cnt = read(fd, cmdline, sizeof(cmdline) - 1);
-	if (cnt < 0) {
+	if (read(fd, cmdline, sizeof(cmdline) - 1) < 0) {
 		perror("read /proc/cmdline");
 		goto out;
 	}
 
-	cmdline[cnt] = '\0';
+	cmdline[sizeof(cmdline) - 1] = '\0';
 	for (c = strtok(cmdline, " \n"); c; c = strtok(NULL, " \n")) {
-		if (strcmp(c, pat))
+		if (strncmp(c, pat, strlen(c)))
 			continue;
 		ret = true;
 		break;

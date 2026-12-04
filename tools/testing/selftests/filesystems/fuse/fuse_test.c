@@ -27,6 +27,7 @@
 
 static const char *ft_src = "ft-src";
 static const char *ft_dst = "ft-dst";
+static sig_atomic_t test_timed_out;
 
 static void fill_buffer(uint8_t *data, size_t len, int file, int block)
 {
@@ -141,12 +142,13 @@ static int basic_test(const char *mount_dir)
 	int fuse_dev = -1;
 	char *filename = NULL;
 	int fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
 	TESTEQUAL(mount_fuse(mount_dir, -1, -1, &fuse_dev), 0);
 	FUSE_START_DAEMON();
 	if (action) {
-		char data[256];
+		char data[256] = {0};
 
 		filename = concat_file_name(mount_dir, test_name);
 		TESTERR(fd = open(filename, O_RDONLY | O_CLOEXEC), fd != -1);
@@ -250,6 +252,7 @@ static int bpf_test_partial(const char *mount_dir)
 	int fuse_dev = -1;
 	char *filename = NULL;
 	int fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
 	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
@@ -357,6 +360,7 @@ static int bpf_test_readdir(const char *mount_dir)
 	int fuse_dev = -1;
 	DIR *dir = NULL;
 	struct dirent *dirent;
+
 	FUSE_DECLARE_DAEMON;
 
 	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
@@ -451,6 +455,7 @@ static int bpf_test_redact_readdir(const char *mount_dir)
 	struct dirent *dirent;
 	int i;
 	int count = 0;
+
 	FUSE_DECLARE_DAEMON;
 
 	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
@@ -589,6 +594,7 @@ static int bpf_test_creat(const char *mount_dir)
 	int result = TEST_FAILURE;
 	int fuse_dev = -1;
 	int fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
 	TESTEQUAL(mount_fuse(mount_dir, -1, -1, &fuse_dev), 0);
@@ -774,10 +780,12 @@ static int bpf_test_file_late_close(const char *mount_dir)
 static int bpf_test_alter_errcode_bpf(const char *mount_dir)
 {
 	const char *dir_name = "dir";
+	const char *child_name = "child";
 	int result = TEST_FAILURE;
 	int src_fd = -1;
 	int bpf_fd = -1;
 	int fuse_dev = -1;
+	int child_fd = -1;
 	struct stat st;
 
 	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
@@ -787,14 +795,33 @@ static int bpf_test_alter_errcode_bpf(const char *mount_dir)
 	TESTEQUAL(mount_fuse(mount_dir, bpf_fd, src_fd, &fuse_dev), 0);
 
 	TESTSYSCALL(s_mkdir(s_path(s(mount_dir), s(dir_name)), 0777));
-	//TESTEQUAL(bpf_test_trace("mkdir"), 0);
+	TESTEQUAL(bpf_test_trace("mkdir"), 0);
 	TESTSYSCALL(s_stat(s_path(s(ft_src), s(dir_name)), &st));
-	TESTEQUAL(s_mkdir(s_path(s(mount_dir), s(dir_name)), 0777), -EPERM);
+
+	/*
+	 * Populate a child directly in backing ft_src/dir so VFS reaches
+	 * fuse_rmdir -> fuse_rmdir_backing (-ENOTEMPTY) and BPF postfilter
+	 * rewrites -ENOTEMPTY to -EXDEV (distinct from -1 syscall return).
+	 */
+	TEST(child_fd = s_creat(s_pathn(3, s(ft_src), s(dir_name),
+					s(child_name)), 0644),
+	     child_fd != -1);
+	TESTSYSCALL(close(child_fd));
+	child_fd = -1;
+
+	errno = 0;
+	TESTEQUAL(s_rmdir(s_path(s(mount_dir), s(dir_name))), -1);
+	TESTEQUAL(errno, EXDEV);
+	TESTEQUAL(bpf_test_trace("rmdir postfilter"), 0);
+
+	TESTSYSCALL(s_unlink(s_pathn(3, s(ft_src), s(dir_name),
+				     s(child_name))));
 	TESTSYSCALL(s_rmdir(s_path(s(mount_dir), s(dir_name))));
 	TESTEQUAL(s_stat(s_path(s(ft_src), s(dir_name)), &st), -1);
 	TESTEQUAL(errno, ENOENT);
 	result = TEST_SUCCESS;
 out:
+	close(child_fd);
 	close(fuse_dev);
 	umount(mount_dir);
 	close(bpf_fd);
@@ -809,6 +836,7 @@ static int bpf_test_alter_errcode_userspace(const char *mount_dir)
 	int src_fd = -1;
 	int bpf_fd = -1;
 	int fuse_dev = -1;
+
 	FUSE_DECLARE_DAEMON;
 
 	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
@@ -877,6 +905,7 @@ static int bpf_test_largedir(const char *mount_dir)
 	int fuse_dev = -1;
 	struct map_relocation *map_relocations = NULL;
 	size_t map_count = 0;
+
 	FUSE_DECLARE_DAEMON;
 
 	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
@@ -1107,15 +1136,10 @@ static int bpf_test_set_backing(const char *mount_dir)
 	int result = TEST_FAILURE;
 	int fuse_dev = -1;
 	int fd = -1;
-	int src_fd = -1;
-	int mount_bpf_fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
-	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
-	     src_fd != -1);
-	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
-				  &mount_bpf_fd, NULL, NULL), 0);
-	TESTEQUAL(mount_fuse_no_init(mount_dir, mount_bpf_fd, src_fd, &fuse_dev), 0);
+	TESTEQUAL(mount_fuse_no_init(mount_dir, -1, -1, &fuse_dev), 0);
 	FUSE_START_DAEMON();
 	if (action) {
 		char data[256] = {0};
@@ -1155,8 +1179,6 @@ static int bpf_test_set_backing(const char *mount_dir)
 	FUSE_END_DAEMON();
 	close(fuse_dev);
 	close(fd);
-	close(src_fd);
-	close(mount_bpf_fd);
 	umount(mount_dir);
 	return result;
 }
@@ -1175,6 +1197,7 @@ static int bpf_test_remove_backing(const char *mount_dir)
 	int src_fd = -1;
 	int bpf_fd = -1;
 	char data[256] = {0};
+
 	FUSE_DECLARE_DAEMON;
 
 	/*
@@ -1374,7 +1397,7 @@ static int flock_test(const char *mount_dir)
 	TESTCONDERR((flock(backing_fd, LOCK_EX | LOCK_NB)) == -1);
 	TESTCOND(errno == EAGAIN);
 	close(fd2);
-	fd2 = 0;
+	fd2 = -1;
 	TESTSYSCALL(flock(backing_fd, LOCK_EX | LOCK_NB));
 
 	result = TEST_SUCCESS;
@@ -1429,70 +1452,12 @@ out:
 	return result;
 }
 
-static int canonical_path_empty_reply_test(const char *mount_dir)
-{
-	FUSE_DECLARE_DAEMON;
-	const char *test_name = "test_empty_canonical";
-	int result = TEST_FAILURE;
-	int fuse_dev = -1;
-	char *filename = NULL;
-	int inotify_fd = -1;
-	int watch = -1;
-
-	TESTEQUAL(mount_fuse(mount_dir, -1, -1, &fuse_dev), 0);
-	FUSE_START_DAEMON();
-	if (action) {
-		filename = concat_file_name(mount_dir, test_name);
-
-		/* Initialize inotify */
-		TEST(inotify_fd = inotify_init1(IN_CLOEXEC), inotify_fd != -1);
-
-		/*
-		 * Add watch. This will trigger FUSE_LOOKUP and then FUSE_CANONICAL_PATH.
-		 * Expect it to FAIL with EBADMSG (or EIO) on patched kernel.
-		 */
-		watch = inotify_add_watch(inotify_fd, filename, IN_MODIFY);
-
-		/* On patched kernel, this MUST fail */
-		TESTEQUAL(watch, -1);
-		/* The error should be EBADMSG (or EIO) */
-		TESTCOND(errno == EBADMSG || errno == EIO);
-
-		result = TEST_SUCCESS;
-	} else {
-		/* 1. Lookup for inotify_add_watch */
-		TESTFUSELOOKUP(test_name, 0);
-		TESTFUSEOUT1(fuse_entry_out, ((struct fuse_entry_out) {
-			.nodeid		= 2,
-			.generation	= 1,
-			.attr.ino = 100,
-			.attr.size = 0,
-			.attr.blksize = 512,
-			.attr.mode = S_IFREG | 0777,
-			}));
-
-		/* 2. FUSE_CANONICAL_PATH triggered by inotify_add_watch */
-		TESTFUSEINNULL(FUSE_CANONICAL_PATH);
-
-		/* BUG TRIGGER: Reply with ZERO-length payload */
-		TESTFUSEOUTREAD("", 0);
-
-		exit(TEST_SUCCESS);
-	}
-	FUSE_END_DAEMON();
-	close(fuse_dev);
-	close(inotify_fd);
-	free(filename);
-	umount(mount_dir);
-	return result;
-}
-
 static int inotify_test(const char *mount_dir)
 {
 	int result = TEST_FAILURE;
 	int src_fd = -1;
 	int fuse_dev = -1;
-	struct s dir;
+	struct s dir = {0};
 	int inotify_fd = -1;
 	int watch;
 	int fd = -1;
@@ -1639,18 +1604,14 @@ static int bpf_test_readdirplus_not_overriding_backing(const char *mount_dir)
 	int fuse_dev = -1;
 	int src_fd = -1;
 	int content_fd = -1;
-	int mount_bpf_fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
-	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
-	     src_fd != -1);
-	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
-				  &mount_bpf_fd, NULL, NULL), 0);
 	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(folder1)), 0777));
 	TEST(content_fd = s_creat(s_pathn(3, s(ft_src), s(folder1), s(content_file)), 0777),
 		content_fd != -1);
 	TESTEQUAL(write(content_fd, content, strlen(content)), strlen(content));
-	TESTEQUAL(mount_fuse_no_init(mount_dir, mount_bpf_fd, src_fd, &fuse_dev), 0);
+	TESTEQUAL(mount_fuse_no_init(mount_dir, -1, -1, &fuse_dev), 0);
 
 	FUSE_START_DAEMON();
 	if (action) {
@@ -1703,6 +1664,7 @@ static int bpf_test_readdirplus_not_overriding_backing(const char *mount_dir)
 		struct fuse_read_out *read_out = NULL;
 		struct fuse_attr attr = {};
 		int backing_fd = -1;
+
 		DECL_FUSE_IN(open);
 		DECL_FUSE_IN(getattr);
 
@@ -1734,6 +1696,9 @@ static int bpf_test_readdirplus_not_overriding_backing(const char *mount_dir)
 			.fh = 100,
 			.open_flags = open_in->flags
 		}));
+
+		TESTFUSEINNULL(FUSE_CANONICAL_PATH);
+		TESTFUSEOUTREAD("ignored", 7);
 
 		// Step 2: Handle getattr
 		TESTFUSEIN(FUSE_GETATTR, getattr_in);
@@ -1796,7 +1761,6 @@ static int bpf_test_readdirplus_not_overriding_backing(const char *mount_dir)
 	close(fuse_dev);
 	close(content_fd);
 	close(src_fd);
-	close(mount_bpf_fd);
 	umount(mount_dir);
 	return result;
 }
@@ -1810,18 +1774,14 @@ static int bpf_test_no_readdirplus_without_nodeid(const char *mount_dir)
 	int src_fd = -1;
 	int content_fd = -1;
 	int bpf_fd = -1;
-	int mount_bpf_fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
-	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
-	     src_fd != -1);
-	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
-				  &mount_bpf_fd, NULL, NULL), 0);
 	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_readdirplus",
 					  &bpf_fd, NULL, NULL), 0);
 	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(folder1)), 0777));
 	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(folder2)), 0777));
-	TESTEQUAL(mount_fuse_no_init(mount_dir, mount_bpf_fd, src_fd, &fuse_dev), 0);
+	TESTEQUAL(mount_fuse_no_init(mount_dir, -1, -1, &fuse_dev), 0);
 	FUSE_START_DAEMON();
 	if (action) {
 		DIR *open_dir = NULL;
@@ -1904,7 +1864,6 @@ static int bpf_test_no_readdirplus_without_nodeid(const char *mount_dir)
 	close(content_fd);
 	close(src_fd);
 	close(bpf_fd);
-	close(mount_bpf_fd);
 	umount(mount_dir);
 	return result;
 }
@@ -1926,27 +1885,6 @@ static int bpf_test_no_readdirplus_without_nodeid(const char *mount_dir)
  */
 static int bpf_test_revalidate_handle_backing_fd(const char *mount_dir)
 {
-	/*
-	 * DEPRECATED: This test verifies dynamic lookup-level backing on top
-	 * of an unprivileged FUSE mount during revalidate. Under the secure
-	 * kernel model, backing passthrough is strictly gated on mount-level
-	 * privilege (root_dir presence), which automatically bypasses revalidate
-	 * lookups inside the kernel.
-	 * Thus, this dynamic revalidate backing feature is structurally
-	 * incompatible with the secure mount architecture and is deprecated.
-	 */
-	ksft_print_msg(
-		"bpf_test_revalidate_handle_backing_fd: DEPRECATED (Skipped under secure mount gating)\n");
-	return TEST_SUCCESS;
-}
-
-/*
- * The legacy unsecure backing model verified by this test case has been
- * deprecated and is no longer supported or maintained.
- */
-#ifdef CONFIG_FUSE_LEGACY_UNSECURE_BACKING
-static int bpf_test_revalidate_handle_backing_fd_unused(const char *mount_dir)
-{
 	const char *folder1 = "folder1";
 	const char *content_file = "content.txt";
 	const char *content = "hello world";
@@ -1954,6 +1892,7 @@ static int bpf_test_revalidate_handle_backing_fd_unused(const char *mount_dir)
 	int fuse_dev = -1;
 	int src_fd = -1;
 	int content_fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
 	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(folder1)), 0777));
@@ -1967,7 +1906,7 @@ static int bpf_test_revalidate_handle_backing_fd_unused(const char *mount_dir)
 	if (action) {
 		int dst_folder1_fd = -1;
 		int dst_content_fd = -1;
-		char content_buffer[9] = {0};
+		char content_buffer[12] = {0};
 		// Step 1: Lookup folder1
 		TESTERR(dst_folder1_fd = s_open(s_path(s(mount_dir), s(folder1)),
 			O_RDONLY | O_CLOEXEC), dst_folder1_fd != -1);
@@ -2061,7 +2000,6 @@ static int bpf_test_revalidate_handle_backing_fd_unused(const char *mount_dir)
 	umount(mount_dir);
 	return result;
 }
-#endif /* CONFIG_FUSE_LEGACY_UNSECURE_BACKING */
 
 static int bpf_test_lookup_postfilter(const char *mount_dir)
 {
@@ -2073,6 +2011,7 @@ static int bpf_test_lookup_postfilter(const char *mount_dir)
 	int src_fd = -1;
 	int fuse_dev = -1;
 	int file_fd = -1;
+
 	FUSE_DECLARE_DAEMON;
 
 	TEST(file_fd = s_creat(s_path(s(ft_src), s(file1_name)), 0777),
@@ -2175,7 +2114,6 @@ static int bpf_test_mkdir_and_remove_bpf(const char *mount_dir)
 	int src_fd = -1;
 	int bpf_fd = -1;
 	int fuse_dev = -1;
-	int fd = -1;
 	int fd2 = -1;
 
 	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
@@ -2183,15 +2121,13 @@ static int bpf_test_mkdir_and_remove_bpf(const char *mount_dir)
 	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mkdir_remove", &bpf_fd,
 				  NULL, NULL), 0);
 	TESTEQUAL(mount_fuse_no_init(mount_dir, bpf_fd, src_fd, &fuse_dev), 0);
-	TEST(fd = s_mkdir(s_path(s(mount_dir), s(dir)), 0777),
-	     fd != -1);
+	TESTSYSCALL(s_mkdir(s_path(s(mount_dir), s(dir)), 0777));
 	TEST(fd2 = s_open(s_path(s(mount_dir), s(dir)), O_RDONLY),
 	     fd2 != -1);
 
 	result = TEST_SUCCESS;
 out:
 	close(fd2);
-	close(fd);
 	close(fuse_dev);
 	close(bpf_fd);
 	close(src_fd);
@@ -2351,6 +2287,7 @@ static int copy_file_range_test(const char *mount_dir)
 	int backing_dst = -1;
 	int user_src = -1;
 	int user_dst = -1;
+
 	FUSE_DECLARE_DAEMON;
 
 	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(backing)), 0777));
@@ -2462,7 +2399,7 @@ static int copy_file_range_test(const char *mount_dir)
 		TESTFUSEINNULL(FUSE_CANONICAL_PATH);
 		TESTFUSEOUTREAD("ignored", 7);
 
-		TESTFUSEIN(FUSE_COPY_FILE_RANGE, copy_file_range_in);
+		TESTFUSEIN(FUSE_COPY_FILE_RANGE_64, copy_file_range_in);
 		TESTEQUAL(copy_file_range_in->fh_in, 2);
 		TESTEQUAL(copy_file_range_in->fh_out, 0);
 		TESTFUSEOUTERROR(-EXDEV);
@@ -2480,7 +2417,7 @@ static int copy_file_range_test(const char *mount_dir)
 		TESTFUSEINEXT(FUSE_GETXATTR, getxattr_in, 20);
 		TESTFUSEDIROUTREAD(&((struct fuse_getxattr_out) {.size  = 0}),
 			"", 0);
-		TESTFUSEIN(FUSE_COPY_FILE_RANGE, copy_file_range_in);
+		TESTFUSEIN(FUSE_COPY_FILE_RANGE_64, copy_file_range_in);
 		TESTEQUAL(copy_file_range_in->fh_in, 2);
 		TESTEQUAL(copy_file_range_in->fh_out, 3);
 		TESTFUSEOUT1(fuse_write_out, ((struct fuse_write_out) {
@@ -2574,214 +2511,49 @@ static int parse_options(int argc, char *const *argv, bool *run_test,
 	return 0;
 }
 
-static int bpf_test_mount_gating_blocked(const char *mount_dir)
+static int canonical_path_empty_reply_test(const char *mount_dir)
 {
 	FUSE_DECLARE_DAEMON;
-	const char *backing_name = "backing";
-	const char *secret_data = "secret_data";
-	const char *fake_data = "fake_data";
-	const char *test_name = "test_gate";
-
+	const char *test_name = "test_empty_canonical";
 	int result = TEST_FAILURE;
 	int fuse_dev = -1;
-	int fd = -1;
+	char *filename = NULL;
+	int inotify_fd = -1;
+	int watch = -1;
 
-#define TESTFUSEIN_IGNORE_CANONICAL(_opcode, in_struct)			\
-	do {								\
-		struct fuse_in_header *in_header =			\
-				(struct fuse_in_header *)bytes_in; \
-		for (;;) {						\
-			ssize_t res = read(fuse_dev, &bytes_in,		\
-				sizeof(bytes_in));			\
-			TESTCOND(res != -1);				\
-			if (in_header->opcode == FUSE_FORGET ||		\
-			    in_header->opcode == FUSE_BATCH_FORGET)	\
-				continue;				\
-			if (in_header->opcode == FUSE_CANONICAL_PATH) { \
-				TESTFUSEOUTREAD("", 0);			\
-				continue;				\
-			}						\
-			TESTEQUAL(in_header->opcode, _opcode);		\
-			TESTEQUAL(res, sizeof(*in_header) + sizeof(*in_struct)); \
-			break;						\
-		}							\
-	} while (false)
-
-	/*
-	 * UNPRIVILEGED MOUNT:
-	 * We pass -1 as dir_fd (no root_dir) and -1 as bpf_fd.
-	 * This mount is strictly unprivileged under our security gate.
-	 */
-	TESTEQUAL(mount_fuse_no_init(mount_dir, -1, -1, &fuse_dev), 0);
+	TESTEQUAL(mount_fuse(mount_dir, -1, -1, &fuse_dev), 0);
 	FUSE_START_DAEMON();
 	if (action) {
-		char data[256] = {0};
+		filename = concat_file_name(mount_dir, test_name);
+		TESTNE(filename, NULL);
+		TEST(inotify_fd = inotify_init1(IN_CLOEXEC), inotify_fd != -1);
 
-		/* Guest opens and reads the file. Expects fallback to userspace! */
-		TESTERR(fd = s_open(s_path(s(mount_dir), s(test_name)),
-				    O_RDONLY | O_CLOEXEC), fd != -1);
-		TESTEQUAL(read(fd, data, strlen(fake_data)), strlen(fake_data));
-		TESTCOND(!strcmp(data, fake_data));
-		TESTSYSCALL(close(fd));
-		fd = -1;
-		TESTSYSCALL(umount(mount_dir));
-		result = TEST_SUCCESS;
+		errno = 0;
+		watch = inotify_add_watch(inotify_fd, filename, IN_MODIFY);
+		TESTEQUAL(watch, -1);
+		TESTEQUAL(errno, EBADMSG);
 	} else {
-		DECL_FUSE_IN(open);
-		DECL_FUSE_IN(read);
-		DECL_FUSE_IN(flush);
-		DECL_FUSE_IN(release);
-		int backing_fd = -1;
-
-		TESTERR(backing_fd = s_creat(s_path(s(ft_src), s(backing_name)), 0777),
-			backing_fd != -1);
-		TESTEQUAL(write(backing_fd, secret_data, strlen(secret_data)),
-			  strlen(secret_data));
-
-		TESTFUSEINIT();
-		/*
-		 * 1. Lookup test_gate:
-		 * Daemon attempts to dynamically replace it with backing_fd.
-		 * The kernel must IGNORE this on the unprivileged mount!
-		 */
 		TESTFUSELOOKUP(test_name, 0);
-		TESTFUSEOUT2(fuse_entry_out, ((struct fuse_entry_out) {
-				.nodeid = 2,
-				.generation = 1,
-				.attr.ino = 100,
-				.attr.size = strlen(fake_data),
-				.attr.blksize = 512,
-				.attr.mode = S_IFREG | 0777,
-			     }), fuse_entry_bpf_out, ((struct fuse_entry_bpf_out) {
-				.backing_action = FUSE_ACTION_REPLACE,
-				.backing_fd = backing_fd,
-			     }));
+		TESTFUSEOUT1(fuse_entry_out, ((struct fuse_entry_out) {
+			.nodeid		= 2,
+			.generation	= 1,
+			.attr.ino	= 100,
+			.attr.size	= 0,
+			.attr.blksize	= 512,
+			.attr.mode	= S_IFREG | 0777,
+		}));
 
-		/*
-		 * 2. Open & Read:
-		 * Since backing was ignored/blocked, the kernel MUST fall back
-		 * to userspace FUSE and send FUSE_OPEN and FUSE_READ to the daemon!
-		 */
-		TESTFUSEIN_IGNORE_CANONICAL(FUSE_OPEN, open_in);
-		TESTFUSEOUT1(fuse_open_out, ((struct fuse_open_out) {
-				.fh = 10,
-				.open_flags = open_in->flags,
-			     }));
-
-		TESTFUSEIN_IGNORE_CANONICAL(FUSE_READ, read_in);
-		TESTEQUAL(read_in->fh, 10);
-		TESTFUSEOUTREAD(fake_data, strlen(fake_data));
-
-		TESTFUSEIN_IGNORE_CANONICAL(FUSE_FLUSH, flush_in);
-		TESTFUSEOUTEMPTY();
-		TESTFUSEIN_IGNORE_CANONICAL(FUSE_RELEASE, release_in);
-		TESTFUSEOUTEMPTY();
-
-		TESTSYSCALL(close(backing_fd));
-		exit(TEST_SUCCESS);
-	}
-#undef TESTFUSEIN_IGNORE_CANONICAL
-	FUSE_END_DAEMON();
-	close(fuse_dev);
-	close(fd);
-	umount(mount_dir);
-	return result;
-}
-
-static int bpf_test_stack_depth_limit(const char *mount_dir)
-{
-	FUSE_DECLARE_DAEMON;
-	const char *folder1 = "folder1";
-	const char *mount_nested_name = "ft-dst-nested";
-	char *mount_nested_dir = NULL;
-	int result = TEST_FAILURE;
-	int fuse_dev = -1;
-	int src_fd = -1;
-	int mount_bpf_fd = -1;
-
-	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
-	     src_fd != -1);
-	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
-				  &mount_bpf_fd, NULL, NULL), 0);
-	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(folder1)), 0777));
-
-	/* 1. Create FUSE Mount 1 (privileged, globally backed by ft_src) */
-	TESTEQUAL(mount_fuse_no_init(mount_dir, mount_bpf_fd, src_fd, &fuse_dev), 0);
-
-	FUSE_START_DAEMON();
-	if (action) {
-		int nested_dir_fd = -1;
-		int nested_fuse_dev = -1;
-		int mount_nested_err = 0;
-
-		/* Create temporary nested mount directory */
-		TEST(mount_nested_dir = setup_mount_dir(mount_nested_name),
-		     mount_nested_dir != NULL);
-
-		/*
-		 * Step 1: Open FUSE-backed directory inside FUSE Mount 1.
-		 * Note: folder1 lookup goes to userspace FUSE daemon via BPF,
-		 * and daemon dynamically maps it to backing folder1.
-		 */
-		TESTERR(nested_dir_fd = s_open(s_path(s(mount_dir), s(folder1)),
-					       O_DIRECTORY | O_RDONLY | O_CLOEXEC),
-			nested_dir_fd != -1);
-
-		/*
-		 * Step 2: Attempt to create FUSE Mount 2 nested on the FUSE-backed dir!
-		 * The kernel MUST REJECT this mount due to stack depth recursion gating!
-		 */
-		mount_nested_err = mount_fuse_no_init(mount_nested_dir, -1,
-						      nested_dir_fd, &nested_fuse_dev);
-
-		/* ASSERT: Mount fails with -1, and errno is EINVAL */
-		TESTEQUAL(mount_nested_err, TEST_FAILURE);
-		TESTCOND(errno == EINVAL);
-
-		ksft_print_msg("Nested FUSE Mount successfully rejected with EINVAL!\n");
-
-		TESTSYSCALL(close(nested_dir_fd));
-		umount2(mount_nested_dir, MNT_FORCE);
-		delete_dir_tree(mount_nested_dir, true);
-		free(mount_nested_dir);
-
-		TESTSYSCALL(umount(mount_dir));
-		result = TEST_SUCCESS;
-	} else {
-		struct fuse_attr attr = {};
-		int backing_fd = -1;
-
-		TESTFUSEINIT();
-		/* Resolve folder1 as backed */
-		TESTFUSELOOKUP(folder1, 0);
-		TESTSYSCALL(s_fuse_attr(s_path(s(ft_src), s(folder1)), &attr));
-		TEST(backing_fd = s_open(s_path(s(ft_src), s(folder1)),
-					 O_DIRECTORY | O_RDONLY | O_CLOEXEC),
-		     backing_fd != -1);
-		TESTFUSEOUT2(fuse_entry_out, ((struct fuse_entry_out) {
-				.nodeid = attr.ino,
-				.generation = 0,
-				.entry_valid = UINT64_MAX,
-				.attr_valid = UINT64_MAX,
-				.entry_valid_nsec = UINT32_MAX,
-				.attr_valid_nsec = UINT32_MAX,
-				.attr = attr,
-			     }), fuse_entry_bpf_out, ((struct fuse_entry_bpf_out) {
-				.backing_action = FUSE_ACTION_REPLACE,
-				.backing_fd = backing_fd,
-			     }));
-		TESTSYSCALL(close(backing_fd));
-
+		TESTFUSEINNULL(FUSE_CANONICAL_PATH);
+		TESTFUSEOUTREAD("", 0);
 		exit(TEST_SUCCESS);
 	}
 	FUSE_END_DAEMON();
 	close(fuse_dev);
-	close(src_fd);
-	close(mount_bpf_fd);
+	close(inotify_fd);
+	free(filename);
 	umount(mount_dir);
 	return result;
 }
-
 
 static int bpf_test_concurrent_create_excl(const char *mount_dir)
 {
@@ -2798,96 +2570,194 @@ static int bpf_test_concurrent_create_excl(const char *mount_dir)
 	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
 				  &mount_bpf_fd, NULL, NULL), 0);
 	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(folder1)), 0777));
-	TESTEQUAL(mount_fuse_no_init(mount_dir, mount_bpf_fd, src_fd, &fuse_dev), 0);
+	TESTEQUAL(mount_fuse_no_init(mount_dir, mount_bpf_fd, src_fd,
+				     &fuse_dev), 0);
 
 	FUSE_START_DAEMON();
 	if (action) {
-		int barrier_pipe[2];
-		int i;
 		const int num_children = 20;
-		pid_t pids[num_children];
+		pid_t pids[20];
+		int barrier_pipe[2] = { -1, -1 };
+		int spawned = 0;
 		int success_count = 0;
 		int eexist_count = 0;
 		int other_err_count = 0;
+		struct stat st;
+		int i;
+
+		/*
+		 * Pre-warm folder1 via the single-lookup daemon before the
+		 * barrier so all 20 children race directly on backed
+		 * O_CREAT | O_EXCL in fuse_create_open_backing().
+		 */
+		TESTSYSCALL(s_stat(s_path(s(mount_dir), s(folder1)), &st));
 
 		TESTSYSCALL(pipe(barrier_pipe));
+		fflush(NULL);
 
 		for (i = 0; i < num_children; i++) {
 			pids[i] = fork();
+			if (pids[i] < 0)
+				break;
 			if (pids[i] == 0) {
-				/* Child process */
 				char c;
 				int fd;
-				int err = 0;
+				int err;
+				ssize_t rd __maybe_unused;
 
-				close(barrier_pipe[1]); /* Close write end */
-				/* Block until parent closes the write end */
-				read(barrier_pipe[0], &c, 1);
+				alarm(FUSE_TEST_TIMEOUT_SEC);
+				close(barrier_pipe[1]);
+				rd = read(barrier_pipe[0], &c, 1);
 				close(barrier_pipe[0]);
 
-				/* Simultaneous race! */
-				fd = s_open(s_pathn(3, s(mount_dir), s(folder1), s(race_file)),
-					  O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0777);
+				fd = s_open(s_pathn(3, s(mount_dir), s(folder1),
+						    s(race_file)),
+					    O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,
+					    0777);
 				if (fd != -1) {
 					close(fd);
-					exit(100); /* Success code */
-				} else {
-					err = errno;
-					if (err == EEXIST)
-						exit(101); /* EEXIST code */
-					else
-						exit(err); /* Other error code */
+					_exit(100);
 				}
+				err = errno;
+				_exit(err == EEXIST ? 101 : (err ? err : 102));
 			}
+			spawned++;
 		}
 
-		/* Parent process */
-		close(barrier_pipe[0]); /* Close read end */
-		/* Release the barrier! All children unblock simultaneously */
+		close(barrier_pipe[0]);
 		close(barrier_pipe[1]);
 
-		/* Collect exit statuses */
-		for (i = 0; i < num_children; i++) {
-			int status;
+		for (i = 0; i < spawned; i++) {
+			int child_status = 0;
+			pid_t wpid;
 
-			waitpid(pids[i], &status, 0);
-			if (WIFEXITED(status)) {
-				int code = WEXITSTATUS(status);
+			do {
+				wpid = waitpid(pids[i], &child_status, 0);
+			} while (wpid == -1 && errno == EINTR &&
+				 !__atomic_load_n(&test_timed_out,
+						  __ATOMIC_RELAXED));
+			if (__atomic_load_n(&test_timed_out, __ATOMIC_RELAXED)) {
+				int j;
 
-				if (code == 100)
+				for (j = i; j < spawned; j++)
+					kill(pids[j], SIGKILL);
+				break;
+			}
+
+			if (wpid == pids[i] && WIFEXITED(child_status)) {
+				int code = WEXITSTATUS(child_status);
+
+				if (code == 100) {
 					success_count++;
-				else if (code == 101)
+				} else if (code == 101) {
 					eexist_count++;
-				else {
-					ksft_print_msg(
-						"Child failed with unexpected error: %d\n",
-						code);
+				} else {
+					ksft_print_msg("child %d errno=%d\n",
+						       i, code);
 					other_err_count++;
 				}
 			} else {
-				ksft_print_msg("Child process did not exit normally\n");
+				ksft_print_msg("child %d status=0x%x\n",
+					       i, child_status);
 				other_err_count++;
 			}
 		}
 
-		ksft_print_msg("Race Results: Success=%d, EEXIST=%d, Other=%d\n",
-			       success_count, eexist_count, other_err_count);
-
-		/*
-		 * Strict VFS locking assertion:
-		 * EXACTLY one child must succeed, and ALL others must fail with EEXIST!
-		 */
+		TESTEQUAL(spawned, num_children);
 		TESTEQUAL(success_count, 1);
 		TESTEQUAL(eexist_count, num_children - 1);
 		TESTEQUAL(other_err_count, 0);
-
-		result = TEST_SUCCESS;
 	} else {
 		struct fuse_attr attr = {};
 		int backing_fd = -1;
 
 		TESTFUSEINIT();
-		/* Step 1: Lookup folder1 */
+		TESTFUSELOOKUP(folder1, 0);
+		TESTSYSCALL(s_fuse_attr(s_path(s(ft_src), s(folder1)), &attr));
+		TEST(backing_fd = s_open(s_path(s(ft_src), s(folder1)),
+					 O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+		     backing_fd != -1);
+		TESTFUSEOUT2(fuse_entry_out, ((struct fuse_entry_out) {
+				.nodeid = attr.ino,
+				.generation = 0,
+				.entry_valid = UINT64_MAX,
+				.attr_valid = UINT64_MAX,
+				.entry_valid_nsec = UINT32_MAX,
+				.attr_valid_nsec = UINT32_MAX,
+				.attr = attr,
+			     }), fuse_entry_bpf_out, ((struct fuse_entry_bpf_out) {
+				.backing_action = FUSE_ACTION_REPLACE,
+				.backing_fd = backing_fd,
+			     }));
+		TESTSYSCALL(close(backing_fd));
+		exit(TEST_SUCCESS);
+	}
+	FUSE_END_DAEMON();
+	close(fuse_dev);
+	close(src_fd);
+	close(mount_bpf_fd);
+	umount(mount_dir);
+	return result;
+}
+
+static int bpf_test_stack_depth_limit(const char *mount_dir)
+{
+	FUSE_DECLARE_DAEMON;
+	const char *folder1 = "folder1";
+	const char *loop_name = "test";
+	const char *mount_nested_name = "ft-dst-nested";
+	char *mount_nested_dir = NULL;
+	int nested_dir_fd = -1;
+	int nested_fuse_dev = -1;
+	int result = TEST_FAILURE;
+	int fuse_dev = -1;
+	int src_fd = -1;
+	int mount_bpf_fd = -1;
+
+	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+	     src_fd != -1);
+	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
+				  &mount_bpf_fd, NULL, NULL), 0);
+	TESTSYSCALL(s_mkdir(s_path(s(ft_src), s(folder1)), 0777));
+	TESTEQUAL(mount_fuse_no_init(mount_dir, mount_bpf_fd, src_fd,
+				     &fuse_dev), 0);
+
+	FUSE_START_DAEMON();
+	if (action) {
+		int mount_nested_err;
+		struct stat st;
+
+		TEST(mount_nested_dir = setup_mount_dir(mount_nested_name),
+		     mount_nested_dir != NULL);
+
+		TESTERR(nested_dir_fd = s_open(s_path(s(mount_dir), s(folder1)),
+					       O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+			nested_dir_fd != -1);
+
+		/* F12: OPT_ROOT_DIR rejects FUSE fd / excessive stack depth with EINVAL */
+		errno = 0;
+		mount_nested_err = mount_fuse_no_init(mount_nested_dir, -1,
+						      nested_dir_fd,
+						      &nested_fuse_dev);
+		TESTEQUAL(mount_nested_err, TEST_FAILURE);
+		TESTEQUAL(errno, EINVAL);
+
+		/* F11: dynamic backing_fd pointing to FUSE is rejected with ELOOP */
+		errno = 0;
+		TESTEQUAL(s_stat(s_path(s(mount_dir), s(loop_name)), &st), -1);
+		TESTEQUAL(errno, ELOOP);
+
+		TESTSYSCALL(close(nested_dir_fd));
+		nested_dir_fd = -1;
+		delete_dir_tree(mount_nested_dir, true);
+		free(mount_nested_dir);
+		mount_nested_dir = NULL;
+	} else {
+		struct fuse_attr attr = {};
+		int backing_fd = -1;
+		int fuse_backing_fd = -1;
+
+		TESTFUSEINIT();
 		TESTFUSELOOKUP(folder1, 0);
 		TESTSYSCALL(s_fuse_attr(s_path(s(ft_src), s(folder1)), &attr));
 		TEST(backing_fd = s_open(s_path(s(ft_src), s(folder1)),
@@ -2907,17 +2777,487 @@ static int bpf_test_concurrent_create_excl(const char *mount_dir)
 			     }));
 		TESTSYSCALL(close(backing_fd));
 
-		/*
-		 * Subsequent file creations (race_file) inside folder1 are handled
-		 * entirely in the kernel backing path, so the daemon receives
-		 * no requests during the race!
-		 */
+		/* Attempt to attach a FUSE directory fd as backing_fd -> ELOOP */
+		TESTFUSELOOKUP(loop_name, 0);
+		TEST(fuse_backing_fd = open(mount_dir,
+					    O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+		     fuse_backing_fd != -1);
+		TESTFUSEOUT2(fuse_entry_out, ((struct fuse_entry_out) {
+				.nodeid = 200,
+				.generation = 1,
+				.entry_valid = UINT64_MAX,
+				.attr_valid = UINT64_MAX,
+				.attr.ino = 200,
+				.attr.mode = S_IFDIR | 0755,
+			     }), fuse_entry_bpf_out, ((struct fuse_entry_bpf_out) {
+				.backing_action = FUSE_ACTION_REPLACE,
+				.backing_fd = fuse_backing_fd,
+			     }));
+		TESTSYSCALL(close(fuse_backing_fd));
+		exit(TEST_SUCCESS);
+	}
+	FUSE_END_DAEMON();
+	if (nested_dir_fd >= 0)
+		close(nested_dir_fd);
+	if (nested_fuse_dev >= 0)
+		close(nested_fuse_dev);
+	if (mount_nested_dir) {
+		umount2(mount_nested_dir, MNT_FORCE);
+		delete_dir_tree(mount_nested_dir, true);
+		free(mount_nested_dir);
+	}
+	close(fuse_dev);
+	close(src_fd);
+	close(mount_bpf_fd);
+	umount(mount_dir);
+	return result;
+}
+
+static int bpf_test_epoch_stamping(const char *mount_dir)
+{
+	FUSE_DECLARE_DAEMON;
+	const char *pre_file = "pre_lookup";
+	const char *creat_file = "created_file";
+	const char *fifo_name = "created_fifo";
+	const char *dir_name = "created_dir";
+	const char *link_name = "created_link";
+	const char *sym_name = "created_sym";
+	const char *inflight_name = "inflight_postfilter";
+	int result = TEST_FAILURE;
+	int src_fd = -1;
+	int bpf_fd = -1;
+	int fuse_dev = -1;
+	int pre_fd = -1;
+	int open_fd = -1;
+	struct stat st;
+	char link_buf[PATH_MAX] = {};
+	char fd_proc[64];
+	struct fuse_out_header notify_oh = {
+		.len = sizeof(notify_oh),
+		.error = FUSE_NOTIFY_INC_EPOCH,
+		.unique = 0,
+	};
+
+	/* Part A: All 6 BPF dentry instantiation sites stamp current epoch */
+	TEST(pre_fd = s_creat(s_path(s(ft_src), s(pre_file)), 0644),
+	     pre_fd != -1);
+	TESTSYSCALL(close(pre_fd));
+	pre_fd = -1;
+
+	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+	     src_fd != -1);
+	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_trace",
+				  &bpf_fd, NULL, NULL), 0);
+	TESTEQUAL(mount_fuse(mount_dir, bpf_fd, src_fd, &fuse_dev), 0);
+
+	/* 1. lookup, 2. create_open, 3. mknod, 4. mkdir, 5. link, 6. symlink */
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(pre_file)), &st));
+	TEST(open_fd = s_open(s_path(s(mount_dir), s(creat_file)),
+			      O_CREAT | O_RDWR | O_CLOEXEC, 0644),
+	     open_fd != -1);
+	TESTSYSCALL(s_mkfifo(s_path(s(mount_dir), s(fifo_name)), 0644));
+	TESTSYSCALL(s_mkdir(s_path(s(mount_dir), s(dir_name)), 0755));
+	TESTSYSCALL(s_link(s_path(s(mount_dir), s(creat_file)),
+			   s_path(s(mount_dir), s(link_name))));
+	TESTSYSCALL(s_symlink(s(creat_file),
+			      s_path(s(mount_dir), s(sym_name))));
+
+	/* Second path walk hits fuse_dentry_revalidate; open fd must not go stale */
+	snprintf(fd_proc, sizeof(fd_proc), "/proc/self/fd/%d", open_fd);
+	TESTNE(readlink(fd_proc, link_buf, sizeof(link_buf) - 1), -1);
+	TESTCOND(strstr(link_buf, " (deleted)") == NULL);
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(pre_file)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(creat_file)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(fifo_name)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(dir_name)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(link_name)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(sym_name)), &st));
+
+	/* Bump fc->epoch via FUSE_NOTIFY_INC_EPOCH; subsequent walks re-lookup cleanly */
+	TESTEQUAL(write(fuse_dev, &notify_oh, sizeof(notify_oh)),
+		  sizeof(notify_oh));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(pre_file)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(creat_file)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(fifo_name)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(dir_name)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(link_name)), &st));
+	TESTSYSCALL(s_stat(s_path(s(mount_dir), s(sym_name)), &st));
+
+	TESTSYSCALL(close(open_fd));
+	open_fd = -1;
+	TESTSYSCALL(umount(mount_dir));
+	TESTSYSCALL(close(fuse_dev));
+	fuse_dev = -1;
+	TESTSYSCALL(close(bpf_fd));
+	bpf_fd = -1;
+
+	/*
+	 * Part B (S4-R1): FUSE_NOTIFY_INC_EPOCH arriving while FUSE_LOOKUP |
+	 * FUSE_POSTFILTER is in flight must leave the instantiated dentry with
+	 * the pre-lookup epoch so the next path walk invalidates and re-looks up.
+	 */
+	TEST(pre_fd = s_creat(s_path(s(ft_src), s(inflight_name)), 0644),
+	     pre_fd != -1);
+	TESTSYSCALL(close(pre_fd));
+	pre_fd = -1;
+
+	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_lookup_postfilter",
+				  &bpf_fd, NULL, NULL), 0);
+	TESTEQUAL(mount_fuse(mount_dir, bpf_fd, src_fd, &fuse_dev), 0);
+
+	FUSE_START_DAEMON();
+	if (action) {
+		TESTSYSCALL(s_stat(s_path(s(mount_dir), s(inflight_name)), &st));
+		/* Must invalidate pre-notify dentry and trigger second lookup */
+		TESTSYSCALL(s_stat(s_path(s(mount_dir), s(inflight_name)), &st));
+	} else {
+		struct fuse_entry_out *feo;
+		struct fuse_entry_bpf_out *febo;
+
+		TESTFUSELOOKUP(inflight_name, FUSE_POSTFILTER);
+		/* Increment fc->epoch BEFORE replying to in-flight lookup */
+		TESTEQUAL(write(fuse_dev, &notify_oh, sizeof(notify_oh)),
+			  sizeof(notify_oh));
+		feo = (struct fuse_entry_out *)(bytes_in +
+			sizeof(struct fuse_in_header) + strlen(inflight_name) + 1);
+		febo = (struct fuse_entry_bpf_out *)((char *)feo + sizeof(*feo));
+		feo->entry_valid = UINT64_MAX;
+		TESTFUSEOUT2(fuse_entry_out, *feo, fuse_entry_bpf_out, *febo);
+
+		/* Second lookup proves stale epoch triggered invalidation */
+		TESTFUSELOOKUP(inflight_name, FUSE_POSTFILTER);
+		feo = (struct fuse_entry_out *)(bytes_in +
+			sizeof(struct fuse_in_header) + strlen(inflight_name) + 1);
+		febo = (struct fuse_entry_bpf_out *)((char *)feo + sizeof(*feo));
+		TESTFUSEOUT2(fuse_entry_out, *feo, fuse_entry_bpf_out, *febo);
+		exit(TEST_SUCCESS);
+	}
+	FUSE_END_DAEMON();
+	close(pre_fd);
+	close(open_fd);
+	close(fuse_dev);
+	umount(mount_dir);
+	close(bpf_fd);
+	close(src_fd);
+	return result;
+}
+
+static int bpf_test_no_daemon_missing_rootmode(const char *mount_dir)
+{
+	int result = TEST_FAILURE;
+	int src_fd = -1;
+	int bpf_fd = -1;
+	char opts[256];
+
+	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+	     src_fd != -1);
+	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
+				  &bpf_fd, NULL, NULL), 0);
+
+	/* R3: no_daemon without rootmode= must return -EINVAL (not BUG_ON) */
+	snprintf(opts, sizeof(opts), "no_daemon,root_dir=%d,root_bpf=%d",
+		 src_fd, bpf_fd);
+	errno = 0;
+	TESTEQUAL(mount("ABC", mount_dir, "fuse", 0, opts), -1);
+	TESTEQUAL(errno, EINVAL);
+
+	result = TEST_SUCCESS;
+out:
+	umount(mount_dir);
+	close(bpf_fd);
+	close(src_fd);
+	return result;
+}
+
+static int bpf_test_no_daemon(const char *mount_dir)
+{
+	const char *backed_file = "backed.txt";
+	const char *backed_dir = "sub";
+	const char *daemon_only = "test";
+	const char *payload = "no-daemon-ok";
+	int result = TEST_FAILURE;
+	int src_fd = -1;
+	int bpf_fd = -1;
+	int fd = -1;
+	bool mounted = false;
+	char opts[256];
+	char buf[32] = {};
+	struct stat st;
+
+	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+	     src_fd != -1);
+	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
+				  &bpf_fd, NULL, NULL), 0);
+
+	/* Mount with no /dev/fuse fd at all */
+	snprintf(opts, sizeof(opts),
+		 "no_daemon,rootmode=0040000,user_id=0,group_id=0,root_dir=%d,root_bpf=%d",
+		 src_fd, bpf_fd);
+	TESTSYSCALL(mount("ABC", mount_dir, "fuse", 0, opts));
+	mounted = true;
+
+	/* Backed file + directory operations succeed with no daemon */
+	TEST(fd = s_open(s_path(s(mount_dir), s(backed_file)),
+			 O_CREAT | O_RDWR | O_CLOEXEC, 0644),
+	     fd != -1);
+	TESTEQUAL(write(fd, payload, strlen(payload)), strlen(payload));
+	TESTEQUAL(lseek(fd, 0, SEEK_SET), 0);
+	TESTEQUAL(read(fd, buf, sizeof(buf) - 1), strlen(payload));
+	TESTCOND(strcmp(buf, payload) == 0);
+	TESTSYSCALL(close(fd));
+	fd = -1;
+
+	TESTSYSCALL(s_mkdir(s_path(s(mount_dir), s(backed_dir)), 0755));
+	TESTSYSCALL(s_stat(s_path(s(ft_src), s(backed_dir)), &st));
+	TESTSYSCALL(s_rmdir(s_path(s(mount_dir), s(backed_dir))));
+	TESTSYSCALL(s_unlink(s_path(s(mount_dir), s(backed_file))));
+
+	/* Unbacked lookup ("test" -> return 0 in test_mount_gate) fails fast with ECONNREFUSED */
+	errno = 0;
+	TESTEQUAL(s_open(s_path(s(mount_dir), s(daemon_only)), O_RDONLY), -1);
+	TESTEQUAL(errno, ECONNREFUSED);
+
+	TESTSYSCALL(umount(mount_dir));
+	mounted = false;
+	result = TEST_SUCCESS;
+out:
+	close(fd);
+	if (mounted)
+		umount(mount_dir);
+	close(bpf_fd);
+	close(src_fd);
+	return result;
+}
+
+static int lookup_malformed_reply_size_test(const char *mount_dir)
+{
+	FUSE_DECLARE_DAEMON;
+	const char *bad_name = "bad_lookup_len";
+	int result = TEST_FAILURE;
+	int fuse_dev = -1;
+	struct stat st;
+
+	TESTEQUAL(mount_fuse(mount_dir, -1, -1, &fuse_dev), 0);
+	FUSE_START_DAEMON();
+	if (action) {
+		errno = 0;
+		TESTEQUAL(s_stat(s_path(s(mount_dir), s(bad_name)), &st), -1);
+		TESTEQUAL(errno, EIO);
+	} else {
+		struct {
+			struct fuse_out_header oh;
+			struct fuse_entry_out feo;
+			uint8_t partial_bpf[8];
+		} __packed bad_reply = {
+			.oh = {
+				.len = sizeof(bad_reply),
+				.error = 0,
+			},
+			.feo = {
+				.nodeid = 2,
+				.generation = 1,
+				.attr.ino = 2,
+				.attr.mode = S_IFREG | 0644,
+			},
+		};
+
+		TESTFUSELOOKUP(bad_name, 0);
+		bad_reply.oh.unique = ((struct fuse_in_header *)bytes_in)->unique;
+		TESTEQUAL(write(fuse_dev, &bad_reply, sizeof(bad_reply)),
+			  sizeof(bad_reply));
 		exit(TEST_SUCCESS);
 	}
 	FUSE_END_DAEMON();
 	close(fuse_dev);
+	umount(mount_dir);
+	return result;
+}
+
+static int bpf_test_link_after_no_link(const char *mount_dir)
+{
+	FUSE_DECLARE_DAEMON;
+	const char *unbacked_src = "test";
+	const char *unbacked_link1 = "unbacked_link1";
+	const char *unbacked_link2 = "unbacked_link2";
+	const char *backed_src = "backed_src";
+	const char *backed_dst = "backed_dst";
+	int result = TEST_FAILURE;
+	int src_fd = -1;
+	int bpf_fd = -1;
+	int fuse_dev = -1;
+	int fd = -1;
+	struct stat st;
+
+	TEST(src_fd = open(ft_src, O_DIRECTORY | O_RDONLY | O_CLOEXEC),
+	     src_fd != -1);
+	TESTEQUAL(install_elf_bpf("test_bpf.bpf", "test_mount_gate",
+				  &bpf_fd, NULL, NULL), 0);
+	TESTEQUAL(mount_fuse_no_init(mount_dir, bpf_fd, src_fd, &fuse_dev), 0);
+
+	FUSE_START_DAEMON();
+	if (action) {
+		/* 1. Unbacked link hits daemon (-ENOSYS), setting fc->no_link = 1 */
+		errno = 0;
+		TESTEQUAL(s_link(s_path(s(mount_dir), s(unbacked_src)),
+				 s_path(s(mount_dir), s(unbacked_link1))), -1);
+		TESTEQUAL(errno, EPERM);
+
+		/* 2. Second unbacked link short-circuits in kernel with EPERM */
+		errno = 0;
+		TESTEQUAL(s_link(s_path(s(mount_dir), s(unbacked_src)),
+				 s_path(s(mount_dir), s(unbacked_link2))), -1);
+		TESTEQUAL(errno, EPERM);
+
+		/* 3. G1: Backed link still succeeds even with fc->no_link == 1 */
+		TEST(fd = s_creat(s_path(s(mount_dir), s(backed_src)), 0644),
+		     fd != -1);
+		TESTSYSCALL(close(fd));
+		fd = -1;
+		TESTSYSCALL(s_link(s_path(s(mount_dir), s(backed_src)),
+				   s_path(s(mount_dir), s(backed_dst))));
+		TESTSYSCALL(s_stat(s_path(s(ft_src), s(backed_dst)), &st));
+		TESTEQUAL((int)st.st_nlink, 2);
+	} else {
+		DECL_FUSE_IN(link);
+
+		TESTFUSEINIT();
+		TESTFUSELOOKUP(unbacked_src, 0);
+		TESTFUSEOUT1(fuse_entry_out, ((struct fuse_entry_out) {
+			.nodeid = 2,
+			.generation = 1,
+			.entry_valid = UINT64_MAX,
+			.attr_valid = UINT64_MAX,
+			.attr.ino = 2,
+			.attr.nlink = 1,
+			.attr.mode = S_IFREG | 0644,
+		}));
+
+		TESTFUSEINEXT(FUSE_LINK, link_in, strlen(unbacked_link1) + 1);
+		TESTFUSEOUTERROR(-ENOSYS);
+		exit(TEST_SUCCESS);
+	}
+	FUSE_END_DAEMON();
+	close(fd);
+	close(fuse_dev);
+	umount(mount_dir);
+	close(bpf_fd);
 	close(src_fd);
-	close(mount_bpf_fd);
+	return result;
+}
+
+static int bpf_test_revalidate_lower_dops(const char *mount_dir)
+{
+	FUSE_DECLARE_DAEMON;
+	const char *sysfs_alias1 = "alias_prog_type";
+	const char *sysfs_alias2 = "alias_feature";
+	const char *proc_alias = "alias_hostname";
+	const char *sysfs_target1 = "/sys/fs/fuse/bpf_prog_type_fuse";
+	const char *sysfs_target2 = "/sys/fs/fuse/features/fuse_bpf";
+	const char *proc_target = "/proc/sys/kernel/hostname";
+	int result = TEST_FAILURE;
+	int fuse_dev = -1;
+	int fd1 = -1, fd2 = -1;
+
+	/*
+	 * G2: Unbacked FUSE root (backing_inode == NULL) with daemon-installed
+	 * backing files on sysfs/kernfs (s_stack_depth == 0, sets
+	 * DCACHE_OP_REVALIDATE with distinct parent & d_name from FUSE), plus
+	 * negative ELOOP check on procfs (s_stack_depth == max).
+	 */
+	TESTEQUAL(mount_fuse_no_init(mount_dir, -1, -1, &fuse_dev), 0);
+	FUSE_START_DAEMON();
+	if (action) {
+		char buf1[64] = {};
+		char buf2[64] = {};
+		struct stat st;
+
+		/* Repeated walks exercise RCU (-ECHILD on kernfs) + ref-walk */
+		TESTSYSCALL(s_stat(s_path(s(mount_dir), s(sysfs_alias1)), &st));
+		TESTSYSCALL(s_stat(s_path(s(mount_dir), s(sysfs_alias1)), &st));
+		TEST(fd1 = s_open(s_path(s(mount_dir), s(sysfs_alias1)),
+				  O_RDONLY | O_CLOEXEC),
+		     fd1 != -1);
+		TESTGE(read(fd1, buf1, sizeof(buf1) - 1), (ssize_t)1);
+		TESTSYSCALL(close(fd1));
+		fd1 = -1;
+
+		TESTSYSCALL(s_stat(s_path(s(mount_dir), s(sysfs_alias2)), &st));
+		TESTSYSCALL(s_stat(s_path(s(mount_dir), s(sysfs_alias2)), &st));
+		TEST(fd2 = s_open(s_path(s(mount_dir), s(sysfs_alias2)),
+				  O_RDONLY | O_CLOEXEC),
+		     fd2 != -1);
+		TESTGE(read(fd2, buf2, sizeof(buf2) - 1), (ssize_t)9);
+		TESTCOND(strncmp(buf2, "supported", 9) == 0);
+		TESTSYSCALL(close(fd2));
+		fd2 = -1;
+
+		/* procfs sets s_stack_depth = FILESYSTEM_MAX_STACK_DEPTH -> ELOOP */
+		errno = 0;
+		TESTEQUAL(s_stat(s_path(s(mount_dir), s(proc_alias)), &st), -1);
+		TESTEQUAL(errno, ELOOP);
+	} else {
+		struct fuse_attr attr = {};
+		int sysfs_fd1 = -1;
+		int sysfs_fd2 = -1;
+		int proc_fd = -1;
+
+		TESTFUSEINIT();
+
+		TESTFUSELOOKUP(sysfs_alias1, 0);
+		TESTSYSCALL(s_fuse_attr(s(sysfs_target1), &attr));
+		TEST(sysfs_fd1 = open(sysfs_target1, O_RDONLY | O_CLOEXEC),
+		     sysfs_fd1 != -1);
+		TESTFUSEOUT2(fuse_entry_out, ((struct fuse_entry_out) {
+				.nodeid = 10,
+				.generation = 1,
+				.entry_valid = UINT64_MAX,
+				.attr_valid = UINT64_MAX,
+				.attr = attr,
+			     }), fuse_entry_bpf_out, ((struct fuse_entry_bpf_out) {
+				.backing_action = FUSE_ACTION_REPLACE,
+				.backing_fd = sysfs_fd1,
+			     }));
+		TESTSYSCALL(close(sysfs_fd1));
+
+		TESTFUSELOOKUP(sysfs_alias2, 0);
+		TESTSYSCALL(s_fuse_attr(s(sysfs_target2), &attr));
+		TEST(sysfs_fd2 = open(sysfs_target2, O_RDONLY | O_CLOEXEC),
+		     sysfs_fd2 != -1);
+		TESTFUSEOUT2(fuse_entry_out, ((struct fuse_entry_out) {
+				.nodeid = 11,
+				.generation = 1,
+				.entry_valid = UINT64_MAX,
+				.attr_valid = UINT64_MAX,
+				.attr = attr,
+			     }), fuse_entry_bpf_out, ((struct fuse_entry_bpf_out) {
+				.backing_action = FUSE_ACTION_REPLACE,
+				.backing_fd = sysfs_fd2,
+			     }));
+		TESTSYSCALL(close(sysfs_fd2));
+
+		TESTFUSELOOKUP(proc_alias, 0);
+		TESTSYSCALL(s_fuse_attr(s(proc_target), &attr));
+		TEST(proc_fd = open(proc_target, O_RDONLY | O_CLOEXEC),
+		     proc_fd != -1);
+		TESTFUSEOUT2(fuse_entry_out, ((struct fuse_entry_out) {
+				.nodeid = 12,
+				.generation = 1,
+				.entry_valid = UINT64_MAX,
+				.attr_valid = UINT64_MAX,
+				.attr = attr,
+			     }), fuse_entry_bpf_out, ((struct fuse_entry_bpf_out) {
+				.backing_action = FUSE_ACTION_REPLACE,
+				.backing_fd = proc_fd,
+			     }));
+		TESTSYSCALL(close(proc_fd));
+		exit(TEST_SUCCESS);
+	}
+	FUSE_END_DAEMON();
+	if (fd1 >= 0)
+		close(fd1);
+	if (fd2 >= 0)
+		close(fd2);
+	close(fuse_dev);
 	umount(mount_dir);
 	return result;
 }
@@ -2927,11 +3267,37 @@ struct test_case {
 	const char *name;
 };
 
+static void test_timeout_handler(int sig __maybe_unused)
+{
+	__atomic_store_n(&test_timed_out, 1, __ATOMIC_RELAXED);
+	fuse_abort_connections();
+}
+
 static void run_one_test(const char *mount_dir,
 			 const struct test_case *test_case)
 {
+	struct sigaction sa = {
+		.sa_handler = test_timeout_handler,
+	};
+	int rc;
+
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGALRM, &sa, NULL);
+	__atomic_store_n(&test_timed_out, 0, __ATOMIC_RELAXED);
+	alarm(FUSE_TEST_TIMEOUT_SEC);
+
 	ksft_print_msg("Running %s\n", test_case->name);
-	if (test_case->pfunc(mount_dir) == TEST_SUCCESS)
+	rc = test_case->pfunc(mount_dir);
+	alarm(0);
+
+	if (__atomic_load_n(&test_timed_out, __ATOMIC_RELAXED)) {
+		ksft_print_msg("Timed out after %ds: %s\n",
+			       FUSE_TEST_TIMEOUT_SEC, test_case->name);
+		umount2(mount_dir, MNT_FORCE);
+		rc = TEST_FAILURE;
+	}
+
+	if (rc == TEST_SUCCESS)
 		ksft_test_result_pass("%s\n", test_case->name);
 	else
 		ksft_test_result_fail("%s\n", test_case->name);
@@ -2989,8 +3355,13 @@ int main(int argc, char *argv[])
 		MAKE_TEST(copy_file_range_test),
 		MAKE_TEST(canonical_path_empty_reply_test),
 		MAKE_TEST(bpf_test_concurrent_create_excl),
-		MAKE_TEST(bpf_test_mount_gating_blocked),
 		MAKE_TEST(bpf_test_stack_depth_limit),
+		MAKE_TEST(bpf_test_epoch_stamping),
+		MAKE_TEST(bpf_test_no_daemon_missing_rootmode),
+		MAKE_TEST(bpf_test_no_daemon),
+		MAKE_TEST(lookup_malformed_reply_size_test),
+		MAKE_TEST(bpf_test_link_after_no_link),
+		MAKE_TEST(bpf_test_revalidate_lower_dops),
 	};
 #undef MAKE_TEST
 
@@ -3017,6 +3388,8 @@ int main(int argc, char *argv[])
 	if (geteuid() != 0)
 		ksft_print_msg("Not a root, might fail to mount.\n");
 
+	mount("fusectl", "/sys/fs/fuse/connections", "fusectl", 0, NULL);
+
 	if (tracing_on() != TEST_SUCCESS)
 		ksft_exit_fail_msg("Can't turn on tracing\n");
 
@@ -3040,6 +3413,6 @@ int main(int argc, char *argv[])
 	delete_dir_tree(src_dir, true);
 	if (ksft_get_fail_cnt() == 0)
 		ksft_exit_pass();
-	else 
+	else
 		ksft_exit_fail();
 }

@@ -230,7 +230,7 @@ int main(int argc, char **argv)
 		switch (c) {
 		case 'c':
 			no_control = 0;
-			snprintf(ctrl_cdev, sizeof(ctrl_cdev), "%s", optarg);
+			strncpy(ctrl_cdev, optarg, CDEV_NAME_SIZE);
 			break;
 		case 'd':
 			start_daemon_mode();

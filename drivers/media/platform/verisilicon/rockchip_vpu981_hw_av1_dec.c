@@ -369,7 +369,6 @@ void rockchip_vpu981_av1_dec_exit(struct hantro_ctx *ctx)
 
 int rockchip_vpu981_av1_dec_init(struct hantro_ctx *ctx)
 {
-	int ret = 0;
 	struct hantro_dev *vpu = ctx->dev;
 	struct hantro_av1_dec_hw_ctx *av1_dec = &ctx->av1_dec;
 
@@ -378,54 +377,39 @@ int rockchip_vpu981_av1_dec_init(struct hantro_ctx *ctx)
 	av1_dec->global_model.cpu = dma_alloc_coherent(vpu->dev, GLOBAL_MODEL_SIZE,
 						       &av1_dec->global_model.dma,
 						       GFP_KERNEL);
-	if (!av1_dec->global_model.cpu) {
-		ret = -ENOMEM;
-		goto global_model_cpu_err;
-	}
-
+	if (!av1_dec->global_model.cpu)
+		return -ENOMEM;
 	av1_dec->global_model.size = GLOBAL_MODEL_SIZE;
 
 	av1_dec->tile_info.cpu = dma_alloc_coherent(vpu->dev, AV1_TILE_INFO_SIZE,
 						    &av1_dec->tile_info.dma,
 						    GFP_KERNEL);
-	if (!av1_dec->tile_info.cpu) {
-		ret = -ENOMEM;
-		goto tile_info_cpu_err;
-	}
-
+	if (!av1_dec->tile_info.cpu)
+		return -ENOMEM;
 	av1_dec->tile_info.size = AV1_TILE_INFO_SIZE;
 
 	av1_dec->film_grain.cpu = dma_alloc_coherent(vpu->dev,
 						     ALIGN(sizeof(struct rockchip_av1_film_grain), 2048),
 						     &av1_dec->film_grain.dma,
 						     GFP_KERNEL);
-	if (!av1_dec->film_grain.cpu) {
-		ret = -ENOMEM;
-		goto film_grain_cpu_err;
-	}
-
+	if (!av1_dec->film_grain.cpu)
+		return -ENOMEM;
 	av1_dec->film_grain.size = ALIGN(sizeof(struct rockchip_av1_film_grain), 2048);
 
 	av1_dec->prob_tbl.cpu = dma_alloc_coherent(vpu->dev,
 						   ALIGN(sizeof(struct av1cdfs), 2048),
 						   &av1_dec->prob_tbl.dma,
 						   GFP_KERNEL);
-	if (!av1_dec->prob_tbl.cpu) {
-		ret = -ENOMEM;
-		goto prob_tbl_cpu_err;
-	}
-
+	if (!av1_dec->prob_tbl.cpu)
+		return -ENOMEM;
 	av1_dec->prob_tbl.size = ALIGN(sizeof(struct av1cdfs), 2048);
 
 	av1_dec->prob_tbl_out.cpu = dma_alloc_coherent(vpu->dev,
 						       ALIGN(sizeof(struct av1cdfs), 2048),
 						       &av1_dec->prob_tbl_out.dma,
 						       GFP_KERNEL);
-	if (!av1_dec->prob_tbl_out.cpu) {
-		ret = -ENOMEM;
-		goto prob_tbl_out_cpu_err;
-	}
-
+	if (!av1_dec->prob_tbl_out.cpu)
+		return -ENOMEM;
 	av1_dec->prob_tbl_out.size = ALIGN(sizeof(struct av1cdfs), 2048);
 	av1_dec->cdfs = &av1_dec->default_cdfs;
 	av1_dec->cdfs_ndvc = &av1_dec->default_cdfs_ndvc;
@@ -436,37 +420,11 @@ int rockchip_vpu981_av1_dec_init(struct hantro_ctx *ctx)
 						   AV1_TILE_SIZE,
 						   &av1_dec->tile_buf.dma,
 						   GFP_KERNEL);
-	if (!av1_dec->tile_buf.cpu) {
-		ret = -ENOMEM;
-		goto tile_buf_cpu_err;
-	}
-
+	if (!av1_dec->tile_buf.cpu)
+		return -ENOMEM;
 	av1_dec->tile_buf.size = AV1_TILE_SIZE;
 
-	return ret;
-
-tile_buf_cpu_err:
-	dma_free_coherent(vpu->dev, av1_dec->prob_tbl_out.size,
-			  av1_dec->prob_tbl_out.cpu,
-			  av1_dec->prob_tbl_out.dma);
-prob_tbl_out_cpu_err:
-	dma_free_coherent(vpu->dev, av1_dec->prob_tbl.size,
-			  av1_dec->prob_tbl.cpu,
-			  av1_dec->prob_tbl.dma);
-prob_tbl_cpu_err:
-	dma_free_coherent(vpu->dev, av1_dec->film_grain.size,
-			  av1_dec->film_grain.cpu,
-			  av1_dec->film_grain.dma);
-film_grain_cpu_err:
-	dma_free_coherent(vpu->dev, av1_dec->tile_info.size,
-			  av1_dec->tile_info.cpu,
-			  av1_dec->tile_info.dma);
-tile_info_cpu_err:
-	dma_free_coherent(vpu->dev, av1_dec->global_model.size,
-			  av1_dec->global_model.cpu,
-			  av1_dec->global_model.dma);
-global_model_cpu_err:
-	return ret;
+	return 0;
 }
 
 static int rockchip_vpu981_av1_dec_prepare_run(struct hantro_ctx *ctx)
@@ -775,8 +733,6 @@ rockchip_vpu981_av1_dec_set_ref(struct hantro_ctx *ctx, int ref, int idx,
 	struct hantro_dev *vpu = ctx->dev;
 	struct hantro_decoded_buffer *dst;
 	dma_addr_t luma_addr, chroma_addr, mv_addr = 0;
-	size_t cr_offset = rockchip_vpu981_av1_dec_luma_size(ctx);
-	size_t mv_offset = rockchip_vpu981_av1_dec_chroma_size(ctx);
 	int cur_width = frame->frame_width_minus_1 + 1;
 	int cur_height = frame->frame_height_minus_1 + 1;
 	int scale_width =
@@ -833,8 +789,8 @@ rockchip_vpu981_av1_dec_set_ref(struct hantro_ctx *ctx, int ref, int idx,
 
 	dst = vb2_to_hantro_decoded_buf(&av1_dec->frame_refs[idx].vb2_ref->vb2_buf);
 	luma_addr = hantro_get_dec_buf_addr(ctx, &dst->base.vb.vb2_buf);
-	chroma_addr = luma_addr + cr_offset;
-	mv_addr = luma_addr + mv_offset;
+	chroma_addr = luma_addr + dst->av1.chroma_offset;
+	mv_addr = luma_addr + dst->av1.mv_offset;
 
 	hantro_write_addr(vpu, AV1_REFERENCE_Y(ref), luma_addr);
 	hantro_write_addr(vpu, AV1_REFERENCE_CB(ref), chroma_addr);
@@ -2201,6 +2157,9 @@ rockchip_vpu981_av1_dec_set_output_buffer(struct hantro_ctx *ctx)
 	chroma_addr = luma_addr + cr_offset;
 	mv_addr = luma_addr + mv_offset;
 
+	dst->av1.chroma_offset = cr_offset;
+	dst->av1.mv_offset = mv_offset;
+
 	hantro_write_addr(vpu, AV1_TILE_OUT_LU, luma_addr);
 	hantro_write_addr(vpu, AV1_TILE_OUT_CH, chroma_addr);
 	hantro_write_addr(vpu, AV1_TILE_OUT_MV, mv_addr);
@@ -2312,6 +2271,10 @@ static void rockchip_vpu981_postproc_enable(struct hantro_ctx *ctx)
 		break;
 	case V4L2_PIX_FMT_NV12:
 		hantro_reg_write(vpu, &av1_pp_out_format, 3);
+		break;
+	case V4L2_PIX_FMT_NV15:
+		/* this mapping is RK specific */
+		hantro_reg_write(vpu, &av1_pp_out_format, 10);
 		break;
 	default:
 		hantro_reg_write(vpu, &av1_pp_out_format, 0);

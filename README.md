@@ -1,28 +1,32 @@
 # RevenX Kernel for xaga (MT6895)
 
-RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO X4 GT (`xaga`, MediaTek MT6895 / Dimensity 8100), focused on Linux 6.12, r54 graphics, Vulkan 1.3, and practical Infinity X/AOSP compatibility.
+RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO X4 GT (`xaga`, MediaTek MT6895 / Dimensity 8100). This development branch forward-ports RevenX to **Android 18 / Linux 7.3** while retaining r54 graphics, Vulkan 1.3, and practical Infinity X/AOSP compatibility.
 
 ## Current source
 
-- Kernel version: **6.12.119** (Android 16 common LTS update)
-- Branch: **`17.0-6.12`**
-- Base import: `7212e60f413f`
-- RGB888 AFBC legacy-pitch correction: `4bf51f0c4bd7`
-- Kernel and module build: **316 modules**, with 169 vendor_boot files and 147 vendor_dlkm files; normal boot loads 161 first-stage modules and recovery loads 168
+- Target kernel: **7.3.0**, Google `android18-7.3`
+- Branch: **`revenx-android18-7.3`**
+- Original device baseline: **5.10.274 R54**, commit `9598a04349e6`
+- Porting bridge: stable RevenX **6.12.119**, commit `47607b7e017e`
+- Android 6.12.119 archive base: `073252999717`
+- Android 7.3.0 archive import: `7163405b6243`
 - Variant: **VNL (vanilla, non-rooted)**
 
-The RevenX base uses KuruKurunel 6.12.38 as a reference. RevenX is a separate project with its own builder, package identity, AOSP compatibility work, and validation process.
+The branch preserves the 5.10 development ancestry, imports the exact stable RevenX 6.12.119 tree, and applies Android's 6.12.119-to-7.3.0 delta with a three-way merge. The existing 6.12 port is used to avoid unnecessarily rewriting already adapted xaga drivers.
 
-See [AOSP_COMPATIBILITY.md](AOSP_COMPATIBILITY.md) for the native xaga init/GPUEB/camera profile, the legacy Infinity X HWC adapter, completed local checks, and remaining runtime work. See [UPSTREAM.md](UPSTREAM.md) for exact 6.12.119 Android/Linux LTS provenance and update policy.
+**This is an unvalidated development branch.** Source merging and driver adaptation do not constitute a successful build, boot, or hardware validation. Do not treat the inherited 6.12 validation results as evidence for 7.3.
 
 ## RevenX goals
 
-- Boot and operate correctly on **Infinity X/AOSP**, not only on the reference vendor configuration.
+- Boot and operate correctly on **Infinity X/AOSP**, not only on a reference vendor configuration.
 - Preserve the **r54 UK 1.38** Mali userspace ABI and **Vulkan 1.3** support.
 - Retain the guarded **RGB888 AFBC legacy pitch** correction without changing mapper capabilities or unrelated formats.
+- Preserve native xaga GPUEB/VCP/SSPM firmware selection, camera sensors, DTS properties, and module dependency behavior.
 - Keep vanilla and future rooted variants separate.
-- Add BakaSU with in-kernel `gki-android16-6.12` SUSFS, LXC, and NoMount only after the vanilla AOSP path is validated.
+- Add BakaSU/SUSFS, LXC, and NoMount only after the vanilla AOSP path is validated.
 - Do not reintroduce MGLRU.
+
+See [AOSP_COMPATIBILITY.md](AOSP_COMPATIBILITY.md) for the xaga compatibility design and [UPSTREAM.md](UPSTREAM.md) for exact source provenance and update policy.
 
 ## Build and package
 
@@ -31,40 +35,39 @@ Use the dedicated builder and AnyKernel3 repositories:
 - <https://github.com/ENGRahsepar/revenx-builder>
 - <https://github.com/ENGRahsepar/RevenX-AnyKernel3>
 
+The required build sequence remains:
+
 ```bash
-./build.sh check
-./build.sh all
+JOBS=8 ./build.sh check
+JOBS=8 ./build.sh all
+JOBS=8 ./build.sh validate
 ```
 
-The builder uses `JOBS=8`, AOSP Clang, and the isolated `kernel-build-tools` libelf headers/libraries. It creates `out/RevenX-6.12.119-VNL-AnyKernel3.zip` and records its SHA-256 in `out/SHA256SUMS`.
+The builder uses AOSP Clang and isolated `kernel-build-tools` libelf headers/libraries. The existing xaga AnyKernel3 layout is retained, including `Image.zst`, dependency-ordered module archives, the xaga DTB, the stock Infinity DTBO, and the matching native firmware profile. Package names, module counts, and validation results for 7.3 will be recorded only after a successful 7.3 build.
 
-The current AnyKernel3 package includes:
-
-- RevenX recovery ASCII logo
-- `Image.zst` and its checksum
-- `module.tar.xz` with depmod metadata
-- `dt/dtb` containing the 6.12 base
-- `dt/dtbo.img` retaining the current stock overlay
+No package is flashed and no release is published automatically.
 
 ## Validation status
 
-Completed locally:
+Inherited from the 6.12 baseline, but **not yet established for 7.3**:
 
-- Kernel and module compilation
-- Device-tree compilation
-- Module splitting and depmod generation
+- Kernel and 316-module compilation
+- Device-tree compilation and stock DTBO merge
+- Dependency-closed normal-boot and recovery module manifests
 - AnyKernel3 package creation and archive-integrity verification
-- Normal-boot and recovery symbol/order checks with zero unresolved or ordering errors
-- Stock DTBO extraction and successful merge with the 6.12 base
-- Local boot, vendor_boot, and vendor_dlkm repack rehearsal using Infinity X images
+- Normal-boot and recovery symbol/order checks
+- Local boot, vendor_boot, and vendor_dlkm repack rehearsal
 
-Still required:
+Still required for this branch:
 
-- Optional PQ feature compatibility and runtime DisplayFeature validation
-- Infinity X boot and hardware validation, including native GPUEB, display, GPU, charging, touch, camera, and IMS
-- Separate rooted-variant integration and validation
+- Complete Android 7.3 conflict resolution and API adaptation
+- Clean VNL kernel, DTB, and vendor-module builds
+- Updated module inventory, aliases, dependency graph, and symbol validation
+- Local Infinity X image rehearsal with 7.3 artifacts
+- Controlled device boot and hardware validation, including display, GPU, charging, touch, camera, audio, modem/IMS, Wi-Fi, Bluetooth, and recovery
+- Separate rooted-variant integration and validation only after VNL is stable
 
-**Do not treat a successful build as proof of AOSP boot compatibility.** No OTA or flashable release is published automatically, and nothing should be flashed without explicit user confirmation.
+**Do not treat a successful build as proof of AOSP boot compatibility.** Nothing should be flashed without explicit user confirmation and a verified rollback path.
 
 ## Credits and attribution
 
@@ -73,6 +76,7 @@ RevenX retains the applicable upstream licenses and copyright notices.
 - Linux and Android Common Kernel contributors
 - KuruKurunel / LordKryzen for the 6.12.38 reference implementation
 - BkaNeko and ESK-Project for xaga bring-up, DT, packaging, and AOSP references
+- MT6895-Mainline contributors for same-device 7.3 API and driver references
 - MediaTek and Xiaomi for platform and vendor sources
 - osm0sis, cyberknight777, and bachnxuan for AnyKernel3 work
 

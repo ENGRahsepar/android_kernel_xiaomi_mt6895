@@ -2,7 +2,8 @@
 /*
  * CAN driver for PEAK System PCAN-USB FD / PCAN-USB Pro FD adapter
  *
- * Copyright (C) 2013-2014 Stephane Grosjean <s.grosjean@peak-system.com>
+ * Copyright (C) 2013-2025 PEAK System-Technik GmbH
+ * Author: Stéphane Grosjean <s.grosjean@peak-system.fr>
  */
 #include <linux/ethtool.h>
 #include <linux/module.h>
@@ -754,7 +755,7 @@ static int pcan_usb_fd_decode_buf(struct peak_usb_device *dev, struct urb *urb)
 		u16 rx_msg_type, rx_msg_size;
 		size_t rx_msg_min_size;
 
-		if (msg_end - msg_ptr < sizeof(rx_msg->size)) {
+		if (msg_end - msg_ptr < sizeof(*rx_msg)) {
 			err = -EBADMSG;
 			break;
 		}
@@ -762,11 +763,6 @@ static int pcan_usb_fd_decode_buf(struct peak_usb_device *dev, struct urb *urb)
 		rx_msg = (struct pucan_msg *)msg_ptr;
 		if (!rx_msg->size) {
 			/* null packet found: end of list */
-			break;
-		}
-
-		if (msg_end - msg_ptr < sizeof(*rx_msg)) {
-			err = -EBADMSG;
 			break;
 		}
 
@@ -981,7 +977,7 @@ static int pcan_usb_fd_init(struct peak_usb_device *dev)
 	/* do this for 1st channel only */
 	if (!dev->prev_siblings) {
 		/* allocate netdevices common structure attached to first one */
-		pdev->usb_if = kzalloc(sizeof(*pdev->usb_if), GFP_KERNEL);
+		pdev->usb_if = kzalloc_obj(*pdev->usb_if);
 		if (!pdev->usb_if)
 			goto err_out;
 

@@ -16,7 +16,6 @@ struct dma_heap;
 /**
  * struct dma_heap_ops - ops to operate on a given heap
  * @allocate:	allocate dmabuf and return struct dma_buf ptr
- * @get_pool_size:	if heap maintains memory pools, get pool size in bytes
  *
  * allocate returns dmabuf on success, ERR_PTR(-errno) on error.
  */
@@ -25,7 +24,6 @@ struct dma_heap_ops {
 				    unsigned long len,
 				    u32 fd_flags,
 				    u64 heap_flags);
-	long (*get_pool_size)(struct dma_heap *heap);
 };
 
 /**
@@ -76,6 +74,9 @@ void dma_heap_put(struct dma_heap *heap);
  *
  * NOTE: dma_heaps returned from this function MUST be released
  * using dma_heap_put() when the user is done.
+ *
+ * Return: the dma_heap with the given name, or NULL if no such heap is
+ * registered.
  */
 struct dma_heap *dma_heap_find(const char *name);
 
@@ -87,6 +88,8 @@ struct dma_heap *dma_heap_find(const char *name);
  * @heap_flags:	flags to pass to the dma heap
  *
  * This is for internal dma-buf allocations only.
+ *
+ * Return: a dma_buf on success, or an ERR_PTR() encoded error on failure.
  */
 struct dma_buf *dma_heap_buffer_alloc(struct dma_heap *heap, size_t len,
 				      u32 fd_flags,
@@ -105,15 +108,14 @@ void dma_heap_buffer_free(struct dma_buf *);
  * @len:	size to allocate
  * @fd_flags:	flags to set on returned dma-buf fd
  * @heap_flags:	flags to pass to the dma heap
+ *
+ * Return: a dma-buf file descriptor on success, or a negative errno on
+ * failure.
  */
 int dma_heap_bufferfd_alloc(struct dma_heap *heap, size_t len,
 			    u32 fd_flags,
 			    u64 heap_flags);
 
-/**
- * dma_heap_try_get_pool_size_kb - Returns total dma-heap pool size in kb
- * if there is no lock contention. The pool size will always be 0 if no heaps
- * use pools, or do not implement get_pool_size.
- **/
-long dma_heap_try_get_pool_size_kb(void);
+extern bool mem_accounting;
+
 #endif /* _DMA_HEAPS_H */

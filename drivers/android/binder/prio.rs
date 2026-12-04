@@ -12,10 +12,10 @@ pub(crate) type Nice = kernel::ffi::c_int;
 
 pub(crate) const SCHED_NORMAL: Policy = bindings::SCHED_NORMAL;
 pub(crate) const SCHED_FIFO: Policy = bindings::SCHED_FIFO;
-pub(crate) const MIN_NICE: Nice = bindings::MIN_NICE as _;
-pub(crate) const MAX_NICE: Nice = bindings::MAX_NICE as _;
-pub(crate) const DEFAULT_PRIO: Priority = bindings::DEFAULT_PRIO as _;
-pub(crate) const MAX_RT_PRIO: Priority = bindings::MAX_RT_PRIO as _;
+pub(crate) const MIN_NICE: Nice = bindings::MIN_NICE;
+pub(crate) const MAX_NICE: Nice = bindings::MAX_NICE as Nice;
+pub(crate) const DEFAULT_PRIO: Priority = bindings::DEFAULT_PRIO as Priority;
+pub(crate) const MAX_RT_PRIO: Priority = bindings::MAX_RT_PRIO as Priority;
 
 /// Scheduler policy and priority.
 ///

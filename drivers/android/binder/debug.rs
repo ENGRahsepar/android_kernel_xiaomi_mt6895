@@ -5,11 +5,8 @@
 
 #![allow(dead_code)]
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
-const fn bit_u32(n: u32) -> u32 {
-    1 << n
-}
+use kernel::bits::bit_u32;
+use kernel::sync::atomic::Atomic;
 
 kernel::impl_flags!(
     /// Represents multiple debug mask flags.
@@ -38,7 +35,7 @@ kernel::impl_flags!(
 );
 
 #[no_mangle]
-pub(crate) static rust_binder_debug_mask: AtomicU32 = AtomicU32::new(
+pub(crate) static rust_binder_debug_mask: Atomic<u32> = Atomic::new(
     (DebugMask::UserError as u32)
         | (DebugMask::FailedTransaction as u32)
         | (DebugMask::DeadTransaction as u32),
@@ -46,7 +43,7 @@ pub(crate) static rust_binder_debug_mask: AtomicU32 = AtomicU32::new(
 
 /// Checks if the given debug logging category is enabled in the mask.
 pub(crate) fn debug_mask_enabled(mask: DebugMask) -> bool {
-    let current_mask = rust_binder_debug_mask.load(Ordering::Relaxed);
+    let current_mask = rust_binder_debug_mask.load(kernel::sync::atomic::Relaxed);
     DebugMasks(current_mask).contains(mask)
 }
 
@@ -56,10 +53,10 @@ macro_rules! binder_debug {
     // Rule to explicitly specify a PID (used in kworkers).
     (pid=$pid:expr, $mask:ident, $($arg:tt)*) => {
         if $crate::debug::debug_mask_enabled($crate::debug::DebugMask::$mask) {
-            kernel::pr_info_ratelimited!(
+            kernel::pr_info!(
                 "{}: {}\n",
                 $pid,
-                ::core::format_args!($($arg)*)
+                kernel::prelude::fmt!($($arg)*)
             );
         }
     };
@@ -68,11 +65,11 @@ macro_rules! binder_debug {
     ($mask:ident, $($arg:tt)*) => {
         if $crate::debug::debug_mask_enabled($crate::debug::DebugMask::$mask) {
             let thread = kernel::current!();
-            kernel::pr_info_ratelimited!(
+            kernel::pr_info!(
                 "{}:{} {}\n",
                 thread.tgid(),
                 thread.pid(),
-                ::core::format_args!($($arg)*)
+                kernel::prelude::fmt!($($arg)*)
             );
         }
     };

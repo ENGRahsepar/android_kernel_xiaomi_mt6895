@@ -9,15 +9,14 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <inttypes.h>
-#include <limits.h>
 #include <byteswap.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <linux/stringify.h>
 
-#include "build-id.h"
 #include "event.h"
 #include "debug.h"
+#include "dso.h"
 #include "evlist.h"
 #include "namespaces.h"
 #include "symbol.h"
@@ -91,7 +90,8 @@ jit_emit_elf(struct jit_buf_desc *jd,
 	saved_errno = errno;
 	nsinfo__mountns_exit(&nsc);
 	if (fd == -1) {
-		pr_warning("cannot create jit ELF %s: %s\n", filename, strerror(saved_errno));
+		errno = saved_errno;
+		pr_warning("cannot create jit ELF %s: %m\n", filename);
 		return -1;
 	}
 
@@ -117,8 +117,6 @@ jit_close(struct jit_buf_desc *jd)
 	funlockfile(jd->in);
 	fclose(jd->in);
 	jd->in = NULL;
-	zfree(&jd->debug_data);
-	zfree(&jd->unwinding_data);
 }
 
 static int
@@ -145,7 +143,6 @@ jit_open(struct jit_buf_desc *jd, const char *name)
 	ssize_t bs, bsz = 0;
 	void *n, *buf = NULL;
 	int ret, retval = -1;
-	char *dname;
 
 	nsinfo__mountns_enter(jd->nsi, &nsc);
 	jd->in = fopen(name, "r");
@@ -157,7 +154,7 @@ jit_open(struct jit_buf_desc *jd, const char *name)
 
 	buf = malloc(bsz);
 	if (!buf)
-		goto error_noflock;
+		goto error;
 
 	/*
 	 * protect from writer modifying the file while we are reading it
@@ -227,30 +224,25 @@ jit_open(struct jit_buf_desc *jd, const char *name)
 		n = realloc(buf, bs);
 		if (!n)
 			goto error;
-		buf = n;
 		bsz = bs;
-	}
-	if (bs > 0) {
-		/* consume extended header bytes from the stream */
-		ret = fread(buf, bs, 1, jd->in);
+		buf = n;
+		/* read extra we do not know about */
+		ret = fread(buf, bs - bsz, 1, jd->in);
 		if (ret != 1)
 			goto error;
 	}
 	/*
 	 * keep dirname for generating files and mmap records
 	 */
-	strncpy(jd->dir, name, PATH_MAX);
+	strncpy(jd->dir, name, PATH_MAX - 1);
 	jd->dir[PATH_MAX - 1] = '\0';
-	dname = dirname(jd->dir);
-	if (dname != jd->dir)
-		strlcpy(jd->dir, dname, sizeof(jd->dir));
+	dirname(jd->dir);
 	free(buf);
 
 	return 0;
 error:
-	funlockfile(jd->in);
-error_noflock:
 	free(buf);
+	funlockfile(jd->in);
 	fclose(jd->in);
 	return retval;
 }
@@ -323,32 +315,14 @@ jit_get_next_entry(struct jit_buf_desc *jd)
 	switch(id) {
 	case JIT_CODE_DEBUG_INFO:
 		if (jd->needs_bswap) {
-			void *end = (void *)jr + jr->prefix.total_size;
-			struct debug_entry *ent;
 			uint64_t n;
-
 			jr->info.code_addr = bswap_64(jr->info.code_addr);
 			jr->info.nr_entry  = bswap_64(jr->info.nr_entry);
-
-			/*
-			 * debug_entry has a variable-length name[], so array
-			 * indexing would compute wrong offsets — use
-			 * debug_entry_next() and bounds-check each entry.
-			 */
-			ent = &jr->info.entries[0];
-			for (n = 0; n < jr->info.nr_entry; n++) {
-				if ((void *)ent + sizeof(*ent) > end)
-					break;
-				/* name must be NUL-terminated within the record */
-				if (!memchr(ent->name, '\0', (char *)end - ent->name))
-					break;
-				ent->addr    = bswap_64(ent->addr);
-				ent->lineno  = bswap_32(ent->lineno);
-				ent->discrim = bswap_32(ent->discrim);
-				ent = debug_entry_next(ent);
+			for (n = 0 ; n < jr->info.nr_entry; n++) {
+				jr->info.entries[n].addr    = bswap_64(jr->info.entries[n].addr);
+				jr->info.entries[n].lineno  = bswap_32(jr->info.entries[n].lineno);
+				jr->info.entries[n].discrim = bswap_32(jr->info.entries[n].discrim);
 			}
-			/* clamp so downstream consumers don't overrun */
-			jr->info.nr_entry = n;
 		}
 		break;
 	case JIT_CODE_UNWINDING_INFO:
@@ -435,7 +409,7 @@ static uint64_t convert_timestamp(struct jit_buf_desc *jd, uint64_t timestamp)
 	 * checks the event size and assigns these extended fields if these
 	 * fields are contained in the event.
 	 */
-	if (event_contains(*time_conv, time_cycles)) {
+	if (event_contains(*time_conv, cap_user_time_short)) {
 		tc.time_cycles	       = time_conv->time_cycles;
 		tc.time_mask	       = time_conv->time_mask;
 		tc.cap_user_time_zero  = time_conv->cap_user_time_zero;
@@ -461,8 +435,7 @@ static int jit_repipe_code_load(struct jit_buf_desc *jd, union jr_entry *jr)
 	u16 idr_size;
 	const char *sym;
 	uint64_t count;
-	int ret, csize;
-	uint64_t usize;
+	int ret, csize, usize;
 	pid_t nspid, pid, tid;
 	struct {
 		u32 pid, tid;
@@ -475,25 +448,8 @@ static int jit_repipe_code_load(struct jit_buf_desc *jd, union jr_entry *jr)
 	csize = jr->load.code_size;
 	usize = jd->unwinding_mapped_size;
 	addr  = jr->load.code_addr;
-
-	/* code blob lives at the end of the record, validate it fits */
-	if (jr->load.p.total_size < sizeof(jr->load) ||
-	    jr->load.code_size > jr->load.p.total_size - sizeof(jr->load) ||
-	    jr->load.code_size > INT_MAX) {
-		pr_warning("jitdump: invalid code_size %" PRIu64 " (total_size=%u) in code_load record\n",
-			   (uint64_t)jr->load.code_size, jr->load.p.total_size);
-		return -1;
-	}
-
 	sym   = (void *)((unsigned long)jr + sizeof(jr->load));
 	code  = (unsigned long)jr + jr->load.p.total_size - csize;
-
-	/* sym string lives between the load header and the code blob */
-	if (!memchr(sym, '\0', code - (unsigned long)sym)) {
-		pr_warning("jitdump: unterminated symbol name in code_load record\n");
-		return -1;
-	}
-
 	count = jr->load.code_index;
 	idr_size = jd->machine->id_hdr_size;
 
@@ -506,9 +462,6 @@ static int jit_repipe_code_load(struct jit_buf_desc *jd, union jr_entry *jr)
 			jd->dir,
 			nspid,
 			count);
-	/* snprintf returns would-be length on truncation, clamp to buffer */
-	if (size >= sizeof(event->mmap2.filename))
-		size = sizeof(event->mmap2.filename) - 1;
 
 	size++; /* for \0 */
 
@@ -543,7 +496,7 @@ static int jit_repipe_code_load(struct jit_buf_desc *jd, union jr_entry *jr)
 
 	event->mmap2.pgoff = GEN_ELF_TEXT_OFFSET;
 	event->mmap2.start = addr;
-	event->mmap2.len   = usize ? ALIGN_8((uint64_t)csize) + usize : (uint64_t)csize;
+	event->mmap2.len   = usize ? ALIGN_8(csize) + usize : csize;
 	event->mmap2.pid   = pid;
 	event->mmap2.tid   = tid;
 	event->mmap2.ino   = st.st_ino;
@@ -580,9 +533,24 @@ static int jit_repipe_code_load(struct jit_buf_desc *jd, union jr_entry *jr)
 	/*
 	 * mark dso as use to generate buildid in the header
 	 */
-	if (!ret)
-		build_id__mark_dso_hit(tool, event, &sample, NULL, jd->machine);
+	if (!ret) {
+		struct dso_id dso_id = {
+			{
+				.maj = event->mmap2.maj,
+				.min = event->mmap2.min,
+				.ino = event->mmap2.ino,
+				.ino_generation = event->mmap2.ino_generation,
+			},
+			.mmap2_valid = true,
+			.mmap2_ino_generation_valid = true,
+		};
+		struct dso *dso = machine__findnew_dso_id(jd->machine, filename, &dso_id);
 
+		if (dso)
+			dso__set_hit(dso);
+
+		dso__put(dso);
+	}
 out:
 	perf_sample__exit(&sample);
 	free(event);
@@ -597,7 +565,7 @@ static int jit_repipe_code_move(struct jit_buf_desc *jd, union jr_entry *jr)
 	char *filename;
 	size_t size;
 	struct stat st;
-	uint64_t usize;
+	int usize;
 	u16 idr_size;
 	int ret;
 	pid_t nspid, pid, tid;
@@ -624,9 +592,6 @@ static int jit_repipe_code_move(struct jit_buf_desc *jd, union jr_entry *jr)
 	         jd->dir,
 		 nspid,
 		 jr->move.code_index);
-	/* snprintf returns would-be length on truncation, clamp to buffer */
-	if (size >= sizeof(event->mmap2.filename))
-		size = sizeof(event->mmap2.filename) - 1;
 
 	size++; /* for \0 */
 
@@ -677,25 +642,18 @@ static int jit_repipe_code_move(struct jit_buf_desc *jd, union jr_entry *jr)
 
 	ret = jit_inject_event(jd, event);
 	if (!ret)
-		build_id__mark_dso_hit(tool, event, &sample, NULL, jd->machine);
+		build_id__mark_dso_hit(tool, event, &sample, jd->machine);
 out:
 	perf_sample__exit(&sample);
-	free(event);
 	return ret;
 }
 
 static int jit_repipe_debug_info(struct jit_buf_desc *jd, union jr_entry *jr)
 {
-	struct debug_entry *ent;
-	void *data, *end;
-	size_t sz, valid;
-	uint64_t i;
+	void *data;
+	size_t sz;
 
 	if (!(jd && jr))
-		return -1;
-
-	/* total_size must cover at least the fixed header */
-	if (jr->prefix.total_size < sizeof(jr->info))
 		return -1;
 
 	sz  = jr->prefix.total_size - sizeof(jr->info);
@@ -705,29 +663,13 @@ static int jit_repipe_debug_info(struct jit_buf_desc *jd, union jr_entry *jr)
 
 	memcpy(data, &jr->info.entries, sz);
 
-	zfree(&jd->debug_data);
 	jd->debug_data       = data;
 
 	/*
-	 * Clamp nr_debug_entries to entries that actually fit in the
-	 * payload.  The byte-swap path already does this for cross-endian
-	 * files; validate on the native path too, since downstream
-	 * jit_process_debug_info() iterates via debug_entry_next() which
-	 * calls strlen() on each entry's name field.
+	 * we must use nr_entry instead of size here because
+	 * we cannot distinguish actual entry from padding otherwise
 	 */
-	end = data + sz;
-	ent = data;
-	valid = 0;
-	for (i = 0; i < jr->info.nr_entry; i++) {
-		if ((void *)ent + sizeof(*ent) > end)
-			break;
-		/* name must be NUL-terminated within the payload */
-		if (!memchr(ent->name, '\0', (char *)end - ent->name))
-			break;
-		ent = debug_entry_next(ent);
-		valid++;
-	}
-	jd->nr_debug_entries = valid;
+	jd->nr_debug_entries = jr->info.nr_entry;
 
 	return 0;
 }
@@ -741,23 +683,7 @@ jit_repipe_unwinding_info(struct jit_buf_desc *jd, union jr_entry *jr)
 	if (!(jd && jr))
 		return -1;
 
-	/* total_size must cover at least the fixed header */
-	if (jr->prefix.total_size < sizeof(jr->unwinding))
-		return -1;
-
 	unwinding_data_size  = jr->prefix.total_size - sizeof(jr->unwinding);
-
-	/*
-	 * Validate sizes before allocating — jit_add_eh_frame_info()
-	 * computes unwinding_size - eh_frame_hdr_size and uses the
-	 * result as a buffer length for libelf.
-	 */
-	if (jr->unwinding.unwinding_size > unwinding_data_size ||
-	    jr->unwinding.eh_frame_hdr_size > jr->unwinding.unwinding_size) {
-		pr_warning("jitdump: invalid unwinding sizes in unwinding_info record\n");
-		return -1;
-	}
-
 	unwinding_data = malloc(unwinding_data_size);
 	if (!unwinding_data)
 		return -1;
@@ -830,9 +756,9 @@ jit_inject(struct jit_buf_desc *jd, const char *path)
  * as captured in the RECORD_MMAP record
  */
 static int
-jit_detect(const char *mmap_name, pid_t pid, struct nsinfo *nsi)
+jit_detect(const char *mmap_name, pid_t pid, struct nsinfo *nsi, bool *in_pidns)
  {
-	char *p;
+	const char *p;
 	char *end = NULL;
 	pid_t pid2;
 
@@ -866,11 +792,16 @@ jit_detect(const char *mmap_name, pid_t pid, struct nsinfo *nsi)
 	if (!end)
 		return -1;
 
+	*in_pidns = pid == nsinfo__nstgid(nsi);
 	/*
 	 * pid does not match mmap pid
 	 * pid==0 in system-wide mode (synthesized)
+	 *
+	 * If the pid in the file name is equal to the nstgid, then
+	 * the agent ran inside a container and perf outside the
+	 * container, so record it for further use in jit_inject().
 	 */
-	if (pid && pid2 != nsinfo__nstgid(nsi))
+	if (pid && !(pid2 == pid || *in_pidns))
 		return -1;
 	/*
 	 * validate suffix
@@ -923,6 +854,7 @@ jit_process(struct perf_session *session,
 	struct nsinfo *nsi;
 	struct evsel *first;
 	struct jit_buf_desc jd;
+	bool in_pidns = false;
 	int ret;
 
 	thread = machine__findnew_thread(machine, pid, tid);
@@ -937,7 +869,7 @@ jit_process(struct perf_session *session,
 	/*
 	 * first, detect marker mmap (i.e., the jitdump mmap)
 	 */
-	if (jit_detect(filename, pid, nsi)) {
+	if (jit_detect(filename, pid, nsi, &in_pidns)) {
 		nsinfo__put(nsi);
 
 		/*
@@ -958,6 +890,9 @@ jit_process(struct perf_session *session,
 	jd.output  = output;
 	jd.machine = machine;
 	jd.nsi = nsi;
+
+	if (in_pidns)
+		nsinfo__set_in_pidns(nsi);
 
 	/*
 	 * track sample_type to compute id_all layout

@@ -21,7 +21,6 @@
 #include <rdma/ib_umem.h>
 #include <rdma/ib_cache.h>
 #include <rdma/ib_addr.h>
-#include <crypto/hash.h>
 
 #include "rxe_net.h"
 #include "rxe_opcode.h"
@@ -121,5 +120,7 @@ static inline struct rxe_dev *rxe_get_dev_from_net(struct net_device *ndev)
 void rxe_port_up(struct rxe_dev *rxe);
 void rxe_port_down(struct rxe_dev *rxe);
 void rxe_set_port_state(struct rxe_dev *rxe);
+
+extern struct workqueue_struct *rxe_wq;
 
 #endif /* RXE_H */

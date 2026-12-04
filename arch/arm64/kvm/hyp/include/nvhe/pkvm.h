@@ -7,14 +7,30 @@
 #ifndef __ARM64_KVM_NVHE_PKVM_H__
 #define __ARM64_KVM_NVHE_PKVM_H__
 
+#include <asm/kvm_hcall.h>
 #include <asm/kvm_pkvm.h>
+
 #include <kvm/power_domain.h>
 
 #include <nvhe/gfp.h>
-#include <nvhe/spinlock.h>
+#include <nvhe/refcount.h>
+#include <nvhe/rwlock.h>
 
-/* Sentinel: distinct from NULL and any real pkvm_hyp_vcpu pointer. */
-#define PKVM_PVMFW_ENTERED ((struct pkvm_hyp_vcpu *)-1L)
+/*
+ * HCR_EL2 bits EL2 takes from the host on each entry, per VM type. The rest
+ * are EL2's own and nothing the host sets there reaches the guest.
+ */
+#define PKVM_HCR_EL2_HOST_PVM	HCR_EL2_VSE
+#define PKVM_HCR_EL2_HOST_NPVM	(PKVM_HCR_EL2_HOST_PVM | HCR_EL2_TWI | HCR_EL2_TWE |	\
+				 HCR_EL2_VI | HCR_EL2_VF | HCR_EL2_TVM |		\
+				 HCR_EL2_TID2 | HCR_EL2_TID4 | HCR_EL2_TID5 |	\
+				 HCR_EL2_TTLBOS)
+
+/*
+ * Sentinel for 'struct pkvm_hyp_vm::primary_vcpu': the primary vCPU has been
+ * claimed and has entered the pVM firmware. Sticky; never matches a real vCPU.
+ */
+#define PKVM_PVMFW_ENTERED	((struct pkvm_hyp_vcpu *)-1L)
 
 /*
  * Holds the relevant data for maintaining the vcpu state completely at hyp.
@@ -31,15 +47,12 @@ struct pkvm_hyp_vcpu {
 	 */
 	struct pkvm_hyp_vcpu **loaded_hyp_vcpu;
 
-	/* Tracks exit code for the protected guest. */
+	/* The previous exit's ARM_EXCEPTION_* code. */
 	u32 exit_code;
 
 	/*
-	 * Track the power state transition of a protected vcpu.
-	 * Can be in one of three states:
-	 * PSCI_0_2_AFFINITY_LEVEL_ON
-	 * PSCI_0_2_AFFINITY_LEVEL_OFF
-	 * PSCI_0_2_AFFINITY_LEVEL_PENDING
+	 * PSCI_0_2_AFFINITY_LEVEL_{OFF, ON_PENDING, ON}. A non-protected
+	 * vCPU is always ON.
 	 */
 	int power_state;
 };
@@ -55,14 +68,8 @@ struct kvm_ffa_buffers {
 	u64 vm_creating_bitmap;
 };
 
-enum protected_vm_state {
-	PROTECTED_VM_ALIVE = 0,
-	PROTECTED_VM_DYING,
-	PROTECTED_VM_DEAD,
-};
-
 /*
- * Holds the relevant data for running a protected vm.
+ * Holds the relevant data for running a vm in protected mode.
  */
 struct pkvm_hyp_vm {
 	struct kvm kvm;
@@ -74,18 +81,13 @@ struct pkvm_hyp_vm {
 	struct kvm_pgtable pgt;
 	struct kvm_pgtable_mm_ops mm_ops;
 	struct hyp_pool pool;
+	unsigned short refcount;
 	hyp_spinlock_t pgtable_lock;
 
-	/* pvIOMMUs attached. */
-	struct list_head pviommus;
-	struct hyp_pool iommu_pool;
-	struct list_head domains;
 	/*
-	 * Primary vCPU slot, set once at first successful init and
-	 * never cleared after the primary has entered pvmfw. Encodings:
-	 *   NULL                - no primary claimed.
-	 *   real vCPU pointer   - claimed; for pvmfw VMs, not yet entered.
-	 *   PKVM_PVMFW_ENTERED  - claimed and has entered pvmfw (sticky).
+	 * The vCPU initialised RUNNABLE: claimed under vm_table_lock (write),
+	 * released only if its own init fails. Once it has entered the pVM
+	 * firmware the slot holds PKVM_PVMFW_ENTERED (pvmfw VMs only).
 	 */
 	struct pkvm_hyp_vcpu *primary_vcpu;
 
@@ -95,17 +97,6 @@ struct pkvm_hyp_vm {
 	 */
 	bool pvmfw_relinquished;
 
-	unsigned short refcount;
-
-	hyp_spinlock_t vcpus_lock;
-
-	/*
-	 * Bigger than one when the guest is being torn down. When in this state,
-	 * the guest's vCPUs can't be loaded anymore, but its pages can be
-	 * reclaimed by the host.
-	 */
-	enum protected_vm_state is_dying;
-
 	struct kvm_ffa_buffers ffa_buf;
 	struct list_head vm_list;
 
@@ -113,7 +104,15 @@ struct pkvm_hyp_vm {
 	struct pkvm_hyp_vcpu *vcpus[];
 };
 
-struct ffa_mem_transfer *__pkvm_get_vm_ffa_transfer(u16 handle);
+struct ffa_mem_transfer *__pkvm_get_vm_ffa_transfer(u64 handle);
+
+extern hyp_rwlock_t vm_table_lock;
+
+/*
+ * Request to the host recorded by hypervisor code that fails deep in an HVC,
+ * returned by the HVC handler, see this_cpu_hyp_req_to_smccc().
+ */
+DECLARE_PER_CPU(struct pkvm_hyp_req, host_hyp_reqs);
 
 static inline struct pkvm_hyp_vm *
 pkvm_hyp_vcpu_to_hyp_vm(struct pkvm_hyp_vcpu *hyp_vcpu)
@@ -131,22 +130,33 @@ static inline bool pkvm_hyp_vm_is_protected(struct pkvm_hyp_vm *hyp_vm)
 	return kvm_vm_is_protected(&hyp_vm->kvm);
 }
 
+static inline void pkvm_hyp_vm_ref_inc(struct pkvm_hyp_vm *hyp_vm)
+{
+	hyp_refcount_inc(hyp_vm->refcount);
+}
+
+static inline void pkvm_hyp_vm_ref_dec(struct pkvm_hyp_vm *hyp_vm)
+{
+	hyp_refcount_dec(hyp_vm->refcount);
+}
+
 extern phys_addr_t pvmfw_base;
 extern phys_addr_t pvmfw_size;
 
 void pkvm_hyp_vm_table_init(void *tbl);
 
-struct kvm_hyp_req *
-pkvm_hyp_req_reserve(struct pkvm_hyp_vcpu *hyp_vcpu, u8 type);
-
-int __pkvm_init_vm(struct kvm *host_kvm, unsigned long pgd_hva);
+int __pkvm_reserve_vm(void);
+void __pkvm_unreserve_vm(pkvm_handle_t handle);
+int __pkvm_init_vm(struct kvm *host_kvm, void __kern *pgd_hva);
 int __pkvm_init_vcpu(pkvm_handle_t handle, struct kvm_vcpu *host_vcpu);
+
+int __pkvm_reclaim_dying_guest(pkvm_handle_t handle, u64 gfn, u64 nr_pages);
 int __pkvm_start_teardown_vm(pkvm_handle_t handle);
 int __pkvm_finalize_teardown_vm(pkvm_handle_t handle);
-int __pkvm_reclaim_dying_guest_page(pkvm_handle_t handle, u64 pfn, u64 gfn, u8 order);
 int __pkvm_reclaim_dying_guest_ffa_resources(pkvm_handle_t handle);
 int __pkvm_notify_guest_vm_avail(pkvm_handle_t handle);
 
+struct pkvm_hyp_vm *get_vm_by_handle(pkvm_handle_t handle);
 struct pkvm_hyp_vcpu *pkvm_load_hyp_vcpu(pkvm_handle_t handle,
 					 unsigned int vcpu_idx);
 void pkvm_put_hyp_vcpu(struct pkvm_hyp_vcpu *hyp_vcpu);
@@ -155,23 +165,30 @@ struct kvm *pkvm_vcpu_get_kvm(struct kvm_vcpu *vcpu);
 void pkvm_vcpu_put_kvm(struct kvm_vcpu *vcpu, struct kvm *kvm);
 
 struct pkvm_hyp_vm *get_pkvm_hyp_vm(pkvm_handle_t handle);
-void put_pkvm_hyp_vm(struct pkvm_hyp_vm *hyp_vm);
 struct pkvm_hyp_vm *get_np_pkvm_hyp_vm(pkvm_handle_t handle);
+void put_pkvm_hyp_vm(struct pkvm_hyp_vm *hyp_vm);
 
+bool kvm_handle_pvm_hvc64(struct kvm_vcpu *vcpu, u64 *exit_code);
+bool kvm_handle_pvm_smc64(struct kvm_vcpu *vcpu, u64 *exit_code);
 bool kvm_handle_pvm_sysreg(struct kvm_vcpu *vcpu, u64 *exit_code);
 bool kvm_handle_pvm_restricted(struct kvm_vcpu *vcpu, u64 *exit_code);
+void kvm_load_pvm_debug(struct kvm_vcpu *vcpu);
 void kvm_init_pvm_id_regs(struct kvm_vcpu *vcpu);
 void kvm_reset_pvm_sys_regs(struct kvm_vcpu *vcpu);
 int kvm_check_pvm_sysreg_table(void);
+void pkvm_sync_vcpu_ctrl_state(struct kvm_vcpu *vcpu);
+#ifdef CONFIG_NVHE_EL2_DEBUG
+struct pkvm_hyp_vcpu *init_selftest_vm(void *virt, u64 nr_pages);
+void teardown_selftest_vm(void);
+#endif
 
 int pkvm_reset_vcpu(struct pkvm_hyp_vcpu *hyp_vcpu);
+struct pkvm_hyp_vcpu *pkvm_mpidr_to_hyp_vcpu(struct pkvm_hyp_vm *vm, unsigned long mpidr);
 
-bool kvm_handle_pvm_hvc64(struct kvm_vcpu *vcpu, u64 *exit_code);
-bool kvm_hyp_handle_hvc64(struct kvm_vcpu *vcpu, u64 *exit_code);
-
-bool kvm_handle_pvm_smc64(struct kvm_vcpu *vcpu, u64 *exit_code);
-
-struct pkvm_hyp_vcpu *pkvm_mpidr_to_hyp_vcpu(struct pkvm_hyp_vm *vm, u64 mpidr);
+u64 pkvm_request_map(struct pkvm_hyp_vcpu *hyp_vcpu, u64 ipa, u64 nr_pages);
+u64 pkvm_request_split(struct pkvm_hyp_vcpu *hyp_vcpu, u64 gfn, u64 nr_pages);
+u64 pkvm_request_vcpu_memcache(struct pkvm_hyp_vcpu *hyp_vcpu, bool rewind);
+int pkvm_refill_memcache(struct pkvm_hyp_vcpu *hyp_vcpu);
 
 static inline bool pkvm_hyp_vm_has_pvmfw(struct pkvm_hyp_vm *vm)
 {
@@ -195,9 +212,11 @@ int pkvm_load_pvmfw_pages(struct pkvm_hyp_vm *vm, u64 ipa, phys_addr_t phys,
 void pkvm_poison_pvmfw_pages(void);
 
 int pkvm_timer_init(void);
-void pkvm_udelay(unsigned long usecs);
+u64 pkvm_time_get(void);
+u32 hyp_vcpu_to_ffa_handle(struct pkvm_hyp_vcpu *hyp_vcpu);
+u32 vm_handle_to_ffa_handle(pkvm_handle_t vm_handle);
 
-#define MAX_POWER_DOMAINS		40
+#define MAX_POWER_DOMAINS              40
 
 struct kvm_power_domain_ops {
 	int (*power_on)(struct kvm_power_domain *pd);
@@ -206,18 +225,7 @@ struct kvm_power_domain_ops {
 
 int pkvm_init_hvc_pd(struct kvm_power_domain *pd,
 		     const struct kvm_power_domain_ops *ops);
-
 int pkvm_host_hvc_pd(u64 device_id, u64 on);
-int pkvm_init_scmi_pd(struct kvm_power_domain *pd,
-		      const struct kvm_power_domain_ops *ops);
-
-bool pkvm_device_request_mmio(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code);
-bool pkvm_device_request_dma(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code);
-bool pkvm_device_request_power(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code);
-void pkvm_device_request_power_pvm_entry(struct pkvm_hyp_vcpu *hyp_vcpu);
-void pkvm_devices_teardown(struct pkvm_hyp_vm *vm);
-int pkvm_devices_get_context(u64 iommu_id, u32 endpoint_id, struct pkvm_hyp_vm *vm);
-void pkvm_devices_put_context(u64 iommu_id, u32 endpoint_id);
 
 /*
  * Register a power domain. When the hypervisor catches power requests from the
@@ -231,22 +239,9 @@ static inline int pkvm_init_power_domain(struct kvm_power_domain *pd,
 		return 0;
 	case KVM_POWER_DOMAIN_HOST_HVC:
 		return pkvm_init_hvc_pd(pd, ops);
-	case KVM_POWER_DOMAIN_ARM_SCMI:
-		return pkvm_init_scmi_pd(pd, ops);
 	default:
 		return -EOPNOTSUPP;
 	}
 }
-
-int pkvm_init_devices(void);
-int pkvm_device_hyp_assign_mmio(u64 pfn, u64 nr_pages);
-int pkvm_device_reclaim_mmio(u64 pfn, u64 nr_pages);
-int pkvm_host_map_guest_mmio(struct pkvm_hyp_vcpu *hyp_vcpu, u64 pfn, u64 gfn);
-int pkvm_device_register_reset(u64 phys, void *cookie,
-			       int (*cb)(void *cookie, bool host_to_guest));
-int pkvm_device_register_power_lock(u64 phys, void *cookie,
-				       int (*cb)(void *cookie, bool lock));
-u32 hyp_vcpu_to_ffa_handle(struct pkvm_hyp_vcpu *hyp_vcpu);
-u32 vm_handle_to_ffa_handle(pkvm_handle_t vm_handle);
 
 #endif /* __ARM64_KVM_NVHE_PKVM_H__ */

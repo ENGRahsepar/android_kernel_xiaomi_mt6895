@@ -2,10 +2,6 @@
 /*
  * Copyright (c) 2019 MediaTek Inc.
  * Copyright (C) 2022 XiaoMi, Inc.
-<<<<<<< HEAD
-=======
-
->>>>>>> a082edf186a2 (Camera:L16:BSP:内核开源修正代码格式和添加版权信息[1/2])
  */
 
 #define PFX "CAM_CAL"

@@ -529,7 +529,7 @@ static int hynix_hr_read(struct scsi_device *sdev, u32 version, u8 *buf)
 	req = scsi_alloc_request(sdev->request_queue, REQ_OP_DRV_IN, BLK_MQ_REQ_PM);
 	if (IS_ERR(req))
 		return PTR_ERR(req);
-	ret = blk_rq_map_kern(sdev->request_queue, req, buf, size, GFP_NOIO);
+	ret = blk_rq_map_kern(req, buf, size, GFP_NOIO);
 	if (ret)
 		goto out;
 	cmd = blk_mq_rq_to_pdu(req);

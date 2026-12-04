@@ -117,8 +117,6 @@ source "drivers/pci/controller/Kconfig.mtk"
 
 source "drivers/pinctrl/Kconfig.mtk"
 
-source "drivers/media/platform/mtk-isp/Kconfig"
-
 source "fs/f2fs/Kconfig.mtk"
 
 source "arch/arm/Kconfig.mtk"
@@ -134,8 +132,6 @@ source "drivers/hypervisor/nebula/Kconfig"
 source "drivers/media/virtio/Kconfig"
 
 source "drivers/video/backlight/Kconfig.mtk"
-
-source "drivers/mihw/Kconfig"
 
 source "drivers/hooks/geniezone_vendor_hooks/Kconfig"
 

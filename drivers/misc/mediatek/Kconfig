@@ -149,10 +149,6 @@ config MTK_WWAN_PWRCTL_SUPPORT
 	  If unsure, say N
 endmenu # Power
 
-menu "SSPM"
-source "drivers/misc/mediatek/sspm/Kconfig"
-endmenu # SSPM
-
 menu "MultiMedia, Display, Camera"
 source "drivers/misc/mediatek/iommu/Kconfig"
 source "drivers/misc/mediatek/cameraisp/Kconfig"

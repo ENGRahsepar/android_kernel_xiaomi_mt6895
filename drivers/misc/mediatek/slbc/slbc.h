@@ -6,7 +6,7 @@
 #ifndef _SLBC_H_
 #define _SLBC_H_
 
-#include <slbc_ops.h>
+#include "slbc_ops.h"
 
 #define SLBC_DEBUG
 
@@ -16,7 +16,7 @@
 			struct file *file)			\
 {								\
 	return single_open(file, name ## _proc_show,		\
-			PDE_DATA(inode));			\
+			pde_data(inode));			\
 }								\
 static const struct proc_ops name ## _proc_fops = {	\
 	.proc_open		= name ## _proc_open,			\
@@ -33,7 +33,7 @@ static const struct proc_ops name ## _proc_fops = {	\
 			struct file *file)			\
 {								\
 	return single_open(file, name ## _proc_show,		\
-			PDE_DATA(inode));			\
+			pde_data(inode));			\
 }								\
 static const struct proc_ops name ## _proc_fops = {	\
 	.proc_open		= name ## _proc_open,			\
@@ -81,16 +81,42 @@ struct mtk_slbc {
 }
 
 struct slbc_common_ops {
+	int (*slbc_status)(struct slbc_data *d);
 	int (*slbc_request)(struct slbc_data *d);
 	int (*slbc_release)(struct slbc_data *d);
 	int (*slbc_power_on)(struct slbc_data *d);
 	int (*slbc_power_off)(struct slbc_data *d);
 	int (*slbc_secure_on)(struct slbc_data *d);
 	int (*slbc_secure_off)(struct slbc_data *d);
+	int (*slbc_register_activate_ops)(struct slbc_ops *ops);
+	int (*slbc_activate_status)(struct slbc_data *d);
 	u32 (*slbc_sram_read)(u32 offset);
 	void (*slbc_sram_write)(u32 offset, u32 val);
 	void (*slbc_update_mm_bw)(unsigned int bw);
 	void (*slbc_update_mic_num)(unsigned int num);
+	int (*slbc_gid_val)(enum slc_ach_uid uid);
+	int (*slbc_gid_request)(enum slc_ach_uid uid, int *gid, struct slbc_gid_data *data);
+	int (*slbc_gid_release)(enum slc_ach_uid uid, int gid);
+	int (*slbc_roi_update)(enum slc_ach_uid uid, int gid, struct slbc_gid_data *data);
+	int (*slbc_validate)(enum slc_ach_uid uid, int gid);
+	int (*slbc_invalidate)(enum slc_ach_uid uid, int gid);
+	int (*slbc_read_invalidate)(enum slc_ach_uid uid, int gid, int enable);
+	int (*slbc_force_cache)(enum slc_ach_uid uid, unsigned int size);
+	int (*slbc_force_dynamic_cache)(enum slc_ach_uid uid, unsigned int size);
+	int (*slbc_force_cache_ratio)(enum slc_ach_uid uid, unsigned int ratio);
+	int (*slbc_ceil)(enum slc_ach_uid uid, unsigned int ceil);
+	int (*slbc_total_ceil)(unsigned int ceil);
+	int (*slbc_window)(unsigned int window);
+	int (*slbc_cg_priority)(bool gpu_first);
+	int (*slbc_enable_gpu_dynamic_cache)(uint32_t type);
+	int (*slbc_disable_dcc)(bool disable);
+	int (*slbc_disable_slc)(bool disable);
+	int (*slbc_get_cache_size)(enum slc_ach_uid uid);
+	int (*slbc_get_cache_hit_rate)(enum slc_ach_uid uid);
+	int (*slbc_get_cache_hit_bw)(enum slc_ach_uid uid);
+	int (*slbc_get_cache_usage)(int *cpu, int *gpu, int *other);
+	int (*slbc_get_cust_pmu)(unsigned char idx, u64 *cnt, u64 *timestamp);
+	int (*slbc_get_gpu_wb)(uint32_t *val);
 };
 
 extern u32 slbc_sram_read(u32 offset);

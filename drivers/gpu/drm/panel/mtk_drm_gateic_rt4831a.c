@@ -3,17 +3,14 @@
  * Copyright (c) 2021 MediaTek Inc.
  */
 
-#ifdef CONFIG_LEDS_MTK_PWM
-#include <leds-mtk-pwm.h>
-#define CONFIG_LEDS_BRIGHTNESS_CHANGED
-#elif defined(CONFIG_LEDS_MTK_I2C)
-#include <leds-mtk-i2c.h>
-#define CONFIG_LEDS_BRIGHTNESS_CHANGED
-#endif
 #include <linux/module.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include "mtk_drm_gateic.h"
+#if IS_ENABLED(CONFIG_LEDS_MTK)
+#include <linux/leds-mtk.h>
+#define LEDS_BRIGHTNESS_CHANGED
+#endif
 
 #define ADDR_BACKLIGHT_CONFIG1			(0x02)
 #define ADDR_BACKLIGHT_CONFIG2			(0x03)
@@ -65,7 +62,7 @@ static int rt4831a_push_i2c_data(unsigned char *table, unsigned int size,
 					*(table + i * 2 + 1));
 
 		if (ret < 0) {
-			DDPMSG("%s, failed of i2c write, i:%u addr:0x%x, unit:0x%x",
+			DDPDBG("%s, failed of i2c write, i:%u addr:0x%x, unit:0x%x\n",
 				__func__, i, *(table + i * unit), unit);
 			break;
 		}
@@ -122,8 +119,11 @@ static int rt4831a_set_backlight(unsigned int level)
 	rt4831a_update_backlight_table(level, &table[0][0], size, unit);
 	ret = rt4831a_push_i2c_data(&table[0][0], size, unit);
 	if (ret < 0)
-		DDPMSG("%s: ERROR %d!! i2c write data fail 0x%0x, 0x%0x !!\n",
+		DDPDBG("%s: ERROR %d!! i2c write data fail 0x%0x, 0x%0x !!\n",
 				__func__, ret, table[0][1], table[1][1]);
+	else
+		DDPDBG("%s, %d, backlight level:0x%x\n",
+			__func__, __LINE__, level);
 
 	ctx_rt4831a.backlight_level = level;
 	return 0; //for evb case, i2c ops are always failed
@@ -158,32 +158,32 @@ static int rt4831a_enable_backlight(void)
 	}
 
 	if (ret < 0) {
-		DDPMSG("%s, failed to enable backlight, mode:%u",
+		DDPPR_ERR("%s, failed to enable backlight, mode:%u\n",
 			__func__, ctx_rt4831a.backlight_mode);
 		return ret;
 	}
 
 	ret = rt4831a_push_i2c_data(&table[0][0], size, unit);
 	if (ret < 0)
-		DDPMSG("%s, failed to push backlight table, mode:%u, ret:%d",
+		DDPDBG("%s, failed to push backlight table, mode:%u, ret:%d\n",
 			__func__, ctx_rt4831a.backlight_mode, ret);
-
-	//DDPMSG("%s--, %d\n", __func__, ret);
+	else
+		DDPDBG("%s--, backlight status:0x%x, %d, mode:%u\n", __func__,
+			atomic_read(&ctx_rt4831a.backlight_status),
+			ctx_rt4831a.backlight_mode, ret);
 	return 0; //for evb case, i2c ops are always failed
 }
 
-#ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+#ifdef LEDS_BRIGHTNESS_CHANGED
 int rt4831a_backlight_event(struct notifier_block *nb, unsigned long event,
 	void *v)
 {
 	struct led_conf_info *led_conf;
 
-	DDPMSG("%s+\n", __func__);
-
 	led_conf = (struct led_conf_info *)v;
 
 	switch (event) {
-	case 1:
+	case LED_BRIGHTNESS_CHANGED:
 		if (led_conf->cdev.brightness > 0)
 			atomic_set(&ctx_rt4831a.backlight_status, 1);
 		else
@@ -193,6 +193,9 @@ int rt4831a_backlight_event(struct notifier_block *nb, unsigned long event,
 		break;
 	}
 
+	DDPDBG("%s-- event:0x%lx, brightness:0x%x, backlight status:0x%x\n",
+		__func__, event, led_conf->cdev.brightness,
+		atomic_read(&ctx_rt4831a.backlight_status));
 	return NOTIFY_DONE;
 }
 
@@ -211,8 +214,8 @@ static int rt4831a_reset(int on)
 		return PTR_ERR(ctx_rt4831a.reset_gpio);
 	}
 	gpiod_set_value(ctx_rt4831a.reset_gpio, on);
-	DDPINFO("%s, gpio:0x%x, on:%d\n",
-		__func__, ctx_rt4831a.reset_gpio, on);
+	DDPINFO("%s, gpio:0x%lx, on:%d\n",
+		__func__, (unsigned long)ctx_rt4831a.reset_gpio, on);
 	devm_gpiod_put(ctx_rt4831a.dev, ctx_rt4831a.reset_gpio);
 
 	return 0;
@@ -249,7 +252,7 @@ static int rt4831a_power_on(void)
 		return 0;
 	}
 
-	DDPMSG("%s++ size:%u, unit:%u, backlight status:%d\n", __func__,
+	DDPMSG("%s++ size:%u, unit:%u, backlight status:0x%x\n", __func__,
 		size, unit, atomic_read(&ctx_rt4831a.backlight_status));
 	ctx_rt4831a.bias_pos_gpio = devm_gpiod_get(ctx_rt4831a.dev,
 		"pm-enable", GPIOD_OUT_HIGH);
@@ -264,12 +267,12 @@ static int rt4831a_power_on(void)
 
 	ret = rt4831a_enable_backlight();
 	if (ret < 0)
-		DDPMSG("%s, failed to enable backlight, ret:%d",
+		DDPPR_ERR("%s, failed to enable backlight, ret:%d\n",
 			__func__, ret);
 
 	ret = rt4831a_push_i2c_data(&table[0][0], size, unit);
 	if (ret < 0)
-		DDPMSG("%s, failed to push power on table, ret:%d",
+		DDPPR_ERR("%s, failed to push power on table, ret:%d\n",
 			__func__, ret);
 	//DDPMSG("%s--\n", __func__);
 
@@ -291,7 +294,7 @@ static int rt4831a_power_off(void)
 		return 0;
 	}
 
-	DDPMSG("%s++\n", __func__);
+	DDPDBG("%s++\n", __func__);
 	atomic_dec(&ctx_rt4831a.ref);
 	if (atomic_read(&ctx_rt4831a.ref) > 0) {
 		DDPMSG("%s, %d, do nothing, there are other users, %u\n",
@@ -302,7 +305,7 @@ static int rt4831a_power_off(void)
 	if (atomic_read(&ctx_rt4831a.backlight_status) == 0) {
 		ret = mtk_panel_i2c_write_bytes(ADDR_BIAS_CONFIG1, 0x18);
 		if (ret < 0)
-			DDPMSG("%s, %d, failed of i2c write\n", __func__, __LINE__);
+			DDPPR_ERR("%s, %d, failed of i2c write\n", __func__, __LINE__);
 
 		ctx_rt4831a.bias_pos_gpio = devm_gpiod_get(ctx_rt4831a.dev,
 			"pm-enable", GPIOD_OUT_HIGH);
@@ -315,7 +318,8 @@ static int rt4831a_power_off(void)
 		devm_gpiod_put(ctx_rt4831a.dev, ctx_rt4831a.bias_pos_gpio);
 	}
 
-	DDPMSG("%s--\n", __func__);
+	DDPMSG("%s--, backlight status:0x%x\n", __func__,
+		atomic_read(&ctx_rt4831a.backlight_status));
 	return 0; //for evb case, i2c ops are always failed
 }
 
@@ -354,7 +358,7 @@ static int rt4831a_set_voltage(unsigned int level)
 
 	ret = rt4831a_push_i2c_data(&table[0][0], size, unit);
 	if (ret < 0)
-		DDPMSG("%s, failed to push voltage table,level:%u-%u, ret:%d",
+		DDPPR_ERR("%s, failed to push voltage table,level:%u-%u, ret:%d\n",
 			__func__, level, RT4831A_VOL_REG_VALUE(level), ret);
 
 	return 0; //for evb case, i2c ops are always failed
@@ -447,14 +451,18 @@ static int rt4831a_drv_probe(struct platform_device *pdev)
 	}
 
 	ctx_rt4831a.backlight_level = 2047;
-#ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+	atomic_set(&ctx_rt4831a.backlight_status, 1);
+#ifdef LEDS_BRIGHTNESS_CHANGED
 	mtk_leds_register_notifier(&rt4831a_leds_init_notifier);
 #endif
 	atomic_set(&ctx_rt4831a.ref, 1);
 	atomic_set(&ctx_rt4831a.init, 1);
 
 	ret = mtk_drm_gateic_register(&rt4831a_ops, MTK_LCM_FUNC_DSI);
-	DDPMSG("%s--, %d, backlight mode:%u\n", __func__, ret, ctx_rt4831a.backlight_mode);
+	DDPMSG("%s--, %d, backlight mode:%u,level:0x%x,status:0x%x\n",
+		__func__, ret, ctx_rt4831a.backlight_mode,
+		ctx_rt4831a.backlight_level,
+		atomic_read(&ctx_rt4831a.backlight_status));
 
 	return ret;
 
@@ -466,14 +474,12 @@ error:
 	return ret;
 }
 
-static int rt4831a_drv_remove(struct platform_device *pdev)
+static void rt4831a_drv_remove(struct platform_device *pdev)
 {
 	DDPMSG("%s\n", __func__);
-#ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+#ifdef LEDS_BRIGHTNESS_CHANGED
 	mtk_leds_unregister_notifier(&rt4831a_leds_init_notifier);
 #endif
-
-	return 0;
 }
 
 

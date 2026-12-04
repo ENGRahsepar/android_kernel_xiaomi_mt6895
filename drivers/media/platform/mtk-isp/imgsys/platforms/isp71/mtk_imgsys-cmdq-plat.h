@@ -6,22 +6,27 @@
  *
  */
 
-#ifndef _MTK_IMGSYS_CMDQ_PLAT_H_
-#define _MTK_IMGSYS_CMDQ_PLAT_H_
+#ifndef _MTK_IMGSYS_CMDQ_PLAT_71_H_
+#define _MTK_IMGSYS_CMDQ_PLAT_71_H_
 
 #define IMGSYS_DVFS_ENABLE     (1)
-#define IMGSYS_QOS_ENABLE      (1)
-#define IMGSYS_QOS_SET_REAL    (0)
 #define IMGSYS_QOS_SET_BY_SCEN (1)
 
-#define IMGSYS_SECURE_ENABLE   (1)
+#define IMGSYS_SECURE_ENABLE   (0)
+
+#ifdef GCE_SUPPORT_REPLACE_MODE
+#undef GCE_SUPPORT_REPLACE_MODE
+#endif
+#define GCE_SUPPORT_REPLACE_MODE    (0)
 
 /* Record info definitions */
 #define GCE_REC_MAX_FRAME_BLOCK     (40)
 #define GCE_REC_MAX_TILE_BLOCK      (40)
+#if GCE_SUPPORT_REPLACE_MODE
 #define GCE_REC_MAX_LABEL_COUNT     (2048)
+#endif
 
-#define IMGSYS_ENG_MAX 10
+#define IMGSYS_NOR_THD 11
 #define IMGSYS_QOS_MAX 56
 #define IMGSYS_SEC_THD 2
 #define IMGSYS_MAX_FPS 60
@@ -31,11 +36,13 @@
 
 #define IMGSYS_CMDQ_HW_EVENT_BEGIN	129
 #define IMGSYS_CMDQ_HW_EVENT_END	250
-#define IMGSYS_CMDQ_SW_EVENT_BEGIN	514
-#define IMGSYS_CMDQ_SW_EVENT_END	613
+#define IMGSYS_CMDQ_SW_EVENT1_BEGIN	514
+#define IMGSYS_CMDQ_SW_EVENT1_END	613
+#define IMGSYS_CMDQ_SW_EVENT2_BEGIN	720
+#define IMGSYS_CMDQ_SW_EVENT2_END	759
 #define IMGSYS_CMDQ_GPR_EVENT_BEGIN	997
 #define IMGSYS_CMDQ_GPR_EVENT_END	1006
-#define IMGSYS_CMDQ_SYNC_POOL_NUM	100
+#define IMGSYS_CMDQ_SYNC_POOL_NUM	140
 
 #define WPE_SMI_PORT_NUM	8
 #define ME_SMI_PORT_NUM	2
@@ -62,8 +69,6 @@
 #define IMGSYS_QOS_4K_30_BW_1	0//1258
 #define IMGSYS_QOS_4K_60_BW_0	2244
 #define IMGSYS_QOS_4K_60_BW_1	2360
-#define IMGSYS_QOS_VSS_BW_0		10000
-#define IMGSYS_QOS_VSS_BW_1		0
 
 enum mtk_imgsys_event {
 	/* HW event */
@@ -277,7 +282,47 @@ enum mtk_imgsys_event {
 	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_98,
 	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_99,
 	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_100,
-	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_END = IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_100,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_101,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_102,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_103,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_104,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_105,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_106,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_107,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_108,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_109,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_110,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_111,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_112,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_113,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_114,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_115,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_116,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_117,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_118,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_119,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_120,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_121,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_122,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_123,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_124,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_125,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_126,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_127,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_128,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_129,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_130,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_131,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_132,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_133,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_134,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_135,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_136,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_137,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_138,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_139,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_140,
+	IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_END = IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_140,
 	IMGSYS_CMDQ_SYNC_TOKEN_CAMSYS_POOL_1,
 	IMGSYS_CMDQ_SYNC_TOKEN_CAMSYS_POOL_2,
 	IMGSYS_CMDQ_SYNC_TOKEN_CAMSYS_POOL_3,
@@ -515,6 +560,46 @@ static struct imgsys_event_table imgsys_event[] = {
 	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_98, "sw_sync_token_pool_98"},
 	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_99, "sw_sync_token_pool_99"},
 	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_100, "sw_sync_token_pool_100"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_101, "sw_sync_token_pool_101"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_102, "sw_sync_token_pool_102"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_103, "sw_sync_token_pool_103"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_104, "sw_sync_token_pool_104"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_105, "sw_sync_token_pool_105"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_106, "sw_sync_token_pool_106"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_107, "sw_sync_token_pool_107"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_108, "sw_sync_token_pool_108"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_109, "sw_sync_token_pool_109"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_110, "sw_sync_token_pool_110"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_111, "sw_sync_token_pool_111"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_112, "sw_sync_token_pool_112"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_113, "sw_sync_token_pool_113"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_114, "sw_sync_token_pool_114"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_115, "sw_sync_token_pool_115"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_116, "sw_sync_token_pool_116"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_117, "sw_sync_token_pool_117"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_118, "sw_sync_token_pool_118"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_119, "sw_sync_token_pool_119"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_120, "sw_sync_token_pool_120"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_121, "sw_sync_token_pool_121"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_122, "sw_sync_token_pool_122"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_123, "sw_sync_token_pool_123"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_124, "sw_sync_token_pool_124"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_125, "sw_sync_token_pool_125"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_126, "sw_sync_token_pool_126"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_127, "sw_sync_token_pool_127"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_128, "sw_sync_token_pool_128"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_129, "sw_sync_token_pool_129"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_130, "sw_sync_token_pool_130"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_131, "sw_sync_token_pool_131"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_132, "sw_sync_token_pool_132"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_133, "sw_sync_token_pool_133"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_134, "sw_sync_token_pool_134"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_135, "sw_sync_token_pool_135"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_136, "sw_sync_token_pool_136"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_137, "sw_sync_token_pool_137"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_138, "sw_sync_token_pool_138"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_139, "sw_sync_token_pool_139"},
+	{IMGSYS_CMDQ_SYNC_TOKEN_IMGSYS_POOL_140, "sw_sync_token_pool_140"},
 	{IMGSYS_CMDQ_SYNC_TOKEN_CAMSYS_POOL_1, "sw_sync_token_camsys_pool_1"},
 	{IMGSYS_CMDQ_SYNC_TOKEN_CAMSYS_POOL_2, "sw_sync_token_camsys_pool_2"},
 	{IMGSYS_CMDQ_SYNC_TOKEN_CAMSYS_POOL_3, "sw_sync_token_camsys_pool_3"},
@@ -532,292 +617,31 @@ static struct imgsys_event_table imgsys_event[] = {
 	{IMGSYS_CMDQ_EVENT_MAX, "imgsys_event_max"},
 };
 
-static struct cmdq_client *imgsys_clt[IMGSYS_ENG_MAX];
+static struct cmdq_client *imgsys_clt[IMGSYS_NOR_THD];
 static struct cmdq_client *imgsys_sec_clt[IMGSYS_SEC_THD];
 
 enum mtk_imgsys_m4u_port {
-	/* TRAW */
-	IMGSYS_M4U_PORT_TRAW_START,
-	IMGSYS_M4U_PORT_L9_IMG1_IMGI_T1_A = IMGSYS_M4U_PORT_TRAW_START,
-	IMGSYS_M4U_PORT_L9_IMG1_UFDI_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_IMGBI_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_IMGCI_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_SMTI_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_SMTI_T4_A,
-	IMGSYS_M4U_PORT_L9_IMG1_TNCSTI_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_TNCSTI_T4_A,
-	IMGSYS_M4U_PORT_L9_IMG1_YUVO_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_YUVBO_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_YUVCO_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_TIMGO_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_YUVO_T2_A,
-	IMGSYS_M4U_PORT_L9_IMG1_YUVO_T5_A,
-	IMGSYS_M4U_PORT_L9_IMG1_TNCSO_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_SMTO_T1_A,
-	IMGSYS_M4U_PORT_L9_IMG1_SMTO_T4_A,
-	IMGSYS_M4U_PORT_L9_IMG1_TNCSTO_T1_A,
-
-	/* LTRAW */
-	IMGSYS_M4U_PORT_LTRAW_START,
-	IMGSYS_M4U_PORT_L9_IMG1_IMGI_T1_B = IMGSYS_M4U_PORT_LTRAW_START,
-	IMGSYS_M4U_PORT_L9_IMG1_IMGBI_T1_B,
-	IMGSYS_M4U_PORT_L9_IMG1_IMGCI_T1_B,
-	IMGSYS_M4U_PORT_L9_IMG1_SMTI_T4_B,
-	IMGSYS_M4U_PORT_L9_IMG1_YUVO_T2_B,
-	IMGSYS_M4U_PORT_L9_IMG1_YUVO_T5_B,
-	IMGSYS_M4U_PORT_L9_IMG1_SMTO_T4_B,
-
-	/* XTRAW */
-	IMGSYS_M4U_PORT_XTRAW_START,
-	IMGSYS_M4U_PORT_L23_IMG2_IMGI_T1_C = IMGSYS_M4U_PORT_XTRAW_START,
-	IMGSYS_M4U_PORT_L23_IMG2_IMGBI_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_IMGCI_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_SMTI_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_SMTI_T4_C,
-	IMGSYS_M4U_PORT_L23_IMG2_SMTI_T6_C,
-	IMGSYS_M4U_PORT_L23_IMG2_YUVO_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_YUVBO_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_YUVCO_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_TIMGO_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_YUVO_T2_C,
-	IMGSYS_M4U_PORT_L23_IMG2_YUVO_T5_C,
-	IMGSYS_M4U_PORT_L23_IMG2_SMTO_T1_C,
-	IMGSYS_M4U_PORT_L23_IMG2_SMTO_T4_C,
-	IMGSYS_M4U_PORT_L23_IMG2_SMTO_T6_C,
-	IMGSYS_M4U_PORT_L23_IMG2_DBGO_T1_C,
-
-	/* DIP */
-	IMGSYS_M4U_PORT_DIP0_START,
-	IMGSYS_M4U_PORT_L10_IMG2_IMGI_D1 = IMGSYS_M4U_PORT_DIP0_START,
-	IMGSYS_M4U_PORT_L10_IMG2_IMGBI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_IMGCI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_IMGDI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_DEPI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_DMGI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_SMTI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_RECI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_RECI_D1_N,
-	IMGSYS_M4U_PORT_L10_IMG2_TNRWI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_TNRCI_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_TNRCI_D1_N,
-	IMGSYS_M4U_PORT_L10_IMG2_IMG4O_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_IMG4BO_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_SMTI_D8,
-	IMGSYS_M4U_PORT_L10_IMG2_SMTO_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_TNRMO_D1,
-	IMGSYS_M4U_PORT_L10_IMG2_TNRMO_D1_N,
-	IMGSYS_M4U_PORT_L10_IMG2_SMTO_D8,
-	IMGSYS_M4U_PORT_L10_IMG2_DBGO_D1,
-	IMGSYS_M4U_PORT_DIP1_START,
-	IMGSYS_M4U_PORT_L15_IMG2_VIP1_D1 = IMGSYS_M4U_PORT_DIP1_START,
-	IMGSYS_M4U_PORT_L15_IMG2_VIPBI_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_SMTI_D6,
-	IMGSYS_M4U_PORT_L15_IMG2_TNCSTI_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_TNCSTI_D4,
-	IMGSYS_M4U_PORT_L15_IMG2_SMTI_D4,
-	IMGSYS_M4U_PORT_L15_IMG2_IMG3O_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_IMG3BO_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_IMG3CO_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_IMG2O_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_SMTI_D9,
-	IMGSYS_M4U_PORT_L15_IMG2_SMTO_D4,
-	IMGSYS_M4U_PORT_L15_IMG2_FEO_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_TNCSO_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_TNCSTO_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_SMTO_D6,
-	IMGSYS_M4U_PORT_L15_IMG2_SMTO_D9,
-	IMGSYS_M4U_PORT_L15_IMG2_TNCO_D1,
-	IMGSYS_M4U_PORT_L15_IMG2_TNCO_D1_N,
-
-	/* PQDIP_A */
-	IMGSYS_M4U_PORT_PQDIP_A_START,
-	IMGSYS_M4U_PORT_L11_IMG2_PIMGI_P1 = IMGSYS_M4U_PORT_PQDIP_A_START,
-	IMGSYS_M4U_PORT_L11_IMG2_PIMGBI_P1,
-	IMGSYS_M4U_PORT_L11_IMG2_PIMGCI_P1,
-	IMGSYS_M4U_PORT_L11_IMG2_WROT_P1,
-	IMGSYS_M4U_PORT_L11_IMG2_TCCSO_P1,
-	IMGSYS_M4U_PORT_L11_IMG2_TCCSI_P1,
-
-	/* PQDIP_B */
-	IMGSYS_M4U_PORT_PQDIP_B_START,
-	IMGSYS_M4U_PORT_L22_IMG2_PIMGI_P1 = IMGSYS_M4U_PORT_PQDIP_B_START,
-	IMGSYS_M4U_PORT_L22_IMG2_PIMGBI_P1,
-	IMGSYS_M4U_PORT_L22_IMG2_PIMGCI_P1,
-	IMGSYS_M4U_PORT_L22_IMG2_WROT_P1,
-	IMGSYS_M4U_PORT_L22_IMG2_TCCSO_P1,
-	IMGSYS_M4U_PORT_L22_IMG2_TCCSI_P1,
-
-	/* WPE_EIS */
-	IMGSYS_M4U_PORT_WPE_EIS_START,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_RDMA0 = IMGSYS_M4U_PORT_WPE_EIS_START,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_RDMA1,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_RDMA_4P0,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_RDMA_4P1,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_CQ0,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_CQ1,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_WDMA0,
-	IMGSYS_M4U_PORT_L11_IMG2_WPE_WDMA_4P0,
-
-	/* WPE_TNR */
-	IMGSYS_M4U_PORT_WPE_TNR_START,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_RDMA0 = IMGSYS_M4U_PORT_WPE_TNR_START,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_RDMA1,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_RDMA_4P0,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_RDMA_4P1,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_CQ0,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_CQ1,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_WDMA0,
-	IMGSYS_M4U_PORT_L22_IMG2_WPE_WDMA_4P0,
-
-	/* WPE_LITE */
-	IMGSYS_M4U_PORT_WPE_LITE_START,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_RDMA0 = IMGSYS_M4U_PORT_WPE_LITE_START,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_RDMA1,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_RDMA_4P0,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_RDMA_4P1,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_CQ0,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_CQ1,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_WDMA0,
-	IMGSYS_M4U_PORT_L23_IMG2_WPE_WDMA_4P0,
-
-	/* ME */
-	IMGSYS_M4U_PORT_ME_START,
-	IMGSYS_M4U_PORT_L12_IPE_ME_RDMA = IMGSYS_M4U_PORT_ME_START,
-	IMGSYS_M4U_PORT_L12_IPE_ME_WDMA,
-
 	/* SMI COMMON */
-	IMGSYS_L9_COMMON_0,
-	IMGSYS_L12_COMMON_1,
+	IMGSYS_COMMON_0_R,
+	IMGSYS_COMMON_0_W,
+	IMGSYS_COMMON_1_R,
+	IMGSYS_COMMON_1_W,
 	IMGSYS_M4U_PORT_MAX
 };
 
 static struct mtk_imgsys_qos_path imgsys_qos_path[IMGSYS_M4U_PORT_MAX] = {
-	{NULL, "l9_imgi_t1_a", 0},
-	{NULL, "l9_ufdi_t1_a", 0},
-	{NULL, "l9_imgbi_t1_a", 0},
-	{NULL, "l9_imgci_t1_a", 0},
-	{NULL, "l9_smti_t1_a", 0},
-	{NULL, "l9_smti_t4_a", 0},
-	{NULL, "l9_tncsti_t1_a", 0},
-	{NULL, "l9_tncsti_t4_a", 0},
-	{NULL, "l9_yuvo_t1_a", 0},
-	{NULL, "l9_yuvbo_t1_a", 0},
-	{NULL, "l9_yuvco_t1_a", 0},
-	{NULL, "l9_timgo_t1_a", 0},
-	{NULL, "l9_yuvo_t2_a", 0},
-	{NULL, "l9_yuvo_t5_a", 0},
-	{NULL, "l9_tncso_t1_a", 0},
-	{NULL, "l9_smto_t1_a", 0},
-	{NULL, "l9_smto_t4_a", 0},
-	{NULL, "l9_tncsto_t1_a", 0},
-	{NULL, "l9_imgi_t1_b", 0},
-	{NULL, "l9_imgbi_t1_b", 0},
-	{NULL, "l9_imgci_t1_b", 0},
-	{NULL, "l9_smti_t4_b", 0},
-	{NULL, "l9_yuvo_t2_b", 0},
-	{NULL, "l9_yuvo_t5_b", 0},
-	{NULL, "l9_smto_t4_b", 0},
-	{NULL, "l23_imgi_t1_c", 0},
-	{NULL, "l23_imgbi_t1_c", 0},
-	{NULL, "l23_imgci_t1_c", 0},
-	{NULL, "l23_smti_t1_c", 0},
-	{NULL, "l23_smti_t4_c", 0},
-	{NULL, "l23_smti_t6_c", 0},
-	{NULL, "l23_yuvo_t1_c", 0},
-	{NULL, "l23_yuvbo_t1_c", 0},
-	{NULL, "l23_yuvco_t1_c", 0},
-	{NULL, "l23_timgo_t1_c", 0},
-	{NULL, "l23_yuvo_t2_c", 0},
-	{NULL, "l23_yuvo_t5_c", 0},
-	{NULL, "l23_smto_t1_c", 0},
-	{NULL, "l23_smto_t4_c", 0},
-	{NULL, "l23_smto_t6_c", 0},
-	{NULL, "l23_dbgo_t1_c", 0},
-	{NULL, "l10_imgi_d1", 0},
-	{NULL, "l10_imgbi_d1", 0},
-	{NULL, "l10_imgci_d1", 0},
-	{NULL, "l10_imgdi_d1", 0},
-	{NULL, "l10_depi_d1", 0},
-	{NULL, "l10_dmgi_d1", 0},
-	{NULL, "l10_smti_d1", 0},
-	{NULL, "l10_reci_d1", 0},
-	{NULL, "l10_reci_d1_n", 0},
-	{NULL, "l10_tnrwi_d1", 0},
-	{NULL, "l10_tnrci_d1", 0},
-	{NULL, "l10_tnrci_d1_n", 0},
-	{NULL, "l10_img4o_d1", 0},
-	{NULL, "l10_img4bo_d1", 0},
-	{NULL, "l10_smti_d8", 0},
-	{NULL, "l10_smto_d1", 0},
-	{NULL, "l10_tnrmo_d1", 0},
-	{NULL, "l10_tnrmo_d1_n", 0},
-	{NULL, "l10_smto_d8", 0},
-	{NULL, "l10_dbgo_d1", 0},
-	{NULL, "l15_vipi_d1", 0},
-	{NULL, "l15_vipbi_d1", 0},
-	{NULL, "l15_smti_d6", 0},
-	{NULL, "l15_tncsti_d1", 0},
-	{NULL, "l15_tncsti_d4", 0},
-	{NULL, "l15_smti_d4", 0},
-	{NULL, "l15_img3o_d1", 0},
-	{NULL, "l15_img3bo_d1", 0},
-	{NULL, "l15_img3co_d1", 0},
-	{NULL, "l15_img2o_d1", 0},
-	{NULL, "l15_smti_d9", 0},
-	{NULL, "l15_smto_d4", 0},
-	{NULL, "l15_feo_d1", 0},
-	{NULL, "l15_tncso_d1", 0},
-	{NULL, "l15_tncsto_d1", 0},
-	{NULL, "l15_smto_d6", 0},
-	{NULL, "l15_smto_d9", 0},
-	{NULL, "l15_tnco_d1", 0},
-	{NULL, "l15_tnco_d1_n", 0},
-	{NULL, "l11_pimgi_p1", 0},
-	{NULL, "l11_pimgbi_p1", 0},
-	{NULL, "l11_pimgci_p1", 0},
-	{NULL, "l11_wrot_p1", 0},
-	{NULL, "l11_tccso_p1", 0},
-	{NULL, "l11_tccsi_p1", 0},
-	{NULL, "l22_pimgi_p1", 0},
-	{NULL, "l22_pimgbi_p1", 0},
-	{NULL, "l22_pimgci_p1", 0},
-	{NULL, "l22_wrot_p1", 0},
-	{NULL, "l22_tccso_p1", 0},
-	{NULL, "l22_tccsi_p1", 0},
-	{NULL, "l11_wpe_rdma0", 0},
-	{NULL, "l11_wpe_rdma1", 0},
-	{NULL, "l11_wpe_rdma_4p0", 0},
-	{NULL, "l11_wpe_rdma_4p1", 0},
-	{NULL, "l11_wpe_cq0", 0},
-	{NULL, "l11_wpe_cq1", 0},
-	{NULL, "l11_wpe_wdma0", 0},
-	{NULL, "l11_wpe_wdma_4p0", 0},
-	{NULL, "l22_wpe_rdma0", 0},
-	{NULL, "l22_wpe_rdma1", 0},
-	{NULL, "l22_wpe_rdma_4p0", 0},
-	{NULL, "l22_wpe_rdma_4p1", 0},
-	{NULL, "l22_wpe_cq0", 0},
-	{NULL, "l22_wpe_cq1", 0},
-	{NULL, "l22_wpe_wdma0", 0},
-	{NULL, "l22_wpe_wdma_4p0", 0},
-	{NULL, "l23_wpe_rdma0", 0},
-	{NULL, "l23_wpe_rdma1", 0},
-	{NULL, "l23_wpe_rdma_4p0", 0},
-	{NULL, "l23_wpe_rdma_4p1", 0},
-	{NULL, "l23_wpe_cq0", 0},
-	{NULL, "l23_wpe_cq1", 0},
-	{NULL, "l23_wpe_wdma0", 0},
-	{NULL, "l23_wpe_wdma_4p0", 0},
-	{NULL, "l12_me_rdma", 0},
-	{NULL, "l12_me_wdma", 0},
-	{NULL, "l9_common_0", 0},
-	{NULL, "l12_common_1", 0}
+	{NULL, "l9_common_r_0", 0},
+	{NULL, "l10_common_w_0", 0},
+	{NULL, "l12_common_r_1", 0},
+	{NULL, "l15_common_w_1", 0}
 };
 
 struct BlockRecord {
+#if GCE_SUPPORT_REPLACE_MODE
 	uint32_t            label_min;
 	uint32_t            label_max;
 	uint32_t            label_count;
+#endif
 	uint32_t            cmd_offset;
 	uint32_t            cmd_length;
 };
@@ -866,6 +690,7 @@ struct GCERecoder {
 	// Current mode setting
 	enum GCE_REC_MODE_ENUM   curr_mode;
 
+#if GCE_SUPPORT_REPLACE_MODE
 	// Append/Replace mode switch
 	uint32_t            orig_index;
 	uint32_t            *pOrig_out;
@@ -881,6 +706,7 @@ struct GCERecoder {
 	// Each tile command label
 	uint32_t            tile_label[GCE_REC_MAX_LABEL_COUNT];
 	uint32_t            tile_count;
+#endif
 
 	uint32_t            footer_code;
 };
@@ -889,15 +715,13 @@ static struct imgsys_dvfs_group  dvfs_group[MTK_IMGSYS_DVFS_GROUP] = {
 	{0, (IMGSYS_ENG_WPE_LITE
 			|IMGSYS_ENG_TRAW
 			|IMGSYS_ENG_LTR
+			|IMGSYS_ENG_XTR
 			|IMGSYS_ENG_ME)},
 	{1, (IMGSYS_ENG_WPE_TNR
 			|IMGSYS_ENG_DIP)},
 	{2, (IMGSYS_ENG_WPE_EIS
 			|IMGSYS_ENG_PQDIP_A
-			|IMGSYS_ENG_PQDIP_B)},
-	{3, (IMGSYS_ENG_XTR
-			|IMGSYS_ENG_ADL_A
-			|IMGSYS_ENG_ADL_B)}
+			|IMGSYS_ENG_PQDIP_B)}
 };
 
 static struct imgsys_dvfs_group  qos_group[MTK_IMGSYS_QOS_GROUP] = {
@@ -917,47 +741,47 @@ static struct imgsys_dvfs_group  qos_group[MTK_IMGSYS_QOS_GROUP] = {
 struct smi_port_t {
 	uint32_t portenum;
 	uint32_t portbw;
-} __attribute__((__packed__));
+} __packed;
 
 struct wpe_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[WPE_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct me_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[ME_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct pqdip_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[PQ_DIP_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct traw_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[TRAW_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct ltraw_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[LTRAW_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct xtraw_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[XTRAW_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct dip_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[DIP_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct adl_bw_t {
 	uint32_t totalbw;
 	struct smi_port_t smiport[ADL_SMI_PORT_NUM];
-} __attribute__((__packed__));
+} __packed;
 
 struct frame_bw_t {
 	struct wpe_bw_t wpe_eis;
@@ -971,6 +795,61 @@ struct frame_bw_t {
 	struct xtraw_bw_t xtraw;
 	struct dip_bw_t dip;
 	struct adl_bw_t ad;
-} __attribute__((__packed__));
+} __packed;
 
-#endif /* _MTK_IMGSYS_CMDQ_PLAT_H_ */
+/* ##### */
+
+void imgsys_cmdq_init_plat71(struct mtk_imgsys_dev *imgsys_dev, const int nr_imgsys_dev);
+void imgsys_cmdq_release_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void imgsys_cmdq_streamon_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void imgsys_cmdq_streamoff_plat71(struct mtk_imgsys_dev *imgsys_dev);
+int imgsys_cmdq_sendtask_plat71(struct mtk_imgsys_dev *imgsys_dev,
+				struct swfrm_info_t *frm_info,
+				void (*cmdq_cb)(struct cmdq_cb_data data,
+					uint32_t uinfo_idx, bool isLastTaskInReq),
+				void (*cmdq_err_cb)(struct cmdq_cb_data data,
+					uint32_t fail_uinfo_idx, bool isHWhang,
+					uint32_t hangEvent),
+				u64 (*imgsys_get_iova)(struct dma_buf *dma_buf, s32 ionFd,
+					struct mtk_imgsys_dev *imgsys_dev,
+					struct mtk_imgsys_dev_buffer *dev_buf),
+				int (*is_singledev_mode)(struct mtk_imgsys_request *req));
+int imgsys_cmdq_parser_plat71(struct swfrm_info_t *frm_info, struct cmdq_pkt *pkt,
+				struct Command *cmd, u32 hw_comb,
+				dma_addr_t dma_pa, uint32_t *num, u32 thd_idx);
+int imgsys_cmdq_sec_sendtask_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void imgsys_cmdq_sec_cmd_plat71(struct cmdq_pkt *pkt);
+void imgsys_cmdq_clearevent_plat71(int event_id);
+
+#if DVFS_QOS_READY
+void mtk_imgsys_mmdvfs_init_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void mtk_imgsys_mmdvfs_uninit_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void mtk_imgsys_mmdvfs_set_plat71(struct mtk_imgsys_dev *imgsys_dev,
+				struct swfrm_info_t *frm_info,
+				bool isSet);
+void mtk_imgsys_mmqos_init_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void mtk_imgsys_mmqos_uninit_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void mtk_imgsys_mmqos_set_by_scen_plat71(struct mtk_imgsys_dev *imgsys_dev,
+				struct swfrm_info_t *frm_info,
+				bool isSet);
+void mtk_imgsys_mmqos_reset_plat71(struct mtk_imgsys_dev *imgsys_dev);
+void mtk_imgsys_mmdvfs_mmqos_cal_plat71(struct mtk_imgsys_dev *imgsys_dev,
+				struct swfrm_info_t *frm_info,
+				bool isSet);
+void mtk_imgsys_mmqos_bw_cal_plat71(struct mtk_imgsys_dev *imgsys_dev,
+				void *smi_port, uint32_t hw_comb,
+				uint32_t port_st, uint32_t port_num, uint32_t port_id);
+void mtk_imgsys_mmqos_ts_cal_plat71(struct mtk_imgsys_dev *imgsys_dev,
+				struct mtk_imgsys_cb_param *cb_param, uint32_t hw_comb);
+void mtk_imgsys_power_ctrl_plat71(struct mtk_imgsys_dev *imgsys_dev, bool isPowerOn);
+void mtk_imgsys_mmqos_monitor_plat71(struct mtk_imgsys_dev *imgsys_dev, u32 state);
+#endif
+
+bool imgsys_cmdq_ts_enable_plat71(void);
+u32 imgsys_wpe_bwlog_enable_plat71(void);
+bool imgsys_cmdq_ts_dbg_enable_plat71(void);
+bool imgsys_dvfs_dbg_enable_plat71(void);
+bool imgsys_qos_dbg_enable_plat71(void);
+bool imgsys_quick_onoff_enable_plat71(void);
+#endif /* _MTK_IMGSYS_CMDQ_PLAT_71_H_ */
+

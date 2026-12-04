@@ -25,12 +25,15 @@
 
 #include "cam_cal.h"
 
-#define DEV_NODE_NAME_PREFIX "camera_eeprom"
+#define DEV_NODE_NAME_PREFIX "camera-eeprom"
 #define DEV_NAME_FMT "camera_eeprom%u"
 #define DEV_CLASS_NAME_FMT "camera_eepromdrv%u"
 #define EEPROM_DEVICE_NNUMBER 255
 
-#include "cam_cal_config.h"
+//#include "cam_cal_config.h"
+#include "kd_imgsensor.h"
+#include "cam_cal_format.h"
+#include "eeprom_utils.h"
 
 static struct EEPROM_DRV ginst_drv[MAX_EEPROM_NUMBER];
 
@@ -56,7 +59,7 @@ static unsigned int read_region(struct EEPROM_DRV_FD_DATA *pdata,
 	unsigned short dts_addr;
 	struct stCAM_CAL_LIST_STRUCT *plist = get_list(&pdata->sensor_info);
 	unsigned int size_limit = (plist && plist->maxEepromSize > 0)
-		? plist->maxEepromSize : DEFAULT_MAX_EEPROM_SIZE_16K;
+		? plist->maxEepromSize : DEFAULT_MAX_EEPROM_SIZE_8K;
 
 	if (offset + size > size_limit) {
 		error_log("Not support address >= 0x%x!!\n", size_limit);
@@ -91,7 +94,7 @@ static unsigned int write_region(struct EEPROM_DRV_FD_DATA *pdata,
 	unsigned short dts_addr;
 	struct stCAM_CAL_LIST_STRUCT *plist = get_list(&pdata->sensor_info);
 	unsigned int size_limit = (plist && plist->maxEepromSize > 0)
-		? plist->maxEepromSize : DEFAULT_MAX_EEPROM_SIZE_16K;
+		? plist->maxEepromSize : DEFAULT_MAX_EEPROM_SIZE_8K;
 
 	if (offset + size > size_limit) {
 		error_log("Not support address >= 0x%x!!\n", size_limit);
@@ -227,7 +230,7 @@ static loff_t eeprom_seek(struct file *a_file, loff_t offset, int whence)
 static long eeprom_ioctl(struct file *a_file, unsigned int a_cmd,
 			 unsigned long a_param)
 {
-	unsigned int ret;
+	// unsigned int ret;
 	void *pBuff = NULL;
 	struct EEPROM_DRV_FD_DATA *pdata =
 		(struct EEPROM_DRV_FD_DATA *) a_file->private_data;
@@ -260,16 +263,26 @@ static long eeprom_ioctl(struct file *a_file, unsigned int a_cmd,
 	case CAM_CALIOC_G_GKI_QUERY:
 		/* debug_log("QUERY\n"); */
 		break;
-	case CAM_CALIOC_G_GKI_READ:
-		ret = get_cal_data(pdata, (unsigned int *)pBuff);
-		if (ret == CAM_CAL_ERR_NO_ERR) {
-			if (copy_to_user((u8 __user *) a_param, (u8 *) pBuff, _IOC_SIZE(a_cmd))) {
-				kfree(pBuff);
-				return CAM_CAL_ERR_NO_DEVICE;
-			}
-		}
-		kfree(pBuff);
-		return ret;
+	// case CAM_CALIOC_G_GKI_READ:
+	// 	ret = get_cal_data(pdata, (unsigned int *)pBuff);
+	// 	if (ret == CAM_CAL_ERR_NO_ERR) {
+	// 		if (copy_to_user((u8 __user *) a_param, (u8 *) pBuff, _IOC_SIZE(a_cmd))) {
+	// 			kfree(pBuff);
+	// 			return CAM_CAL_ERR_NO_DEVICE;
+	// 		}
+	// 	}
+	// 	kfree(pBuff);
+	// 	return ret;
+	// case CAM_CALIOC_G_GKI_NEED_POWER_ON:
+	// 	ret = get_is_need_power_on(pdata, (unsigned int *)pBuff);
+	// 	if (ret == CAM_CAL_ERR_NO_ERR) {
+	// 		if (copy_to_user((u8 __user *) a_param, (u8 *) pBuff, _IOC_SIZE(a_cmd))) {
+	// 			kfree(pBuff);
+	// 			return CAM_CAL_ERR_NO_DEVICE;
+	// 		}
+	// 	}
+	// 	kfree(pBuff);
+	// 	return ret;
 	default:
 		kfree(pBuff);
 		must_log("No such command %d\n", a_cmd);
@@ -368,7 +381,7 @@ static inline int eeprom_driver_register(struct i2c_client *client,
 	}
 
 	memcpy(pinst->class_name, class_drv_name, DEV_NAME_STR_LEN_MAX);
-	pinst->pclass = class_create(THIS_MODULE, pinst->class_name);
+	pinst->pclass = class_create(pinst->class_name);
 	if (IS_ERR(pinst->pclass)) {
 		ret = PTR_ERR(pinst->pclass);
 
@@ -377,7 +390,7 @@ static inline int eeprom_driver_register(struct i2c_client *client,
 	}
 
 	device_create(pinst->pclass, NULL, pinst->dev_no, NULL,
-		      device_drv_name);
+		      "%s", device_drv_name);
 
 	pinst->pi2c_client = client;
 	mutex_init(&pinst->eeprom_mutex);
@@ -405,8 +418,7 @@ static inline int eeprom_driver_unregister(unsigned int index)
 	return 0;
 }
 
-static int eeprom_probe(struct i2c_client *client,
-			const struct i2c_device_id *id)
+static int eeprom_probe(struct i2c_client *client)
 {
 	unsigned int index = 0;
 
@@ -418,16 +430,14 @@ static int eeprom_probe(struct i2c_client *client,
 		return eeprom_driver_register(client, index);
 }
 
-static int eeprom_remove(struct i2c_client *client)
+static void eeprom_remove(struct i2c_client *client)
 {
 	unsigned int index = 0;
 
 	must_log("remove name: %s\n", client->dev.of_node->name);
 
-	if (retrieve_index(client, &index) < 0)
-		return -EINVAL;
-	else
-		return eeprom_driver_unregister(index);
+	if (!(retrieve_index(client, &index) < 0))
+		eeprom_driver_unregister(index);
 }
 
 static const struct of_device_id eeprom_of_match[] = {

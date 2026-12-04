@@ -15,24 +15,35 @@
 #define MTK_DVFSRC_CURR_DRAM_KHZ	7
 #define MTK_DVFSRC_CURR_VCORE_UV	8
 #define MTK_DVFSRC_SW_REQ_VCORE_OPP	9
+#define MTK_DVFSRC_CURR_EMI_OPP        10
 
 #if IS_ENABLED(CONFIG_MTK_DVFSRC)
 extern u32 dvfsrc_get_required_opp_peak_bw(struct device_node *np,
 					   int index);
+extern void dvfsrc_set_power_model_ddr_request(const struct device *dev, int level);
+extern u32 dvfsrc_get_required_opp_peak_bw_legacy(struct device_node *np, int index);
 #else
 static inline u32 dvfsrc_get_required_opp_peak_bw(struct device_node *np,
 					   int index)
+{ return 0; }
+static inline u32 dvfsrc_get_required_opp_peak_bw_legacy(struct device_node *np, int index)
 { return 0; }
 #endif /* CONFIG_MTK_DVFSRC */
 
 #if IS_ENABLED(CONFIG_MTK_DVFSRC_HELPER)
 extern int mtk_dvfsrc_query_opp_info(u32 id);
 extern int mtk_dvfsrc_vcore_uv_table(u32 opp);
+extern void mtk_dvfsrc_thernal_notify(u32 state);
+extern void register_apudvfs_debug_force_vcore_notify(int (*handler)(u32 vcore_opp));
 #else
 static inline int mtk_dvfsrc_query_opp_info(u32 id)
 { return 0; }
 static inline int mtk_dvfsrc_vcore_uv_table(u32 opp)
 { return 0; }
+static inline mtk_dvfsrc_thernal_notify(u32 state)
+{}
+static inline register_apudvfs_debug_force_vcore_notify(int (*handler)(u32 vcore_opp))
+{}
 #endif /* CONFIG_MTK_DVFSRC_HELPER */
 
 #if IS_ENABLED(CONFIG_MTK_DVFSRC_MET)

@@ -5,11 +5,13 @@
 
 #include <asm/cpuidle.h>
 #include <asm/suspend.h>
+#include <linux/context_tracking.h>
 #include <linux/cpu_pm.h>
 #include <linux/cpuidle.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
+#include <linux/list.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/sched.h>
@@ -18,6 +20,7 @@
 #include <linux/syscalls.h>
 #include <linux/suspend.h>
 #include <linux/syscore_ops.h>
+#include <linux/types.h>
 
 #include <lpm.h>
 #include <lpm_internal.h>
@@ -29,17 +32,15 @@
 #define LPM_CPUIDLE_DRIVER	0xD0
 #define LPM_MODLE		0xD1
 #define LPM_SYS_ISSUER		0xD2
+#define COMMON_SODI_DTS_NAME "common-sodi"
 
 DEFINE_SPINLOCK(__lpm_sys_sync_lock);
 
-typedef int (*state_enter)(struct cpuidle_device *dev,
-			   struct cpuidle_driver *drv, int idx);
 typedef int (*s2idle_enter)(struct cpuidle_device *dev,
 			   struct cpuidle_driver *drv, int idx);
 
 
 struct lpm_state_enter_fp {
-	state_enter state;
 	s2idle_enter s2idle;
 };
 
@@ -56,6 +57,8 @@ struct lpm_module_reg {
 		struct lpm_model_info info;
 		struct lpm_state_enter_fp fp;
 	} data;
+	struct hlist_node node;
+	struct cpumask reg_mask;
 };
 
 struct mtk_lpm {
@@ -76,11 +79,11 @@ struct lpm_models {
 static DEFINE_PER_CPU(struct lpm_models, lpm_mods);
 
 struct lpm_states_enter {
-	state_enter cpuidle[CPUIDLE_STATE_MAX];
 	s2idle_enter s2idle[CPUIDLE_STATE_MAX];
 };
 static DEFINE_PER_CPU(struct lpm_states_enter, lpm_cstate);
 
+int cpuhp_state;
 
 #define lpm_pm_notify(_id, _data)\
 		({raw_notifier_call_chain(&lpm_notifier,\
@@ -96,7 +99,6 @@ static DEFINE_PER_CPU(struct lpm_states_enter, lpm_cstate);
 		(idx < CPUIDLE_STATE_MAX)
 
 enum lpm_state_type {
-	lpm_state_cpuidle,
 	lpm_state_s2idle,
 };
 
@@ -106,13 +108,12 @@ static int lpm_state_enter(int type, struct cpuidle_device *dev,
 static int lpm_s2idle_state_enter(struct cpuidle_device *dev,
 			   struct cpuidle_driver *drv, int idx)
 {
-	return lpm_state_enter(lpm_state_s2idle, dev, drv, idx);
-}
+	int ret;
 
-static int lpm_cpuidle_state_enter(struct cpuidle_device *dev,
-			   struct cpuidle_driver *drv, int idx)
-{
-	return lpm_state_enter(lpm_state_cpuidle, dev, drv, idx);
+	lpm_smc_cpu_pm_lp(SUSPEND_SRC, MT_LPM_SMC_ACT_SET, smp_processor_id(), 0);
+	ret = lpm_state_enter(lpm_state_s2idle, dev, drv, idx);
+	lpm_smc_cpu_pm_lp(SUSPEND_SRC, MT_LPM_SMC_ACT_CLR, smp_processor_id(), 0);
+	return ret;
 }
 
 static int lpm_cpuidle_state_percpu_set(int cpu, struct lpm_module_reg *p)
@@ -139,10 +140,6 @@ static int lpm_cpuidle_state_percpu_set(int cpu, struct lpm_module_reg *p)
 		}
 
 		ptr = &per_cpu(lpm_cstate, cpu);
-		if (fp->state) {
-			ptr->cpuidle[idx] = drv->states[idx].enter;
-			drv->states[idx].enter = fp->state;
-		}
 		if (fp->s2idle) {
 			ptr->s2idle[idx] = drv->states[idx].enter_s2idle;
 			drv->states[idx].enter_s2idle = fp->s2idle;
@@ -244,18 +241,64 @@ static int lpm_module_register_blockcall(int cpu, void *p)
 	return ret;
 }
 
+static int lpm_module_register_percpu(unsigned int cpu, struct hlist_node *node)
+{
+	struct lpm_module_reg *reg = hlist_entry_safe(node, struct lpm_module_reg, node);
+
+	if (!reg || (reg->magic != LPM_MODULE_MAGIC)) {
+		pr_info("[name:mtk_lpm][P] - registry(%d) fail (%s:%d)\n",
+			reg ? reg->type : -1, __func__, __LINE__);
+		return 0;
+	}
+
+	if (cpumask_test_and_set_cpu(cpu, &reg->reg_mask)) {
+		pr_info("[name:mtk_lpm[P] - the function already registered (%d:%d) (%s:%d)\n",
+					cpu,reg->type,  __func__, __LINE__);
+		return 0;
+	}
+
+	switch (reg->type) {
+	case LPM_MODLE:
+		if (reg->data.info.name)
+			lpm_model_percpu_set(cpu, reg);
+		break;
+	case LPM_CPUIDLE_DRIVER:
+		lpm_cpuidle_state_percpu_set(cpu, reg);
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+static struct lpm_module_reg lpm_mod_reg = {
+	.magic = LPM_MODULE_MAGIC,
+	.type = LPM_MODLE,
+};
+
 static int __lpm_model_register(const char *name, struct lpm_model *lpm)
 {
-	struct lpm_module_reg reg = {
-		.magic = LPM_MODULE_MAGIC,
-		.type = LPM_MODLE,
-		.data.info.name = name,
-		.data.info.mod = lpm,
-	};
+	int ret;
 
-	return lpm_do_work(LPM_REG_PER_CPU,
-			       lpm_module_register_blockcall,
-			       &reg);
+	if (cpuhp_state <= 0)
+		return -EINVAL;
+
+	lpm_mod_reg.data.info.name = name;
+	lpm_mod_reg.data.info.mod = lpm;
+	cpumask_clear(&lpm_mod_reg.reg_mask);
+
+	ret = cpuhp_state_add_instance(cpuhp_state, &lpm_mod_reg.node);
+
+	if (ret) {
+		pr_debug("Failed to add instance in %s:%d.\n", __func__, __LINE__);
+		return ret;
+	}
+
+	if (cpumask_full(&lpm_mod_reg.reg_mask))
+		cpuhp_state_remove_instance_nocalls(cpuhp_state, &lpm_mod_reg.node);
+
+	return ret;
 }
 
 int lpm_model_register(const char *name, struct lpm_model *lpm)
@@ -306,10 +349,12 @@ static int lpm_cpuidle_prepare(struct cpuidle_driver *drv, int index)
 	unsigned int model_flags = 0;
 	unsigned long flags;
 	const int cpuid = smp_processor_id();
+	struct cpuidle_state *target_state;
 
 	if (index < 0)
 		return -1;
 
+	target_state = &drv->states[index];
 	lpmmods = this_cpu_ptr(&lpm_mods);
 
 	if (lpmmods && lpmmods->mod[index])
@@ -322,7 +367,8 @@ static int lpm_cpuidle_prepare(struct cpuidle_driver *drv, int index)
 	nb_data.model = lpm;
 	nb_data.issuer = lpm_system.issuer;
 
-	rcu_idle_exit();
+	if (!(target_state->flags & CPUIDLE_FLAG_RCU_IDLE))
+		ct_cpuidle_exit();
 
 	spin_lock_irqsave(&lpm_mod_locker, flags);
 
@@ -341,7 +387,8 @@ static int lpm_cpuidle_prepare(struct cpuidle_driver *drv, int index)
 
 	lpm_pm_notify(LPM_NB_PREPARE, &nb_data);
 
-	rcu_idle_enter();
+	if (!(target_state->flags & CPUIDLE_FLAG_RCU_IDLE))
+		ct_cpuidle_enter();
 
 	return 0;
 }
@@ -354,10 +401,12 @@ static void lpm_cpuidle_resume(struct cpuidle_driver *drv, int index, int ret)
 	unsigned int model_flags = 0;
 	unsigned long flags;
 	const int cpuid = smp_processor_id();
+	struct cpuidle_state *target_state;
 
 	if (index < 0)
 		return;
 
+	target_state = &drv->states[index];
 	lpmmods = this_cpu_ptr(&lpm_mods);
 
 	if (lpmmods && lpmmods->mod[index])
@@ -371,7 +420,8 @@ static void lpm_cpuidle_resume(struct cpuidle_driver *drv, int index, int ret)
 
 	model_flags = (lpm) ? lpm->flag : 0;
 
-	rcu_idle_exit();
+	if (!(target_state->flags & CPUIDLE_FLAG_RCU_IDLE))
+		ct_cpuidle_exit();
 
 	lpm_pm_notify(LPM_NB_RESUME, &nb_data);
 
@@ -388,7 +438,8 @@ static void lpm_cpuidle_resume(struct cpuidle_driver *drv, int index, int ret)
 
 	spin_unlock_irqrestore(&lpm_mod_locker, flags);
 
-	rcu_idle_enter();
+	if (!(target_state->flags & CPUIDLE_FLAG_RCU_IDLE))
+		ct_cpuidle_enter();
 }
 
 static int lpm_state_enter(int type, struct cpuidle_device *dev,
@@ -401,8 +452,6 @@ static int lpm_state_enter(int type, struct cpuidle_device *dev,
 	idx = ret ? 0 : idx;
 	if (type == lpm_state_s2idle)
 		ret = cstate->s2idle[idx](dev, drv, idx);
-	else
-		ret = cstate->cpuidle[idx](dev, drv, idx);
 	lpm_cpuidle_resume(drv, idx, ret);
 
 	return ret;
@@ -588,18 +637,17 @@ static struct notifier_block lpm_pm_notifier_func = {
 	.priority = 0,
 };
 
+static struct lpm_module_reg lpm_driver_reg = {
+	.magic = LPM_MODULE_MAGIC,
+	.type = LPM_CPUIDLE_DRIVER,
+	.data.fp.s2idle = lpm_s2idle_state_enter,
+};
 
 static int __init lpm_init(void)
 {
-	int ret;
+	int ret = 0;
 	unsigned long flags;
 	struct device_node *lpm_node;
-	struct lpm_module_reg reg = {
-		.magic = LPM_MODULE_MAGIC,
-		.type = LPM_CPUIDLE_DRIVER,
-		.data.fp.state = lpm_cpuidle_state_enter,
-		.data.fp.s2idle = lpm_s2idle_state_enter
-	};
 
 	lpm_system.suspend.flag = LPM_REQ_NOSUSPEND;
 
@@ -608,7 +656,23 @@ static int __init lpm_init(void)
 	spin_lock_irqsave(&lpm_mod_locker, flags);
 
 	if (lpm_node) {
+		int ret = 0;
 		const char *pMethod = NULL;
+		unsigned int common_sodi_enable;
+
+		ret = of_property_read_u32(lpm_node, COMMON_SODI_DTS_NAME, &common_sodi_enable);
+
+		if (ret == 0) {
+			lpm_smc_spm_dbg(MT_SPM_DBG_SMC_COMMON_SODI5_CTRL,
+					MT_LPM_SMC_ACT_SET,
+					common_sodi_enable, 0);
+		} else {
+			common_sodi_enable = 0;
+		}
+
+		pr_info("[name:mtk_lpm][P] - common sodi5 = %d (%s:%d)\n",
+				common_sodi_enable, __func__, __LINE__);
+
 
 		of_property_read_string(lpm_node, "suspend-method", &pMethod);
 
@@ -636,14 +700,36 @@ static int __init lpm_init(void)
 
 	spin_unlock_irqrestore(&lpm_mod_locker, flags);
 
-	lpm_do_work(LPM_REG_PER_CPU,
-			lpm_module_register_blockcall, &reg);
+	cpuhp_state = cpuhp_setup_state_multi(CPUHP_AP_ONLINE_DYN,
+			"mtk-cpu-lpminit",
+			lpm_module_register_percpu,
+			NULL);
+	if (cpuhp_state == -ENOSPC) {
+		pr_info("[name:mtk_lpm][P] - register cpuhp callback fail\n");
+		goto fail;
+	}
+
+	cpumask_clear(&lpm_driver_reg.reg_mask);
+
+	cpuidle_pause_and_lock();
+
+	ret = cpuhp_state_add_instance(cpuhp_state, &lpm_driver_reg.node);
+
+	cpuidle_resume_and_unlock();
+
+	if (ret) {
+		pr_debug("Failed to add instance.\n");
+		goto fail;
+	}
+
+	if (cpumask_full(&lpm_driver_reg.reg_mask))
+		cpuhp_state_remove_instance_nocalls(cpuhp_state, &lpm_driver_reg.node);
 
 	if (lpm_system.suspend.flag & LPM_REQ_NOSUSPEND) {
 		lpm_lock = wakeup_source_register(NULL, "lpm_lock");
 		if (!lpm_lock) {
 			pr_info("[name:mtk_lpm][P] - initialize lpm_lock wakeup source fail\n");
-			return -1;
+			goto fail;
 		}
 		__pm_stay_awake(lpm_lock);
 		pr_info("[name:mtk_lpm][P] - device not support kernel suspend\n");
@@ -657,18 +743,20 @@ static int __init lpm_init(void)
 	ret = register_pm_notifier(&lpm_pm_early_notifier_func);
 	if (ret) {
 		pr_debug("Failed to register PM early notifier.\n");
-		return ret;
+		goto fail;
 	}
-	ret = 0;
 
 	ret = register_pm_notifier(&lpm_pm_notifier_func);
 	if (ret) {
 		pr_debug("Failed to register PM notifier.\n");
-		return ret;
+		goto fail;
 	}
 
 	lpm_platform_init();
 	return 0;
+
+fail:
+	return ret ? ret : -EPERM;
 }
 
 #ifdef MTK_LPM_MODE_MODULE

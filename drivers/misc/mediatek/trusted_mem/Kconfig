@@ -6,7 +6,6 @@
 config MTK_PROT_MEM_SUPPORT
 	bool "MTK Protect Memory Support"
 	default y
-	depends on MTK_GZ_KREE
 	help
 	  Enable the support of MediaTek protect memory driver.
 	  This driver is in charge of protect memory region require/release
@@ -78,6 +77,16 @@ config MTK_SDSP_SHARED_MEM_SUPPORT
 	  Say Y if you would like to enable this feature.
 	  If unsure, say N.
 
+config ALLOC_TMEM_WITH_HIGH_FREQ
+        bool "MTK Improve High Freq When Alloc Trusted mem"
+        default y
+        help
+           Enable the support of reducing the costing time when trusted mem allocated.
+           It can improve the cpu group freq when needed.
+           This function is valid only at the tmem allocating starting
+           and invalid at the end
+           If unsure, say N.
+
 choice
 	prompt "MTK VPU/MTEE/MTEE Shared Memory Support"
 	depends on MTK_SDSP_SHARED_MEM_SUPPORT
@@ -147,11 +156,12 @@ config TEST_MTK_TRUSTED_MEMORY
 	  open/close/alloc/free operation, It is useful for testing
 	  trusted memory features.
 
-config TMEM_MEMORY_POOL_ALLOCATOR
-	tristate "TMEM General Memory Pool Allocator"
-	depends on MTK_TRUSTED_MEMORY_SUBSYSTEM
+config MTK_PROT_MEM_SSHEAP_V2
+	bool "MTK Protect Memory ssheap v2 Support"
+	default y
 	help
-	  Enable the support of kernel memory pool allocator in order
-	  to replace mtee allocator of Geniezone with kernel memory
-	  pool allocator. The goal is to support secure memory and
-	  ARM Firmware Framework.
+	  Enable the support of MediaTek page based protect memory driver.
+	  This driver provide a page-base solution from buddy system for protection
+	  secure memory protection.
+	  Say Y if you would like to enable this feature.
+	  If unsure, say N.

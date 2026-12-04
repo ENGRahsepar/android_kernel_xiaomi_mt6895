@@ -12,12 +12,13 @@
 
 #define MTK_PLATFORM_STR        "platform:mt6873" //TODO: remove when venc ready
 #define MTK_VDEC_RACING_INFO_OFFSET  0x100
-#define MTK_VDEC_RACING_INFO_SIZE 68
-#define MTK_VDEC_MAX_LARB_COUNT 2
+#define DEC_MAX_UBE_INDEX         32
+#define MTK_VDEC_RACING_INFO_SIZE (DEC_MAX_UBE_INDEX*4)
+#define MTK_VDEC_MAX_LARB_COUNT 4
 
 #define MTK_MAX_VDEC_CLK_COUNT 10
 #define MTK_MAX_VDEC_CLK_SOC_COUNT 3
-#define MTK_MAX_VDEC_CLK_CORE_COUNT 3
+#define MTK_MAX_VDEC_CLK_CORE_COUNT 5
 #define MTK_MAX_VDEC_CLK_LAT_COUNT 3
 #define MTK_MAX_VDEC_CLK_MAIN_COUNT 4
 #define MTK_MAX_VDEC_CLK_PARENT_SET_COUNT 4
@@ -28,13 +29,13 @@
 #define MTK_VDEC_CLK_SOC_PREFIX		"SOC"
 #define MTK_VDEC_CLK_MAIN_PREFIX	"MAIN"
 
-#define MTK_MAX_VENC_CLK_COUNT 2
-#define MTK_MAX_VENC_CLK_CORE_COUNT 2
-#define MTK_VENC_MAX_LARB_COUNT 2
-
+#define MTK_MAX_VENC_CLK_COUNT 4
+#define MTK_MAX_VENC_CLK_CORE_COUNT 4
+#define MTK_VENC_MAX_LARB_COUNT 3
+#define VDEC_HIGHEST_FREQ 880000000
 
 #define IS_SPECIFIC_CLK_TYPE(clk_name, prefix) \
-		!strncmp(clk_name, prefix, strlen(prefix)) ? true : false
+		(!strncmp(clk_name, prefix, strlen(prefix)) ? true : false)
 
 struct mtk_vcodec_clk {
 	unsigned int clk_id; // the array index of vdec_clks
@@ -76,6 +77,7 @@ struct mtk_vcodec_pm {
 	struct clk      *univpll_d2;
 	struct clk      *clk_cci400_sel;
 	struct clk      *vdecpll;
+	struct clk      *vdecpll_ck;
 	struct clk      *vdec_sel;
 	struct clk      *vencpll_d2;
 	struct clk      *venc_sel;
@@ -96,7 +98,7 @@ struct mtk_vcodec_pm {
 
 	atomic_t dec_active_cnt;
 	__u32 vdec_racing_info[MTK_VDEC_RACING_INFO_SIZE];
-	struct mutex dec_racing_info_mutex;
+	spinlock_t dec_racing_info_lock;
 };
 
 enum mtk_dec_dump_addr_type {
@@ -130,63 +132,20 @@ enum mtk_dec_dump_addr_type {
 #define MTK_VDEC_M4U_PORT_NAME_LAT0_MC		"M4U_PORT_VDEC_LAT0_MC"
 #define MTK_VDEC_M4U_PORT_NAME_LAT0_UFO_ENC	"M4U_PORT_VDEC_LAT0_UFO_ENC"
 #define MTK_VDEC_M4U_PORT_NAME_LAT0_UFO_ENC_C	"M4U_PORT_VDEC_LAT0_UFO_ENC_C"
-
-enum mtk_dec_dtsi_m4u_port_idx {
-	VDEC_M4U_PORT_MC,
-	VDEC_M4U_PORT_UFO,
-	VDEC_M4U_PORT_PP,
-	VDEC_M4U_PORT_PRED_RD,
-	VDEC_M4U_PORT_PRED_WR,
-	VDEC_M4U_PORT_PPWRAP,
-	VDEC_M4U_PORT_TILE,
-	VDEC_M4U_PORT_VLD,
-	VDEC_M4U_PORT_VLD2,
-	VDEC_M4U_PORT_AVC_MV,
-	VDEC_M4U_PORT_RG_CTRL_DMA,
-	VDEC_M4U_PORT_UFO_ENC,
-	VDEC_M4U_PORT_LAT0_VLD,
-	VDEC_M4U_PORT_LAT0_VLD2,
-	VDEC_M4U_PORT_LAT0_AVC_MV,
-	VDEC_M4U_PORT_LAT0_PRED_RD,
-	VDEC_M4U_PORT_LAT0_TILE,
-	VDEC_M4U_PORT_LAT0_WDMA,
-	VDEC_M4U_PORT_LAT0_RG_CTRL_DMA,
-	VDEC_M4U_PORT_LAT0_MC,
-	VDEC_M4U_PORT_LAT0_UFO,
-	VDEC_M4U_PORT_LAT0_UFO_C,
-	NUM_MAX_VDEC_M4U_PORT
-};
-
-static char *dec_port_name[NUM_MAX_VDEC_M4U_PORT+1] = {
-	[VDEC_M4U_PORT_MC]                  = "MC",
-	[VDEC_M4U_PORT_UFO]                 = "UFO",
-	[VDEC_M4U_PORT_PP]                  = "PP",
-	[VDEC_M4U_PORT_PRED_RD]             = "PRED_RD",
-	[VDEC_M4U_PORT_PRED_WR]             = "PRED_WR",
-	[VDEC_M4U_PORT_PPWRAP]              = "PPWRAP",
-	[VDEC_M4U_PORT_TILE]                = "TILE",
-	[VDEC_M4U_PORT_VLD]                 = "VLD",
-	[VDEC_M4U_PORT_VLD2]                = "VLD2",
-	[VDEC_M4U_PORT_AVC_MV]              = "MV",
-	[VDEC_M4U_PORT_RG_CTRL_DMA]         = "RG_CTRL_DMA",
-	[VDEC_M4U_PORT_UFO_ENC]             = "UFO_ENC",
-	[VDEC_M4U_PORT_LAT0_VLD]            = "LAT_VLD",
-	[VDEC_M4U_PORT_LAT0_VLD2]           = "LAT_VLD2",
-	[VDEC_M4U_PORT_LAT0_AVC_MV]         = "LAT_MV",
-	[VDEC_M4U_PORT_LAT0_PRED_RD]        = "LAT_PRED_RD",
-	[VDEC_M4U_PORT_LAT0_TILE]           = "LAT_TILE",
-	[VDEC_M4U_PORT_LAT0_WDMA]           = "LAT_WDMA",
-	[VDEC_M4U_PORT_LAT0_RG_CTRL_DMA]    = "LAT_RG_CTRL_DMA",
-	[VDEC_M4U_PORT_LAT0_MC]             = "LAT_MC",
-	[VDEC_M4U_PORT_LAT0_UFO]            = "LAT_UFO",
-	[VDEC_M4U_PORT_LAT0_UFO_C]          = "LAT_UFO_C",
-	[NUM_MAX_VDEC_M4U_PORT]             = "UNKNOWN",
-};
-
+#define MTK_VDEC_M4U_PORT_NAME_LAT0_UNIWRAP	"M4U_PORT_VDEC_LAT0_UNIWRAP"
+#define MTK_VDEC_M4U_PORT_NAME_UNIWRAP		"M4U_PORT_VDEC_UNIWRAP"
+#define MTK_VDEC_M4U_PORT_NAME_MC_PORT2		"M4U_PORT_VDEC_MC_PORT2"
+#define MTK_VDEC_M4U_PORT_NAME_VIDEO_UP_SEC	"M4U_PORT_VDEC_VIDEO_UP_SEC"
+#define MTK_VDEC_M4U_PORT_NAME_VIDEO_UP_NOR	"M4U_PORT_VDEC_VIDEO_UP_NOR"
+#define MTK_VDEC_M4U_PORT_NAME_UP_1		"M4U_PORT_VIDEO_UP_1"
+#define MTK_VDEC_M4U_PORT_NAME_UP_2		"M4U_PORT_VIDEO_UP_2"
+#define MTK_VDEC_M4U_PORT_NAME_UP_3		"M4U_PORT_VIDEO_UP_3"
+#define MTK_VDEC_M4U_PORT_NAME_UP_4		"M4U_PORT_VIDEO_UP_4"
 
 // The reg name should same with dts
 #define MTK_VDEC_REG_NAME_VDEC_BASE				"VDEC_BASE"
 #define MTK_VDEC_REG_NAME_VDEC_SYS				"VDEC_SYS"
+#define MTK_VDEC_REG_NAME_VDEC_UFO				"VDEC_UFO"
 #define MTK_VDEC_REG_NAME_VDEC_VLD				"VDEC_VLD"
 #define MTK_VDEC_REG_NAME_VDEC_MC				"VDEC_MC"
 #define MTK_VDEC_REG_NAME_VDEC_MV				"VDEC_MV"
@@ -195,14 +154,27 @@ static char *dec_port_name[NUM_MAX_VDEC_M4U_PORT+1] = {
 #define MTK_VDEC_REG_NAME_VDEC_LAT_VLD				"VDEC_LAT_VLD"
 #define MTK_VDEC_REG_NAME_VDEC_SOC_GCON				"VDEC_SOC_GCON"
 #define MTK_VDEC_REG_NAME_VDEC_RACING_CTRL			"VDEC_RACING_CTRL"
+#define MTK_VDEC_REG_NAME_VDEC_LAT_AVC_VLD			"VDEC_LAT_AVC_VLD"
+#define MTK_VDEC_REG_NAME_VDEC_AVC_VLD				"VDEC_AVC_VLD"
+#define MTK_VDEC_REG_NAME_VDEC_AV1_VLD				"VDEC_AV1_VLD"
+
+#define MTK_VDEC_REG_NAME_VDEC_CORE1_MISC			"VDEC_CORE1_MISC"
+#define MTK_VDEC_REG_NAME_VDEC_LAT1_MISC			"VDEC_LAT1_MISC"
+#define MTK_VDEC_REG_NAME_VDEC_LAT_WDMA			"VDEC_LAT_WDMA"
+#define MTK_VDEC_REG_NAME_VDEC_LAT1_WDMA			"VDEC_LAT1_WDMA"
+#define MTK_VDEC_REG_NAME_VDEC_LAT_TOP			"VDEC_LAT_TOP"
+#define MTK_VDEC_REG_NAME_VDEC_UFO_ENC			"VDEC_UFO_ENC"
+
 #define MTK_VDEC_REG_NAME_VENC_SYS				"VENC_SYS"
 #define MTK_VDEC_REG_NAME_VENC_C1_SYS				"VENC_C1_SYS"
+#define MTK_VDEC_REG_NAME_VENC_C2_SYS				"VENC_C2_SYS"
 #define MTK_VDEC_REG_NAME_VENC_GCON				"VENC_GCON"
 
 
 enum mtk_dec_dtsi_reg_idx {
 	VDEC_BASE,
 	VDEC_SYS,
+	VDEC_UFO,
 	VDEC_VLD,
 	VDEC_MC,
 	VDEC_MV,
@@ -211,14 +183,23 @@ enum mtk_dec_dtsi_reg_idx {
 	VDEC_LAT_VLD,
 	VDEC_SOC_GCON,
 	VDEC_RACING_CTRL,
+	VDEC_CORE1_MISC,
+	VDEC_LAT1_MISC,
+	VDEC_LAT_WDMA,
+	VDEC_LAT1_WDMA,
+	VDEC_LAT_TOP,
+	VDEC_UFO_ENC,
+	VDEC_LAT_AVC_VLD,
+	VDEC_AVC_VLD,
+	VDEC_AV1_VLD,
 	NUM_MAX_VDEC_REG_BASE,
 };
 
 enum mtk_enc_dtsi_reg_idx {
 	VENC_SYS,
 	VENC_C1_SYS,
+	VENC_C2_SYS,
 	VENC_GCON,
 	NUM_MAX_VENC_REG_BASE
 };
-
 #endif /* _MTK_VCODEC_PM_H_ */

@@ -18,7 +18,7 @@
 #include <linux/io.h>
 #include <linux/string.h>
 #include <linux/device.h>
-
+#include <linux/vmalloc.h>
 
 #if IS_ENABLED(CONFIG_OF)
 #include <linux/cpu.h>
@@ -185,24 +185,32 @@ static ssize_t gals_dump_show(struct device *dev,
 	struct dbg_mux_sel_value *value_table;
 	struct dbg_hw_info *hw_info;
 	char *p = buf;
+	u32 max_size, page_num;
 
 	hw_info = &hw_info_set[debug_drv.platform_idx];
 	value_table = hw_info->value_tbl;
-
+	if (!value_table) {
+		LOG_ERR("error: value_table is NULL\n");
+		return 0;
+	}
 
 	if (apusys_dump_force)
 		apusys_reg_dump("force_dump", false);
 
+	/* One row is "%s:0x%08x\n" */
+	max_size = debug_drv.total_dbg_mux_count * (sizeof(value_table[0].name) + 12);
+	page_num = max_size / PAGE_SIZE + 1;
+
 	for (i = 0; i < debug_drv.total_dbg_mux_count; ++i)
-		p += sprintf(p, "%s:0x%08x\n",
+		p += scnprintf(p, page_num * PAGE_SIZE - (p - buf), "%s:0x%08x\n",
 			value_table[i].name, data.gals_reg[i]);
+
 	return p - buf;
 }
 
 static u32 find_next_offset(loff_t offset)
 {
-	u32 start, end;
-	loff_t reg_mem_offset = 0;
+	u32 start;
 	int i;
 	struct reg_dump_info *range_table;
 	struct dbg_hw_info *hw_info;
@@ -215,12 +223,9 @@ static u32 find_next_offset(loff_t offset)
 
 	for (i = 0; i < hw_info->seg_count; i++) {
 		start = range_table[i].base;
-		end = start + range_table[i].size;
 
 		if (offset < start)
 			return start - offset;
-
-		reg_mem_offset += range_table[i].size;
 	}
 
 	/* fail */
@@ -352,7 +357,7 @@ static int debug_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int debug_remove(struct platform_device *pdev)
+static void debug_remove(struct platform_device *pdev)
 {
 	LOG_DEBUG("+\n");
 
@@ -362,8 +367,6 @@ static int debug_remove(struct platform_device *pdev)
 	sysfs_remove_group(&pdev->dev.kobj, &mdw_reg_dump_attr_group);
 
 	LOG_DEBUG("-\n");
-
-	return 0;
 }
 
 static struct platform_driver debug_driver = {

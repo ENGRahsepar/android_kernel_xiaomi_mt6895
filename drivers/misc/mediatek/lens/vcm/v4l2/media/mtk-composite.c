@@ -3,6 +3,9 @@
  * Copyright (c) 2019 MediaTek Inc.
  */
 
+#ifdef pr_fmt
+#undef pr_fmt
+#endif
 #define pr_fmt(fmt) KBUILD_MODNAME ": %s: " fmt, __func__
 
 #include <linux/types.h>
@@ -43,28 +46,20 @@
 static int
 fl_async_bound(struct v4l2_async_notifier *notifier,
 		 struct v4l2_subdev *subdev,
-		 struct v4l2_async_subdev *asd)
+		 struct v4l2_async_connection *asd)
 {
 	struct mtk_composite_v4l2_device *pfdev =
 			container_of(notifier->v4l2_dev,
 			struct mtk_composite_v4l2_device, v4l2_dev);
-	bool found = false;
-	int i;
 
-	pr_info("%s\n", __func__);
-	for (i = 0; i < ARRAY_SIZE(pfdev->asd); i++) {
-		if (pfdev->asd[i]->match.fwnode ==
-			asd[0].match.fwnode) {
-			pfdev->sd[i] = subdev;
-			found = true;
-			break;
-		}
-	}
+	pr_info("%s v4l2 subdev entity name:%s\n", __func__,
+		subdev->entity.name);
 
-	if (!found) {
-		pr_info("sub device (%s) not matched\n", subdev->name);
-		return -EINVAL;
-	}
+	/* add for media_create_ancillary_link */
+	notifier->sd = &pfdev->nf_sd;
+	INIT_LIST_HEAD(&notifier->sd->entity.links);
+	notifier->sd->entity.graph_obj.mdev = pfdev->v4l2_dev.mdev;
+	pr_info("%s %d\n", __func__, __LINE__);
 
 	return 0;
 }
@@ -75,8 +70,6 @@ static int fl_probe_complete(struct mtk_composite_v4l2_device *vpfe)
 	struct v4l2_subdev *sd;
 
 	pr_info("%s\n", __func__);
-	/* set first sub device as current one */
-	vpfe->v4l2_dev.ctrl_handler = vpfe->sd[0]->ctrl_handler;
 
 	err = v4l2_device_register_subdev_nodes(&vpfe->v4l2_dev);
 	if (err) {
@@ -107,11 +100,23 @@ static int fl_async_complete(struct v4l2_async_notifier *notifier)
 		container_of(notifier->v4l2_dev,
 			struct mtk_composite_v4l2_device, v4l2_dev);
 
+	pr_info("%s %d\n", __func__, __LINE__);
 	return fl_probe_complete(pfdev);
 }
 
+static void mtk_composite_unregister_entities(
+		struct mtk_composite_v4l2_device *isp)
+{
+	media_device_unregister(isp->v4l2_dev.mdev);
+	v4l2_device_unregister(&isp->v4l2_dev);
+}
 
-static struct v4l2_async_subdev *
+static const struct v4l2_async_notifier_operations fl_async_notify_ops = {
+	.bound = fl_async_bound,
+	.complete = fl_async_complete,
+};
+
+static struct v4l2_async_connection *
 mtk_get_pdata(struct platform_device *pdev,
 	struct mtk_composite_v4l2_device *pfdev)
 {
@@ -141,12 +146,12 @@ mtk_get_pdata(struct platform_device *pdev,
 			goto done;
 		}
 
-		pr_info("rem %p, name %s, full_name %s\n",
-				rem, rem->name, rem->full_name);
-		pfdev->asd[i] = v4l2_async_notifier_add_fwnode_subdev(notifier,
-				of_fwnode_handle(rem),
-				sizeof(struct v4l2_async_subdev));
-			of_node_put(rem);
+		pr_info("rem name %s, full_name %s\n",
+				rem->name, rem->full_name);
+		pfdev->dnode[i] = rem;
+		pfdev->asd[i] = __v4l2_async_nf_add_fwnode(notifier,
+				of_fwnode_handle(pfdev->dnode[i]),
+				sizeof(struct v4l2_async_connection));
 	}
 
 	of_node_put(endpoint);
@@ -156,18 +161,6 @@ done:
 	of_node_put(endpoint);
 	return NULL;
 }
-
-static void mtk_composite_unregister_entities(
-		struct mtk_composite_v4l2_device *isp)
-{
-	media_device_unregister(isp->v4l2_dev.mdev);
-	v4l2_device_unregister(&isp->v4l2_dev);
-}
-
-static const struct v4l2_async_notifier_operations fl_async_notify_ops = {
-	.bound = fl_async_bound,
-	.complete = fl_async_complete,
-};
 
 static int mtk_composite_probe(struct platform_device *dev)
 {
@@ -188,13 +181,6 @@ static int mtk_composite_probe(struct platform_device *dev)
 		goto vdec_end;
 	}
 
-	v4l2_async_notifier_init(&pfdev->notifier);
-
-	mtk_get_pdata(dev, pfdev);
-	pr_debug("asd %p %p %p\n", pfdev->asd[0], pfdev->asd[1],
-		pfdev->asd[2]);
-
-
 #if defined(CONFIG_MEDIA_CONTROLLER)
 	pfdev->v4l2_dev.mdev = kzalloc(sizeof(struct media_device),
 		GFP_KERNEL);
@@ -203,7 +189,7 @@ static int mtk_composite_probe(struct platform_device *dev)
 		pr_info("failed to allocate  media_device\n");
 		goto mdev_end;
 	}
-	strlcpy(pfdev->v4l2_dev.mdev->model, "mtk_camera_af",
+	strscpy(pfdev->v4l2_dev.mdev->model, "mtk_camera_af",
 			sizeof(pfdev->v4l2_dev.mdev->model));
 	pfdev->v4l2_dev.mdev->dev = &(dev->dev);
 
@@ -233,17 +219,12 @@ static int mtk_composite_probe(struct platform_device *dev)
 	}
 	platform_set_drvdata(dev, pfdev);
 
-	pfdev->sd = devm_kzalloc(&dev->dev, sizeof(struct v4l2_subdev *) *
-		ARRAY_SIZE(pfdev->asd), GFP_KERNEL);
-	if (!pfdev->sd) {
-		rc = -ENOMEM;
-		pr_info("Unable to devm_kzalloc.\n");
-		goto mdev_end;
-	}
+	v4l2_async_nf_init(&pfdev->notifier, &pfdev->v4l2_dev);
 
+	mtk_get_pdata(dev, pfdev);
 	pfdev->notifier.ops = &fl_async_notify_ops;
 
-	rc = v4l2_async_notifier_register(&pfdev->v4l2_dev, &pfdev->notifier);
+	rc = v4l2_async_nf_register(&pfdev->notifier);
 	if (rc) {
 		pr_info("Error registering async notifier\n");
 		rc = -EINVAL;
@@ -261,14 +242,12 @@ vdec_end:
 	return rc;
 }
 
-static int mtk_composite_remove(struct platform_device *dev)
+static void mtk_composite_remove(struct platform_device *dev)
 {
 	struct mtk_composite_v4l2_device *isp = platform_get_drvdata(dev);
 
-	v4l2_async_notifier_unregister(&isp->notifier);
+	v4l2_async_nf_unregister(&isp->notifier);
 	mtk_composite_unregister_entities(isp);
-
-	return 0;
 }
 
 static void mtk_composite_shutdown(struct platform_device *dev)

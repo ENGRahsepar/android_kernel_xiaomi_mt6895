@@ -81,7 +81,6 @@ static int bu64253gwz_release(struct bu64253gwz_device *bu64253gwz)
 	int diff_dac = 0;
 	int nStep_count = 0;
 	int i = 0;
-	char puSendCmd[2];
 	struct i2c_client *client = v4l2_get_subdevdata(&bu64253gwz->sd);
 
 	diff_dac = BU64253GWZ_ORIGIN_FOCUS_POS - bu64253gwz->focus->val;
@@ -112,9 +111,7 @@ static int bu64253gwz_release(struct bu64253gwz_device *bu64253gwz)
 		return ret;
 	}
 
-	puSendCmd[0] = (char)(0x00);
-	puSendCmd[1] = (char)(0x00);
-	i2c_master_send(client, puSendCmd, 2);
+	i2c_smbus_write_byte_data(client, 0x00, 0x00);
 
 	LOG_INF("-\n");
 
@@ -166,7 +163,7 @@ static int bu64253gwz_power_off(struct bu64253gwz_device *bu64253gwz)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = bu64253gwz_release(bu64253gwz);
 	if (ret)
@@ -184,6 +181,8 @@ static int bu64253gwz_power_off(struct bu64253gwz_device *bu64253gwz)
 		ret = pinctrl_select_state(bu64253gwz->vcamaf_pinctrl,
 					bu64253gwz->vcamaf_off);
 
+	LOG_INF("-\n");
+
 	return ret;
 }
 
@@ -191,7 +190,7 @@ static int bu64253gwz_power_on(struct bu64253gwz_device *bu64253gwz)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = regulator_enable(bu64253gwz->vin);
 	if (ret < 0)
@@ -217,6 +216,8 @@ static int bu64253gwz_power_on(struct bu64253gwz_device *bu64253gwz)
 	ret = bu64253gwz_init(bu64253gwz);
 	if (ret < 0)
 		goto fail;
+
+	LOG_INF("-\n");
 
 	return 0;
 
@@ -257,8 +258,6 @@ static int bu64253gwz_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	int ret;
 	struct bu64253gwz_device *bu64253gwz = sd_to_bu64253gwz_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
-
 	ret = bu64253gwz_power_on(bu64253gwz);
 	if (ret < 0) {
 		LOG_INF("power on fail, ret = %d\n", ret);
@@ -271,8 +270,6 @@ static int bu64253gwz_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 static int bu64253gwz_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct bu64253gwz_device *bu64253gwz = sd_to_bu64253gwz_vcm(sd);
-
-	LOG_INF("%s\n", __func__);
 
 	bu64253gwz_power_off(bu64253gwz);
 
@@ -319,7 +316,7 @@ static int bu64253gwz_probe(struct i2c_client *client)
 	struct bu64253gwz_device *bu64253gwz;
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	bu64253gwz = devm_kzalloc(dev, sizeof(*bu64253gwz), GFP_KERNEL);
 	if (!bu64253gwz)
@@ -386,6 +383,8 @@ static int bu64253gwz_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto err_cleanup;
 
+	LOG_INF("-\n");
+
 	return 0;
 
 err_cleanup:
@@ -393,16 +392,16 @@ err_cleanup:
 	return ret;
 }
 
-static int bu64253gwz_remove(struct i2c_client *client)
+static void bu64253gwz_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct bu64253gwz_device *bu64253gwz = sd_to_bu64253gwz_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	bu64253gwz_subdev_cleanup(bu64253gwz);
 
-	return 0;
+	LOG_INF("-\n");
 }
 
 static const struct i2c_device_id bu64253gwz_id_table[] = {
@@ -422,7 +421,7 @@ static struct i2c_driver bu64253gwz_i2c_driver = {
 		.name = BU64253GWZ_NAME,
 		.of_match_table = bu64253gwz_of_table,
 	},
-	.probe_new  = bu64253gwz_probe,
+	.probe  = bu64253gwz_probe,
 	.remove = bu64253gwz_remove,
 	.id_table = bu64253gwz_id_table,
 };

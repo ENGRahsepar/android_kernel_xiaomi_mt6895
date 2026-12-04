@@ -36,7 +36,7 @@
 
 
 #define SSPM_MEM_RESERVED_KEY "mediatek,reserve-memory-sspm_share"
-
+#define SSPM_MEM_TBL_UNIT 2
 
 static phys_addr_t sspm_mem_base_phys;
 static phys_addr_t sspm_mem_base_virt;
@@ -46,15 +46,16 @@ static void sspm_reserve_memory_ioremap(struct platform_device *pdev)
 {
 	struct device_node *rmem_node;
 	struct reserved_mem *rmem;
-	unsigned int res_ram_start;
-	unsigned int res_ram_size;
+	unsigned int res_ram_start = 0;
+	unsigned int res_ram_size = 0;
 
 	/* Get reserved memory from dts if have */
-	of_property_read_u32(pdev->dev.of_node, "sspm_res_ram_start"
-						, &res_ram_start);
+	of_property_read_u32(pdev->dev.of_node, "sspm-res-ram-start",
+						 &res_ram_start);
+
 	if (res_ram_start) {
-		of_property_read_u32(pdev->dev.of_node, "sspm_res_ram_size"
-						, &res_ram_size);
+		of_property_read_u32(pdev->dev.of_node, "sspm-res-ram-size",
+							 &res_ram_size);
 
 		sspm_mem_base_phys = (phys_addr_t)res_ram_start;
 		sspm_mem_size = (phys_addr_t)res_ram_size;
@@ -112,6 +113,8 @@ int sspm_reserve_memory_init(void)
 {
 	unsigned int id;
 	phys_addr_t accumlate_memory_size;
+	int ret;
+	unsigned int sspm_mem_num, m_idx, m_size;
 
 	if (NUMS_MEM_ID == 0)
 		return 0;
@@ -120,6 +123,48 @@ int sspm_reserve_memory_init(void)
 
 	if (!sspm_mem_base_phys)
 		return -1;
+
+	/* Get reserved memory table from dts */
+	ret = of_property_count_u32_elems(sspm_pdev->dev.of_node,
+					"sspm-mem-tbl");
+
+	if (ret <= 0 ) {
+		pr_info("[SSPM] sspm-mem-tbl is not defined, skip read\n");
+		ret = 0;
+		/* ret = 0, skip read reserved mem tbl from dts */
+	}
+	sspm_mem_num = ret / SSPM_MEM_TBL_UNIT;
+
+	for (id = 0; id < sspm_mem_num; id ++) {
+		ret = of_property_read_u32_index(sspm_pdev->dev.of_node,
+				"sspm-mem-tbl",
+				id * SSPM_MEM_TBL_UNIT,
+				&m_idx);
+		if (ret) {
+			pr_err("[SSPM] cannot get memory index(%d)\n", id);
+			return -1;
+		}
+
+		if (m_idx >= NUMS_MEM_ID) {
+			pr_err("[SSPM] unexpected index: %d\n", m_idx);
+			return -1;
+		}
+
+		ret = of_property_read_u32_index(sspm_pdev->dev.of_node,
+				"sspm-mem-tbl",
+				(id * SSPM_MEM_TBL_UNIT) + 1,
+				&m_size);
+		if (ret) {
+			pr_err("[SSPM] cannot get memory size index(%d)\n", id);
+			return -1;
+		}
+
+		sspm_reserve_mblock[m_idx].num = m_idx;
+		sspm_reserve_mblock[m_idx].size = m_size;
+#ifdef DEBUG
+		pr_info("[SSPM] reserved: <%d  0x%x>\n", m_idx, m_size);
+#endif
+	}
 
     /* Phy memory */
 	accumlate_memory_size = 0;
@@ -166,16 +211,9 @@ int sspm_reserve_memory_init(void)
 	return 0;
 }
 
-void sspm_lock_emi_mpu(void)
-{
-#if IS_ENABLED(CONFIG_MTK_EMI)
-	if (sspm_mem_size > 0)
-		sspm_set_emi_mpu(sspm_mem_base_phys, sspm_mem_size);
-#endif
-}
-
 #ifdef SSPM_SHARE_BUFFER_SUPPORT
 void __iomem *sspm_base;
+unsigned int sspm_share_region_base, sspm_share_region_size;
 phys_addr_t sspm_sbuf_get(unsigned int offset)
 {
 	if (!is_sspm_ready()) {
@@ -183,8 +221,8 @@ phys_addr_t sspm_sbuf_get(unsigned int offset)
 		return 0;
 	}
 
-	if (offset < SSPM_SHARE_REGION_BASE ||
-		offset > SSPM_SHARE_REGION_BASE + SSPM_SHARE_REGION_SIZE) {
+	if (offset < sspm_share_region_base ||
+		offset > sspm_share_region_base + sspm_share_region_size) {
 		pr_notice("[SSPM] illegal sbuf request: 0x%x\n", offset);
 		return 0;
 	} else {
@@ -197,6 +235,7 @@ int sspm_sbuf_init(void)
 {
 	struct device *dev = &sspm_pdev->dev;
 	struct resource *res;
+	u32 ret;
 
 	if (sspm_pdev) {
 		res = platform_get_resource_byname(sspm_pdev,
@@ -205,7 +244,24 @@ int sspm_sbuf_init(void)
 
 		if (IS_ERR((void const *) sspm_base))
 			return -1;
+	} else {
+		return -1;
 	}
+
+	ret = of_property_read_u32(sspm_pdev->dev.of_node, "sspm-share-region-base",
+						&sspm_share_region_base);
+	if (ret) {
+		pr_notice("[SSPM] sspm_share_region_base is not defined.\n");
+		return -1;
+	}
+
+	ret = of_property_read_u32(sspm_pdev->dev.of_node, "sspm-share-region-size",
+						 &sspm_share_region_size);
+	if (ret) {
+		pr_notice("[SSPM] sspm_share_region_size is not defined.\n");
+		return -1;
+	}
+
 	return 0;
 }
 #endif

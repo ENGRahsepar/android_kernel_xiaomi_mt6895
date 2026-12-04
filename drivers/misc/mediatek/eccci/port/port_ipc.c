@@ -3,14 +3,9 @@
  * Copyright (C) 2016 MediaTek Inc.
  */
 #include <linux/cdev.h>
-#include <linux/device.h>
-#include <linux/fs.h>
-#include <linux/uaccess.h>
-#include <linux/wait.h>
-#include <linux/module.h>
-#include <linux/kthread.h>
 #include <linux/poll.h>
 #include <linux/bitops.h>
+#include <linux/time64.h>
 #include "mt-plat/mtk_ccci_common.h"
 #include "ccci_config.h"
 #include "ccci_common_config.h"
@@ -29,7 +24,7 @@ static struct ipc_task_id_map ipc_msgsvc_maptbl[] = {
 #undef __IPC_ID_TABLE
 };
 
-#ifdef CONFIG_MTK_CONN_MD
+#if IS_ENABLED(CONFIG_MTK_CONN_MD)
 /* this file also include ccci_ipc_task_ID.h,
  * must include it after ipc_msgsvc_maptbl
  */
@@ -81,7 +76,7 @@ int port_ipc_recv_match(struct port_t *port, struct sk_buff *skb)
 	if (port->rx_ch != CCCI_IPC_RX)
 		return 1;
 
-	CCCI_DEBUG_LOG(port->md_id, IPC,
+	CCCI_DEBUG_LOG(0, IPC,
 		"task_id matching: (%x/%x)\n",
 		ipc_ctrl->task_id, ccci_h->reserved);
 	id_map = unify_AP_id_2_local_id(ccci_h->reserved);
@@ -92,10 +87,8 @@ int port_ipc_recv_match(struct port_t *port, struct sk_buff *skb)
 	return 0;
 }
 
-#if MD_GENERATION <= (6295)
-static int send_new_time_to_md(int md_id, int tz);
-#endif
 int current_time_zone;
+static int send_new_time_to_md(int tz);
 
 long port_ipc_ioctl(struct file *file, unsigned int cmd,
 	unsigned long arg)
@@ -131,27 +124,17 @@ long port_ipc_ioctl(struct file *file, unsigned int cmd,
 		break;
 
 	case CCCI_IPC_UPDATE_TIME:
-		CCCI_REPEAT_LOG(port->md_id, IPC,
+		CCCI_REPEAT_LOG(0, IPC,
 			"CCCI_IPC_UPDATE_TIME 0x%x\n", (unsigned int)arg);
 		current_time_zone = (int)arg;
-		#if MD_GENERATION <= (6295)
-		ret = send_new_time_to_md(port->md_id, (int)arg);
-		#else
-		ret = send_new_time_to_new_md(port->md_id, (int)arg);
-		#endif
+		if (port_md_gen <= 6295)
+			ret = send_new_time_to_md((int)arg);
+		else
+			ret = send_new_time_to_new_md((int)arg);
 		break;
-
-	case CCCI_IPC_WAIT_TIME_UPDATE:
-		CCCI_DEBUG_LOG(port->md_id, IPC,
-			"CCCI_IPC_WAIT_TIME_UPDATE\n");
-		ret = wait_time_update_notify();
-		CCCI_DEBUG_LOG(port->md_id, IPC,
-			"CCCI_IPC_WAIT_TIME_UPDATE wakeup\n");
-		break;
-
 
 	case CCCI_IPC_UPDATE_TIMEZONE:
-		CCCI_REPEAT_LOG(port->md_id, IPC,
+		CCCI_REPEAT_LOG(0, IPC,
 			"CCCI_IPC_UPDATE_TIMEZONE keep 0x%x\n",
 			(unsigned int)arg);
 		current_time_zone = (int)arg;
@@ -190,7 +173,7 @@ int port_ipc_write_check_id(struct port_t *port, struct sk_buff *skb)
 
 	id_map = local_MD_id_2_unify_id(ilm->dest_mod_id);
 	if (id_map == NULL) {
-		CCCI_ERROR_LOG(port->md_id, IPC,
+		CCCI_ERROR_LOG(0, IPC,
 		"Invalid Dest MD ID (%d)\n", ilm->dest_mod_id);
 		return -CCCI_ERR_IPC_ID_ERROR;
 	}
@@ -214,11 +197,10 @@ unsigned int port_ipc_poll(struct file *fp, struct poll_table_struct *poll)
 	return mask;
 }
 
-static struct port_t *find_ipc_port_by_task_id(int md_id, int task_id)
+static struct port_t *find_ipc_port_by_task_id(int task_id)
 {
-	return port_get_by_minor(md_id, task_id + CCCI_IPC_MINOR_BASE);
+	return port_get_by_minor(task_id + CCCI_IPC_MINOR_BASE);
 }
-
 
 static const struct file_operations ipc_dev_fops = {
 	.owner = THIS_MODULE,
@@ -233,7 +215,7 @@ static const struct file_operations ipc_dev_fops = {
 	.poll = &port_ipc_poll,
 };
 
-static int port_ipc_kernel_write(int md_id, struct ipc_ilm *in_ilm)
+static int port_ipc_kernel_write(struct ipc_ilm *in_ilm)
 {
 	u32 task_id;
 	int count, actual_count, ret;
@@ -244,7 +226,7 @@ static int port_ipc_kernel_write(int md_id, struct ipc_ilm *in_ilm)
 
 	/* src module id check */
 	task_id = in_ilm->src_mod_id & (~AP_UNIFY_ID_FLAG);
-	port = find_ipc_port_by_task_id(md_id, task_id);
+	port = find_ipc_port_by_task_id(task_id);
 	if (!port) {
 		CCCI_ERROR_LOG(-1, IPC, "invalid task ID %x\n",
 		in_ilm->src_mod_id);
@@ -260,12 +242,12 @@ static int port_ipc_kernel_write(int md_id, struct ipc_ilm *in_ilm)
 	count = sizeof(struct ccci_ipc_ilm) +
 		in_ilm->local_para_ptr->msg_len;
 	if (count > CCCI_MTU) {
-		CCCI_ERROR_LOG(port->md_id, IPC,
+		CCCI_ERROR_LOG(0, IPC,
 			"reject packet(size=%d ), lager than MTU on %s\n",
 			count, port->name);
 		return -ENOMEM;
 	}
-	CCCI_DEBUG_LOG(port->md_id, IPC, "write on %s for %d\n",
+	CCCI_DEBUG_LOG(0, IPC, "write on %s for %d\n",
 		port->name, in_ilm->local_para_ptr->msg_len);
 
 	actual_count = count + sizeof(struct ccci_header);
@@ -311,17 +293,15 @@ static int port_ipc_kernel_write(int md_id, struct ipc_ilm *in_ilm)
 	}
 }
 
-int ccci_ipc_send_ilm(int md_id, struct ipc_ilm *in_ilm)
+int ccci_ipc_send_ilm(struct ipc_ilm *in_ilm)
 {
-	if (md_id < 0 || md_id >= MAX_MD_NUM)
-		return -EINVAL;
-	return port_ipc_kernel_write(md_id, in_ilm);
+	return port_ipc_kernel_write(in_ilm);
 }
 
-#ifdef CONFIG_MTK_CONN_MD
+#if IS_ENABLED(CONFIG_MTK_CONN_MD)
 static int ccci_ipc_send_ilm_to_md1(struct ipc_ilm *in_ilm)
 {
-	return port_ipc_kernel_write(0, in_ilm);
+	return port_ipc_kernel_write(in_ilm);
 }
 #endif
 static int port_ipc_kernel_thread(void *arg)
@@ -335,7 +315,7 @@ static int port_ipc_kernel_thread(void *arg)
 	struct ipc_ilm out_ilm;
 	struct ipc_task_id_map *id_map = NULL;
 
-	CCCI_DEBUG_LOG(port->md_id, IPC,
+	CCCI_DEBUG_LOG(0, IPC,
 		"port %s's thread running\n", port->name);
 
 	while (1) {
@@ -348,7 +328,7 @@ retry:
 		}
 		if (kthread_should_stop())
 			break;
-		CCCI_DEBUG_LOG(port->md_id, IPC,
+		CCCI_DEBUG_LOG(0, IPC,
 			"read on %s\n", port->name);
 		/* 1. dequeue */
 		spin_lock_irqsave(&port->rx_skb_list.lock, flags);
@@ -376,22 +356,22 @@ retry:
 		if (id_map != NULL) {
 			switch (id_map->task_id) {
 			case AP_IPC_WMT:
-#ifdef CONFIG_MTK_CONN_MD
+#if IS_ENABLED(CONFIG_MTK_CONN_MD)
 				mtk_conn_md_bridge_send_msg(&out_ilm);
 #endif
 				break;
 			default:
-				CCCI_ERROR_LOG(port->md_id, IPC,
+				CCCI_ERROR_LOG(0, IPC,
 					"recv unknown task ID %d\n",
 					id_map->task_id);
 				break;
 			}
 		} else {
-			CCCI_ERROR_LOG(port->md_id, IPC,
+			CCCI_ERROR_LOG(0, IPC,
 				"recv unknown module ID %d\n",
 				ccci_h->reserved);
 		}
-		CCCI_DEBUG_LOG(port->md_id, IPC,
+		CCCI_DEBUG_LOG(0, IPC,
 			"read done on %s l=%d\n", port->name,
 			out_ilm.local_para_ptr->msg_len);
 		ccci_free_skb(skb);
@@ -406,7 +386,7 @@ int port_ipc_init(struct port_t *port)
 		kmalloc(sizeof(struct ccci_ipc_ctrl), GFP_KERNEL);
 
 	if (unlikely(!ipc_ctrl)) {
-		CCCI_ERROR_LOG(port->md_id, IPC, "alloc ipc_ctrl fail!!\n");
+		CCCI_ERROR_LOG(0, IPC, "alloc ipc_ctrl fail!!\n");
 		return -1;
 	}
 
@@ -426,7 +406,7 @@ int port_ipc_init(struct port_t *port)
 	if (port->flags & PORT_F_WITH_CHAR_NODE) {
 		dev = kmalloc(sizeof(struct cdev), GFP_KERNEL);
 		if (unlikely(!dev)) {
-			CCCI_ERROR_LOG(port->md_id, IPC,
+			CCCI_ERROR_LOG(0, IPC,
 				"alloc ipc char dev fail!!\n");
 			kfree(ipc_ctrl);
 			return -1;
@@ -435,14 +415,31 @@ int port_ipc_init(struct port_t *port)
 		dev->owner = THIS_MODULE;
 		ret = cdev_add(dev, MKDEV(port->major,
 			port->minor_base + port->minor), 1);
+		if (ret) {
+			CCCI_ERROR_LOG(0, IPC,
+				"%s-%d: cdev_add fail, ret = %d\n",
+				__func__, __LINE__, ret);
+			kfree(dev);
+			kfree(ipc_ctrl);
+			return ret;
+		}
 		ret = ccci_register_dev_node(port->name, port->major,
 			port->minor_base + port->minor);
+		if (ret) {
+			CCCI_ERROR_LOG(0, IPC,
+				"%s-%d: ccci_register_dev_node fail, ret = %d\n",
+				__func__, __LINE__, ret);
+			cdev_del(dev);
+			kfree(dev);
+			kfree(ipc_ctrl);
+			return ret;
+		}
 		port->interception = 0;
 		port->flags |= PORT_F_ADJUST_HEADER;
 	} else {
 		kthread_run(port_ipc_kernel_thread, port, "%s", port->name);
 		if (ipc_ctrl->task_id == AP_IPC_WMT) {
-#ifdef CONFIG_MTK_CONN_MD
+#if IS_ENABLED(CONFIG_MTK_CONN_MD)
 			struct conn_md_bridge_ops ccci_ipc_conn_ops = {
 			.rx_cb = ccci_ipc_send_ilm_to_md1};
 
@@ -460,20 +457,16 @@ struct port_ops ipc_port_ops = {
 	.md_state_notify = &port_ipc_md_state_notify,
 };
 
-#if MD_GENERATION <= (6295)
-int send_new_time_to_md(int md_id, int tz)
+int send_new_time_to_md(int tz)
 {
 	struct ipc_ilm in_ilm;
 	char local_param[sizeof(struct local_para) + 16];
 	unsigned int timeinfo[4];
 	struct timespec64 time_spec64;
-	struct timeval tv = { 0 };
 
-	ktime_get_ts64(&time_spec64); /* ktime_get_ts64 maybe we should use */
-	tv.tv_sec = time_spec64.tv_sec;
-	tv.tv_usec = time_spec64.tv_nsec/NSEC_PER_USEC;
-	timeinfo[0] = tv.tv_sec;
-	timeinfo[1] = sizeof(tv.tv_sec) > 4 ? tv.tv_sec >> 32 : 0;
+	ktime_get_ts64(&time_spec64);
+	timeinfo[0] = time_spec64.tv_sec;
+	timeinfo[1] = sizeof(time_spec64.tv_sec) > 4 ? time_spec64.tv_sec >> 32 : 0;
 	timeinfo[2] = tz;
 	timeinfo[3] = sys_tz.tz_dsttime;
 
@@ -488,40 +481,16 @@ int send_new_time_to_md(int md_id, int tz)
 	in_ilm.local_para_ptr->msg_len = 20;
 	memcpy(in_ilm.local_para_ptr->data, timeinfo, 16);
 
-	CCCI_DEBUG_LOG(md_id, IPC,
-		"Update time(R): [sec=0x%lx][timezone=0x%08x][des=0x%08x]\n",
-		tv.tv_sec, sys_tz.tz_minuteswest, sys_tz.tz_dsttime);
-	CCCI_DEBUG_LOG(md_id, IPC,
+	CCCI_DEBUG_LOG(0, IPC,
+		"Update time(R): [sec=0x%llx][timezone=0x%08x][des=0x%08x]\n",
+		time_spec64.tv_sec, sys_tz.tz_minuteswest, sys_tz.tz_dsttime);
+	CCCI_DEBUG_LOG(0, IPC,
 		"Update time(A): [L:0x%08x][H:0x%08x][0x%08x][0x%08x]\n",
 		timeinfo[0], timeinfo[1], timeinfo[2], timeinfo[3]);
-	if (port_ipc_kernel_write(md_id, &in_ilm) < 0) {
-		CCCI_NORMAL_LOG(md_id, IPC, "Update fail\n");
+	if (port_ipc_kernel_write(&in_ilm) < 0) {
+		CCCI_NORMAL_LOG(0, IPC, "Update fail\n");
 		return -1;
 	}
-	CCCI_REPEAT_LOG(md_id, IPC, "Update success\n");
+	CCCI_REPEAT_LOG(0, IPC, "Update success\n");
 	return 0;
 }
-#endif
-
-int ccci_get_emi_info(int md_id, struct ccci_emi_info *emi_info)
-{
-	struct ccci_mem_layout *mem_layout = NULL;
-
-	if (md_id < 0 || md_id > MAX_MD_NUM || !emi_info)
-		return -EINVAL;
-	mem_layout = ccci_md_get_mem(md_id);
-	if (mem_layout == NULL) {
-		CCCI_ERROR_LOG(md_id, IPC, "mem_layout get fail\n");
-		return -1;
-	}
-
-	emi_info->ap_domain_id = 0;
-	emi_info->md_domain_id = 1;
-	emi_info->ap_view_bank0_base = mem_layout->md_bank0.base_ap_view_phy;
-	emi_info->bank0_size = mem_layout->md_bank0.size;
-	emi_info->ap_view_bank4_base =
-		mem_layout->md_bank4_noncacheable_total.base_md_view_phy;
-	emi_info->bank4_size = mem_layout->md_bank4_noncacheable_total.size;
-	return 0;
-}
-

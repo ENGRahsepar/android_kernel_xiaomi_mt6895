@@ -29,7 +29,9 @@
 #define JPEG_ENC_YUV_FORMAT_YUYV	0
 #define JPEG_ENC_YUV_FORMAT_YVYU	1
 #define JPEG_ENC_YUV_FORMAT_NV12	2
-#define JEPG_ENC_YUV_FORMAT_NV21	3
+#define JPEG_ENC_YUV_FORMAT_NV21	3
+
+#define V4L2_PIX_FMT_NV12_AFBC v4l2_fourcc('M', 'C', 'N', '8')
 
 #define JPEG_ENC_QUALITY_Q38		0x0
 #define JPEG_ENC_QUALITY_Q60		0x1
@@ -70,13 +72,23 @@
 #define JPEG_ENC_DCM_CTRL		0x300
 #define JPEG_ENC_CODEC_SEL		0x314
 #define JPEG_ENC_ULTRA_THRES		0x318
+#define JPGENC_AFBC_CONFIG_0    0x544
+
 #define JPEG_ENC_SRC_LUMA_ADDR_EXT      0x584
 #define JPEG_ENC_SRC_CHROMA_ADDR_EXT    0x588
 #define JPEG_ENC_Q_TBL_ADDR_EXT         0x58C
 #define JPEG_ENC_DEST_ADDR0_EXT         0x590
 #define JPEG_ENC_STALL_ADDR0_EXT        0x594
 
+#define JPEG_ENC_CTRL_RDMA_PADDING_EN           (1 << 20)
+#define JPEG_ENC_CTRL_RDMA_RIGHT_PADDING_EN     (1 << 29)
+#define JPEG_ENC_CTRL_RDMA_PADDING_0_EN         (1 << 30)
 
+
+#define VENC_GCON_RESOURCE_FLAT_SET 0x10
+#define VENC_LARBX_CFG2             0x110
+#define VENC_MMQOS                  0x318
+#define VENC_MMQOS_ULTRA            0x39C
 
 /**
  * struct mtk_jpeg_enc_qlt - JPEG encoder quality data
@@ -88,8 +100,12 @@ struct mtk_jpeg_enc_qlt {
 	u8	hardware_value;
 };
 
+void mtk_jpeg_enc_set_resource(void __iomem *base);
+void mtk_jpeg_enc_set_axdomain(struct mtk_jpeg_dev *jpeg, void __iomem *base);
+void mtk_jpeg_enc_set_34bits(struct mtk_jpeg_ctx *ctx, void __iomem *base,
+			struct vb2_buffer *dst_buf);
 void mtk_jpeg_enc_reset(void __iomem *base);
-u32 mtk_jpeg_enc_get_file_size(void __iomem *base);
+u32 mtk_jpeg_enc_get_file_size(void __iomem *base, enum mtk_jpeg_support_34bits support_34bits);
 void mtk_jpeg_enc_start(void __iomem *enc_reg_base);
 void mtk_jpeg_set_enc_src(struct mtk_jpeg_ctx *ctx,  void __iomem *base,
 			  struct vb2_buffer *src_buf);

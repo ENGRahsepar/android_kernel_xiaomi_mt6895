@@ -20,18 +20,27 @@
 #include "../mml/mtk-mml.h"
 #include "../mml/mtk-mml-drm.h"
 
+#define DISP_PIPE_NUM 2
+
 enum addon_scenario {
 	NONE,
 	ONE_SCALING,
 	TWO_SCALING,
 	WDMA_WRITE_BACK,
 	WDMA_WRITE_BACK_OVL,
+	WDMA_WRITE_BACK_EXDMA_DL,
+	IDLE_WDMA_WRITE_BACK,
 	GAME_PQ,
 	VP_PQ,
 	TRIPLE_DISP,
 	MML_WITH_PQ,
-	MML,
-	MML_SRAM_ONLY,
+	MML_RSZ,       /* MML Inline Rotate and MML RSZ */
+	MML_DL,	       /* MML Direct Link */
+	MML_SRAM_ONLY, /* MML Inline Rotate */
+	DSC_COMP, /* describe which DSC module would apply in this CRTC */
+	WDMA_WRITE_BACK_MID,
+	BWM_COMP,
+	WDMA_WRITE_BACK_DBI,
 	ADDON_SCN_NR,
 };
 
@@ -42,17 +51,49 @@ enum addon_module {
 	DISP_RSZ_v4,
 	DISP_RSZ_v5,
 	DISP_RSZ_v6,
+	OVL_RSZ,         /* OVL_2L pq out, pq in OVL_2L */
+	OVL_RSZ_1,
+	OVL_RSZ_2,
+	OVL_RSZ_3,
 	DISP_WDMA0,
 	DISP_WDMA0_v2,
+	DISP_WDMA0_v3,
+	DISP_WDMA0_v4,
+	DISP_WDMA0_v5,
+	DISP_WDMA0_v6,
 	DISP_WDMA1,
+	DISP_WDMA1_v2,
+	DISP_WDMA1_v3,
+	DISP_WDMA1_v3_pq,
+	DISP_WDMA1_v4,
+	DISP_WDMA1_v4_pq,
+	DISP_WDMA1_DL,
 	DISP_WDMA2,
+	DISP_OVLSYS_WDMA0,
+	DISP_OVLSYS_WDMA2,
+	DISP_OVLSYS_WDMA0_v2,
+	DISP_OVLSYS_UFBC_WDMA0,
+	DISP_OVLSYS_WDMA0_v3,
+	DISP_OVLSYS_WDMA0_DL,
 	DISP_WDMA2_v2,
-	MML_RSZ,
-	MML_RSZ_v2,
+	DISP_UFBC_WDMA1,
+	DISP_UFBC_WDMA1_1,
 	DMDP_PQ_WITH_RDMA,
-	DISP_INLINE_ROTATE,
-	DISP_INLINE_ROTATE_SRAM_ONLY,
-	DISP_INLINE_ROTATE_SRAM_ONLY_1,
+	DISP_MML_DL,     /* pq in OVL_2L */
+	DISP_MML_DL_1,
+	DISP_MML_DL_EXDMA,
+	DISP_MML_DL_EXDMA_v2,
+	DISP_MML_IR_PQ,    /* OVL_2L blend out, ufod in OVL_4L */
+	DISP_MML_IR_PQ_1,
+	DISP_MML_IR_PQ_v2, /* OVL_2L pq out, pq in OVL_2L */
+	DISP_MML_IR_PQ_v2_1,
+	DISP_MML_SRAM_ONLY,
+	DISP_MML_SRAM_ONLY_1,
+	DISP_MML_IR_PQ_v3,
+	DSC_0,
+	DSC_1,
+	DISP_WDMA_MID,
+	DISP_OVLSYS_BWM0,
 	ADDON_MODULE_NUM,
 };
 
@@ -62,23 +103,27 @@ enum addon_type {
 	ADDON_AFTER,
 	ADDON_CONNECT,
 	ADDON_DISCONNECT,
+	ADDON_EMBED,
 };
 
 struct mtk_lye_ddp_state {
 	enum addon_scenario scn[HRT_DISP_TYPE_NUM];
-	uint8_t lc_tgt_layer;
-	uint8_t dmdp_tgt_layer;
+	uint8_t layer_num;
+	u32 rpo_lye;
+	u32 mml_ir_lye;
+	u32 mml_dl_lye;
+	bool need_repaint;
 };
 
 struct mtk_addon_path_data {
-	const int *path;
+	const unsigned int *path;
 	unsigned int path_len;
 };
 
 struct mtk_addon_module_data {
 	enum addon_module module;
 	enum addon_type type;
-	int attach_comp;
+	unsigned int attach_comp;
 };
 
 struct mtk_addon_scenario_data {
@@ -90,6 +135,8 @@ struct mtk_addon_scenario_data {
 struct mtk_addon_config_type {
 	enum addon_module module;
 	enum addon_type type;
+	uint8_t tgt_layer;
+	int tgt_comp;
 };
 
 struct mtk_rsz_param {
@@ -107,7 +154,7 @@ struct mtk_addon_rsz_config {
 	struct mtk_rect rsz_src_roi;
 	struct mtk_rect rsz_dst_roi;
 	struct mtk_rsz_param rsz_param;
-	uint8_t lc_tgt_layer;
+	bool is_dc; //for exdma
 };
 
 struct mtk_addon_wdma_config {
@@ -118,15 +165,48 @@ struct mtk_addon_wdma_config {
 	dma_addr_t addr;
 	struct drm_framebuffer *fb;
 	struct golden_setting_context *p_golden_setting_context;
+	bool is_secure;
 };
 
 struct mtk_addon_mml_config {
 	struct mtk_addon_config_type config_type;
-	struct mml_mutex_ctl mutex;	/* [IN] display mode and output port */
-	struct mml_submit submit;	/* [IN] mml_drm_split_info submit_pq */
-	struct mml_task *task;		/* [OUT] task and config for mml */
-	struct mtk_rect mml_src_roi;	/* [OUT] roi for source OVL */
-	struct mtk_rect mml_dst_roi;	/* for display to calc 2nd OVL ROI */
+	void *ctx;
+	struct mml_mutex_ctl mutex;		    /* [IN] display mode and output port */
+	struct mml_submit submit;		    /* [IN] mml_drm_split_info submit_pq */
+	bool dual;				    /* [IN] set true if display uses dual pipe */
+	struct mml_task *task;			    /* [OUT] task and config for mml */
+	struct mtk_rect mml_src_roi[DISP_PIPE_NUM]; /* [OUT] src roi for OVL */
+	struct mtk_rect mml_dst_roi[DISP_PIPE_NUM]; /* [OUT] dst roi for OVL */
+	bool is_yuv;				    /* [OUT] src format */
+	bool y2r_en;				    /* [OUT] enable y2r */
+	bool is_entering;			    /* [OUT] state of entering or leaving */
+	u8 pipe;				    /* [OUT] pipe indicator 0:left 1:right*/
+};
+
+struct addon_total_tile_overhead {
+unsigned int left_in_width;
+unsigned int left_overhead;
+unsigned int left_overhead_scaling;
+unsigned int right_in_width;
+unsigned int right_overhead;
+unsigned int right_overhead_scaling;
+bool is_support;
+};
+
+struct mtk_addon_ddp_config {
+	void *pa;
+	unsigned int w;
+	unsigned int h;
+	unsigned int x;
+	unsigned int y;
+	unsigned int vrefresh;
+	unsigned int clock;
+	unsigned int bpc;
+	struct golden_setting_context *p_golden_setting_context;
+	unsigned int source_bpc;
+	struct addon_total_tile_overhead tile_overhead;
+	unsigned int rsz_src_w;
+	unsigned int rsz_src_h;
 };
 
 union mtk_addon_config {
@@ -184,4 +264,12 @@ void mtk_addon_disconnect_external(
 	const struct mtk_addon_module_data *module_data,
 	union mtk_addon_config *addon_config, struct cmdq_pkt *cmdq_handle);
 
+void mtk_addon_connect_embed(struct drm_crtc *crtc, unsigned int ddp_mode,
+			     const struct mtk_addon_module_data *module_data,
+			     union mtk_addon_config *addon_config, struct cmdq_pkt *cmdq_handle);
+void mtk_addon_disconnect_embed(struct drm_crtc *crtc, unsigned int ddp_mode,
+				const struct mtk_addon_module_data *module_data,
+				union mtk_addon_config *addon_config, struct cmdq_pkt *cmdq_handle);
+
 #endif
+

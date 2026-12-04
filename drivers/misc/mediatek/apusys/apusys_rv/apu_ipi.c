@@ -3,45 +3,99 @@
  * Copyright (c) 2020 MediaTek Inc.
  */
 
+#include <linux/cpu.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
-#include <linux/wait.h>
-#include <linux/lockdep.h>
-#include <linux/time64.h>
 #include <linux/kernel.h>
+#include <linux/lockdep.h>
+#include <linux/pm_runtime.h>
+#include <linux/random.h>
 #include <linux/ratelimit.h>
+#include <linux/rpmsg.h>
+#include <linux/sched/clock.h>
+#include <linux/time64.h>
+#include <linux/wait.h>
 
-#if IS_ENABLED(CONFIG_DEBUG_FS)
-#include <linux/debugfs.h>
-#endif
+#include "apusys_rv_trace.h"
 
 #include <mt-plat/aee.h>
 
 #include "apu.h"
+#include "apu_hw.h"
 #include "apu_config.h"
 #include "apu_mbox.h"
 #include "apu_ipi_config.h"
 #include "apu_excep.h"
+#define CREATE_TRACE_POINTS
+#include "apusys_rv_events.h"
+#include "apu_regdump.h"
+#include "apu_ipi_ut.h"
+
+#if APU_PRG_SUPPORT
+#include "pci_dev.h"
+#endif
+
+#define APUSYS_RV_IPI_HANDLE_PRINT \
+	"%s: ipi_id=%d, len=%d, csum=0x%x, serial_no=%d, user_id=0x%llx, " \
+	"usg_cnt = %d, latency=%lld, elapse=%lld, t_hndlr=%llu," \
+	"t_mtx_lock=%llu, t_usage_cnt_update=%lld, t_wakup=%lld\n"
+#define APUSYS_RV_IPI_HANDLE_PRINT_HANDLER_EXEC_LONG \
+	"%s long: ipi_id=%d, len=%d, csum=0x%x, serial_no=%d, user_id=0x%llx, " \
+	"usg_cnt = %d, latency=%lld, elapse=%lld, t_hndlr=%llu," \
+	"t_mtx_lock=%llu, t_usage_cnt_update=%lld, t_wakup=%lld\n"
 
 static struct lock_class_key ipi_lock_key[APU_IPI_MAX];
+
+/* currently only used for IPI with send_ipi_in_rv_handler_max_ost != 0 */
+static struct semaphore apu_ipi_ost_sem[APU_IPI_MAX];
 
 static unsigned int tx_serial_no;
 static unsigned int rx_serial_no;
 unsigned int temp_buf[APU_SHARE_BUFFER_SIZE / 4];
+static uint32_t wait_inbox_timeout_cnt;
+bool wait_inbox_timeout_aee_triggered;
 
 /* for IRQ affinity tuning */
 static struct mutex affin_lock;
 static unsigned int affin_depth;
 static struct mtk_apu *g_apu;
 
-#define apu_ipi_info_ratelimited(dev, fmt, ...)  \
-{                                                \
-	static DEFINE_RATELIMIT_STATE(_rs,           \
-				      HZ * 5,                    \
-				      50);                       \
-	if (__ratelimit(&_rs))                       \
-		dev_info(dev, fmt, ##__VA_ARGS__);       \
+static int current_ipi_handler_id;
+
+static inline void dump_mbox0_reg(struct mtk_apu *apu)
+{
+	struct device *dev = apu->dev;
+	unsigned int i, val;
+
+	/* mbox0_in mbox0_out mbox0_dummy */
+	for (i = 0; i < 8; i++) {
+		val = ioread32(apu->apu_mbox + i * APU_MBOX_SLOT_SIZE);
+		dev_info(dev, "m0_in 0x%x (0x%x)\n", i * APU_MBOX_SLOT_SIZE, val);
+	}
+
+	for (i = 0; i < 8; i++) {
+		val = ioread32(apu->apu_mbox + 0x20 + i * APU_MBOX_SLOT_SIZE);
+		dev_info(dev, "m0_out 0x%x (0x%x)\n", 0x20 + i * APU_MBOX_SLOT_SIZE, val);
+	}
+
+	for (i = 0; i < 4; i++) {
+		val = ioread32(apu->apu_mbox + 0x40 + i * APU_MBOX_SLOT_SIZE);
+		dev_info(dev, "m0_dummy 0x%x (0x%x)\n", 0x40 + i * APU_MBOX_SLOT_SIZE,  val);
+	}
+
+	dev_info(dev, "m0_wkup_cfg 0x80 (0x%x)\n", ioread32(apu->apu_mbox + 0x80));
+	dev_info(dev, "m0_func_cfg 0xB0 (0x%x)\n", ioread32(apu->apu_mbox + 0xB0));
+	dev_info(dev, "m0_ibox_irq 0xC0 (0x%x)\n", ioread32(apu->apu_mbox + 0xC0));
+	dev_info(dev, "m0_obox_irq 0xC4 (0x%x)\n", ioread32(apu->apu_mbox + 0xC4));
+	dev_info(dev, "m0_err_irq 0xC8 (0x%x)\n", ioread32(apu->apu_mbox + 0xC8));
+	dev_info(dev, "m0_ibox_mask 0xD0 (0x%x)\n", ioread32(apu->apu_mbox + 0xD0));
+	dev_info(dev, "m0_ibox_pri_mask 0xD4 (0x%x)\n", ioread32(apu->apu_mbox + 0xD4));
+	dev_info(dev, "m0_obox_mask 0xD8 (0x%x)\n", ioread32(apu->apu_mbox + 0xD8));
+	dev_info(dev, "m0_err_mask 0xDC (0x%x)\n", ioread32(apu->apu_mbox + 0xDC));
+	dev_info(dev, "m0_domain_cfg 0xE0 (0x%x)\n", ioread32(apu->apu_mbox + 0xE0));
+	dev_info(dev, "m0_err_record 0xF0 (0x%x)\n", ioread32(apu->apu_mbox + 0xF0));
 }
 
 static inline void dump_msg_buf(struct mtk_apu *apu, void *data, uint32_t len)
@@ -118,94 +172,258 @@ static void ipi_usage_cnt_update(struct mtk_apu *apu, u32 id, int diff)
 
 extern int apu_deepidle_power_on_aputop(struct mtk_apu *apu);
 
+#if IS_ENABLED(CONFIG_VHOST_APU)
+unsigned int virtio_csum;
+uint32_t virtio_send_bufer_da;
+uint32_t virtio_recv_bufer_da;
+
+struct vhost_apu_platform_fp *vhost_apu_platform;
+
+void vhost_apu_set_fp(struct vhost_apu_platform_fp *apu_platform)
+{
+	if (!apu_platform) {
+		pr_info("%s apu_platform is NULL ", __func__);
+		return;
+	}
+	vhost_apu_platform = apu_platform;
+}
+EXPORT_SYMBOL(vhost_apu_set_fp);
+
+int vhost_apu_ipi_send(struct apu_mbox_hdr hdr)
+{
+	virtio_csum = hdr.csum;
+	virtio_send_bufer_da = hdr.virtio_send_bufer_da;
+	virtio_recv_bufer_da = hdr.virtio_recv_bufer_da;
+	apu_ipi_send(g_apu, hdr.id, NULL, hdr.len, 0);
+}
+EXPORT_SYMBOL(vhost_apu_ipi_send);
+
+#endif
+
 int apu_ipi_send(struct mtk_apu *apu, u32 id, void *data, u32 len,
 		 u32 wait_ms)
 {
+	struct mtk_apu_hw_ops *hw_ops;
 	struct apu_ipi_desc *ipi;
 	struct timespec64 ts, te;
 	struct device *dev;
 	struct apu_mbox_hdr hdr;
 	unsigned long timeout;
 	int ret = 0;
+	uint64_t user_id = 0;
 
 	ktime_get_ts64(&ts);
 
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	mutex_lock(&apu->send_lock);
+	uint32_t curr_vm_id = 0;
+
+	curr_vm_id = (id >> 16);
+	id = (id & 0xFFFF);
+
+	if (curr_vm_id == 0) {
+		if ((!apu) || (id <= APU_IPI_INIT) ||
+			(id >= APU_IPI_MAX) || (id == APU_IPI_NS_SERVICE) ||
+			(len > APU_SHARE_BUFFER_SIZE) || (!data))
+			return -EINVAL;
+	}
+#else
 	if ((!apu) || (id <= APU_IPI_INIT) ||
 	    (id >= APU_IPI_MAX) || (id == APU_IPI_NS_SERVICE) ||
 	    (len > APU_SHARE_BUFFER_SIZE) || (!data))
 		return -EINVAL;
+#endif
 
 	dev = apu->dev;
 	ipi = &apu->ipi_desc[id];
+	hw_ops = &apu->platdata->ops;
+
+	if (ipi_attrs[id].send_ipi_in_rv_handler_max_ost != 0) {
+		ret = down_trylock(&apu_ipi_ost_sem[id]);
+		if (ret) {
+			pr_info("%s(%d): down_trylock fail(%d), usage_cnt(%d/%d)\n",
+				__func__, id, ret, ipi->usage_cnt, ipi_attrs[id].send_ipi_in_rv_handler_max_ost);
+			return -EBUSY;
+		}
+	}
+
+	if ((apu->platdata->flags & F_FAST_ON_OFF) == 0)
+		if (!pm_runtime_enabled(dev)) {
+			dev_info(dev, "%s: rpm disabled, ipi=%d\n", __func__, id);
+#if IS_ENABLED(CONFIG_VHOST_APU)
+			mutex_unlock(&apu->send_lock);
+#endif
+			return -EBUSY;
+		}
+
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	if ((apu->platdata->flags & F_FAST_ON_OFF) &&
+		ipi_attrs[id].direction == IPI_HOST_INITIATE &&
+		apu->ipi_pwr_ref_cnt[id] == 0 && curr_vm_id == 0) {
+		dev_info(dev, "%s: host initiated ipi(%d) not power on\n",
+			__func__, id);
+		mutex_unlock(&apu->send_lock);
+		return -EINVAL;
+	}
+
+	if (ipi_attrs[id].direction == IPI_HOST_INITIATE &&
+	    apu->ipi_inbound_locked == IPI_LOCKED && !bypass_check(id) &&
+		curr_vm_id == 0) {
+		/* remove to reduce log */
+		/*
+		 * apu_ipi_info_ratelimited(dev, "%s: ipi locked, ipi=%d\n",
+		 *	__func__, id);
+		 */
+		mutex_unlock(&apu->send_lock);
+		return -EAGAIN;
+	}
+#else
+	if ((apu->platdata->flags & F_FAST_ON_OFF) &&
+		ipi_attrs[id].direction == IPI_HOST_INITIATE &&
+		apu->ipi_pwr_ref_cnt[id] == 0) {
+		dev_info(dev, "%s: host initiated ipi(%d) not power on\n",
+			__func__, id);
+		return -EINVAL;
+	}
 
 	mutex_lock(&apu->send_lock);
 
 	if (ipi_attrs[id].direction == IPI_HOST_INITIATE &&
 	    apu->ipi_inbound_locked == IPI_LOCKED && !bypass_check(id)) {
-		dev_info(dev, "%s: ipi locked, ipi=%d\n", __func__, id);
+		/* remove to reduce log */
+		/*
+		 * apu_ipi_info_ratelimited(dev, "%s: ipi locked, ipi=%d\n",
+		 *	__func__, id);
+		 */
 		mutex_unlock(&apu->send_lock);
-		return -EBUSY;
+		return -EAGAIN;
 	}
+#endif
 
 	/* re-init inbox mask everytime for aoc */
 	apu_mbox_inbox_init(apu);
 
-	ret = apu_deepidle_power_on_aputop(apu);
-	if (ret) {
-		dev_info(dev, "apu_deepidle_power_on_aputop failed\n");
-		mutex_unlock(&apu->send_lock);
-		return -ESHUTDOWN;
+	if ((apu->platdata->flags & F_FAST_ON_OFF) == 0) {
+		ret = apu_deepidle_power_on_aputop(apu);
+		if (ret) {
+			dev_info(dev, "apu_deepidle_power_on_aputop failed\n");
+			mutex_unlock(&apu->send_lock);
+			return -ESHUTDOWN;
+		}
 	}
 
 	ret = apu_mbox_wait_inbox(apu);
 	if (ret) {
 		dev_info(dev, "wait inbox fail, ret=%d\n", ret);
+		wait_inbox_timeout_cnt++;
+		if (!wait_inbox_timeout_aee_triggered &&
+			wait_inbox_timeout_cnt > 3 && !apu->bypass_pwr_off_chk) {
+			apusys_rv_aee_warn("APUSYS_RV", "Wait_inbox_timeout");
+			wait_inbox_timeout_aee_triggered = true;
+		}
 		goto unlock_mutex;
 	}
+	wait_inbox_timeout_cnt = 0;
 
 	/* copy message payload to share buffer, need to do cache flush if
 	 * the buffer is cacheable. currently not
 	 */
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	if (curr_vm_id == 0)
+		memcpy_toio(apu->send_buf, data, len);
+#else
 	memcpy_toio(apu->send_buf, data, len);
+#endif
 
 	hdr.id = id;
 	hdr.len = len;
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	hdr.vm_id = curr_vm_id;
+	if (curr_vm_id > 0) {
+		hdr.csum = virtio_csum;
+		hdr.virtio_send_bufer_da = virtio_send_bufer_da;
+		hdr.virtio_recv_bufer_da = virtio_recv_bufer_da;
+		virtio_csum = 0;
+	} else {
+		hdr.csum = calculate_csum(data, len);
+	}
+
+	hdr.serial_no = tx_serial_no++;
+
+	if (curr_vm_id > 0)
+		user_id = 0;
+	else if (len >= sizeof(uint64_t))
+		user_id = (((uint64_t)(((uint32_t *) (data))[len/sizeof(uint32_t) - 1])) << 32) +
+			(((uint32_t *) (data))[len/sizeof(uint32_t) - 2]);
+
+	/* only vm 0 need to do ipi_send_pre */
+	if ((hw_ops->ipi_send_pre) && (!hdr.vm_id)) {
+		hw_ops->ipi_send_pre(apu, id,
+			ipi_attrs[id].direction == IPI_HOST_INITIATE);
+	}
+#else
 	hdr.csum = calculate_csum(data, len);
 	hdr.serial_no = tx_serial_no++;
 
+	if (len >= sizeof(uint64_t))
+		user_id = (((uint64_t)(((uint32_t *) (data))[len/sizeof(uint32_t) - 1])) << 32) +
+			(((uint32_t *) (data))[len/sizeof(uint32_t) - 2]);
+
+	if (hw_ops->ipi_send_pre)
+		hw_ops->ipi_send_pre(apu, id,
+			ipi_attrs[id].direction == IPI_HOST_INITIATE);
+#endif
+
+	if (APU_PRG_SUPPORT) {
+		if (hw_ops->timesync_update)
+			hw_ops->timesync_update(apu);
+	}
+
+	/* set ack to false first before write inbox */
+	apu->ipi_id = id;
+	apu->ipi_id_ack[id] = false;
+
 	apu_mbox_write_inbox(apu, &hdr);
 
-	apu->ipi_id_ack[id] = false;
+	/* ipi send so update counter right away*/
+	ipi_usage_cnt_update(apu, id, 1);
 
 	/* poll ack from remote processor if wait_ms specified */
 	if (wait_ms) {
-		timeout = jiffies + msecs_to_jiffies(wait_ms);
+		timeout = msecs_to_jiffies(wait_ms);
 		ret = wait_event_timeout(apu->ack_wq,
-					 &apu->ipi_id_ack[id],
+					 apu->ipi_id_ack[id],
 					 timeout);
 
-		apu->ipi_id_ack[id] = false;
-
-		if (WARN(!ret, "apu ipi %d ack timeout!", id)) {
-			ret = -EIO;
-			goto unlock_mutex;
+		if (!apu->ipi_id_ack[id] &&
+			WARN(!ret, "apu ipi %d ack timeout!", id)) {
+			ret = -ETIME;
 		} else {
 			ret = 0;
 		}
+		apu->ipi_id_ack[id] = false;
 	}
 
-	ipi_usage_cnt_update(apu, id, 1);
-
 unlock_mutex:
+	if (hw_ops->ipi_send_post)
+		hw_ops->ipi_send_post(apu);
+
 	mutex_unlock(&apu->send_lock);
 
 	ktime_get_ts64(&te);
 	ts = timespec64_sub(te, ts);
 
-	apu_ipi_info_ratelimited(dev,
-		 "%s: ipi_id=%d, len=%d, csum=%x, serial_no=%d, elapse=%lld\n",
-		 __func__, id, len, hdr.csum, hdr.serial_no,
-		 timespec64_to_ns(&ts));
+	if (apu->platdata->flags & F_APUSYS_RV_TAG_SUPPORT)
+		trace_apusys_rv_ipi_send(id, len, hdr.serial_no, hdr.csum, user_id,
+			ipi->usage_cnt, timespec64_to_ns(&ts));
+
+	apu_info_ratelimited(dev,
+		"%s: ipi_id=%d, len=%d, csum=%x, serial_no=%d, user_id=0x%llx, usg_cnt = %d, elapse=%lld\n",
+		__func__, id, len, hdr.csum, hdr.serial_no, user_id, ipi->usage_cnt,
+		timespec64_to_ns(&ts));
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	dev_info(dev, "curr_vm_id = %d\n", curr_vm_id);
+#endif
 
 	return ret;
 }
@@ -270,10 +488,11 @@ void apu_ipi_unlock(struct mtk_apu *apu)
 }
 
 int apu_ipi_register(struct mtk_apu *apu, u32 id,
-		     ipi_handler_t handler, void *priv)
+		     ipi_top_handler_t top_handler, ipi_handler_t handler, void *priv)
 {
-	if (!apu || id >= APU_IPI_MAX || WARN_ON(handler == NULL)) {
-		if (apu != NULL)
+	if (!apu || id >= APU_IPI_MAX ||
+		WARN_ON(!top_handler && !handler)) {
+		if (apu)
 			dev_info(apu->dev,
 				"%s failed. apu=%p, id=%d, handler=%p, priv=%p\n",
 				__func__, apu, id, handler, priv);
@@ -284,8 +503,13 @@ int apu_ipi_register(struct mtk_apu *apu, u32 id,
 		 __func__, apu, id, handler, priv);
 
 	mutex_lock(&apu->ipi_desc[id].lock);
+	apu->ipi_desc[id].top_handler = top_handler;
 	apu->ipi_desc[id].handler = handler;
 	apu->ipi_desc[id].priv = priv;
+
+	/* to inform rv side that apu initiated ipi is ready */
+	apu->conf_buf->ipi_krn_cb_rdy[id/32] |= BIT(id % 32);
+
 	mutex_unlock(&apu->ipi_desc[id].lock);
 
 	return 0;
@@ -300,38 +524,90 @@ void apu_ipi_unregister(struct mtk_apu *apu, u32 id)
 	}
 
 	mutex_lock(&apu->ipi_desc[id].lock);
+	apu->ipi_desc[id].top_handler = NULL;
 	apu->ipi_desc[id].handler = NULL;
 	apu->ipi_desc[id].priv = NULL;
 	mutex_unlock(&apu->ipi_desc[id].lock);
 }
 
-static void apu_init_ipi_handler(void *data, unsigned int len, void *priv)
+static int apu_init_ipi_top_handler(void *data, unsigned int len, void *priv)
 {
 	struct mtk_apu *apu = priv;
 
-	strscpy(apu->run.fw_ver, data, APU_FW_VER_LEN);
+	strscpy(apu->fw_ver, data, APU_FW_VER_LEN);
 
 	apu->run.signaled = 1;
-	//apu->run.signaled = run->signaled; // signaled com from remote proc
 	wake_up_interruptible(&apu->run.wq);
+
+	return IRQ_HANDLED;
+}
+
+static void apu_init_ipi_bottom_handler(void *data, unsigned int len, void *priv)
+{
+	struct mtk_apu *apu = priv;
+	int ret;
+
+	strscpy(apu->fw_ver, data, APU_FW_VER_LEN);
+
+	/* remain for driver to know whether cold boot success or not */
+	apu->run.signaled = 1;
+	wake_up_interruptible(&apu->run.wq);
+
+	ret = apu_power_on_off(apu->pdev, APU_IPI_INIT, 0, 1);
+	if (ret)
+		dev_info(apu->dev, "%s: call apu_power_on_off fail(%d)\n", __func__, ret);
 }
 
 static irqreturn_t apu_ipi_handler(int irq, void *priv)
 {
-	struct timespec64 ts, te, tl;
+	struct timespec64 t_elapse, tl;
+	struct timespec64 t1, t2, t_diff;
+	uint64_t t_elapse_ns = 0, t_mtx_lock_ns = 0, t_handler_ns = 0;
+	uint64_t t_usage_cnt_update_ns = 0, t_wakup_ns = 0;
 	struct mtk_apu *apu = priv;
 	struct device *dev = apu->dev;
 	ipi_handler_t handler;
 	u32 id, len;
+	struct mtk_apu_hw_ops *hw_ops = &apu->platdata->ops;
+	struct apu_ipi_desc *ipi;
+	uint64_t user_id = 0;
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	uint32_t vm_id = 0;
+#endif
+
+	if (hw_ops->ipi_clamp)
+		hw_ops->ipi_clamp(apu);
 
 	id = apu->hdr.id;
 	len = apu->hdr.len;
+	ipi = &apu->ipi_desc[id];
+
+	if (len >= sizeof(uint64_t))
+		user_id = (((uint64_t)(((uint32_t *) (temp_buf))[len/sizeof(uint32_t) - 1])) << 32) +
+			(((uint32_t *) (temp_buf))[len/sizeof(uint32_t) - 2]);
 
 	/* get the latency of threaded irq */
-	ktime_get_ts64(&ts);
-	tl = timespec64_sub(ts, apu->intr_ts);
+	ktime_get_ts64(&apu->ipi_bottom_ts_begin);
+	tl = timespec64_sub(apu->ipi_bottom_ts_begin, apu->ipi_top_ts_end);
 
+	ktime_get_ts64(&t1);
 	mutex_lock(&apu->ipi_desc[id].lock);
+	ktime_get_ts64(&t2);
+	t_diff = timespec64_sub(t2, t1);
+	t_mtx_lock_ns = timespec64_to_ns(&t_diff);
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	vm_id = apu->hdr.vm_id;
+
+	if (vm_id != 0 && vhost_apu_platform != NULL) {
+		vhost_apu_platform->vhost_apu_handler(apu->hdr, vm_id);
+		apu_mbox_ack_outbox(apu);
+		ipi_usage_cnt_update(apu, id, -1);
+		mutex_unlock(&apu->ipi_desc[id].lock);
+		apu->ipi_id_ack[id] = true;
+		wake_up(&apu->ack_wq);
+		goto out;
+	}
+#endif
 
 	handler = apu->ipi_desc[id].handler;
 	if (!handler) {
@@ -340,24 +616,75 @@ static irqreturn_t apu_ipi_handler(int irq, void *priv)
 		goto out;
 	}
 
-	handler(temp_buf, len, apu->ipi_desc[id].priv);
+	current_ipi_handler_id = id;
 
+	if (apu->apusys_rv_trace_on)
+		apusys_rv_trace_begin("apu_ipi_handle(%d)", id);
+	ktime_get_ts64(&apu->ipi_handler_ts_begin);
+	handler(temp_buf, len, apu->ipi_desc[id].priv);
+	ktime_get_ts64(&apu->ipi_handler_ts_end);
+	if (apu->apusys_rv_trace_on)
+		apusys_rv_trace_end();
+	t_diff = timespec64_sub(apu->ipi_handler_ts_end, apu->ipi_handler_ts_begin);
+	t_handler_ns = timespec64_to_ns(&t_diff);
+
+	ktime_get_ts64(&t1);
 	ipi_usage_cnt_update(apu, id, -1);
+	ktime_get_ts64(&t2);
+	t_diff = timespec64_sub(t2, t1);
+	t_usage_cnt_update_ns = timespec64_to_ns(&t_diff);
+
+	if (ipi_attrs[id].send_ipi_in_rv_handler_max_ost != 0)
+		up(&apu_ipi_ost_sem[id]);
+
+	current_ipi_handler_id = -1;
 
 	mutex_unlock(&apu->ipi_desc[id].lock);
 
 	apu->ipi_id_ack[id] = true;
+
+	ktime_get_ts64(&t1);
 	wake_up(&apu->ack_wq);
+	ktime_get_ts64(&t2);
+	t_diff = timespec64_sub(t2, t1);
+	t_wakup_ns = timespec64_to_ns(&t_diff);
 
 out:
-	ktime_get_ts64(&te);
-	ts = timespec64_sub(te, ts);
+	ktime_get_ts64(&apu->ipi_bottom_ts_end);
+	t_elapse = timespec64_sub(apu->ipi_bottom_ts_end, apu->ipi_bottom_ts_begin);
+	t_elapse_ns = timespec64_to_ns(&t_elapse);
 
-	apu_ipi_info_ratelimited(dev,
-		 "%s: ipi_id=%d, len=%d, csum=%x, serial_no=%d, latency=%lld, elapse=%lld\n",
-		 __func__, id, len, apu->hdr.csum, apu->hdr.serial_no,
-		 timespec64_to_ns(&tl),
-		 timespec64_to_ns(&ts));
+	if (apu->platdata->flags & F_APUSYS_RV_TAG_SUPPORT)
+		trace_apusys_rv_ipi_handle(id, len, apu->hdr.serial_no,
+			apu->hdr.csum, user_id, ipi->usage_cnt,
+			timespec64_to_ns(&apu->ipi_top_ts_begin), timespec64_to_ns(&apu->ipi_bottom_ts_begin),
+			timespec64_to_ns(&tl), t_elapse_ns, t_handler_ns);
+
+	/* t_elapse_ns > 1s */
+	if (t_elapse_ns > 1000000000)
+		dev_info(dev, APUSYS_RV_IPI_HANDLE_PRINT_HANDLER_EXEC_LONG,
+			__func__, id, len, apu->hdr.csum, apu->hdr.serial_no, user_id, ipi->usage_cnt,
+			timespec64_to_ns(&tl), t_elapse_ns, t_handler_ns,
+			t_mtx_lock_ns, t_usage_cnt_update_ns, t_wakup_ns);
+	else if ((apu->platdata->flags & F_BRINGUP) != 0)
+		dev_info(dev, APUSYS_RV_IPI_HANDLE_PRINT,
+			__func__, id, len, apu->hdr.csum, apu->hdr.serial_no, user_id, ipi->usage_cnt,
+			timespec64_to_ns(&tl), t_elapse_ns, t_handler_ns,
+			t_mtx_lock_ns, t_usage_cnt_update_ns, t_wakup_ns);
+	else
+		apu_info_ratelimited(dev, APUSYS_RV_IPI_HANDLE_PRINT,
+			__func__, id, len, apu->hdr.csum, apu->hdr.serial_no, user_id, ipi->usage_cnt,
+			timespec64_to_ns(&tl), t_elapse_ns, t_handler_ns,
+			t_mtx_lock_ns, t_usage_cnt_update_ns, t_wakup_ns);
+
+	if (hw_ops->wake_unlock && ipi_attrs[id].direction == IPI_APU_INITIATE
+		&& ipi_attrs[id].ack == IPI_WITH_ACK)
+		hw_ops->wake_unlock(apu, id);
+
+#if APU_PRG_SUPPORT
+	/* Unmask MSI IRQ */
+	apu_pcie_host_unmask_irq(APU_OUTBOX0_INTR);
+#endif
 
 	return IRQ_HANDLED;
 }
@@ -370,24 +697,30 @@ irqreturn_t apu_ipi_int_handler(int irq, void *priv)
 	u32 id, len, calc_csum;
 	bool finish = false;
 	uint32_t status;
+	ipi_top_handler_t top_handler;
+	int ret;
+	struct mtk_apu_hw_ops *hw_ops = &apu->platdata->ops;
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	uint32_t vm_id = 0;
+#endif
 
 	status = ioread32(apu->apu_mbox + 0xc4);
-	if (status != ((1 << APU_MBOX_HDR_SLOTS) - 1)) {
-		dev_info(dev, "abnormal isr call(0x%x), skip\n", status);
-		return IRQ_HANDLED;
-	}
+	if (status != ((1 << APU_MBOX_HDR_SLOTS) - 1))
+		dev_info(dev, "WARN abnormal isr call(0x%x)\n", status);
+
+	ktime_get_ts64(&apu->ipi_top_ts_begin);
 
 	apu_mbox_read_outbox(apu, &apu->hdr);
 	id = apu->hdr.id;
 	len = apu->hdr.len;
 
 	if (id >= APU_IPI_MAX) {
-		dev_info(dev, "no such IPI id = %d", id);
+		dev_info(dev, "no such IPI id = %d\n", id);
 		finish = true;
 	}
 
 	if (len > APU_SHARE_BUFFER_SIZE) {
-		dev_info(dev, "IPI message too long(len %d, max %d)",
+		dev_info(dev, "IPI message too long(len %d, max %d)\n",
 			len, APU_SHARE_BUFFER_SIZE);
 		finish = true;
 	}
@@ -397,32 +730,71 @@ irqreturn_t apu_ipi_int_handler(int irq, void *priv)
 			rx_serial_no, apu->hdr.serial_no);
 		/* correct the serial no. */
 		rx_serial_no = apu->hdr.serial_no;
+		/* apu_regdump(); */
+		dump_mbox0_reg(apu);
 		apusys_rv_aee_warn("APUSYS_RV", "IPI rx_serial_no unmatch");
 	}
 	rx_serial_no++;
+#if IS_ENABLED(CONFIG_VHOST_APU)
+	vm_id = apu->hdr.vm_id;
+	if (vm_id != 0)
+		return IRQ_WAKE_THREAD;
+#endif
 
 	if (finish)
 		goto done;
+
+	if (hw_ops->wake_lock && ipi_attrs[id].direction == IPI_APU_INITIATE
+		&& ipi_attrs[id].ack == IPI_WITH_ACK)
+		hw_ops->wake_lock(apu, id);
 
 	memcpy_fromio(temp_buf, &recv_obj->share_buf, len);
 
 	/* ack after data copied */
 	apu_mbox_ack_outbox(apu);
+#if APU_PRG_SUPPORT
+	/* mask & clear irq */
+	apu_pcie_host_mask_clr_irq(APU_OUTBOX0_INTR);
+#endif
 
 	calc_csum = calculate_csum(temp_buf, len);
 	if (calc_csum != apu->hdr.csum) {
-		dev_info(dev, "csum error: recv=0x%08x, calc=0x%08x\n",
+		dev_info(dev, "csum error: recv=0x%08x, calc=0x%08x, skip\n",
 			apu->hdr.csum, calc_csum);
 		dump_msg_buf(apu, temp_buf, apu->hdr.len);
+		/* apu_regdump(); */
+		dump_mbox0_reg(apu);
 		apusys_rv_aee_warn("APUSYS_RV", "IPI rx csum error");
+		/* csum error data not valid */
+		return IRQ_HANDLED;
 	}
 
-	ktime_get_ts64(&apu->intr_ts);
+	/* excute top handler if exist */
+	top_handler = apu->ipi_desc[id].top_handler;
+	if (top_handler) {
+		ret = top_handler(temp_buf, len, apu->ipi_desc[id].priv);
+		if (ret == IRQ_HANDLED)
+			return IRQ_HANDLED;
+	}
+
+	ktime_get_ts64(&apu->ipi_top_ts_end);
+
+	/*
+	 * if (apu->platdata->flags & F_BRINGUP)
+	 *	dev_info(dev, "%s: ipi_id=%d, len=%d, csum=0x%x, serial_no=%d\n",
+	 *		__func__, apu->hdr.id, apu->hdr.len, apu->hdr.csum, apu->hdr.serial_no);
+	 */
 
 	return IRQ_WAKE_THREAD;
 
 done:
 	apu_mbox_ack_outbox(apu);
+#if APU_PRG_SUPPORT
+	/* mask & clear irq */
+	apu_pcie_host_mask_clr_irq(APU_OUTBOX0_INTR);
+	/* Unmask MSI IRQ */
+	apu_pcie_host_unmask_irq(APU_OUTBOX0_INTR);
+#endif
 
 	return IRQ_HANDLED;
 }
@@ -440,7 +812,7 @@ static int apu_register_ipi(struct platform_device *pdev, u32 id,
 {
 	struct mtk_apu *apu = platform_get_drvdata(pdev);
 
-	return apu_ipi_register(apu, id, handler, priv);
+	return apu_ipi_register(apu, id, NULL, handler, priv);
 }
 
 static void apu_unregister_ipi(struct platform_device *pdev, u32 id)
@@ -450,11 +822,108 @@ static void apu_unregister_ipi(struct platform_device *pdev, u32 id)
 	apu_ipi_unregister(apu, id);
 }
 
+int apu_power_on_off(struct platform_device *pdev, u32 id, u32 on, u32 off)
+{
+	int ret, i;
+	struct mtk_apu *apu = platform_get_drvdata(pdev);
+	struct device *dev;
+	struct mtk_apu_hw_ops *hw_ops;
+	struct apu_ipi_desc *ipi;
+	struct timespec64 t1, t2;
+	struct timespec64 ts_polling, te_polling;
+	uint64_t time_diff;
+
+	ktime_get_ts64(&t1);
+
+	if (!apu)
+		return -EINVAL;
+
+	dev = apu->dev;
+
+	if (id >= APU_IPI_MAX) {
+		dev_info(dev, "%s: invalid ipi id = %d", __func__, id);
+		return -EINVAL;
+	}
+
+	hw_ops = &apu->platdata->ops;
+
+	if ((apu->platdata->flags & F_FAST_ON_OFF) == 0 ||
+		!hw_ops->power_on_off) {
+		/* dev_info(dev, "%s: not support\n", __func__); */
+		return -EOPNOTSUPP;
+	}
+
+	if (apu->apusys_rv_trace_on)
+		apusys_rv_trace_begin("apu_pwr(%d/%d/%d)", id, on, off);
+
+	if (apu->pwr_profile_polling_mode && hw_ops->polling_rpc_status) {
+		mutex_lock(&apu->power_profile_lock);
+		ktime_get_ts64(&ts_polling);
+	}
+
+	ipi = &apu->ipi_desc[id];
+	spin_lock(&apu->usage_cnt_lock);
+	if (off == 1 && ipi_attrs[id].direction == IPI_HOST_INITIATE &&
+		(ipi->usage_cnt != 0 && apu->ipi_pwr_ref_cnt[id] <= 1) &&
+		!(ipi->usage_cnt == 1 && current_ipi_handler_id == id &&
+			apu->ipi_pwr_ref_cnt[id] == 1)) {
+		dev_info(dev, "%s: power off fail, ipi(%d) usage cnt(%d) not zero!\n",
+			__func__, id, ipi->usage_cnt);
+		spin_unlock(&apu->usage_cnt_lock);
+		apusys_rv_aee_warn("APUSYS_RV", "APUSYS_RV_OFF_FAIL");
+		if (apu->pwr_profile_polling_mode && hw_ops->polling_rpc_status)
+			mutex_unlock(&apu->power_profile_lock);
+		ret = -EINVAL;
+		goto out;
+	}
+	spin_unlock(&apu->usage_cnt_lock);
+
+	ret = hw_ops->power_on_off(apu, id, on, off);
+
+	if (apu->pwr_profile_polling_mode && hw_ops->polling_rpc_status &&
+		((on && apu->local_pwr_ref_cnt == 1) || (off && apu->local_pwr_ref_cnt == 0))) {
+		if (on)
+			hw_ops->polling_rpc_status(apu, 1, 1000000);
+		else if (off)
+			hw_ops->polling_rpc_status(apu, 0, 1000000);
+		ktime_get_ts64(&te_polling);
+		ts_polling = timespec64_sub(te_polling, ts_polling);
+		time_diff = timespec64_to_ns(&ts_polling);
+		apu_power_on_off_profile(on, off, time_diff, apu->smc_time_diff_ns);
+	}
+
+	ktime_get_ts64(&t2);
+	t1 = timespec64_sub(t2, t1);
+	time_diff = timespec64_to_ns(&t1);
+
+	if (apu->platdata->flags & F_APUSYS_RV_TAG_SUPPORT)
+		trace_apusys_rv_pwr_ctrl(id, on, off, time_diff,
+			apu->sub_latency[0], apu->sub_latency[1], apu->sub_latency[2],
+			apu->sub_latency[3], apu->sub_latency[4], apu->sub_latency[5],
+			apu->sub_latency[6], apu->sub_latency[7]);
+
+	for (i = 0; i < MAX_PWR_SUB_LATENCY; i++)
+		apu->sub_latency[i] = 0;
+
+	if (apu->pwr_profile_polling_mode && hw_ops->polling_rpc_status)
+		mutex_unlock(&apu->power_profile_lock);
+
+	apu_info_ratelimited(dev, "%s: id(%u), on(%u), off(%u), latency = %llu ns\n",
+		__func__, id, on, off, time_diff);
+
+out:
+	if (apu->apusys_rv_trace_on)
+		apusys_rv_trace_end();
+
+	return ret;
+}
+
 static struct mtk_apu_rpmsg_info mtk_apu_rpmsg_info = {
 	.send_ipi = apu_send_ipi,
 	.register_ipi = apu_register_ipi,
 	.unregister_ipi = apu_unregister_ipi,
 	.ns_ipi_id = APU_IPI_NS_SERVICE,
+	.power_on_off = apu_power_on_off,
 };
 
 static void apu_add_rpmsg_subdev(struct mtk_apu *apu)
@@ -500,6 +969,11 @@ int apu_ipi_config_init(struct mtk_apu *apu)
 		return -ENOMEM;
 	}
 
+	if (BOOT_FROM_APU_TCM) {
+		ipi_buf = apu->apu_tcm + IPI_BUF_OFS;
+		ipi_buf_da = APU_TCM_BASE + IPI_BUF_OFS;
+	}
+
 	dev_info(dev, "%s: ipi_buf=%p, ipi_buf_da=%llu\n",
 		 __func__, ipi_buf, ipi_buf_da);
 
@@ -515,132 +989,6 @@ int apu_ipi_config_init(struct mtk_apu *apu)
 
 	return 0;
 }
-
-#if IS_ENABLED(CONFIG_DEBUG_FS)
-
-extern int apu_keep_awake;
-
-#define APU_IPI_DNAME	"apu_ipi"
-#define APU_IPI_FNAME	"ipi_dbg"
-static struct dentry *ipi_dbg_root, *ipi_dbg_file;
-
-static int apu_ipi_dbg_show(struct seq_file *s, void *unused)
-{
-	seq_printf(s, "keep_awake = %d\n", apu_keep_awake);
-
-	return 0;
-}
-
-static int apu_ipi_dbg_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, apu_ipi_dbg_show, inode->i_private);
-}
-
-enum {
-	CMD_KEEP_AWAKE = 0,
-};
-
-static void apu_ipi_dbg_set_params(int cmd, unsigned int *args,
-				   int cnt)
-{
-	switch (cmd) {
-	case CMD_KEEP_AWAKE:
-		apu_keep_awake = args[0];
-		break;
-	default:
-		pr_info("%s: unknown cmd %d\n", __func__, cmd);
-	}
-}
-
-#define IPI_DBG_MAX_ARGS	(1)
-static ssize_t apu_ipi_dbg_write(struct file *flip, const char __user *buffer,
-				 size_t count, loff_t *f_pos)
-{
-	char *tmp, *ptr, *token;
-	unsigned int args[IPI_DBG_MAX_ARGS];
-	int cmd;
-	int ret, i;
-
-	tmp = kzalloc(count + 1, GFP_KERNEL);
-	if (!tmp)
-		return -ENOMEM;
-
-	ret = copy_from_user(tmp, buffer, count);
-	if (ret) {
-		pr_info("%s: failed to copy user data, ret=%d\n",
-			__func__, ret);
-		goto out;
-	}
-
-	tmp[count] = '\0';
-	ptr = tmp;
-
-	token = strsep(&ptr, " ");
-	if (strcmp(token, "keep_awake") == 0) {
-		cmd = CMD_KEEP_AWAKE;
-	} else {
-		ret = -EINVAL;
-		pr_info("%s: unknown ipi dbg cmd: %s\n", __func__, token);
-		goto out;
-	}
-
-	for (i = 0; i < IPI_DBG_MAX_ARGS && (token = strsep(&ptr, " ")); i++) {
-		ret = kstrtoint(token, 10, &args[i]);
-		if (ret) {
-			pr_info("%s: invalid parameter i=%d, p=%s\n",
-				__func__, i, token);
-			goto out;
-		}
-	}
-
-	apu_ipi_dbg_set_params(cmd, args, i);
-	ret = count;
-
-out:
-	kfree(tmp);
-
-	return ret;
-}
-
-static const struct file_operations apu_ipi_dbg_fops = {
-	.open = apu_ipi_dbg_open,
-	.read = seq_read,
-	.llseek = seq_lseek,
-	.release = single_release,
-	.write = apu_ipi_dbg_write,
-};
-
-static int apu_ipi_dbg_init(void)
-{
-	ipi_dbg_root = debugfs_create_dir(APU_IPI_DNAME, NULL);
-	if (IS_ERR_OR_NULL(ipi_dbg_root)) {
-		pr_info("%s: failed to create debug dir %s\n",
-			__func__, APU_IPI_DNAME);
-		return -EINVAL;
-	}
-
-	ipi_dbg_file = debugfs_create_file(APU_IPI_FNAME, (0644), ipi_dbg_root,
-					   NULL, &apu_ipi_dbg_fops);
-	if (IS_ERR_OR_NULL(ipi_dbg_file)) {
-		pr_info("%s: failed to create debug file %s\n",
-			__func__, APU_IPI_FNAME);
-		debugfs_remove_recursive(ipi_dbg_root);
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-static void apu_ipi_dbg_exit(void)
-{
-	debugfs_remove(ipi_dbg_file);
-	debugfs_remove_recursive(ipi_dbg_root);
-}
-
-#else
-static int apu_ipi_dbg_init(void) { return 0; }
-static void apu_ipi_dbg_exit(void) { }
-#endif
 
 int apu_ipi_affin_enable(void)
 {
@@ -678,14 +1026,6 @@ int apu_ipi_affin_disable(void)
 	return ret;
 }
 
-void apu_ipi_remove(struct mtk_apu *apu)
-{
-	apu_ipi_dbg_exit();
-	apu_mbox_hw_exit(apu);
-	apu_remove_rpmsg_subdev(apu);
-	apu_ipi_unregister(apu, APU_IPI_INIT);
-}
-
 int apu_ipi_init(struct platform_device *pdev, struct mtk_apu *apu)
 {
 	struct mtk_apu_hw_ops *hw_ops = &apu->platdata->ops;
@@ -696,35 +1036,62 @@ int apu_ipi_init(struct platform_device *pdev, struct mtk_apu *apu)
 	rx_serial_no = 0;
 
 	mutex_init(&apu->send_lock);
+	mutex_init(&apu->power_lock);
+	mutex_init(&apu->power_profile_lock);
 	spin_lock_init(&apu->usage_cnt_lock);
 
 	mutex_init(&affin_lock);
 	affin_depth = 0;
 	g_apu = apu;
 
+	for (i = 0; i < APU_IPI_MAX; i++)
+		sema_init(&apu_ipi_ost_sem[i], ipi_attrs[i].send_ipi_in_rv_handler_max_ost);
+
+	if (apu->platdata->flags & F_APU_IPI_UT_SUPPORT)
+		apu_ipi_ut_init(apu);
+
+	if (apu->platdata->flags & F_RV_BSP_RX_SUPPORT)
+		rv_bsp_rx_init(apu);
+
 	for (i = 0; i < APU_IPI_MAX; i++) {
 		mutex_init(&apu->ipi_desc[i].lock);
 		lockdep_set_class_and_name(&apu->ipi_desc[i].lock,
 					   &ipi_lock_key[i],
 					   ipi_attrs[i].name);
+		apu->ipi_pwr_ref_cnt[i] = 0;
 	}
+
+	current_ipi_handler_id = -1;
 
 	init_waitqueue_head(&apu->run.wq);
 	init_waitqueue_head(&apu->ack_wq);
 
 	/* APU initialization IPI register */
-	ret = apu_ipi_register(apu, APU_IPI_INIT, apu_init_ipi_handler, apu);
-	if (ret) {
-		dev_info(dev, "failed to register ipi for init, ret=%d\n",
-			ret);
-		return ret;
+	if ((apu->platdata->flags & F_FAST_ON_OFF) == 0) {
+		ret = apu_ipi_register(apu, APU_IPI_INIT, apu_init_ipi_top_handler, NULL, apu);
+		if (ret) {
+			dev_info(dev, "failed to register apu_init_ipi_top_handler for init, ret=%d\n",
+				ret);
+			return ret;
+		}
+	} else {
+		ret = apu_ipi_register(apu, APU_IPI_INIT, NULL, apu_init_ipi_bottom_handler, apu);
+		if (ret) {
+			dev_info(dev, "failed to register apu_init_ipi_bottom_handler for init, ret=%d\n",
+				ret);
+			return ret;
+		}
 	}
 
 	/* add rpmsg subdev */
 	apu_add_rpmsg_subdev(apu);
 
 	/* register mailbox IRQ */
-	apu->mbox0_irq_number = platform_get_irq_byname(pdev, "mbox0_irq");
+#if APU_PRG_SUPPORT
+		apu->mbox0_irq_number = apu_get_irq(APU_OUTBOX_IRQ_BIT_0);
+#else
+		apu->mbox0_irq_number = platform_get_irq_byname(pdev, "mbox0_irq");
+#endif
 	dev_info(&pdev->dev, "%s: mbox0_irq = %d\n", __func__,
 		 apu->mbox0_irq_number);
 
@@ -738,10 +1105,14 @@ int apu_ipi_init(struct platform_device *pdev, struct mtk_apu *apu)
 	}
 
 	hw_ops->irq_affin_init(apu);
+	if (hw_ops->irq_affin_online && hw_ops->irq_affin_offline) {
+		apu->cpuhp_state = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN,
+				"apu_ipi:online",
+				hw_ops->irq_affin_online,
+				hw_ops->irq_affin_offline);
+	}
 
 	apu_mbox_hw_init(apu);
-
-	apu_ipi_dbg_init();
 
 	return 0;
 
@@ -751,3 +1122,21 @@ remove_rpmsg_subdev:
 
 	return ret;
 }
+
+void apu_ipi_remove(struct mtk_apu *apu)
+{
+	struct mtk_apu_hw_ops *hw_ops = &apu->platdata->ops;
+
+	apu_mbox_hw_exit(apu);
+	apu_remove_rpmsg_subdev(apu);
+	apu_ipi_unregister(apu, APU_IPI_INIT);
+	if (apu->cpuhp_state)
+		cpuhp_remove_state(apu->cpuhp_state);
+	if (hw_ops->irq_affin_clear)
+		hw_ops->irq_affin_clear(apu);
+	if (apu->platdata->flags & F_APU_IPI_UT_SUPPORT)
+		apu_ipi_ut_exit();
+	if (apu->platdata->flags & F_RV_BSP_RX_SUPPORT)
+		rv_bsp_rx_exit();
+}
+

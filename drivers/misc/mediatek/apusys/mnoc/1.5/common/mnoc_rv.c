@@ -74,7 +74,10 @@ static int mnoc_rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 	int ret = 0;
 
 	LOG_INF("%s len=%d, priv=%p, src=%d\n", __func__, len, priv, src);
-	//ret = reviser_remote_rx_cb(data, len);
+	/* power off */
+	ret = rpmsg_sendto(eRdev.ept, NULL, 0, 1);
+	if (ret && (ret != -EOPNOTSUPP))
+		LOG_ERR("rpmsg_sendto(power off) fail: %d\n", ret);
 
 	return ret;
 }
@@ -85,7 +88,7 @@ static int mnoc_rpmsg_probe(struct rpmsg_device *rpdev)
 	int ret = 0;
 	struct rpmsg_channel_info chinfo = {};
 
-	LOG_INF("%s in\n", __func__);
+	LOG_RV_DBG("%s +\n", __func__);
 
 	eRdev.rpdev = rpdev;
 
@@ -96,14 +99,14 @@ static int mnoc_rpmsg_probe(struct rpmsg_device *rpdev)
 		mnoc_rpmsg_cb, &eRdev, chinfo);
 
 
-	LOG_INF("Done, eRdev.ept = 0x%x\n", eRdev.ept);
+	LOG_INF("Done, eRdev.ept = 0x%p\n", eRdev.ept);
 
 	return ret;
 }
 
 static void mnoc_rpmsg_remove(struct rpmsg_device *rpdev)
 {
-	LOG_RV_DBG("%s in\n", __func__);
+	LOG_RV_DBG("%s +\n", __func__);
 }
 
 static const struct of_device_id mnoc_rpmsg_of_match[] = {
@@ -138,7 +141,7 @@ static ssize_t mnoc_rvlog_store(struct kobject *kobj,
 					struct kobj_attribute *attr,
 					const char *buf, size_t count)
 {
-	unsigned int val;
+	unsigned int val = 0;
 	int ret;
 	struct mnoc_ipi_data mData;
 
@@ -151,15 +154,26 @@ static ssize_t mnoc_rvlog_store(struct kobject *kobj,
 	mData.type = MNOC_IPI_SET_LOG_LV;
 	mData.data = g_mnocRV_log_lv;
 
+	/* power on */
+	ret = rpmsg_sendto(eRdev.ept, NULL, 1, 0);
+	if (ret && (ret != -EOPNOTSUPP)) {
+		LOG_ERR("rpmsg_sendto(power on) fail: %d\n", ret);
+		goto out;
+	}
+
 	ret = rpmsg_send(eRdev.ept, &mData, sizeof(mData));
-	if (ret)
+	if (ret) {
 		LOG_ERR("send msg fail\n");
+		/* power off */
+		ret = rpmsg_sendto(eRdev.ept, NULL, 0, 1);
+		if (ret && (ret != -EOPNOTSUPP))
+			LOG_ERR("rpmsg_sendto(power off) fail: %d\n", ret);
+	}
 
-
+out:
 	return count;
-
-
 }
+
 static const struct kobj_attribute mnoc_log_lv_attr =
 	__ATTR(mnoc_rv_log_lv, 0660, mnoc_rvlog_show,
 		mnoc_rvlog_store);
@@ -169,7 +183,7 @@ int mnoc_rv_setup(struct apusys_core_info *info)
 {
 	int ret = 0;
 
-	pr_info("%s in\n", __func__);
+	LOG_RV_DBG("%s +\n", __func__);
 
 	memset(&eRdev, 0, sizeof(eRdev));
 
@@ -192,3 +206,8 @@ int mnoc_rv_setup(struct apusys_core_info *info)
 	return ret;
 }
 
+void mnoc_rv_clear(void)
+{
+	unregister_rpmsg_driver(&mnoc_rpmsg_driver);
+	kobject_del(eRdev.mnocRV_root);
+}

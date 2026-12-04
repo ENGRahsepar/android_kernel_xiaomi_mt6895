@@ -47,8 +47,7 @@ void get_datas(struct apu_gov_data *gov_data, struct apu_gov_data **pgov_data,
 	if (dev)
 		*dev = pdev;
 }
-
-int apu_cmp(void *priv, struct list_head *a, struct list_head *b)
+int apu_cmp(void *priv, const struct list_head *a, const struct list_head *b)
 {
 	struct apu_req *ta, *tb;
 
@@ -91,10 +90,11 @@ free_passdata:
 void apu_dump_list(struct apu_gov_data *gov_data)
 {
 	struct apu_req *ptr;
-	char buffer[__LOG_BUF_LEN];
+	char *buffer = NULL;
 	int n_pos = 0;
 
 	if (apupw_dbg_get_loglvl() >= VERBOSE_LVL) {
+		buffer = kmalloc(__LOG_BUF_LEN, GFP_KERNEL);
 		n_pos += scnprintf(buffer + n_pos, (sizeof(buffer) - n_pos),
 				   "[%s] head:", apu_dev_name(gov_data->this->dev.parent));
 		list_for_each_entry(ptr, &gov_data->head, list)
@@ -107,48 +107,58 @@ void apu_dump_list(struct apu_gov_data *gov_data)
 						   "->%s[%d]",
 						   apu_dev_name(ptr->dev), ptr->value);
 		pr_info("%s", buffer);
+		kfree(buffer);
 	}
 }
 
 void apu_dump_pe_gov(struct apu_dev *ad, struct list_head *head)
 {
 	struct apu_req *ptr;
-	char buffer[__LOG_BUF_LEN];
+	char *buffer = NULL;
 	int n_pos = 0;
 
 	if (apupw_dbg_get_loglvl() >= VERBOSE_LVL) {
+		buffer = kmalloc(__LOG_BUF_LEN, GFP_KERNEL);
 		n_pos += scnprintf(buffer + n_pos, (sizeof(buffer) - n_pos),
-				   "[%s][pe_gov] head:", ad->name);
-		list_for_each_entry(ptr, head, list)
-				n_pos += scnprintf(buffer + n_pos, (sizeof(buffer) - n_pos),
-						   "->%s[%d]",
-						   apu_dev_name(ptr->dev), ptr->value);
+			"[%s][pe_gov] head:", ad->name);
+		list_for_each_entry(ptr, head, list) {
+			n_pos += scnprintf(buffer + n_pos, (sizeof(buffer) - n_pos),
+					"->%s[%d]",
+					apu_dev_name(ptr->dev), ptr->value);
+		}
 		pr_info("%s", buffer);
+		kfree(buffer);
 	}
 }
 
 int apu_gov_setup(struct apu_dev *ad, void *data)
 {
 	const struct apu_plat_data *apu_data = data;
-	struct apu_gov_data *gov_data, *parent_gov;
+	struct apu_gov_data *gov_data, *parent_gov = NULL;
 
 	gov_data = (struct apu_gov_data *)ad->df->data;
 	get_datas(gov_data, &parent_gov, NULL, NULL);
 
+	/* cp df->max_state, freq_table to profile */
+	ad->df->profile->max_state = ad->df->max_state;
+	ad->df->profile->freq_table = ad->df->freq_table;
 	gov_data->max_opp = ad->df->profile->max_state - 1;
-	ad->opp_div = DIV_ROUND_CLOSEST(BOOST_MAX, ad->df->profile->max_state);
 
 	/*
 	 * Put threshold_volt and child_volt_limit at last,
 	 * since it needs devfreq->profile->table
 	 */
-	if (apu_data->threshold_volt)
+	if (apu_data->threshold_volt && ad->threshold_opp == -EINVAL)
 		gov_data->threshold_opp = apu_volt2opp(ad, apu_data->threshold_volt);
+	else if (ad->threshold_opp >= 0)
+		gov_data->threshold_opp = ad->threshold_opp;
 	else
 		gov_data->threshold_opp = -EINVAL;
 
-	if (apu_data->child_volt_limit)
+	if (apu_data->child_volt_limit && ad->child_opp_limit == -EINVAL)
 		gov_data->child_opp_limit = apu_volt2opp(ad, apu_data->child_volt_limit);
+	else if (ad->child_opp_limit >= 0)
+		gov_data->child_opp_limit = ad->child_opp_limit;
 	else
 		gov_data->child_opp_limit = -EINVAL;
 
@@ -179,7 +189,7 @@ int apu_gov_setup(struct apu_dev *ad, void *data)
 
 void apu_gov_unsetup(struct apu_dev *ad)
 {
-	struct apu_gov_data *gov_data, *parent_gov;
+	struct apu_gov_data *gov_data, *parent_gov = NULL;
 
 	gov_data = (struct apu_gov_data *)ad->df->data;
 	get_datas(gov_data, &parent_gov, NULL, NULL);

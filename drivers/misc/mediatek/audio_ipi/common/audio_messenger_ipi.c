@@ -9,9 +9,7 @@
 #include <linux/spinlock.h>
 #include <linux/errno.h>
 
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-#include <scp_ipi.h>
-#endif
+#include <scp_audio_ipi.h>
 
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 #include <adsp_helper.h>
@@ -147,6 +145,10 @@ bool check_print_msg_info(const struct ipi_msg_t *p_ipi_msg)
 	if (p_ipi_msg == NULL)
 		return false;
 
+	if (p_ipi_msg->task_scene == TASK_SCENE_AUD_DAEMON_A &&
+		p_ipi_msg->msg_id == AUDIO_DSP_TASK_DVFS_VOTE)
+		return true;
+
 	if (p_ipi_msg->msg_id == AUDIO_DSP_TASK_OPEN ||
 	    p_ipi_msg->msg_id == AUDIO_DSP_TASK_CLOSE ||
 	    p_ipi_msg->msg_id == AUDIO_DSP_TASK_HWPARAM ||
@@ -167,13 +169,24 @@ bool check_print_msg_info(const struct ipi_msg_t *p_ipi_msg)
 	    p_ipi_msg->msg_id == AUDIO_DSP_TASK_DLCOPY)
 		return false;
 
+	if (p_ipi_msg->task_scene == TASK_SCENE_DYNAMIC &&
+	    p_ipi_msg->msg_id == AUDIO_DSP_TASK_DLCOPY)
+		return false;
+
 	if (p_ipi_msg->task_scene == TASK_SCENE_VOIP &&
 	    p_ipi_msg->msg_id == AUDIO_DSP_TASK_DLCOPY)
 		return false;
 
 	if ((p_ipi_msg->task_scene == TASK_SCENE_CAPTURE_UL1 ||
 	     p_ipi_msg->task_scene == TASK_SCENE_CAPTURE_RAW ||
-	     p_ipi_msg->task_scene == TASK_SCENE_BLEUL) &&
+	     p_ipi_msg->task_scene == TASK_SCENE_BLEUL ||
+	     p_ipi_msg->task_scene == TASK_SCENE_BTUL ||
+	     p_ipi_msg->task_scene == TASK_SCENE_HFCALL_DL ||
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	     p_ipi_msg->task_scene == TASK_SCENE_CAPTURE_MCH ||
+#endif
+	     p_ipi_msg->task_scene == TASK_SCENE_UL_PROCESS ||
+	     p_ipi_msg->task_scene == TASK_SCENE_UL_PROCESS2) &&
 	    (p_ipi_msg->msg_id == AUDIO_DSP_TASK_ULCOPY))
 		return false;
 
@@ -182,6 +195,16 @@ bool check_print_msg_info(const struct ipi_msg_t *p_ipi_msg)
 		return false;
 
 	if (p_ipi_msg->task_scene == TASK_SCENE_SPATIALIZER &&
+	    p_ipi_msg->msg_id == AUDIO_DSP_TASK_DLCOPY)
+		return false;
+
+	if ((p_ipi_msg->task_scene == TASK_SCENE_USB_DL ||
+	     p_ipi_msg->task_scene == TASK_SCENE_USB_UL) &&
+	    (p_ipi_msg->msg_id == 0x1234 ||
+	     p_ipi_msg->msg_id == 0x5678))
+		return false;
+
+	if (p_ipi_msg->task_scene == TASK_SCENE_HFCALL_MUSIC &&
 		p_ipi_msg->msg_id == AUDIO_DSP_TASK_DLCOPY)
 		return false;
 
@@ -189,6 +212,26 @@ bool check_print_msg_info(const struct ipi_msg_t *p_ipi_msg)
 	    p_ipi_msg->ack_type == AUDIO_IPI_MSG_ACK_BACK)
 		return true;
 
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	if ((p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK0 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK1 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK2 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK3 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK4 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK5 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK6 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK7 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK8 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK9 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK10 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK11 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK12 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK13 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK14 ||
+	    p_ipi_msg->task_scene == TASK_SCENE_PLAYBACK15) &&
+	    (p_ipi_msg->msg_id == AUDIO_DSP_TASK_DLCOPY))
+		return false;
+#endif
 	return false;
 }
 
@@ -235,22 +278,20 @@ static void audio_ipi_msg_dispatcher(int id, void *data, unsigned int len)
 
 void audio_messenger_ipi_init(void)
 {
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
 	int ret_scp = 0;
-#endif
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 	int ret_adsp = 0;
 #endif
 	int i = 0;
 
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-	ret_scp = scp_ipi_registration(
-			  IPI_AUDIO,
-			  audio_ipi_msg_dispatcher,
-			  "audio");
-	if (ret_scp != 0)
-		pr_notice("scp_ipi_registration fail!!");
-#endif
+	if (is_audio_scp_support()) {
+		ret_scp = scp_audio_ipi_registration(
+			   SCP_AUDIO_IPI_AUDIO,
+			   audio_ipi_msg_dispatcher,
+			   "audio");
+		if (ret_scp != 0)
+			pr_notice("scp_audio_ipi_registration fail!!");
+	}
 
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 	ret_adsp = adsp_ipi_registration(
@@ -565,5 +606,3 @@ RECV_BUF_EXIT:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(audio_recv_ipi_buf_from_dsp);
-
-

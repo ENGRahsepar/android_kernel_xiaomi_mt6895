@@ -331,11 +331,12 @@ void mdla_util_apu_pmu_update(struct mdla_dev *mdla_info,
 	if (result.cmd_id == mdla_info->max_cmd_id) {
 		if (unlikely(mdla_dbg_read_u32(FS_KLOG) & MDLA_DBG_PMU)) {
 			struct mdla_pmu_result check;
+			struct mdla_pmu_result *p =
+				container_of(desc, struct mdla_pmu_result,
+						cmd_id);
 
-			memset((void *)&check, 0, sizeof(struct mdla_pmu_result));
+			memcpy(&check, p, sizeof(check));
 			check.cmd_len = ((struct mdla_pmu_result *)base)->cmd_len;
-
-			memcpy((void *)&(check.cmd_id), desc, sz);
 
 			mdla_pmu_debug("[-] check cmd_len: %d\n", check.cmd_len);
 			mdla_pmu_debug("[-] check offset: %d\n", offset);
@@ -548,11 +549,11 @@ void mdla_util_io_set_addr(struct mdla_reg_ctl *reg_ctl)
 	io_ops.cmde.read       = mdla_reg_read;
 	io_ops.cmde.write      = mdla_reg_write;
 	io_ops.cmde.set_b      = mdla_reg_set_b;
-	io_ops.cmde.clr_b      = mdla_biu_clr_b;
+	io_ops.cmde.clr_b      = mdla_reg_clr_b;
 	io_ops.biu.read        = mdla_biu_read;
 	io_ops.biu.write       = mdla_biu_write;
 	io_ops.biu.set_b       = mdla_biu_set_b;
-	io_ops.biu.clr_b       = mdla_reg_clr_b;
+	io_ops.biu.clr_b       = mdla_biu_clr_b;
 }
 
 void mdla_util_io_set_extra_addr(int type,

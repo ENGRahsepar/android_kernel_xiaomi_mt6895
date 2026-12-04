@@ -721,10 +721,13 @@ static int jdi_unprepare(struct drm_panel *panel)
 			devm_gpiod_get_index(ctx->dev, "bias", 0, GPIOD_OUT_HIGH);
 		gpiod_set_value(ctx->bias_pos, 0);
 		devm_gpiod_put(ctx->dev, ctx->bias_pos);
-	} else if (ctx->gate_ic == 4831) {
+	}
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	else if (ctx->gate_ic == 4831) {
 		_gate_ic_i2c_panel_bias_enable(0);
 		_gate_ic_Power_off();
 	}
+#endif
 	ctx->error = 0;
 	ctx->prepared = false;
 
@@ -760,10 +763,13 @@ static int jdi_prepare(struct drm_panel *panel)
 			devm_gpiod_get_index(ctx->dev, "bias", 1, GPIOD_OUT_HIGH);
 		gpiod_set_value(ctx->bias_neg, 1);
 		devm_gpiod_put(ctx->dev, ctx->bias_neg);
-	} else if (ctx->gate_ic == 4831) {
+	}
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	else if (ctx->gate_ic == 4831) {
 		_gate_ic_Power_on();
 		_gate_ic_i2c_panel_bias_enable(1);
 	}
+#endif
 #ifndef BYPASSI2C
 	_lcm_i2c_write_bytes(0x0, 0xf);
 	_lcm_i2c_write_bytes(0x1, 0xf);
@@ -806,11 +812,11 @@ static int jdi_enable(struct drm_panel *panel)
 }
 
 static const struct drm_display_mode default_mode = {
-	.clock = 307959,
+	.clock = 310353,
 	.hdisplay = 1080,
-	.hsync_start = 1080 + 910,//HFP
-	.hsync_end = 1080 + 910 + 12,//HSA
-	.htotal = 1080 + 910 + 12 + 56,//HBP
+	.hsync_start = 1080 + 926,//HFP
+	.hsync_end = 1080 + 926 + 12,//HSA
+	.htotal = 1080 + 926 + 12 + 56,//HBP
 	.vdisplay = 2400,
 	.vsync_start = 2400 + 74,//VFP
 	.vsync_end = 2400 + 74 + 10,//VSA
@@ -818,11 +824,11 @@ static const struct drm_display_mode default_mode = {
 };
 
 static const struct drm_display_mode performance_mode_90hz = {
-	.clock = 355096,
+	.clock = 356442,
 	.hdisplay = 1080,
-	.hsync_start = 1080 + 434,//HFP
-	.hsync_end = 1080 + 434 + 12,//HSA
-	.htotal = 1080 + 434 + 12 + 56,//HBP
+	.hsync_start = 1080 + 440,//HFP
+	.hsync_end = 1080 + 440 + 12,//HSA
+	.htotal = 1080 + 440 + 12 + 56,//HBP
 	.vdisplay = 2400,
 	.vsync_start = 2400 + 74,//VFP
 	.vsync_end = 2400 + 74 + 10,//VSA
@@ -830,11 +836,11 @@ static const struct drm_display_mode performance_mode_90hz = {
 };
 
 static const struct drm_display_mode performance_mode_144hz = {
-	.clock = 439582,
+	.clock = 443173,
 	.hdisplay = 1080,
-	.hsync_start = 1080 + 76,//HFP
-	.hsync_end = 1080 + 76 + 12,//HSA
-	.htotal = 1080 + 76 + 12 + 56,//HBP
+	.hsync_start = 1080 + 86,//HFP
+	.hsync_end = 1080 + 86 + 12,//HSA
+	.htotal = 1080 + 86 + 12 + 56,//HBP
 	.vdisplay = 2400,
 	.vsync_start = 2400 + 74,//VFP
 	.vsync_end = 2400 + 74 + 10,//VSA
@@ -843,7 +849,7 @@ static const struct drm_display_mode performance_mode_144hz = {
 
 #if defined(CONFIG_MTK_PANEL_EXT)
 static struct mtk_panel_params ext_params = {
-	.pll_clk = 648,
+	.pll_clk = 651,
 	.vfp_low_power = 900,
 	.cust_esd_check = 1,
 	.esd_check_enable = 1,
@@ -899,7 +905,7 @@ static struct mtk_panel_params ext_params = {
 		.rc_tgt_offset_hi = 3,
 		.rc_tgt_offset_lo = 3,
 		},
-	.data_rate = 1296,
+	.data_rate = 1302,
 	.lfr_enable = 0,
 	.lfr_minimum_fps = 60,
 	.dyn_fps = {
@@ -923,7 +929,7 @@ static struct mtk_panel_params ext_params = {
 };
 
 static struct mtk_panel_params ext_params_90hz = {
-	.pll_clk = 648,
+	.pll_clk = 651,
 	.vfp_low_power = 1320,
 	.cust_esd_check = 1,
 	.esd_check_enable = 1,
@@ -979,7 +985,7 @@ static struct mtk_panel_params ext_params_90hz = {
 		.rc_tgt_offset_hi = 3,
 		.rc_tgt_offset_lo = 3,
 		},
-	.data_rate = 1296,
+	.data_rate = 1302,
 	.lfr_enable = 0,
 	.lfr_minimum_fps = 60,
 	.dyn_fps = {
@@ -1003,7 +1009,7 @@ static struct mtk_panel_params ext_params_90hz = {
 };
 
 static struct mtk_panel_params ext_params_144hz = {
-	.pll_clk = 648,
+	.pll_clk = 651,
 	.vfp_low_power = 3560,
 	.cust_esd_check = 1,
 	.esd_check_enable = 1,
@@ -1059,7 +1065,7 @@ static struct mtk_panel_params ext_params_144hz = {
 		.rc_tgt_offset_hi = 3,
 		.rc_tgt_offset_lo = 3,
 		},
-	.data_rate = 1296,
+	.data_rate = 1302,
 	.lfr_enable = 0,
 	.lfr_minimum_fps = 60,
 	.dyn_fps = {
@@ -1184,6 +1190,11 @@ static int mode_switch(struct drm_panel *panel,
 {
 	int ret = 0;
 	struct drm_display_mode *m = get_mode_by_id_hfp(connector, dst_mode);
+
+	if (!m) {
+		pr_err("ERROR!! drm_display_mode m is null\n");
+		return -ENOMEM;
+	}
 
 	pr_info("%s cur_mode = %d dst_mode %d\n", __func__, cur_mode, dst_mode);
 
@@ -1345,7 +1356,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
-			MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET |
+			MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET |
 			MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ret = of_property_read_u32(dev->of_node, "gate-ic", &value);
@@ -1410,7 +1421,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int jdi_remove(struct mipi_dsi_device *dsi)
+static void jdi_remove(struct mipi_dsi_device *dsi)
 {
 	struct jdi *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -1424,7 +1435,6 @@ static int jdi_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id jdi_of_match[] = {

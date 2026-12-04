@@ -32,6 +32,8 @@
 #include "apusys_core.h"
 #include "sw_logger.h"
 
+#define APUSYS_RV_DEBUG_INFO_DUMP (1)
+
 #define SW_LOGGER_DEV_NAME "apu_sw_logger"
 #define BYPASS_IOMMU (0)
 
@@ -78,6 +80,8 @@ struct sw_logger_seq_data {
 	uint32_t overflow_flg;
 	int i;
 	int is_finished;
+	int is_debug_info_dump;
+	int is_debug_info_dump_finished;
 	char *data;
 };
 
@@ -179,9 +183,14 @@ static int sw_logger_buf_alloc(struct device *dev)
 
 static void apu_sw_log_level_ipi_handler(void *data, unsigned int len, void *priv)
 {
+	int ret;
 	unsigned int log_level = *(unsigned int *)data;
 
 	LOGGER_INFO("log_level = 0x%x (%d)\n", log_level, len);
+
+	ret = apu_power_on_off(g_apu->pdev, APU_IPI_LOG_LEVEL, 0, 1);
+	if (ret && ret != -EOPNOTSUPP)
+		LOGGER_ERR("apu_power_on_off fail(%d)\n", ret);
 }
 
 int sw_logger_config_init(struct mtk_apu *apu)
@@ -209,10 +218,7 @@ int sw_logger_config_init(struct mtk_apu *apu)
 			LOGGER_ERR("%s: sw_logger_buf_alloc fail\n", __func__);
 			return ret;
 		}
-		(void)mrdump_mini_add_extra_file(
-				(unsigned long)sw_log_buf,
-				__pa_nodebug(sw_log_buf),
-				APU_LOG_SIZE, "APUSYS_RV_SW_LOG");
+		/* TODO, mrdump */
 	}
 
 	spin_lock_irqsave(&sw_logger_spinlock, flags);
@@ -246,7 +252,7 @@ int sw_logger_ipi_init(struct mtk_apu *apu)
 
 	g_apu = apu;
 
-	ret = apu_ipi_register(g_apu, APU_IPI_LOG_LEVEL,
+	ret = apu_ipi_register(g_apu, APU_IPI_LOG_LEVEL, NULL,
 			apu_sw_log_level_ipi_handler, NULL);
 	if (ret)
 		LOGGER_ERR("Fail in apu_sw_log_level_ipi_init\n");
@@ -263,9 +269,12 @@ static ssize_t set_debuglv(struct file *flip,
 						   const char __user *buffer,
 						   size_t count, loff_t *f_pos)
 {
-	char *tmp, *cursor;
+	char *tmp;
 	int ret;
 	unsigned int input = 0;
+
+	if (count + 1 >= 16)
+		return -ENOMEM;
 
 	tmp = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp)
@@ -273,27 +282,34 @@ static ssize_t set_debuglv(struct file *flip,
 
 	ret = copy_from_user(tmp, buffer, count);
 	if (ret) {
-		LOGGER_ERR("copy_from_user failed, ret=%d\n", ret);
-		kfree(tmp);
-		return count;
+		LOGGER_ERR("copy_from_user failed (%d)\n", ret);
+		goto out;
 	}
 
 	tmp[count] = '\0';
-	cursor = tmp;
-	ret = kstrtouint(cursor, 0, &input);
+	ret = kstrtouint(tmp, 16, &input);
+	if (ret) {
+		LOGGER_ERR("kstrtouint failed (%d)\n", ret);
+		goto out;
+	}
 
 	LOGGER_INFO("set uP debug lv = 0x%x\n", input);
 
 	sw_ipi_loglv_data.level = input;
+
+	ret = apu_power_on_off(g_apu->pdev, APU_IPI_LOG_LEVEL, 1, 0);
+	if (ret && ret != -EOPNOTSUPP) {
+		LOGGER_ERR("apu_power_on_off fail(%d)\n", ret);
+		goto out;
+	}
 
 	ret = apu_ipi_send(g_apu, APU_IPI_LOG_LEVEL,
 			&sw_ipi_loglv_data, sizeof(sw_ipi_loglv_data), 1000);
 
 	if (ret)
 		LOGGER_ERR("Failed for sw_logger log level send.\n");
-
+out:
 	kfree(tmp);
-
 	return count;
 }
 
@@ -302,7 +318,7 @@ static const struct proc_ops apusys_debug_fops = {
 	.proc_read = show_debuglv,
 	.proc_write = set_debuglv,
 	.proc_lseek = seq_lseek,
-	.proc_release = seq_release,
+	.proc_release = single_release,
 };
 
 static ssize_t show_debugAttr(struct file *filp, char __user *buffer,
@@ -314,8 +330,8 @@ static ssize_t show_debugAttr(struct file *filp, char __user *buffer,
 
 	if (sw_log_buf) {
 		len += scnprintf(buf + len, sizeof(buf) - len,
-						"sw_log_buf = 0x%llx\n",
-						sw_log_buf);
+						"sw_log_buf = 0x%lx\n",
+						(unsigned long)sw_log_buf);
 
 		spin_lock_irqsave(&sw_logger_spinlock, flags);
 		len += scnprintf(buf + len, sizeof(buf) - len,
@@ -341,9 +357,12 @@ static ssize_t set_debugAttr(struct file *flip,
 						     const char __user *buffer,
 						     size_t count, loff_t *f_pos)
 {
-	char *tmp, *cursor;
+	char *tmp;
 	int ret;
 	unsigned int input = 0;
+
+	if (count + 1 >= 16)
+		return -ENOMEM;
 
 	tmp = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp)
@@ -351,22 +370,23 @@ static ssize_t set_debugAttr(struct file *flip,
 
 	ret = copy_from_user(tmp, buffer, count);
 	if (ret) {
-		LOGGER_ERR("copy_from_user failed, ret=%d\n", ret);
-		kfree(tmp);
-		return count;
+		LOGGER_ERR("copy_from_user failed (%d)\n", ret);
+		goto out;
 	}
 
 	tmp[count] = '\0';
-	cursor = tmp;
-	ret = kstrtouint(cursor, 10, &input);
+	ret = kstrtouint(tmp, 10, &input);
+	if (ret) {
+		LOGGER_ERR("kstrtouint failed (%d)\n", ret);
+		goto out;
+	}
 
 	LOGGER_INFO("set debug lv = %d\n", input);
 
 	if (input <= DEBUG_LOG_DEBUG)
 		g_sw_logger_log_lv = input;
-
+out:
 	kfree(tmp);
-
 	return count;
 }
 
@@ -375,7 +395,7 @@ static const struct proc_ops sw_logger_attr_fops = {
 	.proc_read = show_debugAttr,
 	.proc_write = set_debugAttr,
 	.proc_lseek = seq_lseek,
-	.proc_release = seq_release,
+	.proc_release = single_release,
 };
 
 /**
@@ -404,11 +424,8 @@ static void *seq_start(struct seq_file *s, loff_t *pos)
 	} else {
 		r_ptr = g_log_r_ptr;
 	}
-	/*
-	 * Since we dump full log,
-	 * skip overflow_flg = ioread32(LOG_OV_FLG);
-	 */
-	overflow_flg = 0;
+
+	overflow_flg = ioread32(LOG_OV_FLG);
 	spin_unlock_irqrestore(&sw_logger_spinlock, flags);
 
 	sw_logger_buf_invalidate();
@@ -416,8 +433,18 @@ static void *seq_start(struct seq_file *s, loff_t *pos)
 	LOGGER_INFO("w_ptr = %d, r_ptr = %d, overflow_flg = %d\n",
 		w_ptr, r_ptr, overflow_flg);
 
+	if (APUSYS_RV_DEBUG_INFO_DUMP && pSeqData != NULL &&
+		pSeqData->is_debug_info_dump && !pSeqData->is_debug_info_dump_finished)
+		return pSeqData;
+
 	if (w_ptr == r_ptr && overflow_flg == 0) {
 		g_log_r_ptr = U32_MAX;
+
+		if (APUSYS_RV_DEBUG_INFO_DUMP && pSeqData != NULL &&
+			pSeqData->is_debug_info_dump == 1 &&
+			pSeqData->is_debug_info_dump_finished == 0)
+			return pSeqData;
+
 		return NULL;
 	}
 
@@ -433,9 +460,11 @@ static void *seq_start(struct seq_file *s, loff_t *pos)
 			else
 				pSeqData->i = w_ptr;
 			pSeqData->is_finished = 0;
+			pSeqData->is_debug_info_dump = 0;
+			pSeqData->is_debug_info_dump_finished = 0;
 		}
 	}
-	LOGGER_INFO("%s v = 0x%x\n", __func__, pSeqData);
+	LOGGER_INFO("%s v = 0x%lx\n", __func__, (unsigned long)pSeqData);
 
 	return pSeqData;
 }
@@ -519,7 +548,7 @@ static void *seq_startl(struct seq_file *s, loff_t *pos)
 		return NULL;
 	}
 
-	LOGGER_INFO("%s v = 0x%x\n", __func__, pSeqData_lock);
+	LOGGER_INFO("%s v = 0x%lx\n", __func__, (unsigned long)pSeqData_lock);
 
 	return pSeqData_lock;
 }
@@ -541,9 +570,11 @@ static void *seq_next(struct seq_file *s, void *v, loff_t *pos)
 		__func__, pSData->w_ptr, pSData->r_ptr, pSData->i,
 		pSData->overflow_flg);
 
+	if (APUSYS_RV_DEBUG_INFO_DUMP && pSeqData->is_debug_info_dump)
+		return NULL;
+
 	pSData->i = (pSData->i + LOG_LINE_MAX_LENS) % APU_LOG_SIZE;
 	g_log_r_ptr = pSData->i;
-
 	/* prevent kernel warning */
 	*pos = pSData->i;
 
@@ -598,11 +629,13 @@ static void *seq_next_lock(struct seq_file *s, void *v, loff_t *pos)
 static void seq_stop(struct seq_file *s, void *v)
 {
 	unsigned long flags;
+	struct mtk_apu_hw_ops *hw_ops;
 
-	LOGGER_INFO("%s v = 0x%x\n", __func__, v);
+	LOGGER_INFO("%s v = 0x%lx\n", __func__, (unsigned long)v);
 
 	if (pSeqData != NULL) {
 		if (pSeqData->is_finished == 1) {
+
 			spin_lock_irqsave(&sw_logger_spinlock, flags);
 			iowrite32(pSeqData->i, LOG_R_PTR);
 			/* fixme: assume next overflow won't happen
@@ -611,19 +644,27 @@ static void seq_stop(struct seq_file *s, void *v)
 			iowrite32(0, LOG_OV_FLG);
 			spin_unlock_irqrestore(&sw_logger_spinlock, flags);
 
+			if (APUSYS_RV_DEBUG_INFO_DUMP && g_apu) {
+				hw_ops = &g_apu->platdata->ops;
+				if (hw_ops->debug_info_dump && pSeqData->is_debug_info_dump == 0) {
+					pSeqData->is_debug_info_dump = 1;
+					return;
+				}
+			}
+
 			if (v != NULL)
 				kfree(v);
 			else {
-				LOGGER_INFO(" %s free v FAIL!\n", __func__, v);
+				LOGGER_INFO(" %s free v FAIL!\n", __func__);
 				if (pSeqData != NULL) {
 					LOGGER_INFO(
-						"%s free pSeqData = 0x%x\n",
-						__func__, pSeqData);
+						"%s free pSeqData = 0x%lx\n",
+						__func__, (unsigned long)pSeqData);
 					kfree(pSeqData);
 				} else
 					LOGGER_ERR(
-						"%s free pSeqData = 0x%x FAIL!\n",
-						__func__, pSeqData);
+						"%s free pSeqData = 0x%lx FAIL!\n",
+						__func__, (unsigned long)pSeqData);
 			}
 			pSeqData = NULL;
 		}
@@ -635,7 +676,7 @@ static void seq_stop(struct seq_file *s, void *v)
  */
 static void seq_stopl(struct seq_file *s, void *v)
 {
-	LOGGER_INFO("%s v = 0x%x\n", __func__, v);
+	LOGGER_INFO("%s v = 0x%lx\n", __func__, (unsigned long)v);
 }
 
 /**
@@ -644,24 +685,39 @@ static void seq_stopl(struct seq_file *s, void *v)
 static int seq_show(struct seq_file *s, void *v)
 {
 	struct sw_logger_seq_data *pSData = v;
+	struct mtk_apu_hw_ops *hw_ops;
 #ifdef SW_LOGGER_DEBUG
 	unsigned int i;
 #else
-	static unsigned int prevIsBinary = 0;
+	static unsigned int prevIsBinary;
 #endif
 
-	LOGGER_INFO("%s in", __func__);
+	LOGGER_INFO("%s +\n", __func__);
+
+	if (APUSYS_RV_DEBUG_INFO_DUMP && pSeqData->is_debug_info_dump) {
+		if (g_apu) {
+			hw_ops = &g_apu->platdata->ops;
+			if (hw_ops->debug_info_dump) {
+				pr_info("%s: is_debug_info_dump = %d, is_debug_info_dump_finished = %d\n",
+					__func__, pSeqData->is_debug_info_dump,
+					pSeqData->is_debug_info_dump_finished);
+				hw_ops->debug_info_dump(g_apu, s);
+			}
+			pSeqData->is_debug_info_dump_finished = 1;
+		}
+		return 0;
+	}
 
 #ifdef SW_LOGGER_DEBUG
 	if ((sw_log_buf[pSData->i] == 0xA5) &&
 		(sw_log_buf[pSData->i+1] == 0xA5)) {
-		seq_printf(s, "dbglog[%d,%d,%d] = ",
+		seq_puts(s, "dbglog[%d,%d,%d] = ",
 			pSData->w_ptr, pSData->r_ptr, pSData->i);
 		for (i = 0; i < LOG_LINE_MAX_LENS; i++)
-			seq_printf(s, "%02X", sw_log_buf + pSData->i + i);
-		seq_printf(s, "\n");
+			seq_puts(s, "%02X", sw_log_buf + pSData->i + i);
+		seq_puts(s, "\n");
 	} else
-		seq_printf(s, "dbglog[%d,%d,%d] = %s",
+		seq_puts(s, "dbglog[%d,%d,%d] = %s",
 			pSData->w_ptr, pSData->r_ptr, pSData->i,
 			(sw_log_buf + pSData->i));
 #else
@@ -671,10 +727,9 @@ static int seq_show(struct seq_file *s, void *v)
 		seq_write(s, sw_log_buf + pSData->i, LOG_LINE_MAX_LENS);
 	} else {
 		if (prevIsBinary)
-			seq_printf(s, "\n");
+			seq_puts(s, "\n");
 		prevIsBinary = 0;
-		seq_printf(s, "%s",
-			sw_log_buf + pSData->i);
+		seq_puts(s, sw_log_buf + pSData->i);
 	}
 #endif
 
@@ -687,7 +742,7 @@ static int seq_showl(struct seq_file *s, void *v)
 #ifdef SW_LOGGER_DEBUG
 	unsigned int i;
 #else
-	static unsigned int prevIsBinary = 0;
+	static unsigned int prevIsBinary;
 #endif
 
 	LOGGER_INFO("%s in: %s", __func__,
@@ -697,13 +752,13 @@ static int seq_showl(struct seq_file *s, void *v)
 	if (pSData->i != pSData->w_ptr) {
 		if ((sw_log_buf[pSData->i] == 0xA5) &&
 			(sw_log_buf[pSData->i+1] == 0xA5)) {
-			seq_printf(s, "dbglog[%d,%d,%d] = ",
+			seq_puts(s, "dbglog[%d,%d,%d] = ",
 				pSData->w_ptr, pSData->r_ptr, pSData->i);
 			for (i = 0; i < LOG_LINE_MAX_LENS; i++)
-				seq_printf(s, "%02X", sw_log_buf + pSData->i + i);
-			seq_printf(s, "\n");
+				seq_puts(s, "%02X", sw_log_buf + pSData->i + i);
+			seq_puts(s, "\n");
 		} else
-			seq_printf(s, "dbglog[%d,%d,%d] = %s",
+			seq_puts(s, "dbglog[%d,%d,%d] = %s",
 				pSData->w_ptr, pSData->r_ptr, pSData->i,
 				(sw_log_buf + pSData->i));
 	}
@@ -715,10 +770,9 @@ static int seq_showl(struct seq_file *s, void *v)
 			seq_write(s, sw_log_buf + pSData->i, LOG_LINE_MAX_LENS);
 		} else {
 			if (prevIsBinary)
-				seq_printf(s, "\n");
+				seq_puts(s, "\n");
 			prevIsBinary = 0;
-			seq_printf(s, "%s",
-				sw_log_buf + pSData->i);
+			seq_puts(s, sw_log_buf + pSData->i);
 		}
 	}
 #endif
@@ -918,7 +972,7 @@ static int sw_logger_create_procfs(struct device *dev)
 	}
 
 	/* create device table info */
-	log_devinfo = proc_create("log", 0444,
+	log_devinfo = proc_create("log", 0440,
 		log_root, &apusys_debug_fops);
 	ret = IS_ERR_OR_NULL(log_devinfo);
 	if (ret) {
@@ -927,7 +981,7 @@ static int sw_logger_create_procfs(struct device *dev)
 		goto out;
 	}
 
-	log_seqlog = proc_create("seq_log", 0444,
+	log_seqlog = proc_create("seq_log", 0440,
 		log_root, &sw_loggerSeqLog_ops);
 	ret = IS_ERR_OR_NULL(log_seqlog);
 	if (ret) {
@@ -936,7 +990,7 @@ static int sw_logger_create_procfs(struct device *dev)
 		goto out;
 	}
 
-	log_seqlogL = proc_create("seq_logl", 0444,
+	log_seqlogL = proc_create("seq_logl", 0440,
 		log_root, &sw_loggerSeqLogL_ops);
 	ret = IS_ERR_OR_NULL(log_seqlogL);
 	if (ret) {
@@ -945,7 +999,7 @@ static int sw_logger_create_procfs(struct device *dev)
 		goto out;
 	}
 
-	log_devattr = proc_create("attr", 0444,
+	log_devattr = proc_create("attr", 0440,
 		log_root, &sw_logger_attr_fops);
 
 	ret = IS_ERR_OR_NULL(log_devattr);
@@ -969,7 +1023,7 @@ static int sw_logger_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	int ret = 0;
 
-	dev_info(sw_logger_dev, "%s in", __func__);
+	dev_info(sw_logger_dev, "%s +", __func__);
 
 	sw_logger_dev = dev;
 
@@ -1020,7 +1074,7 @@ remove_procfs:
 	return ret;
 }
 
-static int sw_logger_remove(struct platform_device *pdev)
+static void sw_logger_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 
@@ -1033,8 +1087,6 @@ static int sw_logger_remove(struct platform_device *pdev)
 		dma_free_coherent(dev, APU_LOG_SIZE,
 			sw_log_buf, handle);
 	}
-
-	return 0;
 }
 
 static const struct of_device_id apusys_sw_logger_of_match[] = {
@@ -1057,7 +1109,7 @@ int sw_logger_init(struct apusys_core_info *info)
 {
 	int ret = 0;
 
-	dev_info(sw_logger_dev, "%s in", __func__);
+	dev_info(sw_logger_dev, "%s +", __func__);
 
 	allow_signal(SIGKILL);
 

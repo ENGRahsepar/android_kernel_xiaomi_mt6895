@@ -157,7 +157,7 @@ static int dw9800w_power_off(struct dw9800w_device *dw9800w)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = dw9800w_release(dw9800w);
 	if (ret)
@@ -175,6 +175,8 @@ static int dw9800w_power_off(struct dw9800w_device *dw9800w)
 		ret = pinctrl_select_state(dw9800w->vcamaf_pinctrl,
 					dw9800w->vcamaf_off);
 
+	LOG_INF("-\n");
+
 	return ret;
 }
 
@@ -182,7 +184,7 @@ static int dw9800w_power_on(struct dw9800w_device *dw9800w)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = regulator_enable(dw9800w->vin);
 	if (ret < 0)
@@ -208,6 +210,8 @@ static int dw9800w_power_on(struct dw9800w_device *dw9800w)
 	ret = dw9800w_init(dw9800w);
 	if (ret < 0)
 		goto fail;
+
+	LOG_INF("-\n");
 
 	return 0;
 
@@ -248,8 +252,6 @@ static int dw9800w_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	int ret;
 	struct dw9800w_device *dw9800w = sd_to_dw9800w_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
-
 	ret = dw9800w_power_on(dw9800w);
 	if (ret < 0) {
 		LOG_INF("power on fail, ret = %d\n", ret);
@@ -262,8 +264,6 @@ static int dw9800w_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 static int dw9800w_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct dw9800w_device *dw9800w = sd_to_dw9800w_vcm(sd);
-
-	LOG_INF("%s\n", __func__);
 
 	dw9800w_power_off(dw9800w);
 
@@ -310,7 +310,7 @@ static int dw9800w_probe(struct i2c_client *client)
 	struct dw9800w_device *dw9800w;
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	dw9800w = devm_kzalloc(dev, sizeof(*dw9800w), GFP_KERNEL);
 	if (!dw9800w)
@@ -377,6 +377,8 @@ static int dw9800w_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto err_cleanup;
 
+	LOG_INF("-\n");
+
 	return 0;
 
 err_cleanup:
@@ -384,16 +386,16 @@ err_cleanup:
 	return ret;
 }
 
-static int dw9800w_remove(struct i2c_client *client)
+static void dw9800w_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct dw9800w_device *dw9800w = sd_to_dw9800w_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	dw9800w_subdev_cleanup(dw9800w);
 
-	return 0;
+	LOG_INF("-\n");
 }
 
 static const struct i2c_device_id dw9800w_id_table[] = {
@@ -413,7 +415,7 @@ static struct i2c_driver dw9800w_i2c_driver = {
 		.name = DW9800W_NAME,
 		.of_match_table = dw9800w_of_table,
 	},
-	.probe_new  = dw9800w_probe,
+	.probe  = dw9800w_probe,
 	.remove = dw9800w_remove,
 	.id_table = dw9800w_id_table,
 };

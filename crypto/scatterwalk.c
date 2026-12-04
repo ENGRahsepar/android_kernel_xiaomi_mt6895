@@ -115,19 +115,15 @@ void memcpy_sglist(struct scatterlist *dst, struct scatterlist *src,
 
 			if (src_page != dst_page) {
 				/* Copy between different pages. */
-				dst_virt = kmap_atomic(dst_page);
-				src_virt = kmap_atomic(src_page);
-				memcpy(dst_virt + dst_oip, src_virt + src_oip,
-				       len);
-				kunmap_atomic((void *)src_virt);
-				kunmap_atomic(dst_virt);
+				memcpy_page(dst_page, dst_oip,
+					    src_page, src_oip, len);
 				flush_dcache_page(dst_page);
 			} else if (src_oip != dst_oip) {
 				/* Copy between different parts of same page. */
-				dst_virt = kmap_atomic(dst_page);
+				dst_virt = kmap_local_page(dst_page);
 				memcpy(dst_virt + dst_oip, dst_virt + src_oip,
 				       len);
-				kunmap_atomic(dst_virt);
+				kunmap_local(dst_virt);
 				flush_dcache_page(dst_page);
 			} /* Else, it's the same memory.  No action needed. */
 		} else {

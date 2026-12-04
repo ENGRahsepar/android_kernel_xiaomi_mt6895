@@ -16,14 +16,15 @@
 #endif
 #include <drm/drm_crtc_helper.h>
 #include <drm/drm_fb_helper.h>
+#include <drm/drm_fourcc.h>
 #include <drm/drm_gem.h>
-#include <drm/mediatek_drm.h>
+#include <uapi/drm/mediatek_drm.h>
 #include <drm/drm_modes.h>
 
 /* move to Platform dependent part? */
 #define TOTAL_OVL_LAYER_NUM (4 + 3 + 2 + 3)
 
-#define PRIMARY_SESSION_INPUT_LAYER_COUNT (12) /* phy(4+2) + ext(3+3) */
+#define PRIMARY_SESSION_INPUT_LAYER_COUNT (15) /* phy(12) + ext(3) in MT6989 */
 #define EXTERNAL_SESSION_INPUT_LAYER_COUNT                                     \
 	(2 /*2+3*/) /* 2 is enough, no need ext layer */
 /* ***************************************** */
@@ -50,12 +51,18 @@
 
 #define DISP_MML_CAPS_MASK                                                                         \
 	(MTK_MML_DISP_DIRECT_LINK_LAYER | MTK_MML_DISP_DIRECT_DECOUPLE_LAYER |                     \
-	 MTK_MML_DISP_DECOUPLE_LAYER | MTK_MML_DISP_MDP_LAYER)
+	 MTK_MML_DISP_DECOUPLE_LAYER | MTK_MML_DISP_MDP_LAYER | MTK_MML_DISP_DECOUPLE2_LAYER)
 
 enum HRT_DISP_TYPE {
 	HRT_PRIMARY = 0,
 	HRT_SECONDARY,
 	HRT_THIRD,
+	HRT_FOURTH,
+#if IS_ENABLED(CONFIG_DRM_MEDIATEK_AUTO_YCT)
+	HRT_FIFTH,
+	HRT_SIXTH,
+	HRT_SEVENTH,
+#endif
 	HRT_DISP_TYPE_NUM,
 };
 
@@ -102,6 +109,10 @@ enum LYE_HELPER_OPT {
 	LYE_OPT_EXT_LAYER,
 	LYE_OPT_RPO,
 	LYE_OPT_CLEAR_LAYER,
+	LYE_OPT_OVL_BW_MONITOR,
+	LYE_OPT_GPU_CACHE,
+	LYE_OPT_SPHRT,
+	LYE_OPT_SPDA_OVL_SWITCH,
 	LYE_OPT_NUM
 };
 
@@ -122,7 +133,6 @@ struct hrt_sort_entry {
 	struct drm_mtk_layer_config *layer_info;
 	int key;
 	int overlap_w;
-	int idx;
 };
 
 struct layering_rule_info_t {
@@ -133,21 +143,30 @@ struct layering_rule_info_t {
 	int hrt_sys_state;
 	int wrot_sram;
 	unsigned int hrt_idx;
+	unsigned int rpo_scale_num;
+	unsigned int rpo_tile_length;
+	unsigned int rpo_in_max_height;
+	u32 bk_mml_dl_lye;
+	bool need_repaint;
+	bool ovl_exdma_rule;
 };
 
 enum SCN_FACTOR {
+	SCN_NO_FACTOR = 0,
 	SCN_NEED_VP_PQ = 0x00000001,
 	SCN_NEED_GAME_PQ = 0x00000002,
 	SCN_TRIPLE_DISP =  0x00000004,
 	SCN_MML = 0x00000008,
 	SCN_MML_SRAM_ONLY = 0x00000010,
+	SCN_IDLE = 0x00000020,
+	SCN_CLEAR = 0x00000040,
 };
 
 struct layering_rule_ops {
 	void (*scenario_decision)(struct drm_device *dev,
-		unsigned int scn_decision_flag, unsigned int scale_num);
+		const enum SCN_FACTOR scn_decision_flag, const unsigned int scale_num);
 	int *(*get_bound_table)(enum DISP_HW_MAPPING_TB_TYPE tb_type);
-	uint16_t (*get_mapping_table)(struct drm_device *dev, int disp_idx,
+	uint16_t (*get_mapping_table)(struct drm_device *dev, int disp_idx, int disp_list,
 				      enum DISP_HW_MAPPING_TB_TYPE tb_type,
 				      int param);
 	/* should be removed */
@@ -166,6 +185,8 @@ struct layering_rule_ops {
 	void (*fbdc_restore_layout)(struct drm_mtk_layering_info *dst_info,
 				    enum ADJUST_LAYOUT_PURPOSE p);
 	void (*fbdc_rule)(struct drm_device *dev,
+		struct drm_mtk_layering_info *disp_info);
+	int (*layering_get_valid_hrt)(struct drm_crtc *crtc,
 		struct drm_mtk_layering_info *disp_info);
 };
 
@@ -222,6 +243,13 @@ bool mtk_is_layer_id_valid(struct drm_mtk_layering_info *disp_info,
 			   int disp_idx, int i);
 int mtk_layering_rule_ioctl(struct drm_device *drm, void *data,
 	struct drm_file *file_priv);
+#if IS_ENABLED(CONFIG_COMPAT)
+int mtk_layering_rule_ioctl_compat(struct file *file, unsigned int cmd,
+	unsigned long arg);
+#endif
 
 bool is_triple_disp(struct drm_mtk_layering_info *disp_info);
+
+int get_layering_opt(enum LYE_HELPER_OPT opt);
+int layering_rule_get_available_hrt(struct drm_crtc *crtc);
 #endif

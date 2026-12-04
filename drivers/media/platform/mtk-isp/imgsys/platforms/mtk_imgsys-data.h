@@ -35,3 +35,4 @@ const struct cust_data imgsys_data[] = {
 
 };
 #endif /* _MTK_IMGSYS_DATA_H_ */
+

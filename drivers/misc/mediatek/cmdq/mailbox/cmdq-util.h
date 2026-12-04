@@ -12,11 +12,62 @@
 #include <mt-plat/aee.h>
 #endif
 
+#define CMDQ_FIRST_ERR_SIZE		524288	/* 512k */
+#define CMDQ_RECORD_SIZE	(65536) /* 0x10000 */
+#define CMDQ_STATUS_SIZE	(CMDQ_FIRST_ERR_SIZE) /* 0x80000 */
+
+/* sync with request in atf */
+enum cmdq_smc_request {
+	CMDQ_ENABLE_DEBUG,
+	CMDQ_ENABLE_DISP_VA,
+	CMDQ_PREBUILT_INIT,
+	CMDQ_PREBUILT_ENABLE,
+	CMDQ_PREBUILT_DISABLE,
+	CMDQ_PREBUILT_DUMP,
+	CMDQ_MMINFRA_CMD,
+	CMDQ_MMUEN_SET_DEVAPC_DISABLE,
+	CMDQ_SET_MML_SEC,
+	CMDQ_DISP_CMD,
+	CMDQ_VCORE_REQ,
+	CMDQ_RETURN_DEBUG_1,
+	CMDQ_RETURN_DEBUG_2,
+	CMDQ_SET_DOMAIN_EN,
+	CMDQ_SMC_REQ_MAX,
+	CMD_CMDQ_TL_SUBMIT_TASK,
+	CMD_CMDQ_TL_RES_RELEASE,
+	CMD_CMDQ_TL_CANCEL_TASK,
+	CMD_CMDQ_TL_PATH_RES_ALLOCATE,
+	CMD_CMDQ_TL_PATH_RES_RELEASE,
+	CMD_CMDQ_TL_PKVM_INIT,
+	CMD_CMDQ_TL_PKVM_DISABLE,
+	CMD_CMDQ_TL_SHARE_MEM_TO_EL2,
+	CMD_CMDQ_TL_SUBMIT_TASK_IWC,
+};
+
+/* Compatibility with 32-bit shift operation */
+#if IS_ENABLED(CONFIG_ARCH_DMA_ADDR_T_64BIT)
+#define DO_SHIFT_RIGHT(x, n) ({     \
+	(n) < (8 * sizeof(u64)) ? (x) >> (n) : 0;	\
+})
+#define DO_SHIFT_LEFT(x, n) ({      \
+	(n) < (8 * sizeof(u64)) ? (x) << (n) : 0;	\
+})
+#else
+#define DO_SHIFT_RIGHT(x, n) ({     \
+	(n) < (8 * sizeof(u32)) ? (x) >> (n) : 0;	\
+})
+#define DO_SHIFT_LEFT(x, n) ({      \
+	(n) < (8 * sizeof(u32)) ? (x) << (n) : 0;	\
+})
+#endif
+
 enum {
 	CMDQ_LOG_FEAT_SECURE,
 	CMDQ_LOG_FEAT_PERF,
 	CMDQ_LOG_FEAT_NUM,
 };
+
+extern int cmdq_hw_trace;
 
 #define cmdq_util_log(feat, fmt, args...) \
 	do { \
@@ -77,7 +128,7 @@ enum {
 		char tag[LINK_MAX]; \
 		int len = snprintf(tag, LINK_MAX, "CRDISPATCH_KEY:%s", key); \
 		if (len >= LINK_MAX) \
-			pr_debug("len:%d over max:%d\n", \
+			pr_debug("%s:%d len:%d over max:%d\n", \
 				__func__, __LINE__, len, LINK_MAX); \
 		cmdq_aee(fmt, ##args); \
 		cmdq_util_error_save("[cmdq][aee] "fmt"\n", ##args); \
@@ -90,7 +141,7 @@ enum {
 		char tag[LINK_MAX]; \
 		int len = snprintf(tag, LINK_MAX, "CRDISPATCH_KEY:%s", key); \
 		if (len >= LINK_MAX) \
-			pr_debug("len:%d over max:%d\n", \
+			pr_debug("%s:%d len:%d over max:%d\n", \
 				__func__, __LINE__, len, LINK_MAX); \
 		cmdq_aee(fmt" (aee not ready)", ##args); \
 		cmdq_util_error_save("[cmdq][aee] "fmt"\n", ##args); \
@@ -104,7 +155,7 @@ enum {
 		char tag[LINK_MAX]; \
 		int len = snprintf(tag, LINK_MAX, "CRDISPATCH_KEY:%s", key); \
 		if (len >= LINK_MAX) \
-			pr_debug("len:%d over max:%d\n", \
+			pr_debug("%s:%d len:%d over max:%d\n", \
 				__func__, __LINE__, len, LINK_MAX); \
 		cmdq_aee(fmt, ##args); \
 		cmdq_util_error_save("[cmdq][aee] "fmt"\n", ##args); \
@@ -123,7 +174,7 @@ enum {
 		char tag[LINK_MAX]; \
 		int len = snprintf(tag, LINK_MAX, "CRDISPATCH_KEY:%s", key); \
 		if (len >= LINK_MAX) \
-			pr_debug("len:%d over max:%d\n", \
+			pr_debug("%s:%d len:%d over max:%d\n", \
 				__func__, __LINE__, len, LINK_MAX); \
 		cmdq_aee(fmt" (aee not ready)", ##args); \
 		cmdq_util_error_save("[cmdq][aee] "fmt"\n", ##args); \
@@ -134,6 +185,9 @@ enum {
 
 struct cmdq_pkt;
 
+extern cmdq_mminfra_power mminfra_power_cb;
+extern cmdq_mminfra_gce_cg mminfra_gce_cg;
+
 typedef const char *(*platform_thread_module_dispatch)(phys_addr_t gce_pa, s32 thread);
 typedef const char *(*platform_event_module_dispatch)(phys_addr_t gce_pa, const u16 event,
 	s32 thread);
@@ -142,6 +196,15 @@ typedef u32 (*platform_test_get_subsys_list)(u32 **regs_out);
 typedef void (*platform_test_set_ostd)(void);
 typedef const char *(*platform_util_hw_name)(void *chan);
 typedef bool (*platform_thread_ddr_module)(const s32 thread);
+typedef bool (*platform_hw_trace_thread)(void *chan);
+typedef void (*platform_error_irq_debug)(void *chan);
+typedef bool (*platform_check_tf)(struct device	*dev,
+	u32 sid, u32 tbu, u32 *axids);
+typedef u32 (*platform_get_mdp_min_thread)(void);
+#if IS_ENABLED(CONFIG_VIRTIO_CMDQ)
+typedef s32 (*platform_get_thread_id)(void *chan);
+typedef s32 (*platform_check_pkt_finalize)(void *pkt);
+#endif
 
 struct cmdq_util_platform_fp {
 	platform_thread_module_dispatch thread_module_dispatch;
@@ -151,36 +214,66 @@ struct cmdq_util_platform_fp {
 	platform_test_set_ostd test_set_ostd;
 	platform_util_hw_name util_hw_name;
 	platform_thread_ddr_module thread_ddr_module;
+	platform_hw_trace_thread hw_trace_thread;
+	platform_error_irq_debug dump_error_irq_debug;
+	platform_check_tf check_tf;
+	platform_get_mdp_min_thread get_mdp_min_thread;
+#if IS_ENABLED(CONFIG_VIRTIO_CMDQ)
+	platform_get_thread_id get_thread_id;
+	platform_check_pkt_finalize check_pkt_finalize;
+#endif
+
 };
 
+void cmdq_dump_thrd_irq_history(u8 hwid);
+void cmdq_thrd_irq_history_record(u8 hwid ,u8 thread_idx);
 void cmdq_util_set_fp(struct cmdq_util_platform_fp *cust_cmdq_platform);
+void cmdq_util_reset_fp(struct cmdq_util_platform_fp *cust_cmdq_platform);
+bool cmdq_util_check_hw_trace_work(u8 hwid);
 const char *cmdq_util_event_module_dispatch(phys_addr_t gce_pa, const u16 event, s32 thread);
 const char *cmdq_util_thread_module_dispatch(phys_addr_t gce_pa, s32 thread);
 u32 cmdq_util_get_hw_id(u32 pa);
-u32 cmdq_util_test_get_subsys_list(u32 **regs_out);
+s32 cmdq_util_test_get_subsys_list(u32 **regs_out);
 void cmdq_util_test_set_ostd(void);
 
 u32 cmdq_util_get_bit_feature(void);
 bool cmdq_util_is_feature_en(u8 feature);
 
-void cmdq_util_error_enable(void); // TODO : need be called
-void cmdq_util_error_disable(void);
+void cmdq_util_error_enable(u8 hwid); // TODO : need be called
+void cmdq_util_error_disable(u8 hwid);
 void cmdq_util_dump_lock(void);
 void cmdq_util_dump_unlock(void);
-s32 cmdq_util_error_save_lst(const char *format, va_list args);
+s32 cmdq_util_error_save_lst(const char *format, va_list args, u8 hwid);
 s32 cmdq_util_error_save(const char *format, ...);
+void cmdq_util_set_mml_aid_selmode(void);
+void cmdq_util_mmuen_devapc_disable(void);
 void cmdq_util_enable_disp_va(void);
+void cmdq_util_disp_smc_cmd(u32 crtc_idx, u32 cmd);
+bool cmdq_util_is_prebuilt_client(struct cmdq_client *client);
 void cmdq_util_prebuilt_set_client(const u16 hwid, struct cmdq_client *client);
+bool cmdq_util_is_secure_client(struct cmdq_client *client);
+void cmdq_util_pkvm_disable(bool kvm_enabled);
 void cmdq_util_prebuilt_init(const u16 mod);
 void cmdq_util_prebuilt_enable(const u16 hwid);
 void cmdq_util_prebuilt_disable(const u16 hwid);
 void cmdq_util_prebuilt_dump(const u16 hwid, const u16 event);
+void cmdq_util_prebuilt_dump_cpr(const u16 hwid, const u16 cpr, const u16 cnt);
+s32 cmdq_util_hw_trace_set_client(const u16 hwid, struct cmdq_client *client);
+void cmdq_util_hw_trace_enable(const u16 hwid, const bool dram);
+void cmdq_util_hw_trace_disable(const u16 hwid);
+void cmdq_util_hw_trace_dump(const u16 hwid, const bool dram);
+void cmdq_util_hw_trace_mode_update(const u16 hwid,const bool built_in);
 void cmdq_util_mminfra_cmd(const u8 type);
 void cmdq_util_track(struct cmdq_pkt *pkt);
 void cmdq_util_dump_smi(void);
-u8 cmdq_util_track_ctrl(void *cmdq, phys_addr_t base, bool sec);
+void cmdq_util_track_ctrl(void *cmdq, phys_addr_t base, bool sec, u8 hwid);
 void cmdq_util_set_first_err_mod(void *chan, const char *mod);
 const char *cmdq_util_get_first_err_mod(void *chan);
+struct cmdq_thread *cmdq_client_get_thread(struct cmdq_client *client);
+int cmdq_proc_create(void);
+void cmdq_util_buf_track(u32 *buf_peek_arr, u32 *buf_curr_arr,
+	const uint rows, const uint cols);
+void cmdq_util_user_buf_track(struct cmdq_client *cl, dma_addr_t pa, bool alloc);
 
 /* function support in platform */
 const char *cmdq_thread_module_dispatch(phys_addr_t gce_pa, s32 thread);
@@ -189,7 +282,15 @@ const char *cmdq_event_module_dispatch(phys_addr_t gce_pa, const u16 event,
 u32 cmdq_util_hw_id(u32 pa);
 const char *cmdq_util_hw_name(void *chan);
 bool cmdq_thread_ddr_module(const s32 thread);
+bool cmdq_mbox_hw_trace_thread(void *chan);
 void cmdq_util_enable_dbg(u32 id);
+void cmdq_util_return_dbg(u32 id, u64 *dbg);
 void cmdq_util_devapc_dump(void);
+void cmdq_util_dump_fast_mtcmos(void);
+void cmdq_util_set_domain(u32 hwid, u32 thrd);
+void cmdq_util_reserved_memory_lookup(struct device *dev);
 int cmdq_util_init(void);
+
+extern void mt_irq_dump_status(unsigned int irq);
+int cmdq_util_log_feature_set(void *data, u64 val);
 #endif

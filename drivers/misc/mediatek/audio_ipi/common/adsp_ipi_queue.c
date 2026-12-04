@@ -11,6 +11,7 @@
 #include <linux/errno.h>
 
 #include <linux/kthread.h>
+#include <uapi/linux/sched/types.h>
 #include <linux/wait.h>
 #include <linux/spinlock.h>
 
@@ -20,25 +21,22 @@
 #include <linux/hrtimer.h>
 #include <linux/ktime.h>
 
-#include <uapi/linux/sched/types.h>
+#include <linux/kernel.h>
+#include <linux/workqueue.h>
+#include <linux/ratelimit.h>
 
 #include <audio_log.h>
 #include <audio_assert.h>
 #include <audio_ipi_platform.h>
 
-
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 #include <adsp_helper.h>
 #endif
 
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-#include <scp_ipi.h>
-#endif
-
-
-
+#include <scp_helper.h>
+#include <scp_audio_ipi.h>
 #include <audio_messenger_ipi.h>
-
+#include <mtk-adspscp-external.h>
 
 
 /*
@@ -60,8 +58,8 @@
  */
 
 #define MAX_DSP_MSG_NUM_IN_QUEUE (64)
-#define DSP_MSG_BUFFER_SIZE ((SHARE_BUF_SIZE) - 16)
-
+#define MAX_SHARE_BUF_SIZE 256
+#define DSP_MSG_BUFFER_SIZE ((MAX_SHARE_BUF_SIZE) - 16)
 
 /*
  * =============================================================================
@@ -98,6 +96,11 @@ enum { /* dsp_path_t */
 	DSP_NUM_PATH
 };
 
+struct dump_ipi_worker_t {
+	struct work_struct work;
+	uint32_t dsp_id;
+	uint32_t dsp_path;
+};
 
 struct dsp_msg_queue_t {
 	uint32_t dsp_id;   /* enum dsp_id_t */
@@ -124,8 +127,9 @@ struct dsp_msg_queue_t {
 
 	bool init;
 	bool enable;
-};
 
+	struct dump_ipi_worker_t dump_worker;
+};
 
 
 /*
@@ -137,6 +141,10 @@ struct dsp_msg_queue_t {
 /* TODO: CM4 */
 static struct dsp_msg_queue_t g_dsp_msg_queue[NUM_OPENDSP_TYPE][DSP_NUM_PATH];
 
+static DEFINE_RATELIMIT_STATE(dump_limit, 30 * HZ, 1);
+static struct workqueue_struct *dump_workqueue;
+static s64 g_dsp_send_thread_start_us[NUM_OPENDSP_TYPE] = {0};
+static struct ipi_msg_t *g_cur_ipi_msg[NUM_OPENDSP_TYPE] = {NULL};
 
 /*
  * =============================================================================
@@ -326,33 +334,127 @@ int dsp_send_msg_to_queue_wrap(
 	uint32_t len,
 	uint32_t wait_ms)
 {
+	int ret = 0;
 	uint32_t dsp_id = adsp_cid_to_ipi_dsp_id(core_id);
+	struct dump_ipi_worker_t *worker = NULL;
 
 	if (dsp_id >= NUM_OPENDSP_TYPE)
 		return -1;
 
-	return dsp_send_msg_to_queue(dsp_id, ipi_id, buf, len, wait_ms);
+	ret = dsp_send_msg_to_queue(dsp_id, ipi_id, buf, len, wait_ms);
+	if (ret == -EOVERFLOW && dump_workqueue) {
+		worker = &g_dsp_msg_queue[dsp_id][DSP_PATH_A2D].dump_worker;
+		queue_work(dump_workqueue, &worker->work);
+	}
+
+	return ret;
 }
 
-int dsp_dispatch_ipi_hanlder_to_queue_wrap(
+int dsp_dispatch_ipi_handler_to_queue_wrap(
 	uint32_t core_id, /* enum adsp_core_id */
 	uint32_t ipi_id,
 	void *buf,
 	uint32_t len,
 	void (*ipi_handler)(int ipi_id, void *buf, unsigned int len))
 {
+	int ret = 0;
 	uint32_t dsp_id = adsp_cid_to_ipi_dsp_id(core_id);
+	struct dump_ipi_worker_t *worker = NULL;
 
 	if (dsp_id >= NUM_OPENDSP_TYPE)
 		return -1;
 
-	return dsp_dispatch_ipi_hanlder_to_queue(dsp_id, ipi_id, buf, len, ipi_handler);
+	ret = dsp_dispatch_ipi_handler_to_queue(dsp_id, ipi_id, buf, len, ipi_handler);
+	if (ret == -EOVERFLOW && dump_workqueue) {
+		worker = &g_dsp_msg_queue[dsp_id][DSP_PATH_D2A].dump_worker;
+		queue_work(dump_workqueue, &worker->work);
+	}
+
+	return ret;
+}
+
+void audio_ipi_queue_dump_worker(struct work_struct *work)
+{
+	struct dump_ipi_worker_t *wk = container_of(work, struct dump_ipi_worker_t, work);
+	struct dsp_msg_queue_t *msg_queue = &g_dsp_msg_queue[wk->dsp_id][wk->dsp_path];
+	uint32_t index = msg_queue->idx_r;
+
+	int n = 0;
+	struct dsp_msg_t *msg = NULL;
+	char dump_str[32] = {0};
+
+	if (__ratelimit(&dump_limit)) {
+		pr_info("perform queue dump, dsp_id: %u, dsp_path: %u", wk->dsp_id, wk->dsp_path);
+		do {
+			msg = &msg_queue->element[index].msg;
+
+			if (msg->ipi_id == ADSP_IPI_AUDIO)
+				n = snprintf(dump_str, sizeof(dump_str), "index:%u, ipi_id:%u", index, msg->ipi_id);
+			else
+				n = snprintf(dump_str, sizeof(dump_str), "index:%u", index);
+
+			if (n < 0 || n > sizeof(dump_str))
+				pr_info("index: %u, error to get string dump_str", index);
+			else
+				DUMP_IPC_MSG(dump_str, msg);
+
+			index = ((index + 1) >= MAX_DSP_MSG_NUM_IN_QUEUE) ? 0 : index + 1;
+		} while (index != msg_queue->idx_w);
+	}
 }
 #endif
+
+int scp_send_msg_to_queue_wrap(
+	uint32_t core_id, /* enum adsp_core_id */
+	uint32_t ipi_id,  /* enum adsp_ipi_id */
+	void *buf,
+	uint32_t len,
+	uint32_t wait_ms)
+{
+	int ret = 0;
+	uint32_t dsp_id = scp_cid_to_ipi_dsp_id(core_id);
+	struct dump_ipi_worker_t *worker = NULL;
+
+	if (dsp_id >= NUM_OPENDSP_TYPE)
+		return -1;
+
+	ret = dsp_send_msg_to_queue(dsp_id, ipi_id, buf, len, wait_ms);
+	if (ret == -EOVERFLOW && dump_workqueue) {
+		worker = &g_dsp_msg_queue[dsp_id][DSP_PATH_A2D].dump_worker;
+		queue_work(dump_workqueue, &worker->work);
+	}
+
+	return ret;
+}
+
+int scp_dispatch_ipi_handler_to_queue_wrap(
+	uint32_t core_id, /* enum adsp_core_id */
+	uint32_t ipi_id,
+	void *buf,
+	uint32_t len,
+	void (*ipi_handler)(int ipi_id, void *buf, unsigned int len))
+{
+	int ret = 0;
+	uint32_t dsp_id = scp_cid_to_ipi_dsp_id(core_id);
+	struct dump_ipi_worker_t *worker = NULL;
+
+	if (dsp_id >= NUM_OPENDSP_TYPE)
+		return -1;
+
+	ret = dsp_dispatch_ipi_handler_to_queue(dsp_id, ipi_id, buf, len, ipi_handler);
+	if (ret == -EOVERFLOW && dump_workqueue) {
+		worker = &g_dsp_msg_queue[dsp_id][DSP_PATH_D2A].dump_worker;
+		queue_work(dump_workqueue, &worker->work);
+	}
+
+	return ret;
+}
 
 void ipi_queue_init(void)
 {
 	uint32_t dsp_id = 0;
+	uint32_t dsp_path = 0;
+	struct dump_ipi_worker_t *worker = NULL;
 
 	for (dsp_id = 0; dsp_id < NUM_OPENDSP_TYPE; dsp_id++) {
 		if (is_audio_dsp_support(dsp_id))
@@ -361,8 +463,40 @@ void ipi_queue_init(void)
 
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 	hook_ipi_queue_send_msg_handler(dsp_send_msg_to_queue_wrap);
-	hook_ipi_queue_recv_msg_hanlder(dsp_dispatch_ipi_hanlder_to_queue_wrap);
+	hook_ipi_queue_recv_msg_hanlder(dsp_dispatch_ipi_handler_to_queue_wrap);
 #endif
+
+	if (is_audio_scp_support()) {
+		hook_scp_ipi_queue_send_msg_handler(scp_send_msg_to_queue_wrap);
+		hook_scp_ipi_queue_recv_msg_handler(scp_dispatch_ipi_handler_to_queue_wrap);
+	}
+
+	dump_workqueue = create_workqueue("audio_ipi_dump_workqueue");
+	if (!dump_workqueue) {
+		pr_info("%s, create audio_ipi_dump_workqueue fail!", __func__);
+		WARN_ON(1);
+	}
+
+	for (dsp_id = 0; dsp_id < NUM_OPENDSP_TYPE; dsp_id++) {
+#if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
+		if (!is_audio_dsp_support(dsp_id))
+			continue;
+#endif
+		for (dsp_path = 0; dsp_path < DSP_NUM_PATH; dsp_path++) {
+			worker = &g_dsp_msg_queue[dsp_id][dsp_path].dump_worker;
+			worker->dsp_id = dsp_id;
+			worker->dsp_path = dsp_path;
+			INIT_WORK(&worker->work, audio_ipi_queue_dump_worker);
+		}
+	}
+}
+
+void ipi_queue_deinit(void)
+{
+	if (dump_workqueue) {
+		flush_workqueue(dump_workqueue);
+		destroy_workqueue(dump_workqueue);
+	}
 }
 
 int dsp_flush_msg_queue(uint32_t dsp_id)
@@ -419,6 +553,9 @@ int dsp_send_msg_to_queue(
 	const uint32_t k_restart_sleep_min_us = 10 * 1000; /* 10 ms */
 	const uint32_t k_restart_sleep_max_us = (k_restart_sleep_min_us + 200);
 	struct ipi_msg_t *p_ipi_msg = NULL;
+
+	int n = 0;
+	char dump_str[128] = {0};
 
 
 	ipi_dbg("in, dsp_id: %u, ipi_id: %u, buf: %p, len: %u, wait_ms: %u",
@@ -506,9 +643,21 @@ int dsp_send_msg_to_queue(
 		}
 		if (retval == 0) { /* timeout */
 			p_ipi_msg = (struct ipi_msg_t *)p_element->msg.buf;
-			pr_info("wait %u ms timeout, will still send to dsp later!! msg: 0x%x, task: %d",
-				wait_ms, p_ipi_msg->msg_id,
+			pr_info("wait %u ms timeout, will still send to dsp later!! ipi_id: %u, msg: 0x%x, task: %d",
+				wait_ms, ipi_id, p_ipi_msg->msg_id,
 				p_ipi_msg->task_scene);
+			/* dump the dsp_send_thread start time */
+			n = snprintf(dump_str, sizeof(dump_str),
+				     "dsp_send_thread_id_%d start at [%lld.%lld]", dsp_id,
+				(g_dsp_send_thread_start_us[dsp_id] / USEC_PER_SEC),
+				(g_dsp_send_thread_start_us[dsp_id] % USEC_PER_SEC));
+			if (n < 0 || n >= sizeof(dump_str))
+				pr_info("error to get string dump_str");
+
+			if (g_cur_ipi_msg[dsp_id] != NULL)
+				DUMP_IPI_MSG(dump_str, g_cur_ipi_msg[dsp_id]);
+			else
+				pr_info("%s, g_cur_ipi_msg[%d] is NULL", dump_str, dsp_id);
 			break;
 		}
 		if (retval == -ERESTARTSYS) {
@@ -541,7 +690,7 @@ int dsp_send_msg_to_queue(
 }
 EXPORT_SYMBOL(dsp_send_msg_to_queue);
 
-int dsp_dispatch_ipi_hanlder_to_queue(
+int dsp_dispatch_ipi_handler_to_queue(
 	uint32_t dsp_id, /* enum dsp_id_t */
 	uint32_t ipi_id,
 	void *buf,
@@ -588,7 +737,7 @@ int dsp_dispatch_ipi_hanlder_to_queue(
 
 	return 0;
 }
-EXPORT_SYMBOL(dsp_dispatch_ipi_hanlder_to_queue);
+EXPORT_SYMBOL(dsp_dispatch_ipi_handler_to_queue);
 
 
 /*
@@ -685,7 +834,7 @@ static int dsp_push_msg(
 
 static int dsp_pop_msg(struct dsp_msg_queue_t *msg_queue)
 {
-	struct dsp_msg_t *p_dsp_msg = NULL;
+	struct dsp_msg_t __maybe_unused *p_dsp_msg = NULL;
 
 	if (msg_queue == NULL) {
 		pr_info("NULL!! msg_queue: %p", msg_queue);
@@ -791,20 +940,26 @@ static int dsp_get_queue_element(
 		for (try_cnt = 0; try_cnt < k_max_try_cnt; try_cnt++) {
 			retval = wait_event_interruptible(
 					 msg_queue->queue_wq,
-					 (!dsp_check_queue_empty(msg_queue) ||
+					 /*
+					  * read msg_queue->idx_w race w/ dsp_push_msg is okay.
+					  * use data_race to bypass.
+					  */
+					 (!dsp_check_queue_empty(data_race(msg_queue)) ||
 					  !msg_queue->thread_enable));
 			if (msg_queue->thread_enable == false) {
 				pr_info("thread disable");
 				retval = -1;
 				break;
 			}
-			if (dsp_check_queue_empty(msg_queue) == false) {
+			/* use data_race to bypass. */
+			if (dsp_check_queue_empty(data_race(msg_queue)) == false) {
 				retval = 0;
 				break;
 			}
 			if (retval == 0) { /* got msg in queue */
 				pr_notice("wait ret 0, empty %d, enable %d",
-					  dsp_check_queue_empty(msg_queue),
+					  /* use data_race to bypass. */
+					  dsp_check_queue_empty(data_race(msg_queue)),
 					  msg_queue->enable);
 				break;
 			}
@@ -819,8 +974,8 @@ static int dsp_get_queue_element(
 			pr_notice("retval: %d not handle!!", retval);
 		}
 	}
-
-	if (dsp_check_queue_empty(msg_queue) == false) {
+	/* use data_race to bypass. */
+	if (dsp_check_queue_empty(data_race(msg_queue)) == false) {
 		spin_lock_irqsave(&msg_queue->queue_lock, flags);
 		retval = dsp_front_msg(msg_queue, pp_dsp_msg, p_idx_msg);
 		spin_unlock_irqrestore(&msg_queue->queue_lock, flags);
@@ -943,20 +1098,16 @@ static int dsp_process_msg_thread(void *data)
 
 	unsigned long flags = 0;
 	int retval = 0;
-	struct sched_param param = { 0 };
+	/* prio = 96 */
+	struct sched_param param = {.sched_priority = 3};
 
 	if (msg_queue == NULL) {
 		pr_info("msg_queue == NULL!! return");
 		return -EFAULT;
 	}
 
-	//set_user_nice(current, -20); /* normal thread highest priority */
-	/* set to RT Thread */
-	param.sched_priority = 4;
-	retval = sched_setscheduler(current, SCHED_FIFO, &param);
-	if (retval != 0) {
-		pr_err("sched set RT thread failed");
-	}
+	sched_setscheduler(current, SCHED_RR, &param);
+
 	while (msg_queue->thread_enable && !kthread_should_stop()) {
 		/* wait until element pushed */
 		retval = dsp_get_queue_element(msg_queue, &p_dsp_msg, &idx_msg);
@@ -1045,13 +1196,13 @@ static int audio_ipi_send_msg_to_adsp(const struct dsp_msg_t *p_dsp_msg,
 static int audio_ipi_send_msg_to_scp(struct dsp_msg_t *p_dsp_msg,
 				     const uint32_t dsp_id)
 {
-#if !IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-	DUMP_IPC_MSG("DSP not support!!", p_dsp_msg);
-	return -ENODEV;
-#else
 	uint32_t core_id = 0xFFFFFFFF;
 	int ret = -1;
 
+	if (!is_audio_use_scp(dsp_id)) {
+		DUMP_IPC_MSG("DSP not support!!", p_dsp_msg);
+		return -ENODEV;
+	}
 	if (p_dsp_msg == NULL)
 		return -EFAULT;
 
@@ -1059,11 +1210,11 @@ static int audio_ipi_send_msg_to_scp(struct dsp_msg_t *p_dsp_msg,
 	if (core_id == 0xFFFFFFFF)
 		return -ENODEV;
 
-	ret = scp_ipi_send(
-		      (enum ipi_id)p_dsp_msg->ipi_id,
+	ret = scp_send_message(
+		      (enum scp_audio_ipi_id)p_dsp_msg->ipi_id,
 		      (void *)p_dsp_msg->buf,
 		      p_dsp_msg->len,
-		      0, /* avoid busy waiting */
+		      1, /* wait until sent or timeout */
 		      (enum scp_core_id)core_id);
 
 	if (ret == SCP_IPI_DONE)
@@ -1079,7 +1230,6 @@ static int audio_ipi_send_msg_to_scp(struct dsp_msg_t *p_dsp_msg,
 #endif
 
 	return ret;
-#endif
 }
 
 static int dsp_send_msg_to_dsp(
@@ -1094,10 +1244,13 @@ static int dsp_send_msg_to_dsp(
 	bool retry_flag = false;
 	char dump_str[64] = {0};
 
-	uint32_t try_cnt = 0;
-	const uint32_t k_max_try_cnt = 1000 * 20; /* 1 sec for write ipc */
+	uint32_t try_send_cnt = 0;
+	uint32_t try_wake_cnt = 0;
+	const uint32_t k_max_try_send_cnt = 1000 * 20; /* 1 sec for write ipc */
+	const uint32_t k_max_try_wake_cnt = 100;
 	const uint32_t k_sleep_min_us = 50;
 	const uint32_t k_sleep_max_us = (k_sleep_min_us + 10);
+	ktime_t start = ktime_get();
 
 	int ret = 0;
 	int n = 0;
@@ -1112,10 +1265,50 @@ static int dsp_send_msg_to_dsp(
 	if (!is_audio_dsp_support(dsp_id))
 		return -ENODEV;
 
+	g_dsp_send_thread_start_us[dsp_id] = ktime_to_us(start);
+
 	audio_ipi_id = audio_get_audio_ipi_id_by_dsp(dsp_id);
+	p_ipi_msg = (struct ipi_msg_t *)p_dsp_msg->buf;
+	g_cur_ipi_msg[dsp_id] = p_ipi_msg;
+
+	if (is_audio_use_scp(dsp_id)) {
+		for (try_wake_cnt = 0; try_wake_cnt < k_max_try_wake_cnt; try_wake_cnt++) {
+			ret = scp_awake_lock_wrap((void *)SCP_A_ID);
+
+			if (ret == 0)
+				break;
+
+			/* leave without doing scp_awake_unlock, since the adsp is not ready */
+			if (is_audio_dsp_ready(dsp_id) == false) {
+				n = snprintf(dump_str, sizeof(dump_str),
+						"scp awake lock fail, dsp_id %u dead!!", dsp_id);
+				if (n < 0 || n >= sizeof(dump_str))
+					pr_info("error to get string dump_str");
+				DUMP_IPC_MSG(dump_str, p_dsp_msg);
+				return 0;
+			}
+
+			if (try_wake_cnt == 0)
+				pr_info("scp awake lock fail, retry\n");
+
+			usleep_range(k_sleep_min_us, k_sleep_max_us);
+		}
+	}
+
+	/* leave without doing scp_awake_unlock, since the scp awake trigger warning */
+	if (ret != 0)
+		goto EXIT;
 
 	/* IPC */
-	for (try_cnt = 0; try_cnt < k_max_try_cnt; try_cnt++) {
+	for (try_send_cnt = 0; try_send_cnt < k_max_try_send_cnt; try_send_cnt++) {
+		if (p_ipi_msg->data_type == AUDIO_IPI_DMA && !is_ipi_dma_inited(dsp_id)) {
+			if (try_send_cnt == 0) /* only dump log once */
+				DUMP_IPC_MSG("IPI DMA is not initialized, retry", p_dsp_msg);
+			ret = -EAGAIN;
+			usleep_range(k_sleep_min_us, k_sleep_max_us);
+			continue;
+		}
+
 		if (is_audio_use_scp(dsp_id))
 			ret = audio_ipi_send_msg_to_scp(p_dsp_msg, dsp_id);
 		else if (is_audio_use_adsp(dsp_id))
@@ -1129,7 +1322,6 @@ static int dsp_send_msg_to_dsp(
 		if (ret == 0) { /* pass */
 			start_flag[dsp_id] = true;
 			if (p_dsp_msg->ipi_id == audio_ipi_id) {
-				p_ipi_msg = (struct ipi_msg_t *)p_dsp_msg->buf;
 				if (check_print_msg_info(p_ipi_msg) &&
 				    !retry_flag)
 					DUMP_IPI_MSG("pass", p_ipi_msg);
@@ -1138,7 +1330,7 @@ static int dsp_send_msg_to_dsp(
 			break;
 		}
 		if (start_flag[dsp_id] == false) {
-			if (try_cnt == 0) /* only dump log once */
+			if (try_send_cnt == 0) /* only dump log once */
 				DUMP_IPC_MSG("booting..., retry", p_dsp_msg);
 			retry_flag = true;
 			ret = -ENODEV;
@@ -1148,7 +1340,7 @@ static int dsp_send_msg_to_dsp(
 		if (is_audio_dsp_ready(dsp_id) == false) {
 			n = snprintf(dump_str, sizeof(dump_str),
 				     "dsp_id %u dead!!", dsp_id);
-			if (n < 0 || n > sizeof(dump_str))
+			if (n < 0 || n >= sizeof(dump_str))
 				pr_info("error to get string dump_str");
 			DUMP_IPC_MSG(dump_str, p_dsp_msg);
 			ret = 0;
@@ -1157,14 +1349,14 @@ static int dsp_send_msg_to_dsp(
 		if (ret == -ECOMM) { /* send fail */
 			n = snprintf(dump_str, sizeof(dump_str),
 				     "dsp_id %u error!!", dsp_id);
-			if (n < 0 || n > sizeof(dump_str))
+			if (n < 0 || n >= sizeof(dump_str))
 				pr_info("error to get string dump_str");
 			DUMP_IPC_MSG(dump_str, p_dsp_msg);
 			ret = -1;
 			break;
 		}
 		if (ret == -EBUSY) { /* busy */
-			if (try_cnt == 0) /* only dump log once */
+			if (try_send_cnt == 0) /* only dump log once */
 				DUMP_IPC_MSG("IPC busy, retry", p_dsp_msg);
 			retry_flag = true;
 			ret = -ETIMEDOUT;
@@ -1174,19 +1366,26 @@ static int dsp_send_msg_to_dsp(
 		pr_notice("ret: %d not handle!!", ret);
 	}
 
-	if (retry_flag == true) {
+	if (is_audio_use_scp(dsp_id))
+		scp_awake_unlock_wrap((void *)SCP_A_ID);
+
+EXIT:
+	if (retry_flag == true || try_send_cnt >= k_max_try_send_cnt ||
+		 try_wake_cnt >= k_max_try_wake_cnt) {
 		if (ret == 0) {
 			n = snprintf(dump_str, sizeof(dump_str),
-				     "dsp_id %u retry %u pass", dsp_id, try_cnt);
-			if (n < 0 || n > sizeof(dump_str))
-				pr_info("error to get string dump_str");
+				     "dsp_id %u retry %u pass", dsp_id, try_send_cnt);
+		} else if (try_send_cnt >= k_max_try_send_cnt) {
+			n = snprintf(dump_str, sizeof(dump_str),
+				     "dsp_id %u send retry %u err ret %d",
+				     dsp_id, try_send_cnt, ret);
 		} else {
 			n = snprintf(dump_str, sizeof(dump_str),
-				     "dsp_id %u retry %u err ret %d",
-				     dsp_id, try_cnt, ret);
-			if (n < 0 || n > sizeof(dump_str))
-				pr_info("error to get string dump_str");
+				     "dsp_id %u scp awake retry %u err ret %d",
+				     dsp_id, try_wake_cnt, ret);
 		}
+		if (n < 0 || n >= sizeof(dump_str))
+			pr_info("error to get string dump_str");
 		DUMP_IPC_MSG(dump_str, p_dsp_msg);
 	}
 

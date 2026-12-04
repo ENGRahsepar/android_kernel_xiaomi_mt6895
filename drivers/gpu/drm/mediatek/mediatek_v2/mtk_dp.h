@@ -35,6 +35,7 @@
 
 #define DPTX_TRAIN_RETRY_LIMIT		0x8
 #define DPTX_TRAIN_MAX_ITERATION	0x5
+#define DPTX_TIMEOUT_THRESHOLD 10000000000ULL
 
 enum DPTx_SOURCE_TYPE {
 	DPTX_SRC_DPINTF = 0,
@@ -62,6 +63,7 @@ enum DPTx_Return_Status {
 	DPTX_EDID_FAIL			= 4,
 	DPTX_TRANING_FAIL		= 5,
 	DPTX_RETRANING			= 6,
+	DPTX_WAIT_TRIGGER		= 7,
 };
 
 enum DPTX_TRAINING_STATE {
@@ -174,13 +176,18 @@ enum DPTx_PREEMPHASIS_NUM {
 enum DP_VIDEO_TIMING_TYPE {
 	SINK_640_480 = 0,
 	SINK_800_600,
+	SINK_848_480,
 	SINK_1280_720,
+	SINK_1280_800,
 	SINK_1280_960,
 	SINK_1280_1024,
 	SINK_1920_1080,
+	SINK_1920_1080_120_RB,
+	SINK_1920_1080_120,
 	SINK_1080_2460,
 	SINK_1920_1200,
 	SINK_1920_1440,
+	SINK_2048_1536,
 	SINK_2560_1440,
 	SINK_2560_1600,
 	SINK_3840_2160_30,
@@ -199,8 +206,11 @@ enum DPTX_VIDEO_MODE {
 	DPTX_VIDEO_PROGRESSIVE  = 1,
 };
 
-
-#define MAX_LANECOUNT	DP_LANECOUNT_2
+enum HDCP_VER {
+	HDCP_VER_NONE = 0x0,
+	HDCP_VER_1_3 = 0x1,
+	HDCP_VER_2_3 = 0x2,
+};
 
 #define FAKE_DEFAULT_RES 0xFF
 
@@ -239,12 +249,15 @@ enum DPTX_VIDEO_MODE {
 void mtk_dp_poweroff(void);
 void mtk_dp_poweron(void);
 void mtk_dp_video_trigger(int res);
+bool mtk_dp_ready(void);
 struct edid *mtk_dp_handle_edid(struct mtk_dp *mtk_dp);
 int mdrv_DPTx_SetTrainingStart(struct mtk_dp *mtk_dp);
 void mdrv_DPTx_CheckMaxLinkRate(struct mtk_dp *mtk_dp);
 void mtk_dp_video_config(struct mtk_dp *mtk_dp);
 void mtk_dp_force_res(unsigned int res, unsigned int bpc);
 void mtk_dp_hotplug_uevent(unsigned int status);
+void mtk_dp_set_force_lane(bool enable,int number);
+bool mtk_dp_2lane_only(void);
 void mtk_dp_enable_4k60(int enable);
 void mdrv_DPTx_FEC_Ready(struct mtk_dp *mtk_dp, u8 err_cnt_sel);
 void mdrv_DPTx_DSC_Support(struct mtk_dp *mtk_dp);
@@ -264,24 +277,56 @@ int mdrv_DPTx_HPD_HandleInThread(struct mtk_dp *mtk_dp);
 void mdrv_DPTx_Video_Enable(struct mtk_dp *mtk_dp, bool bEnable);
 DWORD getTimeDiff(DWORD dwPreTime);
 DWORD getSystemTime(void);
-void mtk_dp_fake_plugin(unsigned int status, unsigned int bpc);
+void mtk_dp_cancel_force_timing(void);
+void mtk_dp_force_timing_cvt(unsigned int res_h, unsigned int res_v, unsigned int fps);
+void mtk_dp_force_timing_cea(unsigned int res_h, unsigned int res_v, unsigned int fps);
+void mtk_dp_force_timing_detail(unsigned int *value);
 void mtk_dp_force_audio(unsigned int ch, unsigned int fs, unsigned int len);
 void mtk_dp_test(unsigned int status);
 void mtk_dp_fec_enable(unsigned int status);
 void mtk_dp_power_save(unsigned int status);
 void mtk_dp_hdcp_enable(bool enable);
 void mtk_dp_force_hdcp1x(bool enable);
-void mtk_dp_set_adjust_phy(uint8_t index, uint8_t c0, uint8_t cp1);
+#ifdef MTK_DPINFO
 int mtk_dp_hdcp_getInfo(char *buffer, int size);
 int mtk_dp_phy_getInfo(char *buffer, int size);
+#endif
 void mdrv_DPTx_reAuthentication(struct mtk_dp *mtk_dp);
 void mdrv_DPTx_PatternSet(bool enable, int resolution);
+void mdrv_DPTx_ColorSet(int bpc, int format);
 void mdrv_DPTx_set_maxlinkrate(bool enable, int maxlinkrate);
 void mtk_dp_SWInterruptSet(int bstatus);
 void mtk_dp_aux_swap_enable(bool enable);
+void mtk_dp_set_pin_assign(u8 type);
+
+extern void mtk_dp_intf_mode_copy(struct drm_display_mode *mode);
+extern void mtk_dp_dvo_prepare_clk(void);
+extern void mtk_dp_intf_prepare_clk(void);
+extern void mtk_dp_intf_unprepare_clk(void);
 extern void mhal_DPTx_VideoClock(bool enable, int resolution);
+extern void mhal_DVO_VideoClock(bool enable, int resolution);
+extern void mhal_DPTx_ModeCopy(struct drm_display_mode *mode);
+extern void mtk_dp_dvo_PatternGenEn(int mode);
+extern int mtk_dp_dvo_CheckSum(void);
+void mtk_dp_dvo_ChecksumTrigger(void);
+extern void mtk_dp_intf_PatternGenEn(int mode);
 void mtk_dp_clock_debug(unsigned int clksrc, unsigned int con1);
 unsigned int mtk_de_get_clk_debug(void);
 unsigned int mtk_de_get_clksrc(void);
 unsigned int mtk_de_get_con1(void);
+void mtk_dp_vsvoter_set(struct mtk_dp *mtk_dp);
+void mtk_dp_vsvoter_clr(struct mtk_dp *mtk_dp);
+void dptx_write_reg(u32 offset, u32 val);
+void mdrv_DPTx_put_device(void);
+void mtk_dp_reset_all(void);
+void mtk_dp_set_delay(bool enable, unsigned int mode, unsigned int delay_time);
+void dptx_dump_reg(void);
+void mtk_dp_dpconnector_setting(void);
+void mtk_dp_fakeRX_enable(int mode);
+void mtk_dp_MacVideoPatternGenEn(bool enable);
+void mtk_dp_MacAudioPatternGenEn(bool enable);
+void mtk_dp_intfPatternGenEn(int mode);
+void mtk_dp_force_timing(bool enable, unsigned int mode);
+void dptx_mute_all_command(bool enable);
+void mdrv_DPTx_UpdateHDCPVersion(struct mtk_dp *mtk_dp, bool connect);
 #endif //__MTK_DP__H__

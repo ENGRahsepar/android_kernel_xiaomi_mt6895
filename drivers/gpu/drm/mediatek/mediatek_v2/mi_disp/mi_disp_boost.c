@@ -17,6 +17,7 @@
 #include "mi_dsi_panel.h"
 #include <linux/cpufreq.h>
 #include "mi_disp_boost.h"
+#include "mtk_dsi.h"
 
 static LIST_HEAD(mi_disp_policy_list);
 struct mi_disp_policy {

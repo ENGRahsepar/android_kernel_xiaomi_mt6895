@@ -10,7 +10,7 @@
 #include <linux/kobject.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
-#include <linux/spinlock.h>
+#include <linux/mutex.h>
 #include <linux/suspend.h>
 #include <linux/atomic.h>
 #include <linux/platform_device.h>
@@ -30,21 +30,20 @@
 #endif
 
 #if IS_ENABLED(CONFIG_GPU_SUPPORT)
-#include <gpufreq_v2.h>
-static unsigned int gpueb_enable;
+#include <mtk_gpufreq.h>
 #endif
 
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 #define ssc_aee_print(string, args...) do {\
-        char ssc_name[100];\
-        int ret;\
-        ret = snprintf(ssc_name, 100, "[SSC] "string, ##args); \
-        if (ret > 0)\
-                aee_kernel_exception_api(__FILE__, __LINE__, \
-                        DB_OPT_MMPROFILE_BUFFER | DB_OPT_NE_JBT_TRACES, \
-                        ssc_name, "[SSC] error:"string, ##args); \
-        pr_info("[SSC] error:"string, ##args);  \
-        } while (0)
+	char ssc_name[100];\
+	int ret;\
+	ret = snprintf(ssc_name, 100, "[SSC] "string, ##args); \
+	if (ret > 0)\
+		aee_kernel_exception_api(__FILE__, __LINE__, \
+		DB_OPT_MMPROFILE_BUFFER | DB_OPT_NE_JBT_TRACES, \
+		ssc_name, "[SSC] error:"string, ##args); \
+		pr_info("[SSC] error:"string, ##args);  \
+	} while (0)
 #else
 #define ssc_aee_print(string, args...) \
 	pr_info("[SSC] error:"string, ##args)
@@ -58,10 +57,13 @@ static unsigned int gpueb_enable;
 struct kobject *ssc_kobj;
 EXPORT_SYMBOL_GPL(ssc_kobj);
 
+unsigned int ssc_enable;
+EXPORT_SYMBOL_GPL(ssc_enable);
+
 static BLOCKING_NOTIFIER_HEAD(vlogic_bound_chain);
 static struct regulator *ssc_vcore_voter;
 
-static int set_vcore_vlogic_bound(int en)
+static int set_vcore_vlogic_bound(bool en)
 {
 	int ret;
 
@@ -108,23 +110,23 @@ static int ssc_vlogic_bound_event(struct notifier_block *notifier, unsigned long
 				void *data)
 {
 
-	unsigned int request_id = *((unsigned int*)data);
+	unsigned int request_id = *((unsigned int *)data);
 
 	pr_info("[SSC] request ID = 0x%x, event = 0x%lx\n", request_id, event);
 
-	switch(event) {
-		case SSC_ENABLE_VLOGIC_BOUND:
-			set_gpu_vlogic_bound(1);
-			set_vcore_vlogic_bound(1);
-			return NOTIFY_DONE;
-		case SSC_DISABLE_VLOGIC_BOUND:
-			set_vcore_vlogic_bound(0);
-			set_gpu_vlogic_bound(0);
-			return NOTIFY_DONE;
-		case SSC_TIMEOUT:
-			return NOTIFY_DONE;
-		default:
-			return NOTIFY_BAD;
+	switch (event) {
+	case SSC_ENABLE_VLOGIC_BOUND:
+		set_gpu_vlogic_bound(1);
+		set_vcore_vlogic_bound(1);
+		return NOTIFY_DONE;
+	case SSC_DISABLE_VLOGIC_BOUND:
+		set_vcore_vlogic_bound(0);
+		set_gpu_vlogic_bound(0);
+		return NOTIFY_DONE;
+	case SSC_TIMEOUT:
+		return NOTIFY_DONE;
+	default:
+		return NOTIFY_BAD;
 	}
 	return NOTIFY_OK;
 }
@@ -145,6 +147,7 @@ static int ssc_vlogic_bound_call_chain(unsigned int val, unsigned int request_id
 		return -1;
 }
 static atomic_t vlogic_bound_counter;
+static DEFINE_MUTEX(vlogic_bound_lock);
 
 int ssc_vlogic_bound_register_notifier(struct notifier_block *nb)
 {
@@ -161,42 +164,41 @@ EXPORT_SYMBOL_GPL(ssc_vlogic_bound_unregister_notifier);
 
 int ssc_enable_vlogic_bound(int request_id)
 {
-	/* check counter value */
-	if (atomic_read(&vlogic_bound_counter) < 0) {
-		return -1;
-	}
+	int ret = 0;
 
-	/* check request_id */
-	if (request_id < 0 || request_id >= SSC_REQUEST_NUM) {
-		return -1;
+	guard(mutex)(&vlogic_bound_lock);
+	if (!ssc_enable)
+		return -ENODEV;
+	if (request_id < 0 || request_id >= SSC_REQUEST_NUM)
+		return -EINVAL;
+	if (atomic_read(&vlogic_bound_counter) == INT_MAX)
+		return -EOVERFLOW;
+	if (atomic_read(&vlogic_bound_counter) == 0) {
+		ret = ssc_vlogic_bound_call_chain(SSC_ENABLE_VLOGIC_BOUND, request_id);
+		if (ret)
+			return ret;
 	}
-
-	if (atomic_inc_return(&vlogic_bound_counter) == 1) {
-		return ssc_vlogic_bound_call_chain(SSC_ENABLE_VLOGIC_BOUND, request_id);
-	}
-
-	/* vlogic has been bounded */
+	atomic_inc(&vlogic_bound_counter);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(ssc_enable_vlogic_bound);
 
 int ssc_disable_vlogic_bound(int request_id)
 {
-	/* check counter value */
-	if (atomic_read(&vlogic_bound_counter) < 0) {
-		return -1;
-	}
+	int ret;
 
-	/* check request_id */
-	if (request_id < 0 || request_id >= SSC_REQUEST_NUM) {
-		return -1;
+	guard(mutex)(&vlogic_bound_lock);
+	if (!ssc_enable)
+		return -ENODEV;
+	if (request_id < 0 || request_id >= SSC_REQUEST_NUM ||
+	    atomic_read(&vlogic_bound_counter) <= 0)
+		return -EINVAL;
+	if (atomic_read(&vlogic_bound_counter) == 1) {
+		ret = ssc_vlogic_bound_call_chain(SSC_DISABLE_VLOGIC_BOUND, request_id);
+		if (ret)
+			return ret;
 	}
-
-	if (atomic_dec_return(&vlogic_bound_counter) == 0) {
-		return ssc_vlogic_bound_call_chain(SSC_DISABLE_VLOGIC_BOUND, request_id);
-	}
-
-	/* vlogic still bounded */
+	atomic_dec(&vlogic_bound_counter);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(ssc_disable_vlogic_bound);
@@ -283,150 +285,109 @@ static void ssc_notification_handler(u32 feature_id, scmi_tinysys_report *report
 		BUG_ON(1);
 
 	}
-
-	return;
 }
 #endif
 
 
-static DEFINE_SPINLOCK(ssc_locker);
+static int ssc_start(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *node = dev->of_node;
+	struct scmi_tinysys_info_st *tinfo;
+	u32 enable;
+#if IS_ENABLED(CONFIG_GPU_SUPPORT)
+	struct device_node *gpu;
+	u32 gpu_enabled = 0;
+#endif
+	int ret;
+
+	ret = of_property_read_u32(node, "ssc-enable", &enable);
+	if (ret)
+		return ret;
+	if (!enable)
+		return 0;
+	tinfo = get_scmi_tinysys_info();
+	if (!tinfo || !tinfo->sdev || !tinfo->ph)
+		return -EPROBE_DEFER;
+	ret = of_property_read_u32(tinfo->sdev->dev.of_node, "scmi-ssc", &ssc_scmi_feature_id);
+	if (ret)
+		return ret;
+	ret = of_property_read_u32(tinfo->sdev->dev.of_node, "scmi-plt", &plt_scmi_feature_id);
+	if (ret)
+		return ret;
+	if (ssc_scmi_feature_id >= SCMI_TINYSYS_CB_MAX ||
+	    plt_scmi_feature_id >= SCMI_TINYSYS_CB_MAX)
+		return -EINVAL;
+	ret = of_property_read_u32(node, MTK_SSC_SAFE_VLOGIC_STRING, &safe_vlogic_uV);
+	if (ret)
+		return ret;
+	ssc_vcore_voter = devm_regulator_get(dev, SSC_VCORE_REGULATOR);
+	if (IS_ERR(ssc_vcore_voter))
+		return PTR_ERR(ssc_vcore_voter);
+#if IS_ENABLED(CONFIG_GPU_SUPPORT)
+	gpu = of_find_compatible_node(NULL, NULL, MTK_GPU_DTS_COMPATIBLE);
+	if (!gpu)
+		return -ENODEV;
+	ret = of_property_read_u32(gpu, "gpueb-support", &gpu_enabled);
+	of_node_put(gpu);
+	if (ret)
+		return ret;
+	if (!gpu_enabled) {
+		ret = gpufreq_set_limit(TARGET_DEFAULT, LIMIT_SRAMRC, GPUPPM_KEEP_IDX, 60000);
+		if (ret)
+			return ret;
+	}
+#endif
+	ssc_kobj = kobject_create_and_add("ssc", kernel_kobj);
+	if (!ssc_kobj)
+		return -ENOMEM;
+	atomic_set(&vlogic_bound_counter, 0);
+	ret = ssc_vlogic_bound_register_notifier(&ssc_vlogic_notifier_func);
+	if (ret)
+		goto put_kobject;
+	scmi_tinysys_register_event_notifier(ssc_scmi_feature_id, ssc_notification_handler);
+	ret = scmi_tinysys_event_notify(ssc_scmi_feature_id, 1);
+	if (ret)
+		goto clear_notifier;
+	ret = scmi_tinysys_common_set(tinfo->ph, plt_scmi_feature_id,
+				     PLT_SSC_INIT, 0, 0, 0, 0);
+	if (ret) {
+		scmi_tinysys_event_notify(ssc_scmi_feature_id, 0);
+		goto clear_notifier;
+	}
+	ssc_enable = 1;
+	dev_info(dev, "SSC ready: firmware feature %u, safe vlogic %u uV\n",
+		 ssc_scmi_feature_id, safe_vlogic_uV);
+	return 0;
+clear_notifier:
+	scmi_tinysys_register_event_notifier(ssc_scmi_feature_id, NULL);
+	ssc_vlogic_bound_unregister_notifier(&ssc_vlogic_notifier_func);
+put_kobject:
+	kobject_put(ssc_kobj);
+	ssc_kobj = NULL;
+	return ret;
+}
 
 static const struct of_device_id ssc_of_ids[] = {
-	{.compatible = "mediatek,ssc",},
+	{ .compatible = MTK_SSC_DTS_COMPATIBLE },
 	{}
 };
-static int mt_ssc_pdrv_probe(struct platform_device *pdev)
-{
+MODULE_DEVICE_TABLE(of, ssc_of_ids);
 
-	ssc_vcore_voter = regulator_get(&pdev->dev, SSC_VCORE_REGULATOR);
-	if (IS_ERR(ssc_vcore_voter)) {
-		pr_info("[SSC] get ssc vcore regulator fail\n");
-		ssc_vcore_voter = NULL;
-		return -1;
-	}
-	return 0;
-}
-static int mt_ssc_pdrv_remove(struct platform_device *pdev)
-{
-	return 0;
-}
 static struct platform_driver mt_ssc_pdrv = {
-	.probe = mt_ssc_pdrv_probe,
-	.remove = mt_ssc_pdrv_remove,
+	.probe = ssc_start,
 	.driver = {
 		.name = "ssc_dvfs",
-		.owner = THIS_MODULE,
 		.of_match_table = ssc_of_ids,
+		.suppress_bind_attrs = true,
 	},
-
 };
 
 static int __init ssc_init(void)
 {
-	struct device_node *ssc_node;
-	int ret;
-	unsigned long flags;
-#if IS_ENABLED(CONFIG_ARM_SCMI_PROTOCOL)
-	struct scmi_tinysys_status rvalue;
-	struct scmi_tinysys_info_st *tinfo;
-#endif
-
-	pr_info("[SSC] %s\n", __func__);
-
-	ret = platform_driver_register(&mt_ssc_pdrv);
-	if (ret)
-		pr_info("[SSC] fail to register SSC platform driver\n");
-
-	spin_lock_irqsave(&ssc_locker, flags);
-
-	ssc_node = of_find_compatible_node(NULL, NULL, MTK_SSC_DTS_COMPATIBLE);
-
-	if (ssc_node) {
-		ret = of_property_read_u32(ssc_node,
-				MTK_SSC_SAFE_VLOGIC_STRING,
-				&safe_vlogic_uV);
-
-		pr_info("[SSC] safe_vlogic_uV = %d uV", safe_vlogic_uV);
-		/* This property is not defined*/
-		if (ret)
-			safe_vlogic_uV = 0xFFFFFFFF;
-
-		of_node_put(ssc_node);
-	}
-
-	/* set gpu vlogic bound 0.6V if gpueb not ready */
-#if IS_ENABLED(CONFIG_GPU_SUPPORT)
-	ssc_node = of_find_compatible_node(NULL, NULL, MTK_GPU_DTS_COMPATIBLE);
-
-	if (ssc_node) {
-		ret = of_property_read_u32(ssc_node,
-			"gpueb-support",
-			&gpueb_enable);
-
-		pr_info("[SSC] gpueb enable = 0x%x\n", gpueb_enable);
-
-		if (gpueb_enable == 0)
-			gpufreq_set_limit(TARGET_DEFAULT, LIMIT_SRAMRC, GPUPPM_KEEP_IDX, 60000);
-
-		of_node_put(ssc_node);
-	}
-#endif
-	spin_unlock_irqrestore(&ssc_locker, flags);
-
-	/* scmi interface initialization */
-
-#if IS_ENABLED(CONFIG_ARM_SCMI_PROTOCOL)
-	tinfo = get_scmi_tinysys_info();
-	if (!tinfo) {
-		pr_info("[SSC] get SCMI info fail\n");
-		goto SKIP_SCMI;
-	}
-	ret = of_property_read_u32(tinfo->sdev->dev.of_node, "scmi_ssc", &ssc_scmi_feature_id);
-
-	pr_info("[SSC] ssc scmi id = %d\n", ssc_scmi_feature_id);
-
-	scmi_tinysys_register_event_notifier(ssc_scmi_feature_id,
-			(f_handler_t)ssc_notification_handler);
-
-	ret = scmi_tinysys_event_notify(ssc_scmi_feature_id, 1);
-	if (ret < 0)
-		pr_info("[SSC] SCMI notify register fail\n");
-
-	ret = of_property_read_u32(tinfo->sdev->dev.of_node, "scmi_plt", &plt_scmi_feature_id);
-	ret = scmi_tinysys_common_set(tinfo->ph, plt_scmi_feature_id, PLT_SSC_INIT,
-					0, 0, 0, 0);
-
-	if (ret)
-		ssc_aee_print("[SSC] SCMI common set fail!\n");
-	else
-		pr_info("[SSC] notify done! (r1:%d r2:%d r3:%d)\n",
-				rvalue.r1, rvalue.r2, rvalue.r3);
-SKIP_SCMI:
-#endif
-
-	ssc_vlogic_bound_register_notifier(&ssc_vlogic_notifier_func);
-	atomic_set(&vlogic_bound_counter, 0);
-	/* create sysfs entry for voltage bound */
-	ssc_kobj = kobject_create_and_add("ssc", kernel_kobj);
-
-#ifdef SSC_SYSFS_VLOGIC_BOUND_SUPPORT
-	if (ssc_kobj)
-		ret = sysfs_create_file(ssc_kobj, __ATTR_OF(vlogic_bound));
-#endif
-	return 0;
+	return platform_driver_register(&mt_ssc_pdrv);
 }
-static void __exit ssc_deinit(void)
-{
-
-#ifdef SSC_SYSFS_VLOGIC_BOUND_SUPPORT
-	sysfs_remove_file(ssc_kobj, __ATTR_OF(vlogic_bound));
-#endif
-	kobject_del(ssc_kobj);
-	ssc_vlogic_bound_unregister_notifier(&ssc_vlogic_notifier_func);
-}
-
 module_init(ssc_init);
-module_exit(ssc_deinit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("mtk ssc module");
+MODULE_DESCRIPTION("MediaTek SSC controller");
 MODULE_AUTHOR("MediaTek Inc.");

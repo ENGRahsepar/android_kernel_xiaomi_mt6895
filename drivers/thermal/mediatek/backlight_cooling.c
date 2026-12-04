@@ -24,17 +24,22 @@ static int backlight_throttle(struct backlight_cooling_device *backlight_cdev, u
 {
 	struct device *dev = backlight_cdev->dev;
 	unsigned long bl_percent;
-
+	int ret;
 	int enable = (state == BACKLIGHT_COOLING_UNLIMITED_STATE) ? 0 : 1;
+
 	bl_percent = BACKLIGHT_COOLING_MAX_STATE - state;
 
-	setMaxBrightness(backlight_cdev->name, bl_percent, enable);
+	ret = setMaxBrightness(-1, bl_percent, enable);
+	if (ret)
+		return ret;
 	backlight_cdev->target_state = state;
-	dev_info(dev, "%s: set lv = %ld, bl percent = %ld done\n", backlight_cdev->name, state, bl_percent);
+	dev_info(dev, "%s: set lv = %ld, bl percent = %ld done\n", backlight_cdev->name,
+		state, bl_percent);
 	return 0;
 }
 
-static int backlight_cooling_get_max_state(struct thermal_cooling_device *cdev, unsigned long *state)
+static int backlight_cooling_get_max_state(struct thermal_cooling_device *cdev,
+	unsigned long *state)
 {
 	struct backlight_cooling_device *backlight_cdev = cdev->devdata;
 
@@ -43,7 +48,8 @@ static int backlight_cooling_get_max_state(struct thermal_cooling_device *cdev, 
 	return 0;
 }
 
-static int backlight_cooling_get_cur_state(struct thermal_cooling_device *cdev, unsigned long *state)
+static int backlight_cooling_get_cur_state(struct thermal_cooling_device *cdev,
+	unsigned long *state)
 {
 	struct backlight_cooling_device *backlight_cdev = cdev->devdata;
 
@@ -52,7 +58,8 @@ static int backlight_cooling_get_cur_state(struct thermal_cooling_device *cdev, 
 	return 0;
 }
 
-static int backlight_cooling_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
+static int backlight_cooling_set_cur_state(struct thermal_cooling_device *cdev,
+	unsigned long state)
 {
 	struct backlight_cooling_device *backlight_cdev = cdev->devdata;
 	int ret;
@@ -105,7 +112,7 @@ static int init_bl_cooling_device(struct device *dev, struct backlight_cooling_d
 	return 0;
 
 init_fail:
-	return -EINVAL;
+	return PTR_ERR(cdev);
 }
 
 static int parse_dt(struct platform_device *pdev, struct backlight_cooling_device *bl_cdev)
@@ -153,7 +160,7 @@ static int backlight_cooling_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int backlight_cooling_remove(struct platform_device *pdev)
+static void backlight_cooling_remove(struct platform_device *pdev)
 {
 	struct backlight_cooling_device *bl_cdev;
 
@@ -161,8 +168,6 @@ static int backlight_cooling_remove(struct platform_device *pdev)
 	thermal_cooling_device_unregister(bl_cdev->cdev);
 
 	platform_set_drvdata(pdev, NULL);
-
-	return 0;
 }
 
 static struct platform_driver backlight_cooling_driver = {

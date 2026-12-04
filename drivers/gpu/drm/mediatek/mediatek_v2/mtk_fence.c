@@ -11,8 +11,9 @@
 #include <linux/wait.h>
 #include <linux/file.h>
 #include <linux/sched/clock.h>
+#include <linux/sync_file.h>
 
-#include <drm/mediatek_drm.h>
+#include <uapi/drm/mediatek_drm.h>
 
 #include "mtk_sync.h"
 #include "mtk_fence.h"
@@ -62,6 +63,26 @@ char *mtk_fence_session_mode_spy(unsigned int session_id)
 		return "E";
 	case MTK_SESSION_MEMORY:
 		return "M";
+	case MTK_SESSION_SP0:
+		return "N0";
+	case MTK_SESSION_SP1:
+		return "N1";
+	case MTK_SESSION_SP2:
+		return "N2";
+	case MTK_SESSION_SP3:
+		return "N3";
+	case MTK_SESSION_SP4:
+		return "N4";
+	case MTK_SESSION_SP5:
+		return "N5";
+	case MTK_SESSION_SP6:
+		return "N6";
+	case MTK_SESSION_SP7:
+		return "N7";
+	case MTK_SESSION_SP8:
+		return "N8";
+	case MTK_SESSION_SP9:
+		return "N9";
 	default:
 		return "Unknown";
 	}
@@ -75,10 +96,10 @@ _get_session_sync_info(unsigned int session_id)
 	struct mtk_fence_session_sync_info *session_info = NULL;
 	struct mtk_fence_info *layer_info = NULL;
 	char name[32];
+	int len = 0;
 
-	if ((MTK_SESSION_TYPE(session_id) != MTK_SESSION_PRIMARY) &&
-	    (MTK_SESSION_TYPE(session_id) != MTK_SESSION_EXTERNAL) &&
-	    (MTK_SESSION_TYPE(session_id) != MTK_SESSION_MEMORY)) {
+	if (MTK_SESSION_TYPE(session_id) < MTK_SESSION_PRIMARY ||
+		MTK_SESSION_TYPE(session_id) >= MTK_SESSION_MAX) {
 		DDPFENCE("invalid session id:0x%08x\n", session_id);
 		return NULL;
 	}
@@ -103,37 +124,6 @@ _get_session_sync_info(unsigned int session_id)
 			_mtk_fence_context[i].session_id = session_id;
 			session_info = &(_mtk_fence_context[i]);
 
-			sprintf(name, "%s%d_prepare",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_frame_cfg",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_wait_fence",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_setinput",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_setoutput",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_trigger",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_findidx",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_release",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_waitvsync",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-			sprintf(name, "%s%d_err",
-				mtk_fence_session_mode_spy(session_id),
-				MTK_SESSION_DEV(session_id));
-
 			for (j = 0;
 			     j < (sizeof(session_info->session_layer_info) /
 				  sizeof(session_info->session_layer_info[0]));
@@ -141,19 +131,30 @@ _get_session_sync_info(unsigned int session_id)
 
 				if (MTK_SESSION_TYPE(session_id) ==
 				    MTK_SESSION_PRIMARY)
-					sprintf(name, "-P_%d_%d-",
+					len = sprintf(name, "-P_%d_%d-",
 						MTK_SESSION_DEV(session_id), j);
 				else if (MTK_SESSION_TYPE(session_id) ==
 				    MTK_SESSION_EXTERNAL)
-					sprintf(name, "-E_%d_%d-",
+					len = sprintf(name, "-E_%d_%d-",
 						MTK_SESSION_DEV(session_id), j);
 				else if (MTK_SESSION_TYPE(session_id) ==
 				    MTK_SESSION_MEMORY)
-					sprintf(name, "-M_%d_%d-",
+					len = sprintf(name, "-M_%d_%d-",
+						MTK_SESSION_DEV(session_id), j);
+				else if (MTK_SESSION_TYPE(session_id) >=
+				    MTK_SESSION_SP0 && MTK_SESSION_TYPE(session_id) <
+				    MTK_SESSION_MAX)
+					len = sprintf(name, "-N%d_%d_%d-",
+						MTK_SESSION_TYPE(session_id) - MTK_SESSION_SP0,
 						MTK_SESSION_DEV(session_id), j);
 				else
-					sprintf(name, "-NA_%d_%d-",
+					len = sprintf(name, "-NA_%d_%d-",
 						MTK_SESSION_DEV(session_id), j);
+
+				if (len < 0) {
+					/* Handle sprintf() error */
+					DDPPR_ERR("sprintf error\n");
+				}
 
 				layer_info =
 					&(session_info->session_layer_info[j]);
@@ -368,6 +369,11 @@ static struct mtk_fence_buf_info *mtk_get_buf_info(void)
 		mtk_init_buf_info(info);
 	} else {
 		info = kzalloc(sizeof(struct mtk_fence_buf_info), GFP_KERNEL);
+		if (!info) {
+			mutex_unlock(&fence_buffer_mutex);
+			DDPPR_ERR("%s mtk_fence_buf_info allocate fail\n", __func__);
+			return NULL;
+		}
 		mtk_init_buf_info(info);
 		MTK_FENCE_LOG("create new mtk_fence_buf_info node %p\n", info);
 	}
@@ -431,7 +437,9 @@ void mtk_release_fence(unsigned int session_id, unsigned int layer_id,
 		return;
 	}
 
-
+	if (list_empty(&layer_info->buf_list)) {
+		DDPFENCE("%s:%d list is empty\n", __func__, __LINE__);
+	}
 	list_for_each_entry_safe(buf, n, &layer_info->buf_list, list) {
 		if (buf->idx > fence)
 			continue;
@@ -455,6 +463,10 @@ void mtk_release_fence(unsigned int session_id, unsigned int layer_id,
 		list_del_init(&buf->list);
 
 		if (buf->buf_hnd) {
+			/* buffer info slc_cached is set which indicate SLC cache feature enabled */
+			/* invalidate slc */
+			if (buf->slc_cached == true)
+				mtk_drm_invalidate_slc(buf->buf_hnd);
 			mtk_drm_gem_ion_free_handle(buf->buf_hnd,
 					__func__, __LINE__);
 
@@ -514,7 +526,7 @@ int mtk_release_present_fence(unsigned int session_id, unsigned int fence_idx, k
 	unsigned int timeline_id = 0;
 	int fence_increment = 0;
 	unsigned int idx;
-
+	int pf_signal = 0;
 	timeline_id = mtk_fence_get_present_timeline_id(session_id);
 	layer_info = _disp_sync_get_sync_info(session_id, timeline_id);
 	if (layer_info == NULL) {
@@ -539,6 +551,7 @@ int mtk_release_present_fence(unsigned int session_id, unsigned int fence_idx, k
 		mtk_fence_session_mode_spy(session_id), fence_idx);
 
 	mtk_sync_timeline_inc(layer_info->timeline, fence_increment, time);
+	pf_signal = 1;
 	DDPFENCE("RL+/%s%d/T%d/id%d\n",
 		 mtk_fence_session_mode_spy(session_id),
 		 MTK_SESSION_DEV(session_id), timeline_id, fence_idx);
@@ -547,16 +560,21 @@ int mtk_release_present_fence(unsigned int session_id, unsigned int fence_idx, k
 		idx = 0;
 	else if (MTK_SESSION_TYPE(session_id) == MTK_SESSION_EXTERNAL)
 		idx = 1;
-	else
+	else if (MTK_SESSION_TYPE(session_id) == MTK_SESSION_MEMORY)
 		idx = 2;
-
+	else
+		idx = 3;
+	if (idx == 0)
+		g_pf_time = time;
 	CRTC_MMP_MARK(idx, release_present_fence, 0, fence_idx);
+	drm_trace_tag_value("release_present_fence", fence_idx);
 
-	mtk_drm_trace_end();
+	mtk_drm_trace_end("present_fence_rel:%s-%d",
+		mtk_fence_session_mode_spy(session_id), fence_idx);
 
 done:
 	mutex_unlock(&layer_info->sync_lock);
-	return 0;
+	return pf_signal;
 }
 
 int mtk_release_sf_present_fence(unsigned int session_id,
@@ -578,8 +596,10 @@ int mtk_release_sf_present_fence(unsigned int session_id,
 		idx = 0;
 	else if (MTK_SESSION_TYPE(session_id) == MTK_SESSION_EXTERNAL)
 		idx = 1;
-	else
+	else if (MTK_SESSION_TYPE(session_id) == MTK_SESSION_MEMORY)
 		idx = 2;
+	else
+		idx = 3;
 
 	mutex_lock(&layer_info->sync_lock);
 
@@ -608,11 +628,189 @@ int mtk_release_sf_present_fence(unsigned int session_id,
 
 	CRTC_MMP_MARK(idx, release_sf_present_fence, 0, fence_idx);
 
-	mtk_drm_trace_end();
+	mtk_drm_trace_end("sf_present_fence_rel:%s-%d",
+		mtk_fence_session_mode_spy(session_id), fence_idx);
 
 done:
 	mutex_unlock(&layer_info->sync_lock);
 	return 0;
+}
+
+int mtk_release_union_fence(unsigned int session_id, unsigned int fence_idx, ktime_t time,
+		int fence_type, struct mtk_drm_crtc *mtk_crtc)
+{
+	int fence_increment = 0;
+	int timeline_id = 0;
+	int i = 0;
+	struct mtk_fence_buf_info *buf;
+	struct mtk_fence_buf_info *n;
+	unsigned int idx = MTK_SESSION_TYPE(session_id) - 1;
+	struct mtk_fence_info *layer_info;
+	struct mtk_drm_private *priv = NULL;
+
+	if (fence_type == MTK_UNION_FENCE_CONFIG) {
+		timeline_id = mtk_fence_get_config_timeline_id(session_id);
+		layer_info = _disp_sync_get_sync_info(session_id, timeline_id);
+
+		if (layer_info == NULL) {
+			DDPFENCE("%s: layer_info is null\n", __func__);
+			return -1;
+		}
+		if (layer_info->timeline == NULL) {
+			DDPFENCE("%s: layer_info->timeline is null\n", __func__);
+			return -1;
+		}
+
+		mutex_lock(&layer_info->sync_lock);
+
+		fence_increment = fence_idx - layer_info->timeline->value;
+		if (fence_increment <= 0) {
+			mutex_unlock(&layer_info->sync_lock);
+			return 0;
+		}
+
+		DDPFENCE("RC+/%s%d/T%d/id%d\n", mtk_fence_session_mode_spy(session_id),
+				MTK_SESSION_DEV(session_id), layer_info->layer_id, fence_idx);
+
+		/* signal fence */
+		mtk_sync_timeline_inc(layer_info->timeline, fence_increment, time);
+		drm_trace_tag_value("release_config_fence", fence_idx);
+		layer_info->timeline_idx = fence_idx;
+
+		/* print mmp log */
+		CRTC_MMP_MARK(idx, release_config_fence, 0, fence_idx);
+
+		/* free the N-1 frame's buffer handle */
+		if (list_empty(&layer_info->buf_list)) {
+			DDPFENCE("%s: layer_info->buf_list is empty\n", __func__);
+		}
+		list_for_each_entry_safe(buf, n, &layer_info->buf_list, list) {
+			if (buf->idx >= fence_idx) {
+				continue;
+			}
+
+			layer_info->fence_fd = buf->fence;
+
+			if (buf->buf_hnd) {
+				DDPFENCE("R+/%s%d/L%d/id%d/idx%d/hnd0x%8p\n",
+					mtk_fence_session_mode_spy(session_id),
+					MTK_SESSION_DEV(session_id), buf->layer_id, fence_idx,
+					buf->idx, buf->buf_hnd);
+			} else {
+				DDPFENCE("R+/%s%d/L%d/id%d/idx%d\n",
+					mtk_fence_session_mode_spy(session_id),
+					MTK_SESSION_DEV(session_id), buf->layer_id, fence_idx,
+					buf->idx);
+			}
+
+			list_del_init(&buf->list);
+
+			if (buf->buf_hnd) {
+				if (buf->slc_cached == true) {
+					mtk_drm_invalidate_slc(buf->buf_hnd);
+				}
+				mtk_drm_gem_ion_free_handle(buf->buf_hnd, __func__, __LINE__);
+			}
+
+			mutex_lock(&fence_buffer_mutex);
+			list_add_tail(&buf->list, &info_pool_head);
+			mutex_unlock(&fence_buffer_mutex);
+			buf->ts_period_keep = sched_clock() - buf->ts_create;
+
+			/* print mmp log */
+			CRTC_MMP_MARK(idx, free_layer_handle, buf->layer_id, buf->idx);
+		}
+
+		mutex_unlock(&layer_info->sync_lock);
+	} else if (fence_type == MTK_UNION_FENCE_PRESENT) {
+		timeline_id = mtk_fence_get_present_timeline_id(session_id);
+		layer_info = _disp_sync_get_sync_info(session_id, timeline_id);
+
+		if (layer_info == NULL) {
+			DDPFENCE("%s: layer_info is null\n", __func__);
+			return -1;
+		}
+		if (layer_info->timeline == NULL) {
+			DDPFENCE("%s: layer_info->timeline is null\n", __func__);
+			return -1;
+		}
+
+		mutex_lock(&layer_info->sync_lock);
+
+		fence_increment = fence_idx - layer_info->timeline->value;
+		if (fence_increment <= 0) {
+			mutex_unlock(&layer_info->sync_lock);
+			return 0;
+		}
+
+		DDPFENCE("RP+/%s%d/T%d/id%d\n", mtk_fence_session_mode_spy(session_id),
+				MTK_SESSION_DEV(session_id), layer_info->layer_id, fence_idx);
+
+		/* WA: update crtc_rel_present when force signal pf when pf delay signal */
+		if (mtk_crtc && mtk_crtc->base.dev->dev_private) {
+			priv = mtk_crtc->base.dev->dev_private;
+			atomic_set(&priv->crtc_rel_present[idx], fence_idx);
+			drm_trace_tag_value("update_rel_present_fence", fence_idx);
+		}
+
+		/* signal fence */
+		mtk_sync_timeline_inc(layer_info->timeline, fence_increment, time);
+		drm_trace_tag_value("release_present_fence", fence_idx);
+		if (idx == 0)
+			g_pf_time = time;
+
+		/* print mmp log */
+		CRTC_MMP_MARK(idx, release_present_fence, 0, fence_idx);
+
+		mutex_unlock(&layer_info->sync_lock);
+	} else if (fence_type == MTK_UNION_FENCE_FRAME_DONE) {
+		timeline_id = mtk_fence_get_frame_done_timeline_id(session_id);
+		layer_info = _disp_sync_get_sync_info(session_id, timeline_id);
+
+		if (layer_info == NULL) {
+			DDPFENCE("%s: layer_info is null\n", __func__);
+			return -1;
+		}
+		if (layer_info->timeline == NULL) {
+			DDPFENCE("%s: layer_info->timeline is null\n", __func__);
+			return -1;
+		}
+
+		mutex_lock(&layer_info->sync_lock);
+
+		fence_increment = fence_idx - layer_info->timeline->value;
+		if (fence_increment <= 0) {
+			mutex_unlock(&layer_info->sync_lock);
+			CRTC_MMP_MARK(idx, release_frame_done_fence, U32_MAX, fence_idx);
+			return 0;
+		}
+
+		DDPFENCE("RF+/%s%d/T%d/id%d\n", mtk_fence_session_mode_spy(session_id),
+				MTK_SESSION_DEV(session_id), layer_info->layer_id, fence_idx);
+
+		/* signal fence */
+		mtk_sync_timeline_inc(layer_info->timeline, fence_increment, time);
+		drm_trace_tag_value("release_frame_done_fence", fence_idx);
+
+		for (i = 0; i < fence_increment; i++)
+			mtk_vidle_user_power_release(DISP_VIDLE_USER_FOR_FRAME);
+
+		/* print mmp log */
+		CRTC_MMP_MARK(idx, release_frame_done_fence, 0, fence_idx);
+
+		mutex_unlock(&layer_info->sync_lock);
+
+		/* WA: force signal pf when pf delay signal*/
+		if (mtk_crtc == NULL)
+			return 1;
+		mtk_release_union_fence(session_id, fence_idx, mtk_crtc->sof_time,
+			MTK_UNION_FENCE_PRESENT, mtk_crtc);
+	} else {
+		DDPFENCE("%s: fence_type is invalid\n", __func__);
+		return -1;
+	}
+
+	return 1;
 }
 
 void mtk_release_session_fence(unsigned int session_id)
@@ -640,6 +838,28 @@ int mtk_fence_get_present_timeline_id(unsigned int session_id)
 		return MTK_TIMELINE_PRIMARY_PRESENT_TIMELINE_ID;
 	if (MTK_SESSION_TYPE(session_id) == MTK_SESSION_EXTERNAL)
 		return MTK_TIMELINE_SECONDARY_PRESENT_TIMELINE_ID;
+	if (MTK_SESSION_TYPE(session_id) >= MTK_SESSION_SP0 &&
+		MTK_SESSION_TYPE(session_id) < MTK_SESSION_MAX)
+		return MTK_TIMELINE_SP0_PRESENT_TIMELINE_ID +
+			(MTK_SESSION_TYPE(session_id) - MTK_SESSION_SP0);
+
+	DDPFENCE("session id is wrong, session=0x%x!!\n", session_id);
+	return -1;
+}
+
+int mtk_fence_get_config_timeline_id(unsigned int session_id)
+{
+	if (MTK_SESSION_TYPE(session_id) == MTK_SESSION_PRIMARY)
+		return MTK_TIMELINE_PRIMARY_CONFIG_TIMELINE_ID;
+
+	DDPFENCE("session id is wrong, session=0x%x!!\n", session_id);
+	return -1;
+}
+
+int mtk_fence_get_frame_done_timeline_id(unsigned int session_id)
+{
+	if (MTK_SESSION_TYPE(session_id) == MTK_SESSION_PRIMARY)
+		return MTK_TIMELINE_PRIMARY_FRAME_DONE_TIMELINE_ID;
 
 	DDPFENCE("session id is wrong, session=0x%x!!\n", session_id);
 	return -1;
@@ -659,6 +879,11 @@ int mtk_fence_get_sf_present_timeline_id(unsigned int session_id)
 int mtk_fence_get_output_timeline_id(void)
 {
 	return MTK_TIMELINE_OUTPUT_TIMELINE_ID;
+}
+
+int mtk_fence_get_dbi_count_timeline_id(void)
+{
+	return MTK_TIMELINE_DBI_COUNT_TIMELINE_ID;
 }
 
 int mtk_fence_get_interface_timeline_id(void)
@@ -764,7 +989,9 @@ int mtk_fence_convert_input_to_fence_layer_info(
  * @return struct @mtk_fence_buf_info
  */
 struct mtk_fence_buf_info *mtk_fence_prepare_buf(struct drm_device *dev,
-						 struct drm_mtk_gem_submit *buf)
+						 struct drm_mtk_gem_submit *buf, bool is_implicit,
+						 struct dma_resv *resv, bool use_frame_submit,
+						 struct mtk_fence_info *config_layer_info)
 {
 	int ret = 0;
 	unsigned int session_id = 0;
@@ -772,7 +999,8 @@ struct mtk_fence_buf_info *mtk_fence_prepare_buf(struct drm_device *dev,
 	struct mtk_fence_buf_info *buf_info = NULL;
 	struct fence_data data;
 	struct mtk_fence_info *layer_info = NULL;
-	struct mtk_fence_session_sync_info *session_info = NULL;
+	struct dma_fence *fence = NULL;
+	struct mtk_drm_private *priv = dev->dev_private;
 
 	if (buf == NULL) {
 		DDPPR_ERR("Prepare Buffer, buf is NULL!!\n");
@@ -780,9 +1008,13 @@ struct mtk_fence_buf_info *mtk_fence_prepare_buf(struct drm_device *dev,
 	}
 
 	session_id = buf->session_id;
-	timeline_id = buf->layer_id;
-	session_info = _get_session_sync_info(session_id);
-	layer_info = _disp_sync_get_sync_info(session_id, timeline_id);
+	if (use_frame_submit) {
+		timeline_id = mtk_fence_get_config_timeline_id(session_id);
+		layer_info = config_layer_info;
+	} else {
+		timeline_id = buf->layer_id;
+		layer_info = _disp_sync_get_sync_info(session_id, timeline_id);
+	}
 
 	if (layer_info == NULL) {
 		DDPPR_ERR("%s:%d layer_info is null\n", __func__, __LINE__);
@@ -797,20 +1029,40 @@ struct mtk_fence_buf_info *mtk_fence_prepare_buf(struct drm_device *dev,
 	}
 
 	buf_info = mtk_get_buf_info();
+	if (!buf_info)
+		return NULL;
 	mutex_lock(&layer_info->sync_lock);
 	data.fence = MTK_INVALID_FENCE_FD;
-	data.value = ++(layer_info->fence_idx);
+	if (use_frame_submit) {
+		/* mtk_drm_ioctl_frame_submit create config fence and updtae crtc_config,
+		 * then set buf_hnd to corresponding config fence.
+		 */
+		data.value = atomic_read(&priv->crtc_config[MTK_SESSION_TYPE(session_id) - 1]);
+	} else {
+		data.value = ++(layer_info->fence_idx);
+	}
 	mutex_unlock(&(layer_info->sync_lock));
 
-	ret = mtk_sync_fence_create(layer_info->timeline, &data);
-	if (ret != 0) {
-		/* Does this really happened? */
-		DDPPR_ERR("%s%d,layer%d create Fence Object failed ret=%d!\n",
-			  mtk_fence_session_mode_spy(session_id),
-			  MTK_SESSION_DEV(session_id), timeline_id, ret);
+	if (use_frame_submit) {
+	} else if (layer_info->timeline) {
+		if (is_implicit)
+			ret = mtk_sync_share_fence_create(layer_info->timeline, &data, resv);
+		else
+			ret = mtk_sync_fence_create(layer_info->timeline, &data);
+		if (ret != 0) {
+			/* Does this really happened? */
+			DDPPR_ERR("%s%d,layer%d create Fence Object failed ret=%d!\n",
+				  mtk_fence_session_mode_spy(session_id),
+				  MTK_SESSION_DEV(session_id), timeline_id, ret);
+		}
+	} else {
+		DDPPR_ERR("%s layer%d layer_info->timeline is NULL!\n",
+				  __func__, timeline_id);
+		return NULL;
 	}
 	buf_info->fence = data.fence;
 	buf_info->idx = data.value;
+	buf_info->layer_id = buf->layer_id;
 
 	if (buf->ion_fd >= 0)
 		buf_info->buf_hnd = mtk_drm_gem_ion_import_handle(buf->ion_fd);
@@ -819,6 +1071,12 @@ struct mtk_fence_buf_info *mtk_fence_prepare_buf(struct drm_device *dev,
 		return NULL;
 	}
 
+	/* validate SLC from dma_buff and set slc_cached flag */
+	if (mtk_drm_helper_get_opt(priv->helper_opt,
+			MTK_DRM_OPT_SLC_ALL_CACHE)) {
+		mtk_drm_validate_slc(buf_info->buf_hnd);
+		buf_info->slc_cached = true;
+	}
 	buf_info->mva_offset = 0;
 	buf_info->trigger_ticket = 0;
 	buf_info->buf_state = create;
@@ -826,16 +1084,35 @@ struct mtk_fence_buf_info *mtk_fence_prepare_buf(struct drm_device *dev,
 	list_add_tail(&buf_info->list, &layer_info->buf_list);
 	mutex_unlock(&layer_info->sync_lock);
 
+	if (use_frame_submit) {
+		if (buf_info->buf_hnd)
+			DDPFENCE("P+/%s%d/L%d/T%d/id%d/hnd0x%08x\n",
+				mtk_fence_session_mode_spy(session_id),
+				MTK_SESSION_DEV(session_id), buf_info->layer_id, timeline_id,
+				buf_info->idx, (uint32_t)(uintptr_t)buf_info->buf_hnd);
+		else
+			DDPFENCE("P+/%s%d/L%d/T%d/id%d\n",
+				mtk_fence_session_mode_spy(session_id),
+				MTK_SESSION_DEV(session_id), buf_info->layer_id, timeline_id,
+				buf_info->idx);
+		return buf_info;
+	}
+
+	fence = sync_file_get_fence(buf_info->fence);
 	if (buf_info->buf_hnd)
-		DDPFENCE("P+/%s%d/L%d/id%d/fd%d/hnd0x%8p\n",
+		DDPFENCE("P+/%s%d/L%d/id%d/fd%d/hnd0x%08x/pt0x%08x\n",
 			 mtk_fence_session_mode_spy(session_id),
 			 MTK_SESSION_DEV(session_id), timeline_id, buf_info->idx,
-			 buf_info->fence, buf_info->buf_hnd);
+			 buf_info->fence, (uint32_t)(uintptr_t)buf_info->buf_hnd,
+			 IS_ERR_OR_NULL(fence) ? 0x0 : (uint32_t)(uintptr_t)fence);
 	else
-		DDPFENCE("P+/%s%d/L%d/id%d/fd%d\n",
+		DDPFENCE("P+/%s%d/L%d/id%d/fd%d/pt0x%08x\n",
 			 mtk_fence_session_mode_spy(session_id),
 			 MTK_SESSION_DEV(session_id), timeline_id, buf_info->idx,
-			 buf_info->fence);
+			 buf_info->fence,
+			 IS_ERR_OR_NULL(fence) ? 0x0 : (uint32_t)(uintptr_t)fence);
+	if (!IS_ERR_OR_NULL(fence))
+		dma_fence_put(fence);
 
 	return buf_info;
 }

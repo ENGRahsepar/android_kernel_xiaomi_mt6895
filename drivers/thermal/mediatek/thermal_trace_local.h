@@ -6,6 +6,7 @@
 #define __THERMAL_TRACE_LOCAL_H__
 
 /* SRAM OFFSET */
+#define GPU_VTSKIN_OFFSET (0x94)
 #define CPU_TTJ_OFFSET (0x100)
 #define GPU_TTJ_OFFSET (0x104)
 #define APU_TTJ_OFFSET (0x108)
@@ -30,6 +31,9 @@
 #define GPU_TEMP_OFFSET (0x180)
 #define GPU_LIMIT_FREQ_OFFSET (0x184)
 #define GPU_CUR_FREQ_OFFSET (0x188)
+#define GPU_CTT_SCALE_OFFSET (0x3BC)
+#define GPU_PPM_LIMIT_OFFSET (0x3C8)
+#define GPU_PPM_LIMITER_OFFSET (0x3CC)
 #define APU_TEMP_OFFSET (0x190)
 #define APU_LIMIT_OPP_OFFSET (0x194)
 #define APU_CUR_OPP_OFFSET (0x198)
@@ -39,6 +43,29 @@
 #define APUMBOX_TEMP_OFFSET (0x708)
 #define APUMBOX_LIMIT_OPP_OFFSET (0x70C)
 #define APUMBOX_CUR_OPP_OFFSET (0x710)
+
+
+
+/* TCM OFFSET */
+#define CPU_TTJ_TCM_OFFSET (0xA0)
+#define CPU_POWERBUDGET_TCM_OFFSET (0xA4)
+#define CPU_LL_MIN_OPP_HINT_TCM_OFFSET (0xA8)
+#define CPU_BL_MIN_OPP_HINT_TCM_OFFSET (0xAC)
+#define CPU_B_MIN_OPP_HINT_TCM_OFFSET (0xB0)
+#define CPU_LL_LIMIT_FREQ_TCM_OFFSET (0xD4)
+#define CPU_BL_LIMIT_FREQ_TCM_OFFSET (0xD8)
+#define CPU_B_LIMIT_FREQ_TCM_OFFSET (0xDC)
+#define CPU_LL_CUR_FREQ_TCM_OFFSET (0xE4)
+#define CPU_BL_CUR_FREQ_TCM_OFFSET (0xE8)
+#define CPU_B_CUR_FREQ_TCM_OFFSET (0xEC)
+#define CPU_LL_MAX_TEMP_TCM_OFFSET (0xF4)
+#define CPU_BL_MAX_TEMP_TCM_OFFSET (0xF8)
+#define CPU_B_MAX_TEMP_TCM_OFFSET (0xFC)
+#define CPU_LL_LIMIT_OPP_TCM_OFFSET (0x124)
+#define CPU_BL_LIMIT_OPP_TCM_OFFSET (0x128)
+#define CPU_B_LIMIT_OPP_TCM_OFFSET (0x12C)
+
+
 
 struct thermal_cpu_info {
 	int ttj;
@@ -64,8 +91,14 @@ struct thermal_gpu_info {
 	int ttj;
 	int limit_powerbudget;
 	int temp;
+	int pre_temp;
+	int temp_noinvalid;
+	int vtskin;
+	unsigned int ppm_limiter;
 	unsigned int limit_freq;
 	unsigned int cur_freq;
+	unsigned int ppm_limit_freq;
+	unsigned int ctt_avg_scale;
 };
 
 struct thermal_apu_info {

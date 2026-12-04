@@ -6,14 +6,17 @@
 #ifndef MTK_HCP_H
 #define MTK_HCP_H
 
-#include <linux/fdtable.h>
-#include <linux/platform_device.h>
-
-#include <uapi/linux/dma-heap.h>
-#include <linux/dma-heap.h>
-#include <linux/dma-direction.h>
-#include <linux/scatterlist.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-direction.h>
+#include <linux/dma-heap.h>
+#include <linux/fdtable.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
+#include <linux/scatterlist.h>
+#include <uapi/linux/dma-heap.h>
+#include <linux/types.h>
+
+#include "mtk-hcp-aee.h"
 #include "mtk-img-ipi.h"
 
 //#include "scp_ipi.h"
@@ -47,7 +50,9 @@ enum hcp_id {
 	HCP_IMGSYS_HW_TIMEOUT_ID = HCP_DIP_HW_TIMEOUT_ID,
 	HCP_IMGSYS_SW_TIMEOUT_ID,
 	HCP_DIP_DEQUE_DUMP_ID,
+	HCP_IMGSYS_DEQUE_DUMP_ID = HCP_DIP_DEQUE_DUMP_ID,
 	HCP_IMGSYS_DEQUE_DONE_ID,
+	HCP_IMGSYS_ASYNC_DEQUE_DONE_ID,
 	HCP_IMGSYS_DEINIT_ID,
 	HCP_IMGSYS_IOVA_FDS_ADD_ID,
 	HCP_IMGSYS_IOVA_FDS_DEL_ID,
@@ -56,10 +61,13 @@ enum hcp_id {
 	HCP_IMGSYS_SET_CONTROL_ID,
 	HCP_IMGSYS_GET_CONTROL_ID,
 	HCP_IMGSYS_CLEAR_HWTOKEN_ID,
+	HCP_IMGSYS_AEE_DUMP_ID,
 	HCP_FD_CMD_ID,
 	HCP_FD_FRAME_ID,
 	HCP_RSC_INIT_ID,
 	HCP_RSC_FRAME_ID,
+	HCP_IMGSYS_FENCE_FDS_ADD_ID,
+	HCP_IMGSYS_FENCE_FDS_DEL_ID,
 	HCP_MAX_ID,
 };
 
@@ -75,6 +83,29 @@ enum module_id {
 	MODULE_MAX_ID,
 };
 
+/**
+ * struct flush_buf_info - DMA buffer need to partial flush
+ *
+ *
+ * @id:             hcp id
+ * @len:            share buffer length
+ * @share_buf:      share buffer data
+ */
+struct flush_buf_info {
+	unsigned int fd;
+	unsigned int offset;
+	unsigned int len;
+	unsigned int mode;
+	bool is_tuning;
+	struct dma_buf *dbuf;
+};
+
+struct tuning_meta_info {
+	unsigned int buf_fd;
+	unsigned int offset;
+	struct dma_buf *dbuf;
+	u64 iova_addr;
+};
 /**
  * mtk_hcp_register - register an hcp function
  *
@@ -187,11 +218,25 @@ int mtk_hcp_allocate_working_buffer(struct platform_device *pdev, unsigned int m
 int mtk_hcp_release_working_buffer(struct platform_device *pdev);
 
 void *mtk_hcp_get_gce_mem_virt(struct platform_device *pdev);
+void *mtk_hcp_get_wpe_mem_virt(struct platform_device *pdev);
+int mtk_hcp_get_wpe_mem_cq_fd(struct platform_device *pdev);
+int mtk_hcp_get_wpe_mem_tdr_fd(struct platform_device *pdev);
+void *mtk_hcp_get_dip_mem_virt(struct platform_device *pdev);
+int mtk_hcp_get_dip_mem_cq_fd(struct platform_device *pdev);
+int mtk_hcp_get_dip_mem_tdr_fd(struct platform_device *pdev);
+void *mtk_hcp_get_traw_mem_virt(struct platform_device *pdev);
+int mtk_hcp_get_traw_mem_cq_fd(struct platform_device *pdev);
+int mtk_hcp_get_traw_mem_tdr_fd(struct platform_device *pdev);
+void *mtk_hcp_get_pqdip_mem_virt(struct platform_device *pdev);
+int mtk_hcp_get_pqdip_mem_cq_fd(struct platform_device *pdev);
+int mtk_hcp_get_pqdip_mem_tdr_fd(struct platform_device *pdev);
+
 void *mtk_hcp_get_hwid_mem_virt(struct platform_device *pdev);
 int mtk_hcp_get_init_info(struct platform_device *pdev, struct img_init_info *info);
 
 int mtk_hcp_get_gce_buffer(struct platform_device *pdev);
 int mtk_hcp_put_gce_buffer(struct platform_device *pdev);
+int mtk_hcp_partial_flush(struct platform_device *pdev, struct flush_buf_info *b_info);
 
 /**
  * mtk_hcp_purge_msg - purge messages
@@ -201,6 +246,23 @@ int mtk_hcp_put_gce_buffer(struct platform_device *pdev);
  * This function purges messages
  **/
 void mtk_hcp_purge_msg(struct platform_device *pdev);
+
+/**
+ * mtk_hcp_kernel_db_write - Write a buffer into kernel DB.
+ *
+ * @pdev:   HCP platform device
+ * @buf:    the data buffer
+ * @len:    the data buffer length
+ *
+ * This function is thread-safe. When this function returns
+ * Note this function should use in user context.
+ *
+ * Return: Return actual size which has been write into kernel DB. Caller
+ * should compare return value with argument "len" to determine whether
+ * whole data has been written successfully.
+ **/
+ssize_t mtk_hcp_kernel_db_write(struct platform_device *pdev,
+		const char *buf, size_t len);
 
 /**
  * struct hcp_mem - HCP memory information
@@ -257,6 +319,11 @@ struct share_buf {
 	struct object_id info;
 };
 
+enum Mem_Mode {
+	imgsys_streaming = 0,
+	imgsys_capture,
+	imgsys_smvr
+};
 
 /**
  * struct mtk_hcp - hcp driver data
@@ -294,6 +361,7 @@ struct mtk_hcp {
 	struct hcp_mem extmem;
 	struct hcp_desc hcp_desc_table[HCP_MAX_ID];
 	struct device *dev;
+	struct device *smmu_dev;
 	const struct vb2_mem_ops *mem_ops;
 	const struct mtk_hcp_data *data;
 	/* for protecting vcu data structure */
@@ -316,6 +384,7 @@ struct mtk_hcp {
 	bool cm4_support_list[MODULE_MAX_ID];
 	struct task_struct *current_task;
 	struct workqueue_struct *daemon_notify_wq[MODULE_MAX_ID];
+	struct hcp_aee_info aee_info;
 };
 
 struct mtk_hcp_data {
@@ -329,6 +398,19 @@ struct mtk_hcp_data {
 	int (*get_gce)(void);
 	int (*put_gce)(void);
 	void* (*get_hwid_virt)(void);
+	void* (*get_wpe_virt)(void);
+	int (*get_wpe_cq_fd)(void);
+	int (*get_wpe_tdr_fd)(void);
+	void* (*get_dip_virt)(void);
+	int (*get_dip_cq_fd)(void);
+	int (*get_dip_tdr_fd)(void);
+	void* (*get_traw_virt)(void);
+	int (*get_traw_cq_fd)(void);
+	int (*get_traw_tdr_fd)(void);
+	void* (*get_pqdip_virt)(void);
+	int (*get_pqdip_cq_fd)(void);
+	int (*get_pqdip_tdr_fd)(void);
+	int (*partial_flush)(struct mtk_hcp *hcp_dev, struct flush_buf_info *b_info);
 };
 
 #define HCP_RESERVED_MEM  (1)
@@ -357,6 +439,7 @@ struct mtk_hcp_reserve_mblock {
 	phys_addr_t start_dma;
 	phys_addr_t size;
 	uint8_t is_dma_buf;
+	struct iosys_map map;
 	/*new add*/
 	int mmap_cnt;
 	void *mem_priv;

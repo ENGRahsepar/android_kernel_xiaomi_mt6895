@@ -9,6 +9,7 @@
 /* system includes */
 #include <linux/cpu.h>
 #include <linux/cpufreq.h>
+#include <linux/cpumask.h>
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
@@ -24,23 +25,27 @@
 #include <linux/sched.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
-#include "../mcupm/include/mcupm_driver.h"
-#include "../mcupm/include/mcupm_ipi_id.h"
 #include "cpufreq-dbg-lite.h"
+#include "mtk_freq_qos.h"
+#include "pf_ctrl.h"
 
 #ifdef pr_fmt
 #undef pr_fmt
 #endif
 #define pr_fmt(fmt) "[cpudvfs]: " fmt
 
+static void __iomem *csram_base;
+
 u32 *g_cpufreq_debug;
 
 unsigned int cpufreq_debug_cpu;
+unsigned int user_ctrl_mode;
+
 static int cpufreq_debug_proc_show(struct seq_file *m, void *v)
 {
 	struct cpufreq_policy *policy;
 
-	if (cpufreq_debug_cpu >= 8) {
+	if (cpufreq_debug_cpu >= num_possible_cpus()) {
 		seq_printf(m, "cpu%u is invalid!\n", cpufreq_debug_cpu);
 		return 0;
 	}
@@ -66,19 +71,28 @@ static int cpufreq_debug_proc_show(struct seq_file *m, void *v)
 static ssize_t cpufreq_debug_proc_write(struct file *file,
 	const char __user *buffer, size_t count, loff_t *pos)
 {
-	int cpu = 0, min = 0, max = 0;
+	int min = 0, max = 0;
+	unsigned int cpu = 0;
 	unsigned long MHz;
 	unsigned long mHz;
 	char *buf = (char *) __get_free_page(GFP_USER);
 	struct device *cpu_dev = get_cpu_device(cpu);
 	struct cpufreq_policy *policy;
 
+	if (!buf)
+		return -ENOMEM;
+
+	if (count > 255) {
+		free_page((unsigned long)buf);
+		return -EINVAL;
+	}
+
 	if (copy_from_user(buf, buffer, count)) {
 		free_page((unsigned long)buf);
 		return -EINVAL;
 	}
 
-	if (sscanf(buf, "%d %d %d", &cpu, &min, &max) != 3) {
+	if (sscanf(buf, "%u %d %d", &cpu, &min, &max) != 3) {
 		cpufreq_debug_cpu = cpu;
 		free_page((unsigned long)buf);
 		return -EINVAL;
@@ -96,6 +110,11 @@ static ssize_t cpufreq_debug_proc_write(struct file *file,
 
 	max = (unsigned int)(MHz / 1000);
 	min = (unsigned int)(mHz / 1000);
+
+	if (cpu >= num_possible_cpus()) {
+		pr_info("%s: cpu%u is invalid\n", __func__, cpu);
+		return -EINVAL;
+	}
 
 	policy = cpufreq_cpu_get(cpu);
 	if (policy == NULL)
@@ -135,20 +154,21 @@ static int create_cpufreq_debug_fs(void)
 	}
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
+		pr_info("%s created!\n", entries[i].name);
 		if (!proc_create_data
 			(entries[i].name, 0664,
 			dir, entries[i].fops, NULL))
 			pr_info("%s(), create /proc/cpudvfs/%s failed\n",
-						__func__, entries[0].name);
+						__func__, entries[i].name);
 	}
 	return 0;
 }
 
 static int mtk_cpudvfs_init(void)
 {
-	int ret = 0;
 	struct device_node *dvfs_node;
 	struct platform_device *pdev;
+	struct resource *csram_res;
 
 	dvfs_node = of_find_node_by_name(NULL, "cpuhvfs");
 	if (dvfs_node == NULL) {
@@ -163,18 +183,25 @@ static int mtk_cpudvfs_init(void)
 	}
 
 	create_cpufreq_debug_fs();
-#ifdef EEM_DBG_LITE
-	ret = mtk_eem_init(pdev);
-	if (ret)
-		pr_info("eem dbg init fail: %d\n", ret);
-#endif
-	mtk_devinfo_init(pdev);
+
+	csram_res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	csram_base = ioremap(csram_res->start, resource_size(csram_res));
+	if (csram_base == NULL) {
+		pr_notice("failed to map csram_base @ %s\n", __func__);
+		return -EINVAL;
+	}
+	user_ctrl_mode = 0;
+
+	mtk_freq_qos_init();
+	mtk_pf_ctrl_init();
+
 	return 0;
 }
 module_init(mtk_cpudvfs_init);
 
 static void mtk_cpudvfs_exit(void)
 {
+	mtk_pf_ctrl_exit();
 }
 module_exit(mtk_cpudvfs_exit);
 

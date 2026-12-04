@@ -26,6 +26,8 @@
 #define END_GUARDING_PATERN (2)
 #define DBM_RESERVE_OFFSET (128 - SHARE_MEM_BLOCK_NUM - END_GUARDING_PATERN)
 
+#define DBM_GEN95_OFFSET (90 + DBM_RESERVE_OFFSET)
+
 #define MDPM_SHARE_MEMORY_MASK		0xFFFFFFFF
 #define MDPM_SHARE_MEMORY_SHIFT		0
 #define VERSION_CHECK_VERSION_MASK	0xFFFF
@@ -65,9 +67,14 @@ enum md_scenario {
 	S_STANDBY = 0,
 	S_2G_IDLE,
 	S_2G_NON_IDLE,
+	S_2G_NON_CONN,
+	S_2G_CONN,
 	S_C2K_DATALINK,
 	S_C2K_SHDR,
 	S_C2K_1X_TRAFFIC,
+	S_C2K_PAGING,
+	S_C2K_EVDO,
+	S_C2K_1X,
 	S_3G_TDD_PAGING,
 	S_3G_TDD_TALKING,
 	S_3G_TDD_DATALINK,
@@ -75,12 +82,24 @@ enum md_scenario {
 	S_3G_WCDMA_TALKING,
 	S_3G_1C,
 	S_3G_2C,
+	S_3G_UL1_TALKING,
+	S_3G_UL1_PAGING,
+	S_3G_UL1_DATA_1C,
+	S_3G_UL1_DATA_2C,
 	S_4G_0D0U,
 	S_4G_1CC,
+	S_4G_1CC_H,
+	S_4G_0D0U_H,
 	S_4G_2CC,
 	S_4G_3CC,
 	S_4G_4CC,
 	S_4G_5CC,
+	S_4G_3D1U,
+	S_4G_3D2U,
+	S_4G_4D1U,
+	S_4G_4D2U,
+	S_4G_4D3U,
+	S_4G_POS,
 	S_5G_1CC_2CC,
 	S_5G_1CC_2CC_4G_4CC,
 	S_5G_1CC_2CC_4G_1CC,
@@ -88,16 +107,20 @@ enum md_scenario {
 	S_5G_NR_0CC_2TG,
 	S_5G_NR_0CC_3TG,
 	S_5G_FR1_1CC_1TG,
+	S_5G_FR1_1CC_1TG_H,
 	S_5G_FR1_2CC_1TG,
 	S_5G_FR1_3_4CC_1TG,
 	S_5G_FR1_1_4CC_2TG,
+	S_5G_FR1_1_4CC_3TG,
 	S_5G_FR2_1CC_1TG,
 	S_5G_FR2_2_4CC_1TG,
 	S_5G_FR2_5_8CC_1TG,
 	S_5G_FR2_1_8CC_2TG,
+	S_5G_FR2_1_8CC_3TG,
 	S_5G_FR1_FR2_3TG,
 	S_5G_FR1_FR2,
 	S_5G_FR1_1CC_1TG_4G_1CC,
+	S_5G_FR1_1CC_1TG_4G_1CC_H,
 	S_5G_FR2_1CC_1TG_4G_1CC_NR_0CC,
 	S_5G_FR2_2_4CC_1TG_4G_1CC,
 	S_5G_FR1_FR2_4G,
@@ -172,10 +195,10 @@ enum share_mem_mapping {	/* each of 8 bytes */
 	M_NR_SECTION_1_LEVEL,
 	M_NR_SECTION_2_LEVEL,
 	M_NR_SECTION_3_LEVEL,
-	M_4G_SECTION_5_LEVEL,
-	M_4G_SECTION_6_LEVEL,
-	M_4G_SECTION_7_LEVEL,
-	M_MD_SCENARIO,
+	M_MD_SCENARIO_2,
+	M_RESERVE_1,
+	M_RESERVE_2,
+	M_MD_SCENARIO_1,
 	M_2G_SECTION_1_LEVEL,
 	M_3G_SECTION_1_LEVEL,
 	M_4G_SECTION_9_LEVEL,
@@ -190,7 +213,7 @@ enum share_mem_mapping {	/* each of 8 bytes */
 };
 
 #define MAX_DBM_FUNC_NUM 5
-#define MAX_MDPM_NAME_LEN 32
+#define MAX_MDPM_NAME_LEN 38
 #define RF_HW_NUM 2
 #define SHARE_MEM_SIZE (SHARE_MEM_BLOCK_NUM)
 
@@ -233,7 +256,7 @@ struct scenario_power_type_t {
 };
 
 struct mdpm_scenario {
-	u32 scenario_reg;
+	u64 scenario_reg;
 	char scenario_name[MAX_MDPM_NAME_LEN];
 	struct scenario_power_type_t *scenario_power;
 	enum tx_rat_type tx_power_rat[MAX_DBM_FUNC_NUM];

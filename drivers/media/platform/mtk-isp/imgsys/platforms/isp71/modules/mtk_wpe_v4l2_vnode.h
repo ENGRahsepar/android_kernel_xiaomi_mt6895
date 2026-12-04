@@ -24,7 +24,7 @@
 #include "mtk_imgsys-dev.h"
 #include "mtk_imgsys-hw.h"
 
-#include "mtk_imgsys_v4l2.h"
+//#include "mtk_imgsys_v4l2.h"
 #include "mtk_header_desc.h"
 
 #define defaultdesc 0
@@ -159,7 +159,7 @@ static const struct mtk_imgsys_dev_format wpe_wpei_fmts[] = {
 		.num_planes	= 1,
 		.num_cplanes = 1,
 	},
-#if 0
+#ifdef WPE_FMT
 	/* Bayer 8 bit */
 	{
 		.format = V4L2_PIX_FMT_MTISP_SBGGR8,
@@ -431,7 +431,7 @@ static const struct mtk_imgsys_dev_format wpe_wpeo_fmts[] = {
 		.num_planes	= 1,
 		.num_cplanes = 1,
 	},
-#if 0
+#ifdef WPE_FMT
 	/* Bayer 8 bit */
 	{
 		.format = V4L2_PIX_FMT_MTISP_SBGGR8,
@@ -636,8 +636,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &wpe_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WPE main image input",
 	},
 	{
@@ -654,8 +652,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 1,
 		.frmsizeenum = &wpe_in_map_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WarpMap input",
 	},
 	{
@@ -672,8 +668,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 2,
 		.frmsizeenum = &wpe_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "PSP coef. table input",
 	},
 	/* WPE_EIS Output Video Node */
@@ -691,8 +685,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &wpe_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WPE image output",
 	},
 	{
@@ -709,8 +701,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 1,
 		.frmsizeenum = &wpe_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WPE valid map output",
 	},
 	{
@@ -727,8 +717,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &wpe_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WPE main image input",
 	},
 	{
@@ -745,8 +733,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 1,
 		.frmsizeenum = &wpe_in_map_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WarpMap input",
 	},
 	{
@@ -763,8 +749,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 2,
 		.frmsizeenum = &wpe_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "PSP coef. table input",
 	},
 	/* WPE_TNR Output Video Node */
@@ -782,8 +766,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &wpe_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WPE image output",
 	},
 	{
@@ -800,8 +782,6 @@ static const struct mtk_imgsys_video_device_desc wpe_setting[] = {
 		.default_height = MTK_WPE_CAPTURE_MAX_HEIGHT,
 		.dma_port = 1,
 		.frmsizeenum = &wpe_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "WPE valid map output",
 	},
 };

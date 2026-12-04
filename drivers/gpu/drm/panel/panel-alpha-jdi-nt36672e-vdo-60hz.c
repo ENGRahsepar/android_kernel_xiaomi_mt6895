@@ -752,11 +752,10 @@ static int jdi_unprepare(struct drm_panel *panel)
 	jdi_dcs_write_seq_static(ctx, MIPI_DCS_ENTER_SLEEP_MODE);
 	msleep(150);
 
-	/*
-	 * ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
-	 * gpiod_set_value(ctx->reset_gpio, 0);
-	 * devm_gpiod_put(ctx->dev, ctx->reset_gpio);
-	 */
+	ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
+	gpiod_set_value(ctx->reset_gpio, 0);
+	devm_gpiod_put(ctx->dev, ctx->reset_gpio);
+
 	if (ctx->gate_ic == 0) {
 		ctx->bias_neg =
 			devm_gpiod_get_index(ctx->dev, "bias", 1, GPIOD_OUT_HIGH);
@@ -769,10 +768,13 @@ static int jdi_unprepare(struct drm_panel *panel)
 			devm_gpiod_get_index(ctx->dev, "bias", 0, GPIOD_OUT_HIGH);
 		gpiod_set_value(ctx->bias_pos, 0);
 		devm_gpiod_put(ctx->dev, ctx->bias_pos);
-	} else if (ctx->gate_ic == 4831) {
+	}
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	else if (ctx->gate_ic == 4831) {
 		_gate_ic_i2c_panel_bias_enable(0);
 		_gate_ic_Power_off();
 	}
+#endif
 	ctx->error = 0;
 	ctx->prepared = false;
 
@@ -808,10 +810,13 @@ static int jdi_prepare(struct drm_panel *panel)
 			devm_gpiod_get_index(ctx->dev, "bias", 1, GPIOD_OUT_HIGH);
 		gpiod_set_value(ctx->bias_neg, 1);
 		devm_gpiod_put(ctx->dev, ctx->bias_neg);
-	} else if (ctx->gate_ic == 4831) {
+	}
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	else if (ctx->gate_ic == 4831) {
 		_gate_ic_Power_on();
 		_gate_ic_i2c_panel_bias_enable(1);
 	}
+#endif
 #ifndef BYPASSI2C
 	_lcm_i2c_write_bytes(0x0, 0xf);
 	_lcm_i2c_write_bytes(0x1, 0xf);
@@ -912,6 +917,68 @@ static int jdi_setbacklight_cmdq(void *dsi, dcs_write_gce cb, void *handle,
 	return 0;
 }
 
+struct drm_display_mode *get_mode_by_id(struct drm_connector *connector,
+	unsigned int mode)
+{
+	struct drm_display_mode *m;
+	unsigned int i = 0;
+
+	list_for_each_entry(m, &connector->modes, head) {
+		if (i == mode)
+			return m;
+		i++;
+	}
+	return NULL;
+}
+
+static int mtk_panel_ext_param_set(struct drm_panel *panel,
+			struct drm_connector *connector, unsigned int mode)
+{
+	struct mtk_panel_ext *ext = find_panel_ext(panel);
+	int ret = 0;
+	struct drm_display_mode *m = get_mode_by_id(connector, mode);
+
+	if (!m) {
+		pr_info("[E]%s:%d invalid display_mode\n", __func__, __LINE__);
+		return ret;
+	}
+
+	pr_info("%s the drm_mode_vrefresh = %d", __func__, drm_mode_vrefresh(m));
+
+	if (drm_mode_vrefresh(m) == 60) {
+		ext_params.skip_vblank = 0;
+		ext->params = &ext_params;
+	} else {
+		pr_info("[E]%s, dst_fps %d\n", __func__, drm_mode_vrefresh(m));
+		ret = -EINVAL;
+	}
+
+	return ret;
+}
+
+static int mtk_panel_ext_param_get(struct drm_panel *panel,
+	struct drm_connector *connector,
+	struct mtk_panel_params **ext_param,
+	unsigned int mode)
+{
+	int ret = 0;
+	struct drm_display_mode *m = get_mode_by_id(connector, mode);
+
+	if (!m) {
+		pr_info("[E]%s:%d invalid display_mode\n", __func__, __LINE__);
+		return ret;
+	}
+
+	pr_info("%s the drm_mode_vrefresh = %d", __func__, drm_mode_vrefresh(m));
+
+	if (drm_mode_vrefresh(m) == 60)
+		*ext_param = &ext_params;
+	else
+		ret = 1;
+
+	return ret;
+}
+
 static int panel_ext_reset(struct drm_panel *panel, int on)
 {
 	struct jdi *ctx = panel_to_jdi(panel);
@@ -926,6 +993,8 @@ static int panel_ext_reset(struct drm_panel *panel, int on)
 
 static struct mtk_panel_funcs ext_funcs = {
 	.reset = panel_ext_reset,
+	.ext_param_set = mtk_panel_ext_param_set,
+	.ext_param_get = mtk_panel_ext_param_get,
 	.set_backlight_cmdq = jdi_setbacklight_cmdq,
 	.ata_check = panel_ata_check,
 };
@@ -1000,7 +1069,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
-			MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET |
+			MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET |
 			MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ret = of_property_read_u32(dev->of_node, "gate-ic", &value);
@@ -1044,6 +1113,13 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	}
 	ctx->prepared = true;
 	ctx->enabled = true;
+
+	if (of_property_read_bool(dsi_node, "init-panel-off")) {
+		ctx->prepared = false;
+		ctx->enabled = false;
+		pr_info("nt36672e,60hz dsi_node:%s set prepared = enabled = false\n",
+					dsi_node->full_name);
+	}
 	drm_panel_init(&ctx->panel, dev, &jdi_drm_funcs, DRM_MODE_CONNECTOR_DSI);
 
 	drm_panel_add(&ctx->panel);
@@ -1065,7 +1141,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int jdi_remove(struct mipi_dsi_device *dsi)
+static void jdi_remove(struct mipi_dsi_device *dsi)
 {
 	struct jdi *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -1079,7 +1155,6 @@ static int jdi_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id jdi_of_match[] = {

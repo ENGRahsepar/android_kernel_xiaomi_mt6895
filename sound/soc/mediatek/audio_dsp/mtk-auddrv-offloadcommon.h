@@ -33,8 +33,6 @@
 #include "mtk-dsp-platform-driver.h"
 #endif
 
-#define OFFLOAD_IPIMSG_TIMEOUT             25
-
 enum {
 	OFFLOAD_STATE_INIT = 0x1,
 	OFFLOAD_STATE_IDLE = 0x2,
@@ -66,39 +64,63 @@ struct afe_offload_service_t {
 	bool write_blocked;
 	bool enable;
 	bool drain;
+	bool draindone;
 	bool tswait;
+	bool pause_in_drain;
 	struct mutex ts_lock;
 	wait_queue_head_t ts_wq;
 	bool needdata;
 	bool decode_error;
 	unsigned int pcmdump;
-	unsigned int volume;
+	unsigned int offload_volume[2];
 	uint8_t scene;
+	bool vp_sync_support;
+	bool vp_sync_event;
+	struct task_struct *offload_thread_task;
+	wait_queue_head_t offload_wq;
 };
 
 struct afe_offload_codec_t {
 	unsigned int codec_samplerate;
 	unsigned int codec_bitrate;
 	unsigned int target_samplerate;
+	bool has_video;
 };
 
-enum ipi_received_offload {
-	OFFLOAD_NEEDDATA = 21,
-	OFFLOAD_PCMCONSUMED = 22,
-	OFFLOAD_DRAINDONE = 23,
-	OFFLOAD_DECODE_ERROR = 24,
+struct HEAAC_codec_t {
+	unsigned int samplerate;
+	unsigned int bitrate;
+	unsigned int framesize;
+	unsigned int channel;
+	bool SBRFlag;
 };
 
-enum ipi_send_offload {
+enum ipi_send_ogffload {
 	OFFLOAD_RESUME = 0x300,
 	OFFLOAD_PAUSE,
 	OFFLOAD_SETWRITEBLOCK,
+	OFFLOAD_HWBUFFER_INFO,
+	OFFLOAD_EARLY_DRAIN,
 	OFFLOAD_DRAIN,
 	OFFLOAD_VOLUME,
 	OFFLOAD_WRITEIDX,
 	OFFLOAD_TSTAMP,
 	OFFLOAD_SCENE,
 	OFFLOAD_CODEC_INFO,
+	OFFLOAD_VIDEO_INFO,
+	OFFLOAD_MDATA_INFO,
+	OFFLOAD_HEAAC_INFO,
+	OFFLOAD_SEND_MAX,
+	OFFLOAD_STREAMING_INFO,
 };
+
+enum ipi_received_offload {
+	OFFLOAD_NEEDDATA = OFFLOAD_SEND_MAX + 1,
+	OFFLOAD_PCMCONSUMED,
+	OFFLOAD_DRAINDONE,
+	OFFLOAD_DECODE_ERROR,
+	OFFLOAD_RECEIVE_MAX
+};
+
 
 #endif

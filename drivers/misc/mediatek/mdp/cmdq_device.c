@@ -33,12 +33,10 @@ struct CmdqDeviceStruct {
 	u32 irqSecId;
 	s32 dma_mask_result;
 
-#if IS_ENABLED(CONFIG_MACH_MT6885)
 	struct device *pdev2;
 	unsigned long va2;
 	phys_addr_t pa2;
 	u32 irqId2;
-#endif
 };
 static struct CmdqDeviceStruct gCmdqDev;
 static u32 gThreadCount;
@@ -224,7 +222,12 @@ u32 cmdq_dev_enable_device_clock(bool enable,
 
 bool cmdq_dev_device_clock_is_enable(struct clk *clk_module)
 {
-	return true;
+	if (IS_ERR(clk_module)) {
+		CMDQ_LOG("[WARN]clock not supported\n");
+		return false;
+	}
+
+	return __clk_is_enabled(clk_module);
 }
 
 /* Common Clock Framework */
@@ -288,7 +291,7 @@ void cmdq_dev_init_MDP_PA(struct device_node *node)
 	u32 *pMDPBaseAddress = cmdq_core_get_dts_data()->MDPBaseAddress;
 	phys_addr_t module_pa_start = 0;
 
-	module_pa_start = cmdq_dev_get_reference_PA("mm_mutex", 0);
+	module_pa_start = cmdq_dev_get_reference_PA("mm-mutex", 0);
 
 	if (!module_pa_start)
 		CMDQ_ERR("DEV: init mm_mutex PA fail!!\n");
@@ -307,7 +310,7 @@ void cmdq_dev_get_subsys_by_name(struct device_node *node,
 	struct SubsysStruct *gceSubsysStruct = NULL;
 
 	do {
-		if (subsys < 0 || subsys >= (u32)CMDQ_SUBSYS_MAX_COUNT)
+		if (subsys >= (u32)CMDQ_SUBSYS_MAX_COUNT)
 			break;
 
 		gceSubsysStruct = cmdq_core_get_dts_data()->subsys;
@@ -331,7 +334,7 @@ void cmdq_dev_test_subsys_correctness_impl(enum CMDQ_SUBSYS_ENUM subsys)
 {
 	struct SubsysStruct *gceSubsysStruct = NULL;
 
-	if (subsys >= 0 && subsys < CMDQ_SUBSYS_MAX_COUNT) {
+	if (subsys < CMDQ_SUBSYS_MAX_COUNT) {
 		gceSubsysStruct = cmdq_core_get_dts_data()->subsys;
 
 		if (gceSubsysStruct[subsys].subsysID != -1) {
@@ -428,20 +431,20 @@ void cmdq_dev_init_resource(CMDQ_DEV_INIT_RESOURCE_CB init_cb)
 	u32 count;
 
 	status = of_property_read_u32(gCmdqDev.pDev->of_node,
-		"sram_share_cnt", &count);
+		"sram-share-cnt", &count);
 	if (status < 0)
 		return;
 
 	for (index = 0; index < count; index++) {
-		u32 engine, event;
+		u32 engine = 0, event = 0;
 
 		status = of_property_read_u32_index(
-			gCmdqDev.pDev->of_node, "sram_share_engine",
+			gCmdqDev.pDev->of_node, "sram-share-engine",
 			index, &engine);
 		if (status < 0)
 			return;
 		status = of_property_read_u32_index(
-			gCmdqDev.pDev->of_node, "sram_share_event",
+			gCmdqDev.pDev->of_node, "sram-share-event",
 			index, &event);
 		if (status < 0)
 			return;
@@ -459,7 +462,7 @@ void cmdq_dev_init_device_tree(struct device_node *node)
 	gThreadCount = 16;
 	gMMSYSDummyRegOffset = 0;
 	cmdq_core_init_dts_data();
-	status = of_property_read_u32(node, "thread_count", &thread_count);
+	status = of_property_read_u32(node, "thread-count", &thread_count);
 	if (status >= 0)
 		gThreadCount = thread_count;
 	/* init GCE subsys */
@@ -485,20 +488,21 @@ void cmdq_dev_init(struct platform_device *pDevice)
 	struct device_node *node = pDevice->dev.of_node;
 	u32 dma_mask_bit = 0;
 	s32 ret;
-#if IS_ENABLED(CONFIG_MACH_MT6885)
+	unsigned long mdpsys_base_va;
+	uint32_t mdpsys_base_pa;
 	struct device_node *node2;
 	struct platform_device	*pdevice2;
 	struct resource res;
-#endif
 
 	/* init cmdq device dependent data */
 	do {
 		memset(&gCmdqDev, 0x0, sizeof(struct CmdqDeviceStruct));
 
 		gCmdqDev.pDev = &pDevice->dev;
-#if !IS_ENABLED(CONFIG_MACH_MT6885)
-		gCmdqDev.regBaseVA = (unsigned long)of_iomap(node, 0);
-		gCmdqDev.regBasePA = cmdq_dev_get_gce_node_PA(node, 0);
+
+		mdpsys_base_va = cmdq_dev_alloc_reference_by_name("mmsys-config", &mdpsys_base_pa);
+		gCmdqDev.regBaseVA = (unsigned long)mdpsys_base_va;
+		gCmdqDev.regBasePA = mdpsys_base_pa;
 		gCmdqDev.irqId = irq_of_parse_and_map(node, 0);
 		gCmdqDev.irqSecId = irq_of_parse_and_map(node, 1);
 		gCmdqDev.clk_gce = devm_clk_get(&pDevice->dev, "GCE");
@@ -513,7 +517,6 @@ void cmdq_dev_init(struct platform_device *pDevice)
 			gCmdqDev.regBaseVA, gCmdqDev.irqId,
 			gCmdqDev.irqSecId);
 
-#else
 		node2 = of_parse_phandle(node, "mediatek,mailbox-gce-m", 0);
 		if (!node2)
 			break;
@@ -563,10 +566,9 @@ void cmdq_dev_init(struct platform_device *pDevice)
 			"[CMDQ] 2nd dev:%p PA:%pa VA:%lx irqId:%d\n",
 			gCmdqDev.pdev2, &gCmdqDev.pa2,
 			gCmdqDev.va2, gCmdqDev.irqId2);
-#endif
 	} while (0);
 
-	ret = of_property_read_u32(gCmdqDev.pDev->of_node, "dma_mask_bit",
+	ret = of_property_read_u32(gCmdqDev.pDev->of_node, "dma-mask-bit",
 		&dma_mask_bit);
 	/* if not assign from dts, give default 32bit for legacy chip */
 	if (ret != 0 || !dma_mask_bit)

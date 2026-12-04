@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2021 MediaTek Inc.
+ * Copyright (c) 2022 MediaTek Inc.
  */
 
 #include <linux/i2c.h>
@@ -14,6 +14,8 @@
 
 #include <linux/mfd/mt6338.h>
 #include <linux/mfd/mt6338-private.h>
+bool mt6338_probe_done;
+EXPORT_SYMBOL_GPL(mt6338_probe_done);
 
 #define MT6338_MFD_CELL(_name)					\
 	{							\
@@ -170,14 +172,12 @@ void mt6338_InitSetting(struct mt6338_pmic_info *mpi)
 	regmap_write(mpi->regmap, MT6338_PLT_CON1, 0x0c);
 }
 
-static const unsigned short mt6338_slave_addr = MT6338_PMIC_SLAVEID;
-
-static int mt6338_pmic_probe(struct i2c_client *client,
-			    const struct i2c_device_id *id)
+static int mt6338_pmic_probe(struct i2c_client *client)
 {
 	struct mt6338_pmic_info *mpi;
 	struct regmap_config *regmap_config = &mt6338_regmap_config;
 	int ret;
+	mt6338_probe_done = false;
 
 	dev_info(&client->dev, "+%s()\n", __func__);
 
@@ -199,7 +199,11 @@ static int mt6338_pmic_probe(struct i2c_client *client,
 		return PTR_ERR(mpi->regmap);
 	}
 	/* chip id check */
-	mt6338_check_id(mpi);
+	ret = mt6338_check_id(mpi);
+	if (ret < 0) {
+		dev_info(&client->dev, "mt6338_check_id fail, return 0\n");
+		return ret;
+	}
 
 	/* mfd cell register */
 	ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_NONE,
@@ -218,6 +222,7 @@ static int mt6338_pmic_probe(struct i2c_client *client,
 	mt6338_Suspend_Setting(mpi);
 
 	dev_info(&client->dev, "Successfully probed\n");
+	mt6338_probe_done = true;
 	return 0;
 out:
 	i2c_unregister_device(mpi->i2c);
@@ -225,12 +230,11 @@ out:
 	return ret;
 }
 
-static int mt6338_pmic_remove(struct i2c_client *client)
+static void mt6338_pmic_remove(struct i2c_client *client)
 {
 	struct mt6338_pmic_info *mpi = i2c_get_clientdata(client);
 
 	i2c_unregister_device(mpi->i2c);
-	return 0;
 }
 
 static const struct of_device_id __maybe_unused mt6338_pmic_of_id[] = {

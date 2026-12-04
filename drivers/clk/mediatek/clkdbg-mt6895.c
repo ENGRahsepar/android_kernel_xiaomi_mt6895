@@ -730,7 +730,6 @@ static struct clkdbg_ops clkdbg_mt6895_ops = {
 
 static int clk_dbg_mt6895_probe(struct platform_device *pdev)
 {
-	pr_notice("%s start\n", __func__);
 	set_clkdbg_ops(&clkdbg_mt6895_ops);
 
 	return 0;

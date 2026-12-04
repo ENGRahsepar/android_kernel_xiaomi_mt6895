@@ -3,12 +3,23 @@
  * Copyright (C) 2021 MediaTek Inc.
  */
 
+#ifdef pr_fmt
+#undef pr_fmt
+#endif
 #define pr_fmt(fmt)    "mtk_iommu: test " fmt
+
+/*
+ * If you need to use iommu_test.ko, you must be
+ * define "IOMMU_TEST_EN" as below and add dts node.
+ */
+/* #define IOMMU_TEST_EN */
+/* #define SMMU_V3_TEST_EN */
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma-direct.h>
+#include <linux/iommu.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/of_platform.h>
@@ -22,23 +33,26 @@
 #include <uapi/linux/dma-heap.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
-#include "mtk_heap.h"
 
-/*
- * If you need to use iommu_test.ko, you must be
- * define "IOMMU_TEST_EN" as below and add dts node.
- */
-/* #define IOMMU_TEST_EN */
-#define SECURE_HANDLE_TEST
+MODULE_IMPORT_NS(DMA_BUF);
 
 #ifdef IOMMU_TEST_EN
+
+#include "mtk_heap.h"
+#include "iommu_debug.h"
+#include "iommu_engine.h"
+
+#include "../../../iommu/arm/arm-smmu-v3/mtk-smmu-v3.h"
+#include "../../../iommu/arm/arm-smmu-v3/arm-smmu-v3-mtk.h"
+
+#define SECURE_HANDLE_TEST
 
 #define DEFINE_PROC_ATTRIBUTE(__fops, __get, __set, __fmt)		  \
 static int __fops ## _open(struct inode *inode, struct file *file)	  \
 {									  \
 	struct inode local_inode = *inode;				  \
 									  \
-	local_inode.i_private = PDE_DATA(inode);			  \
+	local_inode.i_private = pde_data(inode);			  \
 	__simple_attr_check_format(__fmt, 0ull);			  \
 	return simple_attr_open(&local_inode, file, __get, __set, __fmt); \
 }									  \
@@ -259,6 +273,34 @@ static int dmabuf_id, attach_id;
 static size_t test_size = 0x1800; //6K
 static enum DMABUF_HEAP test_heap = TEST_REQ_PROT_REGION;
 
+static inline phys_addr_t iova_to_phys(struct device *dev, dma_addr_t iova)
+{
+	struct iommu_domain *dom = iommu_get_domain_for_dev(dev);
+	phys_addr_t pa;
+
+	if (!dom) {
+		dev_info(dev, "Not attach to iommu\n");
+		return 0;
+	}
+
+	pa = iommu_iova_to_phys(dom, iova);
+	return pa;
+}
+
+static inline void mtk_iommu_tlb_flush_all(struct device *dev)
+{
+	struct iommu_domain *domain;
+
+	if (!dev)
+		return;
+
+	domain = iommu_get_domain_for_dev(dev);
+	if (!domain)
+		return;
+
+	iommu_flush_iotlb_all(domain);
+}
+
 static struct dmabuf_map *dmabuf_map_alloc(int id)
 {
 	struct dmabuf_map *map_obj = NULL;
@@ -370,7 +412,7 @@ static int check_dmabuf_id(struct dmabuf_data *data, int alloc_id)
 		return 0;
 	}
 	mutex_unlock(&(data->buf_lock));
-	pr_info("%s fail, alloc_id(%d) has aleady exist!! dmabuf:0x%lx, sz:0x%zx\n",
+	pr_info("%s fail, alloc_id(%d) has aleady exist!! dmabuf:%pa, sz:0x%zx\n",
 		__func__, alloc_id, obj_info->dmabuf, obj_info->size);
 
 	return -EINVAL;
@@ -551,6 +593,7 @@ static void dmabuf_heap_alloc_test(size_t size, enum DMABUF_HEAP heap, int buf_i
 				__func__);
 			return;
 		};
+		break;
 	case TEST_SAPU_ENGINE_SHM_REGION:
 		data_obj = &dmabuf_data_obj[heap];
 		data_obj->heap = dma_heap_find("mtk_sapu_engine_shm_region");
@@ -643,7 +686,7 @@ static void dmabuf_map_iova(enum DMABUF_HEAP heap, int buf_id, int attach_id)
 	struct dma_buf_attachment *attach;
 	struct sg_table *table;
 #ifdef SECURE_HANDLE_TEST
-	u32 sec_handle;
+	u64 sec_handle;
 #endif
 	pr_info("%s start, heap:%s(%d), dev:%s\n", __func__,
 		heap_obj[heap].name, heap, dev_name(dev));
@@ -661,7 +704,7 @@ static void dmabuf_map_iova(enum DMABUF_HEAP heap, int buf_id, int attach_id)
 	if (!sec_handle)
 		pr_info("%s get secure handle failed, heap:%s\n", __func__, heap_obj[heap].name);
 	else
-		pr_info("%s get secure handle(%u) success, heap:%s\n", __func__,
+		pr_info("%s get secure handle(%llu) success, heap:%s\n", __func__,
 			sec_handle, heap_obj[heap].name);
 #endif
 	ret = check_attach_id(info_obj, attach_id);
@@ -684,9 +727,9 @@ static void dmabuf_map_iova(enum DMABUF_HEAP heap, int buf_id, int attach_id)
 		return;
 	}
 
-	table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
+	table = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(table)) {
-		pr_info("%s, dma_buf_map_attachment failed!!, heap:%s\n",
+		pr_info("%s, dma_buf_map_attachment_unlocked failed!!, heap:%s\n",
 			__func__, heap_obj[heap].name);
 		return;
 	}
@@ -705,8 +748,6 @@ static void dmabuf_unmap_iova(enum DMABUF_HEAP heap, int buf_id, int attach_id)
 {
 	struct dmabuf_info *info_obj;
 	struct dmabuf_map *map_obj;
-
-	pr_info("%s start\n", __func__);
 
 	/* find dmabuf_info by buf_id from dmabuf_data */
 	info_obj = find_dmabuf_info(&dmabuf_data_obj[heap], buf_id);
@@ -727,7 +768,7 @@ static void dmabuf_unmap_iova(enum DMABUF_HEAP heap, int buf_id, int attach_id)
 		(unsigned long)map_obj, buf_id, attach_id, (unsigned long)map_obj->attach,
 		&map_obj->dma_address);
 
-	dma_buf_unmap_attachment(map_obj->attach, map_obj->table, DMA_BIDIRECTIONAL);
+	dma_buf_unmap_attachment_unlocked(map_obj->attach, map_obj->table, DMA_BIDIRECTIONAL);
 	dma_buf_detach(info_obj->dmabuf, map_obj->attach);
 
 	del_dmabuf_map(map_obj);
@@ -791,6 +832,8 @@ static struct cmd_name test_cmd_name[] = {
 };
 
 /*
+ * iommu test file: /proc/iommu_test/test
+ *
  * dmabuf secure heap test:
  * UT-1: map heap_iova && buffer iova test   --> pass
  * step-1. alloc buffer by dmabuf_id = 0
@@ -863,7 +906,6 @@ static struct cmd_name test_cmd_name[] = {
  * ----> check: heap_region should be unmapped
  * step-9. repeat step-1 ~ 8
  */
-
 static int iommu_test_debug_set(void *data, u64 input)
 {
 	u64 index = (input & 0xff);
@@ -874,50 +916,50 @@ static int iommu_test_debug_set(void *data, u64 input)
 
 	switch (index) {
 	case 0:
-		/* adb shell "echo 0xXXXXX00 > /d/iommu/test" */
+		/* adb shell "echo 0xXXXXX00 > /proc/iommu_test/test" */
 		test_size = val;
 		break;
 	case 1:
 		/*
-		 * mm_heap:     adb shell "echo 0xd01 > /d/iommu/test"
-		 * prot_region: adb shell "echo 0x101 > /d/iommu/test"
+		 * mm_heap:     adb shell "echo 0xd01 > /proc/iommu_test/test"
+		 * prot_region: adb shell "echo 0x101 > /proc/iommu_test/test"
 		 */
 		test_heap = (enum DMABUF_HEAP)val;
 		break;
 	case 2:
 		/*
-		 * dmabuf_id=1: adb shell "echo 0x102 > /d/iommu/test"
-		 * dmabuf_id=2: adb shell "echo 0x202 > /d/iommu/test"
-		 * dmabuf_id=3: adb shell "echo 0x302 > /d/iommu/test"
+		 * dmabuf_id=1: adb shell "echo 0x102 > /proc/iommu_test/test"
+		 * dmabuf_id=2: adb shell "echo 0x202 > /proc/iommu_test/test"
+		 * dmabuf_id=3: adb shell "echo 0x302 > /proc/iommu_test/test"
 		 */
 		dmabuf_id = val;
 		break;
 	case 3:
 		/*
-		 * attach_id=1: adb shell "echo 0x103 > /d/iommu/test"
-		 * attach_id=2: adb shell "echo 0x203 > /d/iommu/test"
-		 * attach_id=3: adb shell "echo 0x303 > /d/iommu/test"
+		 * attach_id=1: adb shell "echo 0x103 > /proc/iommu_test/test"
+		 * attach_id=2: adb shell "echo 0x203 > /proc/iommu_test/test"
+		 * attach_id=3: adb shell "echo 0x303 > /proc/iommu_test/test"
 		 */
 		attach_id = val;
 		break;
 	case 10:
-		/* adb shell "echo 0xa > /d/iommu/test" */
+		/* adb shell "echo 0xa > /proc/iommu_test/test" */
 		dmabuf_heap_alloc_test(test_size, test_heap, dmabuf_id);
 		break;
 	case 11:
-		/* adb shell "echo 0xb > /d/iommu/test" */
+		/* adb shell "echo 0xb > /proc/iommu_test/test" */
 		dmabuf_map_iova(test_heap, dmabuf_id, attach_id);
 		break;
 	case 12:
-		/* adb shell "echo 0xc > /d/iommu/test" */
+		/* adb shell "echo 0xc > /proc/iommu_test/test" */
 		dmabuf_unmap_iova(test_heap, dmabuf_id, attach_id);
 		break;
 	case 13:
-		/* adb shell "echo 0xd > /d/iommu/test" */
+		/* adb shell "echo 0xd > /proc/iommu_test/test" */
 		dmabuf_heap_free_test(test_heap, dmabuf_id);
 		break;
 	case 14:
-		/* adb shell "echo 0xe > /d/iommu/test" */
+		/* adb shell "echo 0xe > /proc/iommu_test/test" */
 		dump_dmabuf_info_map(test_heap);
 		break;
 	default:
@@ -1118,6 +1160,149 @@ static int dmaheap_sec_pa_probe(struct platform_device *pdev)
 }
 
 /******************************************************************************/
+static const size_t IOVA_SIZES[] = {
+	(SZ_4K),
+	(SZ_4K),
+	(SZ_4K),
+	(SZ_4K),
+	(SZ_1K * 10),
+	(SZ_1K * 40),
+	(SZ_64K),
+	(SZ_512K),
+	(PAGE_SIZE),
+	(SZ_1M),
+	(SZ_1M + PAGE_SIZE),
+	(SZ_2M + PAGE_SIZE * 2),
+	(SZ_1M * 6 + PAGE_SIZE * 3),
+	(SZ_16M),
+	(SZ_16M + SZ_4K),
+	(SZ_16M + SZ_1M),
+	(SZ_16M + SZ_1M + PAGE_SIZE),
+	(SZ_32M + SZ_1M),
+	(SZ_64M + SZ_4K),
+	(SZ_128M + SZ_1M * 3),
+	(SZ_256M + SZ_4K),
+	(SZ_512M + SZ_4K)
+};
+static const int IOVA_SIZES_NUM = ARRAY_SIZE(IOVA_SIZES);
+
+static int dma_alloc(struct device *dev, int address_num, int iova_index,
+		     struct dma_device_res *res)
+{
+	dma_addr_t dma_addr;
+	phys_addr_t phys_addr;
+	void *vaddr;
+	int i;
+
+	if (address_num > IOVA_SIZES_NUM || iova_index >= IOVA_SIZES_NUM) {
+		pr_info("%s, error: address_num:%d, index:%d, iova_sizes:%d, dev:%s\n",
+			__func__, address_num, iova_index, IOVA_SIZES_NUM, dev_name(dev));
+			return -EINVAL;
+	}
+
+	pr_info("%s, address_num:%d, iova_index:%d, dev:%s\n",
+		__func__, address_num, iova_index, dev_name(dev));
+
+	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+	for (i = iova_index; i < address_num; i++) {
+		res[i].size = IOVA_SIZES[i];
+		res[i].attrs = DMA_ATTR_WRITE_COMBINE;
+
+		vaddr = dma_alloc_attrs(dev, res[i].size, &dma_addr,
+					      GFP_KERNEL, res[i].attrs);
+		if (!vaddr || !dma_addr) {
+			pr_info("dev:%s:%d, alloc iova fail, size:0x%zx\n",
+				dev_name(dev), i, res[i].size);
+			return -EINVAL;
+		}
+		phys_addr = iova_to_phys(dev, dma_addr);
+
+		res[i].vaddr = vaddr;
+		res[i].dma_addr = dma_addr;
+		res[i].phys_addr = phys_addr;
+
+		pr_info("%s, dev:%s:%d iova:%pa, pa:%pa, va:%pa, size:0x%zx\n",
+			__func__, dev_name(dev), i, &res[i].dma_addr,
+			&res[i].phys_addr, &res[i].vaddr, res[i].size);
+	}
+
+	return 0;
+}
+
+static int dma_free(struct device *dev, int address_num, int iova_index,
+		    struct dma_device_res *res)
+{
+	int i;
+
+	if (address_num > IOVA_SIZES_NUM || iova_index >= IOVA_SIZES_NUM) {
+		pr_info("%s, error: address_num:%d, index:%d, iova_sizes:%d, dev:%s\n",
+			__func__, address_num, iova_index, IOVA_SIZES_NUM, dev_name(dev));
+		return -EINVAL;
+	}
+
+	pr_info("%s, address_num:%d, iova_index:%d, dev:%s\n",
+		__func__, address_num, iova_index, dev_name(dev));
+
+	for (i = iova_index; i < address_num; i++) {
+		dma_free_attrs(dev, res[i].size, res[i].vaddr, res[i].dma_addr,
+				res[i].attrs);
+		pr_info("%s, dev:%s:%d iova:%pa, pa:%pa, va:%pa, size:0x%zx\n",
+			__func__, dev_name(dev), i, &res[i].dma_addr,
+			&res[i].phys_addr, &res[i].vaddr, res[i].size);
+	}
+
+	return 0;
+}
+
+static int __maybe_unused iommu_test_translation(int dma_engine,
+						 struct platform_device *pdev)
+{
+	#define TEST_DMA_NUM	4
+	struct dma_device_res res[TEST_DMA_NUM];
+	struct device *dev = &pdev->dev;
+
+	pr_info("%s start, dev:%s\n", __func__, dev_name(dev));
+	dma_alloc(dev, TEST_DMA_NUM, 0, res);
+
+	engine_access(dma_engine, dev, res);
+
+	dma_free(dev, TEST_DMA_NUM, 0, res);
+	pr_info("%s done, dev:%s\n", __func__, dev_name(dev));
+
+	return 0;
+}
+
+static int iommu_test(struct platform_device *pdev)
+{
+	#define TEST_NUM	20
+	int i;
+	void *cpu_addr[TEST_NUM];
+	dma_addr_t dma_addr[TEST_NUM];
+
+	pr_info("%s start, dev:%s\n", __func__, dev_name(&pdev->dev));
+	dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(34));
+	for (i = 0; i < TEST_NUM; i++) {
+		cpu_addr[i] = dma_alloc_attrs(&pdev->dev, IOVA_SIZES[i], &dma_addr[i],
+					      GFP_KERNEL, DMA_ATTR_WRITE_COMBINE);
+		if (!cpu_addr[i] || !dma_addr[i]) {
+			pr_info("dev:%s:%d, alloc iova fail, size:0x%zx\n",
+				dev_name(&pdev->dev), i, IOVA_SIZES[i]);
+			return -EINVAL;
+		}
+		pr_info("dev:%s:%d, alloc iova success, iova:%pa, size:0x%zx\n",
+			dev_name(&pdev->dev), i, &dma_addr[i], IOVA_SIZES[i]);
+	}
+	for (i = 0; i < TEST_NUM; i++) {
+		dma_free_attrs(&pdev->dev, IOVA_SIZES[i], cpu_addr[i], dma_addr[i],
+				DMA_ATTR_WRITE_COMBINE);
+		pr_info("dev:%s:%d, free iova success, iova:%pa, size:0x%zx\n",
+			dev_name(&pdev->dev), i, &dma_addr[i], IOVA_SIZES[i]);
+	}
+	pr_info("%s done, dev:%s\n", __func__, dev_name(&pdev->dev));
+
+	return 0;
+}
+
 static int dmabuf_test(struct platform_device *pdev)
 {
 	size_t size = SZ_1M;
@@ -1135,10 +1320,11 @@ static int dmabuf_test(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	dmabuf = dma_heap_buffer_alloc(heap, size,
-				DMA_HEAP_VALID_FD_FLAGS, DMA_HEAP_VALID_HEAP_FLAGS);
+	dmabuf = dma_heap_buffer_alloc(heap, size, DMA_HEAP_VALID_FD_FLAGS,
+				       DMA_HEAP_VALID_HEAP_FLAGS);
 	if (IS_ERR(dmabuf)) {
-		pr_info("%s, alloc buffer fail, heap:%s\n", __func__, dma_heap_get_name(heap));
+		pr_info("%s, alloc buffer fail, heap:%s\n",
+			__func__, dma_heap_get_name(heap));
 		return -EINVAL;
 	}
 	pr_info("%s alloc dma-buf success, size:0x%zx, heap:%s\n",
@@ -1146,19 +1332,22 @@ static int dmabuf_test(struct platform_device *pdev)
 
 	attach = dma_buf_attach(dmabuf, dev);
 	if (IS_ERR(attach)) {
-		pr_info("%s, dma_buf_attach failed!!, heap:%s\n", __func__, dma_heap_get_name(heap));
+		pr_info("%s, dma_buf_attach failed!!, heap:%s\n",
+			__func__, dma_heap_get_name(heap));
 		return -EINVAL;
 	}
 
-	table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
+	table = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(attach)) {
-		pr_info("%s, dma_buf_map_attachment failed!!, heap:%s\n", __func__, dma_heap_get_name(heap));
+		pr_info("%s, dma_buf_map_attachment_unlocked failed!!, heap:%s\n",
+			__func__, dma_heap_get_name(heap));
 		return -EINVAL;
 	}
 	pr_info("%s map dma-buf success, size:0x%zx, heap:%s, iova:0x%lx\n",
-		__func__, size, dma_heap_get_name(heap), (unsigned long)sg_dma_address(table->sgl));
+		__func__, size, dma_heap_get_name(heap),
+		(unsigned long)sg_dma_address(table->sgl));
 
-	dma_buf_unmap_attachment(attach, table, DMA_BIDIRECTIONAL);
+	dma_buf_unmap_attachment_unlocked(attach, table, DMA_BIDIRECTIONAL);
 	dma_buf_detach(dmabuf, attach);
 
 	dma_heap_buffer_free(dmabuf);
@@ -1169,30 +1358,305 @@ static int dmabuf_test(struct platform_device *pdev)
 
 static int iommu_test_dom_probe(struct platform_device *pdev)
 {
-	#define TEST_NUM	3
-	int i, ret;
-	void *cpu_addr[TEST_NUM];
-	dma_addr_t dma_addr[TEST_NUM];
-	size_t size = (6 * SZ_1M + PAGE_SIZE * 3);
+	int ret;
 
-	pr_info("%s start, dev:%s\n", __func__, dev_name(&pdev->dev));
-	dma_set_mask_and_coherent(&pdev->dev,DMA_BIT_MASK(34));
-	for (i = 0; i < TEST_NUM; i++) {
-		cpu_addr[i] = dma_alloc_attrs(&pdev->dev, size, &dma_addr[i], GFP_KERNEL, DMA_ATTR_WRITE_COMBINE);
-		pr_info("dev:%s, alloc iova success, iova:%pa, size:0x%zx\n", dev_name(&pdev->dev), &dma_addr[i], size);
-	}
-	for (i = 0; i < TEST_NUM; i++) {
-		dma_free_attrs(&pdev->dev, size, cpu_addr[i], dma_addr[i], DMA_ATTR_WRITE_COMBINE);
-		pr_info("dev:%s, free iova success, iova:%pa, size:0x%zx\n", dev_name(&pdev->dev), &dma_addr[i], size);
-	}
-	pr_info("%s done, dev:%s\n", __func__, dev_name(&pdev->dev));
+	ret = iommu_test(pdev);
+	if (ret)
+		pr_info("%s failed, iommu_test fail, dev:%s\n",
+			__func__, dev_name(&pdev->dev));
 
 	ret = dmabuf_test(pdev);
 	if (ret)
-		pr_info("%s failed, dmabuf_test fail, dev:%s\n", __func__, dev_name(&pdev->dev));
+		pr_info("%s failed, dmabuf_test fail, dev:%s\n",
+			__func__, dev_name(&pdev->dev));
 
 	return 0;
 }
+
+#ifdef SMMU_V3_TEST_EN
+#define TEST_SMMU_ADDRESS_NUM	(4)
+#define TEST_SMMU_STRESS_NUM	(100)
+
+static inline struct arm_smmu_master *arm_smmu_get_master(struct device *dev)
+{
+	struct arm_smmu_master *master;
+
+	if (!dev->iommu) {
+		pr_info("master device driver may not be loaded!\n");
+		return NULL;
+	}
+
+	master = dev_iommu_priv_get(dev);
+	if (!master) {
+		pr_info("Failed to find master dev\n");
+		return NULL;
+	}
+
+	return master;
+}
+
+static inline struct arm_smmu_device *arm_smmu_get_device(struct device *dev)
+{
+	struct arm_smmu_master *master;
+
+	master = arm_smmu_get_master(dev);
+	if (!master)
+		return NULL;
+
+	return master->smmu;
+}
+
+static int smmu_test_translation(int dma_engine, struct platform_device *pdev)
+{
+	struct dma_device_res res[TEST_SMMU_ADDRESS_NUM];
+	struct device *dev = &pdev->dev;
+
+	pr_info("%s start, dev:%s\n", __func__, dev_name(dev));
+	dma_alloc(dev, TEST_SMMU_ADDRESS_NUM, 0, res);
+
+	engine_access(dma_engine, dev, res);
+
+	dma_free(dev, TEST_SMMU_ADDRESS_NUM, 0, res);
+	pr_info("%s done, dev:%s\n", __func__, dev_name(dev));
+
+	return 0;
+}
+
+static int smmu_test_stress(int dma_engine, struct platform_device *pdev)
+{
+	int ret, test_times = TEST_SMMU_STRESS_NUM;
+
+	while (test_times--) {
+		pr_info("--- SMMU stress test: %d/%d ---\n",
+			(TEST_SMMU_STRESS_NUM - test_times),
+			TEST_SMMU_STRESS_NUM);
+		ret = smmu_test_translation(dma_engine, pdev);
+		if (ret)
+			break;
+	}
+
+	return ret;
+}
+
+static int smmu_test_cqdma_tf(int dma_engine, struct platform_device *pdev)
+{
+	struct dma_device_res res[TEST_SMMU_ADDRESS_NUM];
+	dma_addr_t	dma_addr0, dma_addr1;
+	struct device *dev = &pdev->dev;
+	struct arm_smmu_device *smmu;
+	int i;
+
+	pr_info("%s start, dev:%s\n", __func__, dev_name(dev));
+	smmu = arm_smmu_get_device(dev);
+	dma_alloc(dev, TEST_SMMU_ADDRESS_NUM, 0, res);
+
+	dma_free(dev, TEST_SMMU_ADDRESS_NUM, 2, res);
+
+	pr_info("%s before TF, dev:%s\n", __func__, dev_name(dev));
+
+	/* dump all smmu if exist */
+	for (i = 0; i < SMMU_TYPE_NUM; i++)
+		mtk_smmu_wpreg_dump(NULL, i);
+
+	for (i = 0; i < SMMU_TYPE_NUM; i++)
+		mtk_smmu_pgtable_dump(NULL, i, true);
+
+	/* backup dma_addr */
+	dma_addr0 = res[0].dma_addr;
+	dma_addr1 = res[1].dma_addr;
+
+	/* use fault iova, to trigger TF */
+	res[0].dma_addr = res[2].dma_addr + SZ_4K;
+	res[1].dma_addr = res[3].dma_addr + SZ_4K;
+
+	pr_info("%s use fault iova(0x%llx, 0x%llx), to trigger TF start\n",
+		__func__, (res[0].dma_addr), (res[1].dma_addr));
+	engine_access(dma_engine, dev, res);
+	pr_info("%s use fault iova trigger TF done\n", __func__);
+
+	/* restore dma_addr */
+	res[0].dma_addr = dma_addr0;
+	res[1].dma_addr = dma_addr1;
+
+	pr_info("%s after TF, dev:%s\n", __func__, dev_name(dev));
+
+	dma_free(dev, TEST_SMMU_ADDRESS_NUM - 2, 0, res);
+	pr_info("%s done, dev:%s\n", __func__, dev_name(dev));
+
+	return 0;
+}
+
+static int smmu_test_cqdma(int dma_engine, struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	int ret;
+
+	pr_info("%s start, dev:%s\n", __func__, dev_name(dev));
+
+	ret = smmu_test_translation(dma_engine, pdev);
+	if (ret)
+		pr_info("ret:%d, smmu_test_trans fail\n", ret);
+
+	ret = smmu_test_cqdma_tf(dma_engine, pdev);
+	if (ret)
+		pr_info("ret:%d, smmu_test_cqdma_tf fail\n", ret);
+
+	ret = smmu_test_stress(dma_engine, pdev);
+	if (ret)
+		pr_info("ret:%d, smmu_test_stress fail\n", ret);
+
+	pr_info("%s done, dev:%s\n", __func__, dev_name(dev));
+
+	return ret;
+}
+
+static int iommu_test_cqdma_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	int ret = 0;
+
+	pr_info("%s start dev:%s\n", __func__, dev_name(dev));
+
+	ret = engine_init(DMA_ENGINE_CQDMA, pdev);
+	if (ret) {
+		pr_info("%s failed, engine_init fail, dev:%s, ret:%d\n",
+			__func__, dev_name(dev), ret);
+		return ret;
+	}
+
+	ret = smmu_test_cqdma(DMA_ENGINE_CQDMA, pdev);
+	if (ret)
+		pr_info("%s failed, smmu_test_cqdma fail, dev:%s\n",
+			__func__, dev_name(dev));
+
+	pr_info("%s done dev:%s, ret:%d\n", __func__, dev_name(dev), ret);
+
+	return ret;
+}
+#else /* SMMU_V3_TEST_EN */
+static int iommu_test_cqdma_probe(struct platform_device *pdev)
+{
+	pr_info("%s dev:%s\n", __func__, dev_name(&pdev->dev));
+	return 0;
+}
+#endif /* SMMU_V3_TEST_EN */
+
+/*************************************************************************/
+/*
+ * iommu test DTS sample node:
+ * iommu_mm_test0 {
+ *	compatible = "mediatek,iommu-test-dom0";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&disp_iommu M4U_PORT_L0_DISP_FAKE0>;
+ *};
+ *
+ * iommu_mm_test1 {
+ *	compatible = "mediatek,iommu-test-dom1";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L4_HW_VDEC_VLD_EXT>;
+ * };
+ *
+ * iommu_mm_test2 {
+ *	compatible = "mediatek,iommu-test-dom0";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&disp_iommu M4U_PORT_L35_RESERVED_0>;
+ * };
+ *
+ * iommu_mm_test3 {
+ *	compatible = "mediatek,iommu-test-dom3";
+ *	dma-ranges = <0x1 0x0 0x1 0x0 0x1 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L38_CCU0>;
+ * };
+ *
+ * iommu_mm_test4 {
+ *	compatible = "mediatek,iommu-test-dom4";
+ *	dma-ranges = <0x1 0x0 0x1 0x0 0x1 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L38_CCU1>;
+ * };
+ *
+ * iommu_mm_test5 {
+ *	compatible = "mediatek,iommu-test-dom5";
+ *	dma-ranges = <0x1 0x0 0x1 0x0 0x1 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L40_VIDEO_UP_512MB1>;
+ * };
+ *
+ * iommu_mm_test6 {
+ *	compatible = "mediatek,iommu-test-dom6";
+ *	dma-ranges = <0x1 0x0 0x1 0x0 0x1 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L40_VIDEO_UP_512MB2>;
+ * };
+ *
+ * iommu_mm_test7 {
+ *	compatible = "mediatek,iommu-test-dom7";
+ *	dma-ranges = <0x1 0x0 0x1 0x0 0x1 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L40_VIDEO_UP_256MB1>;
+ * };
+ *
+ * iommu_mm_test8 {
+ *	compatible = "mediatek,iommu-test-dom8";
+ *	dma-ranges = <0x1 0x0 0x1 0x0 0x1 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L40_VIDEO_UP_256MB2>;
+ * };
+ *
+ * iommu_apu_test0 {
+ *	compatible = "mediatek,iommu-test-dom0";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&apu_iommu0 M4U_PORT_L41_APU_DATA>;
+ * };
+ *
+ * iommu_apu_test1 {
+ *	compatible = "mediatek,iommu-test-dom0";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&apu_iommu1 M4U_PORT_L41_APU_DATA>;
+ * };
+ *
+ * iommu_apu_test2 {
+ *	compatible = "mediatek,iommu-test-dom1";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+ *	iommus = <&apu_iommu0 M4U_PORT_L41_APU_SECURE>;
+ * };
+ *
+ * iommu_apu_test3 {
+ *	compatible = "mediatek,iommu-test-dom2";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+ *	iommus = <&apu_iommu0 M4U_PORT_L41_APU_CODE>;
+ * };
+ *
+ * iommu_test_dmaheap_normal {
+ *	compatible = "mediatek,dmaheap-normal";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&disp_iommu M4U_PORT_L0_DISP_FAKE0>;
+ * };
+ *
+ * iommu_test_dmaheap_normal_region {
+ *	compatible = "mediatek,dmaheap-sec-normal-region";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&mdp_iommu M4U_PORT_L0_DISP_FAKE0>;
+ * };
+ *
+ * iommu_test_dmaheap_ccu0 {
+ *	compatible = "mediatek,dmaheap-sec-ccu0";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&disp_iommu M4U_PORT_L38_CCU0>;
+ * };
+ *
+ * iommu_test_dmaheap_up {
+ *	compatible = "mediatek,dmaheap-sec-up";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&disp_iommu M4U_PORT_L40_VIDEO_UP_512MB1>;
+ * };
+ *
+ * iommu_test_dmaheap_vdec {
+ *	compatible = "mediatek,dmaheap-sec-vdec";
+ *	dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+ *	iommus = <&disp_iommu M4U_PORT_L4_HW_VDEC_VLD_EXT>;
+ * };
+ *
+ * iommu_test_dmaheap_pa {
+ *	compatible = "mediatek,dmaheap-sec-pa";
+ * };
+ */
+/*************************************************************************/
 
 static const struct of_device_id iommu_test_dom_match_table[] = {
 	{.compatible = "mediatek,iommu-test-dom0"},
@@ -1205,6 +1669,13 @@ static const struct of_device_id iommu_test_dom_match_table[] = {
 	{.compatible = "mediatek,iommu-test-dom7"},
 	{.compatible = "mediatek,iommu-test-dom8"},
 	{.compatible = "mediatek,iommu-test-dom9"},
+	{},
+};
+
+/*************************************************************************/
+
+static const struct of_device_id iommu_test_cqdma_match_table[] = {
+	{.compatible = "mediatek,iommu-test-cqdma"},
 	{},
 };
 
@@ -1290,104 +1761,31 @@ static struct platform_driver iommu_test_dmaheap_sec_pa = {
 /*************************************************************************/
 
 /* iova region test */
-static struct platform_driver iommu_test_driver_dom0 = {
+static struct platform_driver __maybe_unused iommu_test_driver_dom = {
 	.probe = iommu_test_dom_probe,
 	.driver = {
-		.name = "iommu-test-dom0",
+		.name = "iommu-test-dom",
 		.of_match_table = iommu_test_dom_match_table,
 	},
 };
 
-static struct platform_driver iommu_test_driver_dom1 = {
-	.probe = iommu_test_dom_probe,
+static struct platform_driver __maybe_unused iommu_test_driver_cqdma = {
+	.probe = iommu_test_cqdma_probe,
 	.driver = {
-		.name = "iommu-test-dom1",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom2 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom2",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom3 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom3",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom4 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom4",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom5 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom5",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom6 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom6",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom7 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom7",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom8 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom8",
-		.of_match_table = iommu_test_dom_match_table,
-	},
-};
-
-static struct platform_driver iommu_test_driver_dom9 = {
-	.probe = iommu_test_dom_probe,
-	.driver = {
-		.name = "iommu-test-dom9",
-		.of_match_table = iommu_test_dom_match_table,
+		.name = "iommu-test-cqdma",
+		.of_match_table = iommu_test_cqdma_match_table,
 	},
 };
 
 static struct platform_driver *const iommu_test_drivers[] = {
+	&iommu_test_driver_dom,
+	&iommu_test_driver_cqdma,
 	&iommu_test_dmaheap_normal,
 	&iommu_test_dmaheap_sec_normal,
 	&iommu_test_dmaheap_sec_ccu0,
 	&iommu_test_dmaheap_sec_up,
 	&iommu_test_dmaheap_sec_vdec,
 	&iommu_test_dmaheap_sec_pa,
-
-	&iommu_test_driver_dom0,
-	&iommu_test_driver_dom1,
-	&iommu_test_driver_dom2,
-	&iommu_test_driver_dom3,
-	&iommu_test_driver_dom4,
-	&iommu_test_driver_dom5,
-	&iommu_test_driver_dom6,
-	&iommu_test_driver_dom7,
-	&iommu_test_driver_dom8,
-	&iommu_test_driver_dom9,
 };
 
 static int __init iommu_test_init(void)
@@ -1408,7 +1806,7 @@ static int __init iommu_test_init(void)
 		ret = platform_driver_register(iommu_test_drivers[i]);
 		if (ret < 0) {
 			pr_err("Failed to register %s driver: %d\n",
-				  iommu_test_drivers[i]->driver.name, ret);
+				iommu_test_drivers[i]->driver.name, ret);
 			goto err;
 		}
 	}
@@ -1430,7 +1828,7 @@ static void __exit iommu_test_exit(void)
 	for (i = ARRAY_SIZE(iommu_test_drivers) - 1; i >= 0; i--)
 		platform_driver_unregister(iommu_test_drivers[i]);
 }
-#else
+#else /* IOMMU_TEST_EN */
 static int __init iommu_test_init(void)
 {
 	return 0;
@@ -1439,7 +1837,7 @@ static int __init iommu_test_init(void)
 static void __exit iommu_test_exit(void)
 {
 }
-#endif
+#endif /* IOMMU_TEST_EN */
 
 module_init(iommu_test_init);
 module_exit(iommu_test_exit);

@@ -8,13 +8,17 @@
 #ifndef __MDDP_IPC_H
 #define __MDDP_IPC_H
 
+#include "mddp_usage.h"
 #include "mddp_wifi_def.h"
 
 //------------------------------------------------------------------------------
 // Configuration.
 // -----------------------------------------------------------------------------
 #define MDDP_IPC_TTY_NAME			"ccci_0_200"
-#define MDFPM_TTY_BUF_SZ            256
+#define MDFPM_TTY_BUF_SZ_OLD        256
+#define MDFPM_TTY_BUF_SZ            2048
+#define WIFI_STATE_LLS_BSS_NUM_6    (1<<0)
+#define WIFI_STATE_LEN2B            (1<<1)
 
 //------------------------------------------------------------------------------
 // Enum. definition.
@@ -69,6 +73,18 @@ enum MDDP_MDFPM_MSG_ID_CODE {
 	IPC_MSG_ID_MDFPM_NO_TRAFFIC_NOTIFY,
 	IPC_MSG_ID_MDFPM_CHECK_FEATURE_REQ,
 	IPC_MSG_ID_MDFPM_CHECK_FEATURE_RSP,
+	IPC_MSG_ID_MDFPM_SEND_ILM,
+	IPC_MSG_ID_MDFPM_LOG,
+	IPC_MSG_ID_MDFPM_REQ_UPSCALING,
+	IPC_MSG_ID_RESERVED_16,
+	IPC_MSG_ID_RESERVED_17,
+	IPC_MSG_ID_RESERVED_18,
+	IPC_MSG_ID_RESERVED_19,
+	IPC_MSG_ID_RESERVED_20,
+	IPC_MSG_ID_DPFM_ADD_CONN_V4,
+	IPC_MSG_ID_DPFM_DEL_CONN_V4,
+	IPC_MSG_ID_DPFM_ADD_CONN_V6,
+	IPC_MSG_ID_DPFM_DEL_CONN_V6,
 };
 
 #define MDFPM_AP_USER_ID    0x13578642
@@ -87,21 +103,35 @@ enum mdfpm_user_id_e {
 //------------------------------------------------------------------------------
 // Struct definition.
 // -----------------------------------------------------------------------------
+struct check_feature_req {
+	uint16_t        major_version;
+	uint16_t        minor_version;
+	uint32_t        wifi_feature;
+};
+
+// Adding additional member for kernel_version in align with check_feature_req
+// To help modem maintain compatibility with the old structure too
+struct check_feature_req_k66 {
+	uint16_t        android_version;   // major version
+	uint16_t        minor_version;     // reserved
+	uint32_t        wifi_feature;
+	uint32_t        kernel_version;    // new
+};
+
+struct mddp_f_set_ct_timeout_req_t {
+	uint32_t                udp_ct_timeout;
+	uint32_t                tcp_ct_timeout;
+	uint8_t                 rsv[4];
+};
+
 #define MDFPM_CTRL_MSG_HEADER_SZ    \
-		(sizeof(struct mdfpm_ctrl_msg_t) - MDFPM_TTY_BUF_SZ)
-struct mdfpm_ctrl_msg_t {
+		(sizeof(struct mddp_md_msg_t) - MDFPM_TTY_BUF_SZ)
+struct mddp_md_msg_t {
 	uint32_t                        dest_user_id;
 	uint32_t                        msg_id;
-	uint32_t                        buf_len;
-	uint8_t	                        buf[MDFPM_TTY_BUF_SZ];
-} __packed;
-
-struct mddp_md_msg_t {
-	struct list_head                list;
-	uint32_t                        msg_id;
 	uint32_t                        data_len;
-	uint8_t                         data[0];
-};
+	uint8_t	                        data[MDFPM_TTY_BUF_SZ];
+} __packed;
 
 struct mddp_ipc_rx_msg_entry_t {
 	enum MDDP_MDFPM_MSG_ID_CODE     msg_id;

@@ -13,6 +13,7 @@
 #include <linux/debugfs.h>
 #include <linux/devfreq.h>
 #include <linux/of_address.h>
+#include <linux/sched/clock.h>
 
 #include "apu_io.h"
 #include "apu_dbg.h"
@@ -34,7 +35,7 @@ static struct apu_dbg apupw_dbg = {
 static inline void _apupw_separte(struct seq_file *s, char *separate)
 {
 	seq_puts(s, "\n");
-	seq_printf(s, separate);
+	seq_printf(s, "%s", separate);
 	seq_puts(s, "\n");
 }
 
@@ -44,7 +45,7 @@ static inline void _apupw_separte(struct seq_file *s, char *separate)
  *
  * Based on wiki's document, transfer real dvfs_user.
  */
-static const enum DVFS_USER _apupw_dbg_id2user(int dbg_id)
+static enum DVFS_USER _apupw_dbg_id2user(int dbg_id)
 {
 	static const int ids[] = {
 		[0] = VPU0,
@@ -55,7 +56,7 @@ static const enum DVFS_USER _apupw_dbg_id2user(int dbg_id)
 	};
 
 	if (dbg_id < 0 || dbg_id >= ARRAY_SIZE(ids)) {
-		pr_info("[%s] not support device id: %d\n", dbg_id);
+		pr_info("Not support device id: %d\n", dbg_id);
 		return -EINVAL;
 	}
 	return ids[dbg_id];
@@ -155,36 +156,6 @@ static int _apupw_set_freq_range(struct apu_dev *ad, ulong min, ulong max)
 	return ret;
 }
 
-static int _apupw_default_freq_range(struct apu_dev *ad)
-{
-	int ret = 0;
-
-	/*
-	 * Protect against theoretical sysfs writes between
-	 * device_add and dev_pm_qos_add_request
-	 */
-	if (!dev_pm_qos_request_active(&ad->df->user_max_freq_req))
-		return -EINVAL;
-	if (!dev_pm_qos_request_active(&ad->df->user_min_freq_req))
-		return -EAGAIN;
-
-	/* Change qos min freq to fix freq */
-	ret = dev_pm_qos_update_request(&ad->df->user_min_freq_req,
-					TOKHZ(ad->df->scaling_min_freq));
-	if (ret < 0)
-		return ret;
-
-	/* Change qos max freq to fix freq */
-	ret = dev_pm_qos_update_request(&ad->df->user_max_freq_req,
-					TOKHZ(ad->df->scaling_max_freq));
-	pr_info("[%s] [%s] restore default max/min %luMhz/%luMhz, ret = %d\n",
-		apu_dev_name(ad->dev), __func__,
-		TOMHZ(ad->df->scaling_max_freq),
-		TOMHZ(ad->df->scaling_min_freq), ret);
-
-	return ret;
-}
-
 enum LOG_LEVEL apupw_dbg_get_loglvl(void)
 {
 	return apupw_dbg.log_lvl;
@@ -223,10 +194,18 @@ void apupw_dbg_power_info(struct work_struct *work)
 
 	n_pos += snprintf((buffer + n_pos), (sizeof(buffer) - n_pos - 1), "]f[");
 
-	/* search the list of dbg_clk_list for this clk */
-	list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node)
-		n_pos += snprintf((buffer + n_pos), (LOG_LEN - n_pos),
-				"%u,", TOMHZ(clk_get_rate(dbg_clk->clk)));
+	if (!apupw_dbg.use_atf_clk) {
+		/* search the list of dbg_clk_list for this clk */
+		list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node)
+			n_pos += snprintf((buffer + n_pos), (LOG_LEN - n_pos),
+					"%lu,", TOMHZ(clk_get_rate(dbg_clk->clk)));
+	} else {
+		/* search the list of dbg_clk_list for this clk */
+		list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node) {
+			n_pos += snprintf((buffer + n_pos), (LOG_LEN - n_pos),
+				"%lu,", TOMHZ(dbg_clk->aclk_gp->ops->get_rate(dbg_clk->aclk_gp)));
+		}
+	}
 
 	n_pos += snprintf((buffer + n_pos), (LOG_LEN - n_pos),
 			"]r[%lx,%lx,", apu_spm_wakeup_value(), apu_rpc_rdy_value());
@@ -287,6 +266,38 @@ static void apupw_dbg_unregister_cg(void)
 		list_del(&dbg_cg->node);
 		kfree(dbg_cg);
 	}
+}
+
+static int apupw_dbg_register_apuclk(const char *name, struct apu_clk_gp *aclk_gp)
+{
+	struct apu_dbg_clk *dbg_clk = NULL;
+	int ret = -ENOMEM;
+
+	if (IS_ERR_OR_NULL(aclk_gp) || !name)
+		return -EINVAL;
+
+	if (list_empty(&apupw_dbg.clk_list))
+		goto allocate;
+
+	/* search the list of dbg_clk_list for this clk */
+	list_for_each_entry(dbg_clk, &apupw_dbg.clk_list, node)
+		if (dbg_clk->aclk_gp == aclk_gp) {
+			ret = 0;
+			goto out;
+		}
+
+allocate:
+	/* if clk wasn't in the dbg_clk_list, allocate new dbg_clk */
+	dbg_clk = kzalloc(sizeof(*dbg_clk), GFP_KERNEL);
+	if (!dbg_clk)
+		goto out;
+	dbg_clk->aclk_gp = aclk_gp;
+	dbg_clk->name = name;
+	apupw_dbg.use_atf_clk = 1;
+	list_add(&dbg_clk->node, &apupw_dbg.clk_list);
+	ret = 0;
+out:
+	return ret;
 }
 
 static int apupw_dbg_register_clk(const char *name, struct clk *clk)
@@ -385,6 +396,7 @@ static int apupw_dbg_loglvl(u8 param, int argc, int *args)
 	switch (args[0]) {
 	case NO_LVL:
 		apupw_dbg.poll_interval = 0;
+		fallthrough;
 	case INFO_LVL:
 	case VERBOSE_LVL:
 		ret = cancel_delayed_work_sync(&pw_info_work);
@@ -430,7 +442,10 @@ static int apupw_dbg_power_stress(int type, int device, int opp)
 				if (IS_ERR_OR_NULL(apu_find_device(id)) || id == APUCB)
 					continue;
 
-				/* if vcore adopt user devine governor, it may not activate update_devfreq */
+				/*
+				 * if vcore adopt user devine governor,
+				 * it may not activate update_devfreq
+				 */
 				if (id != APUCORE)
 					apu_device_set_opp(id, opp);
 				else
@@ -471,7 +486,10 @@ static int apupw_dbg_power_stress(int type, int device, int opp)
 				if (IS_ERR_OR_NULL(ad) || id == APUCB)
 					continue;
 
-				/* if vcore adopt user devine governor, it may not activate update_devfreq */
+				/*
+				 * if vcore adopt user devine governor,
+				 * it may not activate update_devfreq
+				 */
 				gov_data = ad->df->data;
 				if (id != APUCORE)
 					apu_device_set_opp(id, gov_data->max_opp);
@@ -516,29 +534,62 @@ static int apupw_dbg_power_stress(int type, int device, int opp)
 	return 0;
 }
 
+int apupw_thermal_limit(enum DVFS_USER user, int limit_ceiling_opp)
+{
+
+	struct apu_dev *ad = NULL;
+	int ret = 0;
+
+	ad = _apupw_valid_df(user);
+	if (!ad) {
+		pr_info("%s invalid user : %d\n", __func__, user);
+		return -EINVAL;
+	}
+
+	if (limit_ceiling_opp >= 0) {
+		/*
+		 * Protect against theoretical sysfs writes between
+		 * device_add and dev_pm_qos_add_request
+		 */
+		if (!dev_pm_qos_request_active(
+					&ad->df->user_max_freq_req))
+			return -EINVAL;
+
+		/* Change qos max freq to fix freq */
+		ret = dev_pm_qos_update_request(
+				&ad->df->user_max_freq_req,
+				TOKHZ(apu_opp2freq(ad, limit_ceiling_opp)));
+	}
+
+	/*
+	 * only ret < 0 is fail
+	 * since dev_pm_qos_update_request will return 1 when pass
+	 */
+	if (ret < 0)
+		pr_info("[%s] limit_ceiling_opp = %d fail, ret %d\n",
+				__func__, limit_ceiling_opp, ret);
+
+	return ret;
+}
+
 static int apupw_dbg_dvfs(u8 param, int argc, int *args)
 {
 	enum DVFS_USER user;
 	struct apu_dev *ad = NULL;
-	int ret = 0;
 
 	pr_info("[%s] @@test%d lock opp=%d\n", __func__, argc, (int)(args[0]));
 	for (user = MDLA; user < APUSYS_POWER_USER_NUM; user++) {
-		ad = _apupw_valid_df(user);
-		if (!ad)
+		ad = _apupw_valid_leaf_df(user);
+		if (IS_ERR_OR_NULL(ad))
 			continue;
+
 		if (args[0] >= 0)
-			ret = _apupw_set_freq_range(ad, TOKHZ(apu_opp2freq(ad, args[0])),
-						    TOKHZ(apu_opp2freq(ad, args[0])));
+			apu_device_set_opp(user, args[0]);
 		else
-			ret = _apupw_default_freq_range(ad);
+			apu_device_set_opp(user, (ad->df->profile->max_state - 1));
 	}
 
-	/* only ret < 0 is fail, since dev_pm_qos_update_request will return 1 when pass */
-	if (ret < 0)
-		pr_info("[%s] @@test%d lock opp=%d fail, ret %d\n",
-			__func__, argc, (int)(args[0]), ret);
-	return ret;
+	return 0;
 }
 
 static int apupw_dbg_dump_table(struct seq_file *s)
@@ -577,7 +628,7 @@ static int apupw_dbg_dump_table(struct seq_file *s)
 					apu_freq2opp(ad, freq), apu_freq2boost(ad, freq));
 			freq += 1;
 		} while (1);
-		seq_printf(s, info);
+		seq_printf(s, "%s", info);
 		/* add separator line */
 		separate = kzalloc(len, GFP_KERNEL);
 		memset(separate, '-', len - 1);
@@ -602,21 +653,27 @@ static int apupw_dbg_dump_stat(struct seq_file *s)
 
 	seq_printf(s, "[%5lu.%06lu]\n|curr|", (ulong)time, rem_nsec / 1000);
 	list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node)
-		seq_printf(s, "%s|", 5, dbg_clk->name);
+		seq_printf(s, "%s|", dbg_clk->name);
 	seq_puts(s, "\n");
 
 	seq_puts(s, "|freq|");
-	list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node)
-		seq_printf(s, "%lu|", 5, TOMHZ(clk_get_rate(dbg_clk->clk)));
-	seq_puts(s, "\n");
-
+	if (!apupw_dbg.use_atf_clk) {
+		list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node)
+			seq_printf(s, "%lu|", TOMHZ(clk_get_rate(dbg_clk->clk)));
+		seq_puts(s, "\n");
+	} else {
+		list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node)
+			seq_printf(s, "%lu|",
+					   TOMHZ(dbg_clk->aclk_gp->ops->get_rate(dbg_clk->aclk_gp)));
+		seq_puts(s, "\n");
+	}
 	seq_puts(s, "|clk |");
 	list_for_each_entry_reverse(dbg_clk, &apupw_dbg.clk_list, node)
 		seq_printf(s, "%s|", __clk_get_name(dbg_clk->clk));
 	seq_puts(s, "\n(unit: MHz)\n\n");
 
 	list_for_each_entry_reverse(dbg_reg, &apupw_dbg.reg_list, node)
-		seq_printf(s, "%s:%lu(mV), ", dbg_reg->name,
+		seq_printf(s, "%s:%d(mV), ", dbg_reg->name,
 			   TOMV(regulator_get_voltage(dbg_reg->reg)));
 	seq_printf(s, "\n\nrpc_intf_rdy:0x%lx, spm_wakeup:0x%lx\n",
 		   apu_rpc_rdy_value(), apu_spm_wakeup_value());
@@ -654,7 +711,6 @@ static int apupw_dbg_open(struct inode *inode, struct file *file)
 static int apupw_dbg_set_parameter(u8 param, int argc, int *args)
 {
 	int ret = 0;
-	enum DVFS_USER user;
 	struct apu_dev *ad = NULL;
 
 	ret = _apupw_valid_input(param, argc);
@@ -673,12 +729,7 @@ static int apupw_dbg_set_parameter(u8 param, int argc, int *args)
 		break;
 	case POWER_HAL_CTL:
 	case POWER_PARAM_SET_POWER_HAL_OPP:
-		user = _apupw_dbg_id2user(args[0]);
-		if (user < 0) {
-			ret = user;
-			goto out;
-		}
-		ad = _apupw_valid_df(user);
+		ad = _apupw_valid_df(_apupw_dbg_id2user(args[0]));
 		if (IS_ERR_OR_NULL(ad)) {
 			ret = PTR_ERR(ad);
 			goto out;
@@ -789,6 +840,7 @@ int apupw_dbg_register_nodes(struct device *dev)
 	int idx = 0, ret = 0, i = 0;
 	u64 phyaddr = 0, offset = 0;
 	struct clk *clk;
+	struct apu_clk_gp *aclk_gp;
 	unsigned int psize;
 	const __be32 *paddr = NULL;
 	void __iomem *cgaddr = NULL;
@@ -821,6 +873,20 @@ int apupw_dbg_register_nodes(struct device *dev)
 		}
 
 		ret = apupw_dbg_register_clk(name, clk);
+		if (ret)
+			goto out;
+	}
+
+	of_property_for_each_string(dev->of_node, "atf-clock-names",
+				    prop, name) {
+		aclk_gp = clk_apu_get_clkgp(NULL, name);
+		if (IS_ERR_OR_NULL(aclk_gp)) {
+			ret = PTR_ERR(aclk_gp);
+			apower_err(dev, "Get [%s] clock node fail, ret = %d\n", name, ret);
+			goto out;
+		}
+
+		ret = apupw_dbg_register_apuclk(name, aclk_gp);
 		if (ret)
 			goto out;
 	}

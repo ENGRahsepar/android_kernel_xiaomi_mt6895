@@ -2,7 +2,7 @@
 /*
  * Copyright (C) 2021 MediaTek Inc.
  */
-#define CONFIG_USB_SWITCH_ET7480 1 //add for et7480 for temporary
+#include <linux/gpio/consumer.h>
 #include <linux/of_gpio.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
@@ -16,6 +16,7 @@
 #include <linux/timer.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/iio/consumer.h>
 #include <linux/nvmem-consumer.h>
@@ -25,7 +26,6 @@
 #include <linux/regmap.h>
 #include <sound/soc.h>
 #include <sound/jack.h>
-#include <linux/debugfs.h>
 #include "mt6338-accdet.h"
 #include "mt6338.h"
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_SCP_SUPPORT)
@@ -73,63 +73,6 @@ struct accdet_ipi_rx_info_t {
 #define EINT_PIN_PLUG_IN		(1)
 #define EINT_PIN_PLUG_OUT		(0)
 #define EINT_PIN_MOISTURE_DETECTED	(2)
-
-/* Audio Start */
-#define MEDIA_PREVIOUS_SCAN_CODE 257
-#define MEDIA_NEXT_SCAN_CODE 258
-/* Audio End */
-
-/* add headset_status */
-#define HEADSET_STATUS_RECORD
-#ifdef HEADSET_STATUS_RECORD
-#define HEADSET_STATUS_RECORD_INDEX_PLUGIN (0)
-#define HEADSET_STATUS_RECORD_INDEX_KEY_PREVIOUS (1)
-#define HEADSET_STATUS_RECORD_INDEX_KEY_NEXT (2)
-#define HEADSET_STATUS_RECORD_INDEX_KEY_MEDIA (3)
-#define HEADSET_STATUS_RECORD_INDEX_PLUGOUT (4)
-
-#define HEADSET_EVENT_PLUGIN_HEADPHONE (0)
-#define HEADSET_EVENT_PLUGIN_MICROPHONE (4)
-#define HEADSET_EVENT_PLUGIN_JACK (8)
-
-#define HEADSET_EVENT_KEY_PREVIOUS_DOWN (0)
-#define HEADSET_EVENT_KEY_PREVIOUS_UP (4)
-
-#define HEADSET_EVENT_KEY_NEXT_DOWN (0)
-#define HEADSET_EVENT_KEY_NEXT_UP (4)
-
-#define HEADSET_EVENT_KEY_MEDIA_DOWN (0)
-#define HEADSET_EVENT_KEY_MEDIA_UP (4)
-
-#define HEADSET_EVENT_PLUGOUT_HEADPHONE (0)
-#define HEADSET_EVENT_PLUGOUT_MICROPHONE (4)
-#define HEADSET_EVENT_PLUGOUT_JACK (8)
-
-#define DEBUGFS_DIR_NAME "accdet"
-#define DEBUGFS_HEADSET_STATUS_FILE_NAME "headset_status"
-#define HEADSET_EVENT_MAX (5)
-#define HEADSET_EVENT_OFFSET_MAX (12)
-static u16 headset_status[HEADSET_EVENT_MAX] = {0,0,0,0,0};
-static u32 headphone_status = 0;
-static u32 microphone_status = 0;
-static struct dentry* accdet_debugfs_dir;
-#endif
-
-/* add et7480 */
-#ifdef CONFIG_USB_SWITCH_ET7480
-
-enum et_function {
-	ET_MIC_GND_SWAP,
-	ET_USBC_ORIENTATION_CC1,
-	ET_USBC_ORIENTATION_CC2,
-	ET_USBC_DISPLAYPORT_DISCONNECTED,
-	ET_EVENT_MAX,
-};
-static struct device_node *et_handle = NULL;
-extern int et7480_switch_event(struct device_node *node, enum et_function event);
-
-#endif
-/* end */
 
 struct mt63xx_accdet_data {
 	struct snd_soc_jack jack;
@@ -261,69 +204,7 @@ static void accdet_init_debounce(void);
 static inline void accdet_init(void);
 static void accdet_irq_handle(void);
 
-#ifdef HEADSET_STATUS_RECORD
-static ssize_t headset_status_read(struct file *filp, char __user *buffer,
-	size_t count, loff_t *ppos);
-static ssize_t headset_status_write(struct file *filp, const char __user *buffer,
-	size_t count, loff_t *ppos);
-static void add_headset_event(u32 event_index, u32 event_offset);
-#endif
-
 /* global function declaration */
-#ifdef HEADSET_STATUS_RECORD
-static void add_headset_event(u32 event_index, u32 event_offset) {
-	u16 status;
-
-	if (event_index >= HEADSET_EVENT_MAX) {
-		return;
-	}
-
-	status = (headset_status[event_index] & (0xF << event_offset));
-	status += (0x1 << event_offset);
-	if (status > (0xF << event_offset)) {
-		status = (0xF << event_offset);
-	}
-
-	headset_status[event_index] = (headset_status[event_index] & (~(0xF << event_offset)))
-								  + status;
-
-	return;
-}
-
-static ssize_t headset_status_read(struct file *filp, char __user *buffer,
-	size_t count, loff_t *ppos) {
-	char buf[64];
-
-	sprintf(buf, "0x%04x 0x%04x 0x%04x 0x%04x 0x%04x\n",
-		headset_status[0], headset_status[1],
-		headset_status[2], headset_status[3],
-		headset_status[4]);
-
-	return simple_read_from_buffer(buffer, count, ppos, buf, strlen(buf));
-}
-
-static ssize_t headset_status_write(struct file *filp, const char __user *buffer,
-	size_t count, loff_t *ppos) {
-	char buf[4];
-	size_t buf_size = min(count, sizeof(buf) - 1);
-
-	if (copy_from_user(buf, buffer, buf_size))
-		return -EFAULT;
-
-	if (strncmp(buf, "0", 1) == 0) {
-		memset(headset_status, 0, sizeof(headset_status));
-	}
-
-	return count;
-}
-
-static const struct file_operations accdet_headset_status_fops = {
-    .owner = THIS_MODULE,
-    .read = headset_status_read,
-    .write = headset_status_write,
-};
-#endif
-
 inline u8 pmic_read(u16 addr)
 {
 	u32 val = 0;
@@ -419,6 +300,8 @@ static void mini_dump_register(void)
 			idx+2, pmic_read(idx+2),
 			idx+3, pmic_read(idx+3));
 	}
+	if (log_size < 0)
+		pr_notice("sprintf failed\n");
 	pr_notice("\naccdet %s %d", accdet_log_buf, log_size);
 }
 
@@ -481,12 +364,15 @@ static void cat_register(char *buf)
 	ret = sprintf(accdet_log_buf, "[Accdet EINTx support][MODE_%d]regs:\n",
 		accdet_dts.mic_mode);
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
-
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 	dump_reg = true;
 	dump_register();
 	dump_reg = false;
 	ret = sprintf(accdet_log_buf, "ACCDET_RG\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 	st_addr = MT6338_ACCDET_AUXADC_SEL_ADDR;
 	end_addr = MT6338_ACCDET_MON_FLAG_EN_ADDR;
 	for (addr = st_addr; addr <= end_addr; addr += 4) {
@@ -498,9 +384,13 @@ static void cat_register(char *buf)
 			idx+2, pmic_read(idx+2),
 			idx+3, pmic_read(idx+3));
 		strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+		if (ret < 0)
+			pr_notice("sprintf failed\n");
 	}
 	ret = sprintf(accdet_log_buf, "AUDDEC_ANA_RG\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 	st_addr = MT6338_RG_AUDPREAMPLON_ADDR;
 	end_addr = MT6338_RG_ADCL_CLKMODE_ADDR;
 	for (addr = st_addr; addr <= end_addr; addr += 4) {
@@ -511,6 +401,8 @@ static void cat_register(char *buf)
 			idx+1, pmic_read(idx+1),
 			idx+2, pmic_read(idx+2),
 			idx+3, pmic_read(idx+3));
+		if (ret < 0)
+			pr_notice("sprintf failed\n");
 		strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 	}
 
@@ -518,11 +410,15 @@ static void cat_register(char *buf)
 		      MT6338_RG_SCK32K_CK_PDN_ADDR,
 		      pmic_read(MT6338_RG_SCK32K_CK_PDN_ADDR));
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 
 	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x\n",
 		      MT6338_RG_ACCDET_RST_ADDR,
 		      pmic_read(MT6338_RG_ACCDET_RST_ADDR));
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 
 	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x, [0x%x]=0x%x, [0x%x]=0x%x\n",
 		      MT6338_RG_INT_EN_ACCDET_ADDR,
@@ -532,6 +428,8 @@ static void cat_register(char *buf)
 		      MT6338_RG_INT_STATUS_ACCDET_ADDR,
 		      pmic_read(MT6338_RG_INT_STATUS_ACCDET_ADDR));
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 
 	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x,[0x%x]=0x%x\n",
 		      MT6338_RG_AUDPWDBMICBIAS1_ADDR,
@@ -539,6 +437,8 @@ static void cat_register(char *buf)
 		      MT6338_RG_AUDACCDETMICBIAS0PULLLOW_ADDR,
 		      pmic_read(MT6338_RG_AUDACCDETMICBIAS0PULLLOW_ADDR));
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 
 	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x, [0x%x]=0x%x\n",
 		      MT6338_AUXADC_RQST_CH5_ADDR,
@@ -546,6 +446,8 @@ static void cat_register(char *buf)
 		      MT6338_AUXADC_ACCDET_AUTO_SPL_ADDR,
 		      pmic_read(MT6338_AUXADC_ACCDET_AUTO_SPL_ADDR));
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
+	if (ret < 0)
+		pr_notice("sprintf failed\n");
 
 	ret = sprintf(accdet_log_buf,
 		"dtsInfo:deb0=0x%x,deb1=0x%x,deb3=0x%x,deb4=0x%x\n",
@@ -616,7 +518,7 @@ static ssize_t set_reg_store(struct device_driver *ddri,
 
 	pr_info("%s() set addr[0x%x]=0x%x\n", __func__, addr_tmp, value_tmp);
 
-	if (addr_tmp < 0)
+	if (addr_tmp > MT6338_ACCDET_MON_FLAG_EN_ADDR)
 		pr_notice("%s() Illegal addr[0x%x]!!\n", __func__, addr_tmp);
 	else
 		pmic_write(addr_tmp, value_tmp);
@@ -901,6 +803,9 @@ static void accdet_get_efuse(void)
 			accdet->moisture_vm);
 	}
 	pr_info("%s efuse=0x%x,auxadc_val=%dmv\n", __func__, efuseval, accdet->auxadc_offset);
+
+	// Mark variables as used to prevent warnings
+	(void)ret;
 }
 
 static void accdet_get_efuse_4key(void)
@@ -932,6 +837,9 @@ static void accdet_get_efuse_4key(void)
 	pr_info("accdet key thresh: mid=%dmv,voice=%dmv,up=%dmv,down=%dmv\n",
 		accdet_dts.four_key.mid, accdet_dts.four_key.voice,
 		accdet_dts.four_key.up, accdet_dts.four_key.down);
+
+	// Mark variables as used to prevent warnings
+	(void)ret;
 }
 
 static u32 key_check(u32 v)
@@ -967,28 +875,16 @@ static void send_key_event(u32 keycode, u32 flag)
 
 	switch (keycode) {
 	case DW_KEY:
-#ifdef HEADSET_STATUS_RECORD
-		add_headset_event(HEADSET_STATUS_RECORD_INDEX_KEY_NEXT,
-			flag ? HEADSET_EVENT_KEY_NEXT_DOWN : HEADSET_EVENT_KEY_NEXT_UP);
-#endif
 		if (flag != 0)
 			report = SND_JACK_BTN_1;
 		snd_soc_jack_report(&accdet->jack, report, SND_JACK_BTN_1);
 		break;
 	case UP_KEY:
-#ifdef HEADSET_STATUS_RECORD
-		add_headset_event(HEADSET_STATUS_RECORD_INDEX_KEY_PREVIOUS,
-			flag ? HEADSET_EVENT_KEY_PREVIOUS_DOWN : HEADSET_EVENT_KEY_PREVIOUS_UP);
-#endif
 		if (flag != 0)
 			report = SND_JACK_BTN_2;
 		snd_soc_jack_report(&accdet->jack, report, SND_JACK_BTN_2);
 		break;
 	case MD_KEY:
-#ifdef HEADSET_STATUS_RECORD
-		add_headset_event(HEADSET_STATUS_RECORD_INDEX_KEY_MEDIA,
-			flag ? HEADSET_EVENT_KEY_MEDIA_DOWN : HEADSET_EVENT_KEY_MEDIA_UP);
-#endif
 		if (flag != 0)
 			report = SND_JACK_BTN_0;
 		snd_soc_jack_report(&accdet->jack, report, SND_JACK_BTN_0);
@@ -1007,25 +903,8 @@ static void send_accdet_status_event(u32 cable_type, u32 status)
 
 	switch (cable_type) {
 	case HEADSET_NO_MIC:
-#ifdef HEADSET_STATUS_RECORD
-		if (headphone_status != status) {
-			headphone_status = status;
-			add_headset_event(
-				status ? HEADSET_STATUS_RECORD_INDEX_PLUGIN : HEADSET_STATUS_RECORD_INDEX_PLUGOUT,
-				status ? HEADSET_EVENT_PLUGIN_HEADPHONE : HEADSET_EVENT_PLUGOUT_HEADPHONE);
-		}
-#endif
-		if (status) {
-#ifdef HEADSET_STATUS_RECORD
-			if (microphone_status != status) {
-				microphone_status = status;
-				add_headset_event(
-					status ? HEADSET_STATUS_RECORD_INDEX_PLUGIN : HEADSET_STATUS_RECORD_INDEX_PLUGOUT,
-					status ? HEADSET_EVENT_PLUGIN_MICROPHONE : HEADSET_EVENT_PLUGOUT_MICROPHONE);
-			}
-#endif
+		if (status)
 			report = SND_JACK_HEADPHONE;
-		}
 		else
 			report = 0;
 		snd_soc_jack_report(&accdet->jack, report,
@@ -1047,14 +926,6 @@ static void send_accdet_status_event(u32 cable_type, u32 status)
 		 * reported for slow plug-in case
 		 */
 		if (status == 0) {
-#ifdef HEADSET_STATUS_RECORD
-			if (headphone_status != status) {
-				headphone_status = status;
-				add_headset_event(
-					status ? HEADSET_STATUS_RECORD_INDEX_PLUGIN : HEADSET_STATUS_RECORD_INDEX_PLUGOUT,
-					status ? HEADSET_EVENT_PLUGIN_HEADPHONE : HEADSET_EVENT_PLUGOUT_HEADPHONE);
-			}
-#endif
 			report = 0;
 			snd_soc_jack_report(&accdet->jack, report,
 					SND_JACK_HEADPHONE);
@@ -1063,14 +934,7 @@ static void send_accdet_status_event(u32 cable_type, u32 status)
 			report = SND_JACK_MICROPHONE;
 		else
 			report = 0;
-#ifdef HEADSET_STATUS_RECORD
-		if (microphone_status != status) {
-			microphone_status = status;
-			add_headset_event(
-				status ? HEADSET_STATUS_RECORD_INDEX_PLUGIN : HEADSET_STATUS_RECORD_INDEX_PLUGOUT,
-				status ? HEADSET_EVENT_PLUGIN_MICROPHONE : HEADSET_EVENT_PLUGOUT_MICROPHONE);
-		}
-#endif
+
 		snd_soc_jack_report(&accdet->jack, report,
 				SND_JACK_MICROPHONE);
 		pr_info("accdet MICROPHONE(4-pole) %s\n", status ? "PlugIn" : "PlugOut");
@@ -1099,7 +963,6 @@ static void multi_key_detection(u32 cur_AB)
 	 * issued AB=0 and Eint, delay to wait eint been flaged in register.
 	 * or eint handler issued. accdet->cur_eint_state == PLUG_OUT
 	 */
-	pr_info("%s: accdet: cur_key = %d", __func__, accdet->cur_key);
 	usleep_range(10000, 12000);
 
 	if (HAS_CAP(accdet->data->caps, ACCDET_AP_GPIO_EINT)) {
@@ -1843,7 +1706,6 @@ static inline void check_cable_type(void)
 	cur_AB = cur_AB & ACCDET_STATE_AB_MASK;
 
 	accdet->button_status = 0;
-	pr_info("%s: cur_AB = %d, accdet_status = %d", __func__, cur_AB, accdet->accdet_status);
 
 	switch (accdet->accdet_status) {
 	case PLUG_OUT:
@@ -1852,13 +1714,6 @@ static inline void check_cable_type(void)
 			if (accdet->eint_sync_flag) {
 				accdet->cable_type = HEADSET_NO_MIC;
 				accdet->accdet_status = HOOK_SWITCH;
-#ifdef CONFIG_USB_SWITCH_ET7480
-				/* add et7480 switch event */
-				if (et_handle) {
-					pr_info("%s: use et7480 to switch mic and gnd", __func__);
-					//et7480_switch_event(et_handle, 0);
-				}
-#endif
 			} else
 				pr_notice("accdet hp has been plug-out\n");
 			mutex_unlock(&accdet->res_lock);
@@ -2192,6 +2047,9 @@ static u32 config_moisture_detect_2_1(void)
 	pmic_write_mset(MT6338_RG_EINT0CTURBO_ADDR, MT6338_RG_EINT0CTURBO_SHIFT,
 			0x1F, cturbo);
 
+	// Mark variables as used to prevent warnings
+	(void)ret;
+
 	return 0;
 }
 
@@ -2215,6 +2073,9 @@ static u32 config_moisture_detect_2_1_1(void)
 		pmic_write_mset(MT6338_RG_ACCDETSPARE_ADDR, 0x3, 0x1F, 0x5);
 	else
 		pmic_write_mset(MT6338_RG_ACCDETSPARE_ADDR, 0x3, 0x1F, vref_1v);
+
+	// Mark variables as used to prevent warnings
+	(void)ret;
 
 	return 0;
 }
@@ -2269,7 +2130,7 @@ static irqreturn_t ex_eint_handler(int irq, void *data)
 			irq_set_irq_type(accdet->gpioirq, IRQ_TYPE_LEVEL_HIGH);
 		else
 			irq_set_irq_type(accdet->gpioirq, IRQ_TYPE_LEVEL_LOW);
-		gpio_set_debounce(accdet->gpiopin, accdet->gpio_hp_deb);
+		 gpiod_set_debounce(gpio_to_desc(accdet->gpiopin), accdet->gpio_hp_deb);
 
 		accdet->cur_eint_state = EINT_PIN_PLUG_OUT;
 	} else {
@@ -2281,7 +2142,7 @@ static irqreturn_t ex_eint_handler(int irq, void *data)
 		else
 			irq_set_irq_type(accdet->gpioirq, IRQ_TYPE_LEVEL_HIGH);
 
-		gpio_set_debounce(accdet->gpiopin,
+		gpiod_set_debounce(gpio_to_desc(accdet->gpiopin),
 				accdet_dts.plugout_deb * 1000);
 
 		accdet->cur_eint_state = EINT_PIN_PLUG_IN;
@@ -2295,6 +2156,10 @@ static irqreturn_t ex_eint_handler(int irq, void *data)
 
 	disable_irq_nosync(accdet->gpioirq);
 	ret = queue_work(accdet->eint_workqueue, &accdet->eint_work);
+
+	// Mark variables as used to prevent warnings
+	(void)ret;
+
 	return IRQ_HANDLED;
 }
 
@@ -2333,7 +2198,7 @@ static inline int ext_eint_setup(struct platform_device *platform_device)
 	if (ret < 0)
 		return ret;
 
-	gpio_set_debounce(accdet->gpiopin, accdet->gpio_hp_deb);
+	gpiod_set_debounce(gpio_to_desc(accdet->gpiopin), accdet->gpio_hp_deb);
 
 	accdet->gpioirq = irq_of_parse_and_map(node, 0);
 	ret = of_property_read_u32_array(node, "interrupts", ints,
@@ -2553,14 +2418,6 @@ static int accdet_get_dts_data(void)
 		/* eint use internal resister */
 		accdet_dts.eint_use_ext_res = 0x0;
 	}
-
-#ifdef CONFIG_USB_SWITCH_ET7480
-		et_handle = of_parse_phandle(node, "et7480-i2c-handle", 0);
-		if (NULL == et_handle) {
-			pr_err("%s: get et_handle error. \n", __func__);
-		}
-#endif
-
 	return 0;
 }
 
@@ -2986,17 +2843,16 @@ int mt6338_accdet_init(struct snd_soc_component *component, struct snd_soc_card 
 				    SND_JACK_HEADSET |
 				    SND_JACK_LINEOUT |
 				    SND_JACK_MECHANICAL,
-				    &accdet->jack,
-				    NULL, 0);
+				    &accdet->jack);
 	if (ret) {
 		pr_notice("Property 'mediatek,soc-accdet' missing/invalid\n");
 		return ret;
 	}
 
 	accdet->jack.jack->input_dev->id.bustype = BUS_HOST;
-	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_0, KEY_MEDIA);
-	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_1, MEDIA_NEXT_SCAN_CODE);
-	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_2, MEDIA_PREVIOUS_SCAN_CODE);
+	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_0, KEY_PLAYPAUSE);
+	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_1, KEY_VOLUMEDOWN);
+	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_2, KEY_VOLUMEUP);
 	snd_jack_set_key(accdet->jack.jack, SND_JACK_BTN_3, KEY_VOICECOMMAND);
 
 	snd_soc_component_set_jack(component, &accdet->jack, NULL);
@@ -3016,6 +2872,9 @@ static void accdet_ipi_rx_internal(unsigned int *msg_data)
 	int ret;
 
 	ret = queue_work(accdet->ipi_workqueue, &accdet->ipi_work);
+
+	// Mark variables as used to prevent warnings
+	(void)ret;
 }
 
 static int accdet_ipi_rx_handler(unsigned int id,
@@ -3126,7 +2985,7 @@ static int accdet_probe(struct platform_device *pdev)
 	/* create class in sysfs, "sys/class/", so udev in userspace can create
 	 * device node, when device_create is called
 	 */
-	accdet->accdet_class = class_create(THIS_MODULE, ACCDET_DEVNAME);
+	accdet->accdet_class = class_create(ACCDET_DEVNAME);
 	if (!accdet->accdet_class) {
 		dev_dbg(&pdev->dev,
 			"Error: Create class failed (%d)\n", ret);
@@ -3194,15 +3053,10 @@ static int accdet_probe(struct platform_device *pdev)
 	}
 	atomic_set(&accdet_first, 1);
 	mod_timer(&accdet_init_timer, (jiffies + ACCDET_INIT_WAIT_TIMER));
-#ifdef HEADSET_STATUS_RECORD
-	// new headset status record
-	accdet_debugfs_dir = debugfs_create_dir(DEBUGFS_DIR_NAME, NULL);
-	if (!IS_ERR(accdet_debugfs_dir)) {
-		debugfs_create_file(DEBUGFS_HEADSET_STATUS_FILE_NAME, 0666,
-			accdet_debugfs_dir, NULL, &accdet_headset_status_fops);
-	}
-#endif
 	dev_info(&pdev->dev, "%s done\n", __func__);
+
+	// Mark variables as used to prevent warnings
+	(void)res;
 
 	return 0;
 
@@ -3218,7 +3072,7 @@ err_chrdevregion:
 	return ret;
 }
 
-static int accdet_remove(struct platform_device *pdev)
+static void accdet_remove(struct platform_device *pdev)
 {
 	destroy_workqueue(accdet->ipi_workqueue);
 	destroy_workqueue(accdet->eint_workqueue);
@@ -3228,7 +3082,6 @@ static int accdet_remove(struct platform_device *pdev)
 	class_destroy(accdet->accdet_class);
 	unregister_chrdev_region(accdet->accdet_devno, 1);
 	devm_kfree(&pdev->dev, accdet);
-	return 0;
 }
 
 static long mt_accdet_unlocked_ioctl(struct file *file, unsigned int cmd,
@@ -3242,26 +3095,6 @@ static long mt_accdet_unlocked_ioctl(struct file *file, unsigned int cmd,
 	}
 	return 0;
 }
-
-#ifdef CONFIG_USB_SWITCH_ET7480
-void accdet_eint_callback_wrapper(unsigned int plug_status)
-{
-	int ret = 0;
-
-	pr_info("%s: call ex eint handler, plug_status %d\n", __func__, plug_status);
-
-	accdet->cur_eint_state = (plug_status == 1 ? EINT_PIN_PLUG_IN : EINT_PIN_PLUG_OUT);
-
-	disable_irq_nosync(accdet->gpioirq);//
-
-	pr_info("accdet %s(), cur_eint_state=%d\n", __func__, accdet->cur_eint_state);
-
-	ret = queue_work(accdet->eint_workqueue, &accdet->eint_work);
-
-	pr_info("%s: exit queue work\n", __func__);
-}
-EXPORT_SYMBOL(accdet_eint_callback_wrapper);
-#endif
 
 static const struct file_operations accdet_fops = {
 	.owner = THIS_MODULE,

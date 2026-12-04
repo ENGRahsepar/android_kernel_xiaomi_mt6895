@@ -9,6 +9,7 @@
 #include <linux/slab.h>
 #include <linux/of_device.h>
 #include <linux/highmem.h>
+#include <linux/vmalloc.h>
 
 #include "mdw_mem_rsc.h"
 #include "mdw_cmn.h"
@@ -25,7 +26,7 @@ struct mdw_mem_dma_attachment {
 
 struct mdw_mem_dma {
 	dma_addr_t dma_addr;
-	uint32_t dma_size;
+	uint64_t dma_size;
 	uint32_t size;
 
 	void *vaddr;
@@ -42,10 +43,10 @@ struct mdw_mem_dma {
 };
 
 #define mdw_mem_dma_show(d) \
-	mdw_mem_debug("mem(0x%llx/%d/0x%llx/0x%x/0x%llx/0x%x/%d/%d)(%d)\n", \
+	mdw_mem_debug("mem(0x%llx/%d/0x%llx/0x%llx/0x%llx/0x%llx/%d/%ld)(%d)\n", \
 	(uint64_t) d->mmem, d->mmem->handle, (uint64_t)d->mmem->vaddr, d->mmem->size, \
 	d->dma_addr, d->dma_size, d->mmem->need_handle, \
-	file_count(d->mmem->dbuf->file), current->pid)
+	file_count(d->mmem->dbuf->file), task_pid_nr(current))
 
 static struct sg_table *mdw_mem_dma_dup_sg(struct sg_table *table)
 {
@@ -87,12 +88,12 @@ static int mdw_mem_dma_allocate_sgt(const char *buf,
 		- ((unsigned long)buf / PAGE_SIZE);
 	pages = kvmalloc(nr_pages * sizeof(struct page *), GFP_KERNEL);
 
-	mdw_mem_debug("mdw buf: 0x%llx, len: 0x%lx, nr_pages: %d\n",
-		buf, len, nr_pages);
+	mdw_mem_debug("mdw buf: 0x%lx, len: 0x%lx, nr_pages: %d\n",
+		(unsigned long)buf, len, nr_pages);
 
 	if (!pages) {
-		mdw_drv_err("No Page 0x%llx, len: 0x%lx, nr_pages: %d\n",
-				buf, len, nr_pages);
+		mdw_drv_err("No Page 0x%lx, len: 0x%lx, nr_pages: %d\n",
+				(unsigned long)buf, len, nr_pages);
 		return -ENOMEM;
 	}
 
@@ -129,8 +130,8 @@ static int mdw_mem_dma_allocate_sgt(const char *buf,
 
 	*vaddr = va;
 
-	mdw_mem_debug("buf: 0x%llx, len: 0x%lx, sgt: 0x%llx nr_pages: %d va 0x%llx\n",
-		buf, len, sgt, nr_pages, va);
+	mdw_mem_debug("buf: 0x%lx, len: 0x%lx, sgt: 0x%lx nr_pages: %d va 0x%lx\n",
+		(unsigned long)buf, len, (unsigned long)sgt, nr_pages, (unsigned long)va);
 
 	return 0;
 }
@@ -240,12 +241,16 @@ static void mdw_dmabuf_unmap_dma(struct dma_buf_attachment *attach,
 	dma_unmap_sgtable(attach->dev, sgt, dir, attr);
 }
 
-static void *mdw_dmabuf_vmap(struct dma_buf *dbuf)
+static int mdw_dmabuf_vmap(struct dma_buf *dbuf, struct iosys_map *dbuf_map)
 {
 	struct mdw_mem_dma *mdbuf = dbuf->priv;
 
 	mdw_mem_debug("dmabuf vmap: 0x%llx\n", (uint64_t) mdbuf->vaddr);
-	return mdbuf->vaddr;
+	if (dbuf_map->is_iomem)
+		dbuf_map->vaddr_iomem = mdbuf->vaddr;
+	else
+		dbuf_map->vaddr = mdbuf->vaddr;
+	return 0;
 }
 
 static int mdw_dmabuf_invalidate(struct dma_buf *dbuf,
@@ -375,18 +380,18 @@ int mdw_mem_dma_alloc(struct mdw_mem *mem)
 
 	/* alloc buffer by dma */
 	mdbuf->dma_size = PAGE_ALIGN(mem->size);
-	mdw_mem_debug("alloc mem(0x%llx)(%u/%u)\n",
+	mdw_mem_debug("alloc mem(0x%llx)(%llu/%llu)\n",
 		(uint64_t) mem, mem->size, mdbuf->dma_size);
 
 	if (mem->flags & F_MDW_MEM_HIGHADDR) {
 		dev = mdw_mem_rsc_get_dev(APUSYS_MEMORY_DATA);
 		if (dev)
-			mdw_mem_debug("data %x dev %s\n",
+			mdw_mem_debug("data %llx dev %s\n",
 				mem->flags, dev_name(dev));
 	} else {
 		dev = mdw_mem_rsc_get_dev(APUSYS_MEMORY_CODE);
 		if (dev)
-			mdw_mem_debug("code %x dev %s\n",
+			mdw_mem_debug("code %llx dev %s\n",
 				mem->flags, dev_name(dev));
 	}
 	if (mem->flags & F_MDW_MEM_CACHEABLE)
@@ -457,3 +462,4 @@ free_mdw_dbuf:
 out:
 	return ret;
 }
+MODULE_IMPORT_NS(DMA_BUF);

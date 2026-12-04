@@ -53,6 +53,8 @@ struct mtk_keypad {
 	u16 keymap_state[KPD_NUM_MEMS];
 };
 
+static struct platform_device *ktf_pdev;
+static struct mtk_keypad *ktf_keypad;
 static void kpd_get_keymap_state(void __iomem *kp_base, u16 state[])
 {
 	state[0] = readw(kp_base + KP_MEM1);
@@ -66,7 +68,7 @@ static void kpd_double_key_enable(void __iomem *kp_base, int en)
 {
 	u16 tmp;
 
-	tmp = *(u16*)KP_SEL;
+	tmp = *(u16 *)KP_SEL;
 	if (en)
 		writew((u16)(tmp | KPD_DOUBLE_KEY_MASK), kp_base + KP_SEL);
 	else
@@ -84,7 +86,6 @@ static void kpd_keymap_handler(unsigned long data)
 	int pressed;
 	u16 new_state[KPD_NUM_MEMS], change, mask;
 	u16 hw_keycode, keycode;
-	void *dest;
 	struct mtk_keypad *keypad = (struct mtk_keypad *)data;
 
 	kpd_get_keymap_state(keypad->base, new_state);
@@ -108,7 +109,7 @@ static void kpd_keymap_handler(unsigned long data)
 
 			/* bit is 1: not pressed, 0: pressed */
 			pressed = (new_state[i] & mask) == 0U;
-			pr_info("(%s) HW keycode = %d\n",
+			pr_notice("(%s) HW keycode = %d\n",
 				(pressed) ? "pressed" : "released",
 					hw_keycode);
 
@@ -117,11 +118,11 @@ static void kpd_keymap_handler(unsigned long data)
 				continue;
 			input_report_key(keypad->input_dev, keycode, pressed);
 			input_sync(keypad->input_dev);
-			pr_info("report Linux keycode = %d\n", keycode);
+			pr_notice("report Linux keycode = %d\n", keycode);
 		}
 	}
 
-	dest = memcpy(keypad->keymap_state, new_state, sizeof(new_state));
+	memcpy(keypad->keymap_state, new_state, sizeof(new_state));
 	enable_irq(keypad->irqnr);
 }
 
@@ -143,26 +144,26 @@ static int kpd_get_dts_info(struct mtk_keypad *keypad,
 	ret = of_property_read_u32(node, "mediatek,key-debounce-ms",
 		&keypad->key_debounce);
 	if (ret) {
-		pr_err("read mediatek,key-debounce-ms error.\n");
+		pr_notice("read mediatek,key-debounce-ms error.\n");
 		return ret;
 	}
 
 	ret = of_property_read_u32(node, "mediatek, use-extend-type",
 		&keypad->use_extend_type);
 	if (ret) {
-		pr_err("read mediatek,use-extend-type error.\n");
+		pr_notice("read mediatek,use-extend-type error.\n");
 		keypad->use_extend_type = 0;
 	}
 
 	ret = of_property_read_u32(node, "mediatek,hw-map-num",
 		&keypad->hw_map_num);
 	if (ret) {
-		pr_err("read mediatek,hw-map-num error.\n");
+		pr_notice("read mediatek,hw-map-num error.\n");
 		return ret;
 	}
 
 	if (keypad->hw_map_num > KPD_NUM_KEYS) {
-		pr_err("hw-map-num error, it cannot bigger than %d.\n",
+		pr_notice("hw-map-num error, it cannot bigger than %d.\n",
 			KPD_NUM_KEYS);
 		return -EINVAL;
 	}
@@ -171,11 +172,11 @@ static int kpd_get_dts_info(struct mtk_keypad *keypad,
 		keypad->hw_init_map, keypad->hw_map_num);
 
 	if (ret) {
-		pr_err("hw-init-map was not defined in dts.\n");
+		pr_notice("hw-init-map was not defined in dts.\n");
 		return ret;
 	}
 
-	pr_debug("deb= %d\n", keypad->key_debounce);
+	pr_notice("deb= %d\n", keypad->key_debounce);
 
 	return 0;
 }
@@ -186,6 +187,7 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 	struct resource *res;
 	int i;
 	int ret;
+	ktf_pdev = pdev;
 
 	keypad = devm_kzalloc(&pdev->dev, sizeof(*keypad), GFP_KERNEL);
 	if (!keypad)
@@ -197,7 +199,7 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 
 	ret = clk_prepare_enable(keypad->clk);
 	if (ret) {
-		pr_err("cannot prepare/enable keypad clock\n");
+		pr_notice("cannot prepare/enable keypad clock\n");
 		return ret;
 	}
 
@@ -210,21 +212,21 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 	keypad->base = devm_ioremap(&pdev->dev, res->start,
 			resource_size(res));
 	if (!keypad->base) {
-		pr_err("KP iomap failed\n");
+		pr_notice("KP iomap failed\n");
 		ret = -EBUSY;
 		goto err_unprepare_clk;
 	}
 
 	keypad->irqnr = irq_of_parse_and_map(pdev->dev.of_node, 0);
 	if (!keypad->irqnr) {
-		pr_err("KP get irqnr failed\n");
+		pr_notice("KP get irqnr failed\n");
 		ret = -ENODEV;
 		goto err_unprepare_clk;
 	}
 
 	ret = kpd_get_dts_info(keypad, pdev->dev.of_node);
 	if (ret) {
-		pr_err("get dts info failed.\n");
+		pr_notice("get dts info failed.\n");
 		goto err_unprepare_clk;
 	}
 
@@ -232,7 +234,7 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 
 	keypad->input_dev = devm_input_allocate_device(&pdev->dev);
 	if (!keypad->input_dev) {
-		pr_err("input allocate device fail.\n");
+		pr_notice("input allocate device fail.\n");
 		ret = -ENOMEM;
 		goto err_unprepare_clk;
 	}
@@ -259,7 +261,7 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 
 	ret = input_register_device(keypad->input_dev);
 	if (ret) {
-		pr_err("register input device failed (%d)\n", ret);
+		pr_notice("register input device failed (%d)\n", ret);
 		goto err_unprepare_clk;
 	}
 
@@ -267,7 +269,7 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 
 	keypad->suspend_lock = wakeup_source_register(NULL, "kpd wakelock");
 	if (!keypad->suspend_lock) {
-		pr_err("wakeup source init failed.\n");
+		pr_notice("wakeup source init failed.\n");
 		goto err_unregister_device;
 	}
 
@@ -278,18 +280,20 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 			keypad->base + KP_DEBOUNCE);
 
 	/* register IRQ */
+	ktf_keypad = keypad;
 	ret = request_irq(keypad->irqnr, kpd_irq_handler, IRQF_TRIGGER_NONE,
 			KPD_NAME, keypad);
 	if (ret) {
-		pr_err("register IRQ failed (%d)\n", ret);
+		pr_notice("register IRQ failed (%d)\n", ret);
 		goto err_irq;
 	}
 
 	ret = enable_irq_wake(keypad->irqnr);
 	if (ret < 0)
-		pr_err("irq %d enable irq wake fail\n", keypad->irqnr);
+		pr_notice("irq %d enable irq wake fail\n", keypad->irqnr);
 
-	platform_set_drvdata(pdev,keypad);
+	platform_set_drvdata(pdev, keypad);
+	enable_kpd(keypad->base, 1);
 
 	return 0;
 
@@ -305,7 +309,7 @@ err_unprepare_clk:
 	return ret;
 }
 
-static int kpd_pdrv_remove(struct platform_device *pdev)
+static void kpd_pdrv_remove(struct platform_device *pdev)
 {
 	struct mtk_keypad *keypad = platform_get_drvdata(pdev);
 
@@ -313,25 +317,15 @@ static int kpd_pdrv_remove(struct platform_device *pdev)
 	wakeup_source_unregister(keypad->suspend_lock);
 	input_unregister_device(keypad->input_dev);
 	clk_disable_unprepare(keypad->clk);
-
-	return 0;
 }
 
 static int kpd_pdrv_suspend(struct platform_device *pdev, pm_message_t state)
 {
-	struct mtk_keypad *keypad = platform_get_drvdata(pdev);
-
-	enable_kpd(keypad->base, 1);
-
 	return 0;
 }
 
 static int kpd_pdrv_resume(struct platform_device *pdev)
 {
-	struct mtk_keypad *keypad = platform_get_drvdata(pdev);
-
-	enable_kpd(keypad->base, 1);
-
 	return 0;
 }
 
@@ -353,6 +347,33 @@ static struct platform_driver kpd_pdrv = {
 };
 module_platform_driver(kpd_pdrv);
 
+int ktf_mtk_kpd_test(char *str)
+{
+	int ret = 0;
+	int irq = 0;
+	pm_message_t ktf_state;
+
+	if (!str)
+		return -EINVAL;
+	if (!ktf_pdev)
+		return -ENODEV;
+	if (!ktf_keypad)
+		return -ENODEV;
+	if (!strncmp(str, "suspend", 7)) {
+		ktf_state.event = 0;
+		kpd_pdrv_suspend(ktf_pdev, ktf_state);
+		ret = kpd_pdrv_resume(ktf_pdev);
+	} else if (!strncmp(str, "probe", 5)) {
+		ret = kpd_pdrv_probe(ktf_pdev);
+	} else if (!strncmp(str, "handler", 7)) {
+		ret = kpd_irq_handler(irq, ktf_keypad);
+	} else {
+		pr_info("%s is fail", __func__);
+		ret = -ENODEV;
+	}
+	return ret;
+}
+EXPORT_SYMBOL(ktf_mtk_kpd_test);
 MODULE_AUTHOR("Mediatek Corporation");
 MODULE_DESCRIPTION("MTK Keypad (KPD) Driver");
 MODULE_LICENSE("GPL");

@@ -14,11 +14,14 @@
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-fh.h>
+#include <dt-bindings/memory/mtk-memory-port.h>
 
 #define MTK_JPEG_NAME		"mtk-jpeg"
 
 #define MTK_JPEG_COMP_MAX		3
 #define MTK_JPEG_MAX_FREQ		8
+#define MTK_JPEG_MAX_PORT_NUM		32
+#define MTK_JPEG_MAX_LARB_COUNT		2
 
 #define MTK_JPEG_FMT_FLAG_OUTPUT	BIT(0)
 #define MTK_JPEG_FMT_FLAG_CAPTURE	BIT(1)
@@ -30,10 +33,36 @@
 
 #define MTK_JPEG_DEFAULT_SIZEIMAGE	(1 * 1024 * 1024)
 
+#define MTK_JPEG_DEFAULT_WIDTH	(8 * 1024)
+
+#define MTK_JPEG_DEFAULT_HEIGHT	(8 * 1024)
+
 #define MTK_JPEG_HW_TIMEOUT_MSEC 1000
 
-#define MTK_JPEG_MAX_EXIF_SIZE	(64 * 1024)
+#define MTK_JPEG_DVFS_BW_SUPPORT 1
 
+#if IS_ENABLED(CONFIG_JPEG_V4L2_DECODE)
+#define MTK_JPEG_DEC_SUPPORT 1
+#else
+#define MTK_JPEG_DEC_SUPPORT 0
+#endif
+
+#define MTK_JPEG_MAX_EXIF_SIZE	(64 * 1024)
+#define NS_TO_MS(X) (div_u64(X, 1000000))
+
+
+#define SNPRINTF(args...)							\
+	do {											\
+		if (snprintf(args) < 0)						\
+			pr_notice("snprintf error\n");			\
+	} while (0)
+
+enum mtk_enc_dtsi_reg_idx {
+	VENC_SYS,
+	VENC_GCON,
+	VENC_LARB,
+	NUM_MAX_VENC_REG_BASE
+};
 /**
  * enum mtk_jpeg_ctx_state - states of the context state machine
  * @MTK_JPEG_INIT:		current state is initialized
@@ -44,6 +73,29 @@ enum mtk_jpeg_ctx_state {
 	MTK_JPEG_INIT = 0,
 	MTK_JPEG_RUNNING,
 	MTK_JPEG_SOURCE_CHANGE,
+};
+/**
+ * enum mtk_jpeg_support_34bits - value of support 34bits
+ * @MTK_JPEG_NON_SUPPORT_34bits:		legacy low-end chip is 0
+ * @MTK_JPEG_SUPPORT_34bits:		not define in dts default is 1
+ * @MTK_JPEG_FAKE_34bits:	mt6835(fake34bits feature) is 2
+ */
+enum mtk_jpeg_support_34bits {
+	MTK_JPEG_NON_SUPPORT_34BITS = 0,
+	MTK_JPEG_SUPPORT_34BITS,
+	MTK_JPEG_FAKE_34BITS,
+};
+
+struct JpegDecClk {
+	struct clk *clk_jpgDec;
+	struct clk *clk_jpgDec_c1;
+	struct clk *clk_jpgDec_c2;
+};
+
+enum mtk_jpeg_drv_type {
+	MTK_JPEG_DEC_C0 = 0,
+	MTK_JPEG_DEC_C1,
+	MTK_JPEG_ENC,
 };
 
 /**
@@ -101,7 +153,9 @@ struct mtk_jpeg_dev {
 	void			*alloc_ctx;
 	struct video_device	*vdev;
 	void __iomem		*reg_base;
-	struct device		*larb;
+	void __iomem		*gcon_base;
+	void __iomem		*larb_base;
+	struct device		*larb[MTK_JPEG_MAX_LARB_COUNT];
 	struct delayed_work job_timeout_work;
 	const struct mtk_jpeg_variant *variant;
 	struct icc_path *path_y_rdma;
@@ -109,8 +163,25 @@ struct mtk_jpeg_dev {
 	struct icc_path *path_qtbl;
 	struct icc_path *path_bsdma;
 	struct regulator *jpegenc_reg;
+	struct clk *jpegenc_mmdvfs_clk;
 	int freq_cnt;
+	int jpeg_dev_type;
+	struct JpegDecClk jpegDecClk;
 	unsigned long freqs[MTK_JPEG_MAX_FREQ];
+	enum mtk_jpeg_support_34bits support_34bits;
+	struct device *smmu_dev;
+	u32 axdomain;
+	u32 port_num;
+	u32 port_id[MTK_JPEG_MAX_PORT_NUM];
+	bool is_ccf_one_step;
+	bool is_mmqos_level;
+	u32 clock_set;
+	int need_resource_set;
+	u32 mmdvfs_vcp_idx;
+	u32 yuv422_bw;
+	u32 yuv420_bw;
+	bool config_larbaddr;
+	bool qos_enablevcp;
 };
 
 /**
@@ -170,6 +241,10 @@ struct mtk_jpeg_ctx {
 	u8 restart_interval;
 	struct v4l2_ctrl_handler ctrl_hdl;
 	u32 dst_offset;
+	bool early_eos;
+	u64 time_start; // jiffies_to_nsecs
+	u64 time_end;
+	u32 size_output;
 };
 
 #endif /* _MTK_JPEG_CORE_H */

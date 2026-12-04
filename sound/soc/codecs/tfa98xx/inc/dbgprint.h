@@ -1,6 +1,6 @@
-/*
+/* 
  * Copyright (C) 2014-2020 NXP Semiconductors, All Rights Reserved.
- * Copyright 2020 GOODIX
+ * Copyright 2021 GOODIX 
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -51,7 +51,7 @@
 #   define DEBUG2(x...) _DEBUG(2,x)
 #   define DEBUG3(x...) _DEBUG(3,x)
 #   define ERRORMSG(x...) _ERRORMSG(x)
-#	define PRINT(x...)	printk(x)
+#	define PRINT(x...)	printk(x) 
 #   define PRINT_ERROR(x...) printk(KERN_INFO PREFIX " **ERROR** " x)
 #   define PRINT_ASSERT(e)if ((e)) printk(KERN_ERR "PrintAssert:%s (%s:%d) error code:%d\n",__FUNCTION__,__FILE__,__LINE__, e)
 
@@ -87,7 +87,7 @@
 							if((stream = freopen("tfa_tfa.txt", "ab+", stdout)) == NULL) exit(-1);	\
 							printf(__VA_ARGS__);												\
 							freopen( "CON", "ab+", stdout );										\
-						}
+						} 
 */
 #	define PRINT_ERROR(...)	 fprintf(stderr,__VA_ARGS__)
 #	define PRINT_FILE(file,...)	fprintf(file,__VA_ARGS__)

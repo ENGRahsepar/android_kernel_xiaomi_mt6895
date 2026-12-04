@@ -25,6 +25,8 @@
 #include "apu_of.h"
 #include "apu_trace.h"
 
+static struct wakeup_source *ws;
+
 static int con_devfreq_target(struct device *dev,
 				unsigned long *rate, u32 flags)
 {
@@ -72,7 +74,7 @@ static int con_devfreq_target(struct device *dev,
 			goto out;
 	}
 	apupw_dbg_pwr_tag_update(ad, *rate, volt);
-	advfs_info(dev, "[%s] rate %luMhz volt %dmV\n",
+	advfs_info(dev, "[%s] rate %luMhz volt %lumV\n",
 			__func__, TOMHZ(*rate), TOMV(volt));
 
 out:
@@ -93,7 +95,7 @@ static int con_devfreq_curFreq(struct device *dev, unsigned long *freq)
 	}
 
 	if (!*freq)
-		advfs_err(dev, "[%s] fail, return %luMHz", TOMHZ(*freq));
+		advfs_warn(dev, "[%s] fail, return %luMHz", __func__, TOMHZ(*freq));
 	return 0;
 }
 
@@ -130,6 +132,10 @@ static int runtime_suspend(struct device *dev)
 
 	/* update rpc/cg trace */
 	apupw_dbg_rpc_tag_update(ad);
+
+	/* unlock wake up source */
+	__pm_relax(ws);
+
 	return ret;
 }
 
@@ -139,6 +145,10 @@ static int runtime_resume(struct device *dev)
 	struct apu_dev *ad = dev_get_drvdata(dev);
 
 	apower_info(dev, "[%s] called", __func__);
+
+	/* lock wake up source */
+	__pm_stay_awake(ws);
+
 	/* enable regulator */
 	ret = ad->argul->ops->enable(ad->argul);
 	if (ret)
@@ -249,6 +259,9 @@ static int con_devfreq_probe(struct platform_device *pdev)
 	if (err)
 		goto uninit_devfreq;
 
+	/* register wake source */
+	ws = wakeup_source_register(NULL, ad->name);
+
 	/* initial run time power management */
 	pm_runtime_enable(dev);
 
@@ -273,7 +286,7 @@ out:
 }
 
 
-static int con_devfreq_remove(struct platform_device *pdev)
+static void con_devfreq_remove(struct platform_device *pdev)
 {
 	struct apu_dev *ad = platform_get_drvdata(pdev);
 
@@ -287,7 +300,7 @@ static int con_devfreq_remove(struct platform_device *pdev)
 	/* remove apu_device from list */
 	apu_del_devfreq(ad);
 	ad->plat_ops->uninit_devfreq(ad);
-	return 0;
+	wakeup_source_unregister(ws);
 }
 
 static const struct apu_plat_data mt6873_conn_data = {
@@ -313,10 +326,19 @@ static const struct apu_plat_data mt688x_conn_data = {
 	.threshold_volt = 800000, /* threshold of voting parent */
 };
 
+static const struct apu_plat_data mt6877_conn_data = {
+	.user = APUCONN,
+	.clkgp_name = "mt6877_conn",
+	.rgulgp_name = "mt6853_conn",
+	.plat_ops_name = "mt68xx_platops",
+	.threshold_volt = 750000, /* threshold of voting parent */
+};
+
 static const struct of_device_id con_devfreq_of_match[] = {
 	{ .compatible = "mtk6873,apucon", .data = &mt6873_conn_data},
 	{ .compatible = "mtk6853,apucon", .data = &mt6853_conn_data},
 	{ .compatible = "mtk688x,apucon", .data = &mt688x_conn_data},
+	{ .compatible = "mtk6877,apucon", .data = &mt6877_conn_data},
 	{ },
 };
 
@@ -331,4 +353,3 @@ struct platform_driver con_devfreq_driver = {
 		.of_match_table = con_devfreq_of_match,
 	},
 };
-

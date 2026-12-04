@@ -10,6 +10,7 @@
 #include <audio_task.h>
 
 #include <adsp_helper.h>
+#include <scp.h>
 
 /*
  * =============================================================================
@@ -33,6 +34,8 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 {
 	uint32_t dsp_id = AUDIO_OPENDSP_ID_INVALID;
 
+	int adsp_type = get_adsp_type();
+
 	switch (task) {
 	case TASK_SCENE_VOICE_ULTRASOUND:
 	case TASK_SCENE_SPEAKER_PROTECTION:
@@ -47,6 +50,9 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 	case TASK_SCENE_A2DP:
 	case TASK_SCENE_BLEDL:
 	case TASK_SCENE_BLEENC:
+	case TASK_SCENE_BTDL:
+	case TASK_SCENE_HFCALL_DL:
+	case TASK_SCENE_HFCALL_MUSIC:
 	case TASK_SCENE_DATAPROVIDER:
 	case TASK_SCENE_AUD_DAEMON_A:
 	case TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A:
@@ -54,14 +60,45 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 	case TASK_SCENE_MUSIC:
 	case TASK_SCENE_FAST:
 	case TASK_SCENE_SPATIALIZER:
+	case TASK_SCENE_DYNAMIC:
+#if !IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
 	case TASK_SCENE_FM_ADSP:
-	case TASK_SCENE_PHONE_CALL_SUB:
+#endif
 	case TASK_SCENE_BLECALLDL:
-		dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
-		break;
-	case TASK_SCENE_PHONE_CALL:
-	case TASK_SCENE_RECORD:
 	case TASK_SCENE_VOIP:
+	case TASK_SCENE_ECHO_REF_DL:
+	case TASK_SCENE_USB_DL:
+	case TASK_SCENE_USB_UL:
+	case TASK_SCENE_MD_DL:
+	case TASK_SCENE_MD_UL:
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	case TASK_SCENE_EXTSTREAM1:
+	case TASK_SCENE_EXTSTREAM2:
+	case TASK_SCENE_SUB_PLAYBACK:
+	case TASK_SCENE_PLAYBACK0:
+	case TASK_SCENE_PLAYBACK1:
+	case TASK_SCENE_PLAYBACK2:
+	case TASK_SCENE_PLAYBACK3:
+	case TASK_SCENE_PLAYBACK4:
+	case TASK_SCENE_PLAYBACK5:
+	case TASK_SCENE_PLAYBACK6:
+	case TASK_SCENE_PLAYBACK7:
+	case TASK_SCENE_PLAYBACK8:
+	case TASK_SCENE_PLAYBACK9:
+	case TASK_SCENE_PLAYBACK10:
+	case TASK_SCENE_PLAYBACK11:
+	case TASK_SCENE_PLAYBACK12:
+	case TASK_SCENE_PLAYBACK13:
+	case TASK_SCENE_PLAYBACK14:
+	case TASK_SCENE_PLAYBACK15:
+	case TASK_SCENE_HFP_CLIENT_TX:
+#endif
+		if (adsp_type == ADSP_TYPE_RV55)
+			dsp_id = AUDIO_OPENDSP_USE_RV_A;
+		else
+			dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
+		break;
+	case TASK_SCENE_RECORD:
 	case TASK_SCENE_CAPTURE_UL1:
 	case TASK_SCENE_AUD_DAEMON_B:
 	case TASK_SCENE_KTV:
@@ -69,10 +106,25 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 	case TASK_SCENE_BLEUL:
 	case TASK_SCENE_BLEDEC:
 	case TASK_SCENE_BLECALLUL:
-		if (get_adsp_core_total() > 1)
-			dsp_id = AUDIO_OPENDSP_USE_HIFI3_B;
-		else
-			dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
+	case TASK_SCENE_BTUL:
+	case TASK_SCENE_HFCALL_UL:
+	case TASK_SCENE_UL_PROCESS:
+	case TASK_SCENE_UL_PROCESS2:
+	case TASK_SCENE_ECHO_REF_UL:
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	case TASK_SCENE_HFP_CLIENT_RX:
+	case TASK_SCENE_ANC:
+	case TASK_SCENE_FM_ADSP:
+	case TASK_SCENE_CAPTURE_MCH:
+#endif
+		if (adsp_type == ADSP_TYPE_RV55) {
+			dsp_id = AUDIO_OPENDSP_USE_RV_A;
+		} else {
+			if (get_adsp_core_total() > 1)
+				dsp_id = AUDIO_OPENDSP_USE_HIFI3_B;
+			else
+				dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
+		}
 		break;
 	case TASK_SCENE_AUDIO_CONTROLLER_HIFI3_B:
 		if (get_adsp_core_total() > 1)
@@ -80,6 +132,32 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 		else {
 			pr_notice("task %d not support!!", task);
 			dsp_id = AUDIO_OPENDSP_ID_INVALID;
+		}
+		break;
+	case TASK_SCENE_AUDIO_CONTROLLER_RV:
+	case TASK_SCENE_RV_SPK_PROCESS:
+		dsp_id = AUDIO_OPENDSP_USE_RV_A;
+		break;
+	case TASK_SCENE_PHONE_CALL:
+		if (adsp_type == ADSP_TYPE_RV55) {
+			dsp_id = AUDIO_OPENDSP_USE_RV_A;
+		} else {
+			if (get_adsp_core_total() > 1)
+				dsp_id = AUDIO_OPENDSP_USE_HIFI3_B;
+			else if (get_adsp_core_total() > 0)
+				dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
+			else if (SCP_CORE_TOTAL > 0)
+				dsp_id = AUDIO_OPENDSP_USE_RV_A;
+		}
+		break;
+	case TASK_SCENE_PHONE_CALL_SUB:
+		if (adsp_type == ADSP_TYPE_RV55) {
+			dsp_id = AUDIO_OPENDSP_USE_RV_A;
+		} else {
+			if (get_adsp_core_total() > 0)
+				dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
+			else if (SCP_CORE_TOTAL > 0)
+				dsp_id = AUDIO_OPENDSP_USE_RV_A;
 		}
 		break;
 	default:
@@ -90,5 +168,3 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 	return dsp_id;
 }
 EXPORT_SYMBOL_GPL(audio_get_dsp_id);
-
-

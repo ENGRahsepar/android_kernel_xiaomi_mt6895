@@ -7,7 +7,9 @@
 #include <linux/device.h>
 #include <linux/sysfs.h>
 #include <linux/debugfs.h>
+#include <linux/poll.h>
 #include <linux/uaccess.h>
+#include <linux/vmalloc.h>      /* needed by vmalloc */
 #include <linux/soc/mediatek/mtk-mbox.h>
 #include "adsp_reserved_mem.h"
 #include "adsp_feature_define.h"
@@ -15,6 +17,7 @@
 #include "adsp_logger.h"
 #include "adsp_excep.h"
 #include "adsp_core.h"
+#include "adsp_qos.h"
 
 /* ----------------------------- sys fs ------------------------------------ */
 static inline ssize_t dev_dump_show(struct device *dev,
@@ -27,7 +30,7 @@ static inline ssize_t dev_dump_show(struct device *dev,
 	n +=  scnprintf(buf + n, PAGE_SIZE - n, "name:%s id = %d\n",
 			pdata->name, pdata->id);
 	n +=  scnprintf(buf + n, PAGE_SIZE - n,
-			"status = %d, feature_set = %X\n",
+			"status = %d, feature_set = %llX\n",
 			pdata->state, pdata->feature_set);
 
 	if (pdata->send_mbox)
@@ -59,6 +62,11 @@ static inline ssize_t ipi_test_store(struct device *dev,
 
 	if (kstrtoint(buf, 10, &value))
 		return -EINVAL;
+
+	if (value == 0xee && is_aed_work_busy()) {
+		pr_info("[ADSP] aed_work busy skip EE test.\n");
+		return -EBUSY;
+	}
 
 	if (_adsp_register_feature(pdata->id, SYSTEM_FEATURE_ID, 0) == 0) {
 		adsp_push_message(ADSP_IPI_TEST1, &value, sizeof(value),
@@ -125,13 +133,16 @@ static inline ssize_t suspend_cmd_store(struct device *dev,
 
 	fid = adsp_get_feature_index(token2);
 
+	if (fid == SYSTEM_FEATURE_ID)
+		goto EXIT;
+
 	if (!is_feature_in_set(pdata->id, fid))
 		goto EXIT;
 
-	if ((strcmp(token1, "regi") == 0) && (fid >= 0))
+	if (strcmp(token1, "regi") == 0)
 		_adsp_register_feature(pdata->id, fid, 0);
 
-	if ((strcmp(token1, "deregi") == 0) && (fid >= 0))
+	if (strcmp(token1, "deregi") == 0)
 		_adsp_deregister_feature(pdata->id, fid, 0);
 
 EXIT:
@@ -204,15 +215,15 @@ static ssize_t adsp_debug_read(struct file *filp, char __user *buf,
 static ssize_t adsp_debug_write(struct file *filp, const char __user *buffer,
 				size_t count, loff_t *ppos)
 {
-	char buf[64];
+	char buf[64] = {0};
 	struct adsp_priv *pdata = filp->private_data;
 
-	if (copy_from_user(buf, buffer, min(count, sizeof(buf))))
+	if (copy_from_user(buf, buffer, min(count, sizeof(buf) - 1)))
 		return -EFAULT;
 
 	if (_adsp_register_feature(pdata->id, SYSTEM_FEATURE_ID, 0) == 0) {
 		adsp_push_message(ADSP_IPI_ADSP_TIMER,
-				buf, min(count, sizeof(buf)), 0, pdata->id);
+				buf, strnlen(buf, sizeof(buf) - 1) + 1, 0, pdata->id);
 
 		_adsp_deregister_feature(pdata->id, SYSTEM_FEATURE_ID, 0);
 	}
@@ -226,6 +237,303 @@ const struct file_operations adsp_debug_ops = {
 	.write = adsp_debug_write,
 };
 
+/* ---------------------------- sysinfo fs ----------------------------------- */
+static inline ssize_t dpsw_info_show(struct device *dev,
+				     struct device_attribute *attr,
+				     char *buf)
+{
+	int n = 0;
+
+	if (!adspsys)
+		return n;
+
+	if (!adspsys->hw_ops.get_dpsw_status)
+		return scnprintf(buf, PAGE_SIZE,
+				 "get_dpsw_status is not support");
+
+	if (!is_adsp_system_running())
+		return scnprintf(buf, PAGE_SIZE, "ADSP is not running");
+
+	if (_adsp_register_feature(ADSP_A_ID, SYSTEM_FEATURE_ID, 0) == 0) {
+		n = adspsys->hw_ops.get_dpsw_status(buf, PAGE_SIZE);
+		_adsp_deregister_feature(ADSP_A_ID, SYSTEM_FEATURE_ID, 0);
+	}
+
+	return n;
+}
+DEVICE_ATTR_RO(dpsw_info);
+
+static struct attribute *adsp_sysinfo_attrs[] = {
+	&dev_attr_dpsw_info.attr,
+	NULL,
+};
+
+struct attribute_group adsp_sysinfo_attr_group = {
+	.attrs = adsp_sysinfo_attrs,
+};
+
+/* ---------------------------- trace fs ----------------------------------- */
+#define ADSP_TRACE_SIZE   (256 * 1024) /* bottom of debug memory, Must align firmware */
+
+static void adsp_trace_update_w_ptr(int id, void *buf, unsigned int len)
+{
+	struct adsp_priv *pdata = NULL;
+	u32 *data = (u32 *)buf;
+	unsigned int cid, size, flag;
+
+	if (!buf)
+		return;
+
+	cid = data[0];
+	size = data[1];
+	flag = data[2];
+
+	pdata = get_adsp_core_by_id(cid);
+	if (!pdata)
+		return;
+
+	pdata->tracefifo.kfifo.in += size;
+
+	if (flag) { /* TRACE_GOING = 1 */
+		/* drop data if it don't have space for next update */
+		/* TODO: LOCK reader */
+		if (kfifo_avail(&pdata->tracefifo) < size) {
+			pdata->tracefifo.kfifo.out += size;
+			pr_debug("%s(), drop data size:%u, len:%d, avail:%d", __func__, size,
+				 kfifo_len(&pdata->tracefifo),
+				 kfifo_avail(&pdata->tracefifo));
+		}
+	}
+
+	pr_debug("%s(), return size:+%d, len:%d, avail:%d", __func__, size,
+		 kfifo_len(&pdata->tracefifo),
+		 kfifo_avail(&pdata->tracefifo));
+
+	/* wakeup if trace_poll */
+	wake_up_interruptible(&adspsys->waitq);
+}
+
+static unsigned int adsp_trace_poll(struct file *filp, poll_table *wait)
+{
+	struct adsp_priv *pdata = filp->private_data;
+
+	if (!(filp->f_mode & FMODE_READ))
+		return POLLERR;
+
+	poll_wait(filp, &adspsys->waitq, wait);
+
+	if (!kfifo_is_empty(&pdata->tracefifo))
+		return POLLIN | POLLRDNORM;
+
+	return 0;
+}
+
+static int adsp_trace_open(struct inode *inode, struct file *file)
+{
+	struct adsp_priv *pdata = inode->i_private;
+	char *buffer = NULL;
+	size_t size;
+	unsigned int memid;
+
+	if (!inode->i_private)
+		return -ENODEV;
+
+	file->private_data = inode->i_private;
+
+	if (!kfifo_initialized(&pdata->tracefifo)) {
+		/* trace kfifo initialize, use bottom of debug memory */
+		if (pdata->id == ADSP_A_ID)
+			memid = ADSP_A_DEBUG_DUMP_MEM_ID;
+		else
+			memid = ADSP_B_DEBUG_DUMP_MEM_ID;
+
+		buffer = adsp_get_reserve_mem_virt(memid);
+		size = adsp_get_reserve_mem_size(memid);
+
+		if (!buffer || size < ADSP_TRACE_SIZE)
+			return -ENOMEM;
+
+		buffer += size - ADSP_TRACE_SIZE;
+		kfifo_init(&pdata->tracefifo, buffer, ADSP_TRACE_SIZE);
+
+		adsp_ipi_registration(ADSP_IPI_TRAX_DONE,
+				      adsp_trace_update_w_ptr, "trace_update_w");
+
+		pr_debug("%s(), init done %d, %p, %zu", __func__,
+			 kfifo_initialized(&pdata->tracefifo), buffer, size);
+	}
+
+	return nonseekable_open(inode, file);
+}
+
+static ssize_t adsp_trace_read(struct file *filp, char __user *buf,
+			       size_t count, loff_t *pos)
+{
+	struct adsp_priv *pdata = filp->private_data;
+	unsigned int copied;
+	int ret;
+
+	/* TODO: LOCK reader */
+	ret = kfifo_to_user(&pdata->tracefifo, buf, count, &copied);
+
+	pr_debug("%s(), ret %d, copied %u", __func__, ret, copied);
+	return ret ? ret : copied;
+}
+
+static ssize_t adsp_trace_write(struct file *filp, const char __user *buffer,
+				size_t count, loff_t *ppos)
+{
+	char buf[64] = {0};
+	unsigned int enable = 0;
+	struct adsp_priv *pdata = filp->private_data;
+
+	if (kstrtouint_from_user(buffer, count, 0, &enable) != 0)
+		return -EINVAL;
+
+	if (enable) {
+		kfifo_reset(&pdata->tracefifo);
+		strscpy(buf, "trace_start", sizeof(buf) - 1);
+	} else {
+		strscpy(buf, "trace_stop", sizeof(buf) - 1);
+	}
+
+	pr_info("%s(), send '%s' to adsp kfifo:%d/%d", __func__, buf,
+		kfifo_avail(&pdata->tracefifo),
+		kfifo_size(&pdata->tracefifo));
+
+	if (_adsp_register_feature(pdata->id, SYSTEM_FEATURE_ID, 0) == 0) {
+		adsp_push_message(ADSP_IPI_ADSP_TIMER, buf, sizeof(buf), 0, pdata->id);
+		_adsp_deregister_feature(pdata->id, SYSTEM_FEATURE_ID, 0);
+	}
+
+	return count;
+}
+
+const struct file_operations adsp_trace_ops = {
+	.open = adsp_trace_open,
+	.read = adsp_trace_read,
+	.write = adsp_trace_write,
+	.poll = adsp_trace_poll,
+	.llseek = noop_llseek,
+};
+
+/* ---------------------------- mbrain fs ----------------------------------- */
+#define ADSP_MBRAIN_SIZE   (1024) /* 1024 bytes: from MBrain requested size, Must align firmware */
+static audio_adsp_mbrain_notify_callback adsp_mbrain_notify_cbk;
+static uint8_t *adsp_mbrain_vbuf;
+
+void set_adsp_mbrain_cbk(audio_adsp_mbrain_notify_callback mbrain_cbk)
+{
+	adsp_mbrain_notify_cbk = mbrain_cbk;
+}
+
+static void adsp_mbrain_notify_dump(int id, void *buf, unsigned int len)
+{
+	struct adsp_priv *pdata = NULL;
+	u32 *data = (u32 *)buf;
+	unsigned int cid, size, flag, count;
+	int ret;
+
+	if (!buf)
+		return;
+
+	if (!adsp_mbrain_vbuf)
+		return;
+
+	cid = data[0];
+	size = data[1];
+	flag = data[2];
+
+	pdata = get_adsp_core_by_id(cid);
+	if (!pdata)
+		return;
+
+	pdata->mbrainfifo.kfifo.in += size;
+
+	pr_debug("%s(), size:%u, len:%d, avail:%d", __func__, size,
+				 kfifo_len(&pdata->mbrainfifo),
+				 kfifo_avail(&pdata->mbrainfifo));
+
+	/* MBRAIN_UPDATE, MBRAIN_FLUSH with event data */
+	if (flag || kfifo_len(&pdata->mbrainfifo)) {
+		/* Get data from kfifo and trigger MBrain notify callback  */
+		ret = kfifo_out(&pdata->mbrainfifo, adsp_mbrain_vbuf, size);
+		if (ret <= 0) {
+			memset(adsp_mbrain_vbuf, 0, size);
+			return;
+		}
+
+		if (adsp_mbrain_notify_cbk) {
+			count = ret / sizeof(struct adsp_mbrain_t);
+			adsp_mbrain_notify_cbk(adsp_mbrain_vbuf, count);
+		}
+
+		memset(adsp_mbrain_vbuf, 0, size);
+	}
+
+	pr_debug("%s(), return size:+%d, len:%d, avail:%d", __func__, size,
+		 kfifo_len(&pdata->mbrainfifo),
+		 kfifo_avail(&pdata->mbrainfifo));
+}
+
+int adsp_mbrain_enable(struct adsp_priv *pdata)
+{
+	char *buffer = NULL;
+	uint64_t info[2] = {0};
+	uint64_t addr;
+	size_t size;
+	unsigned int memid;
+
+	if (!pdata)
+		return -ENODEV;
+
+	if (!kfifo_initialized(&pdata->mbrainfifo)) {
+		/* mbrain kfifo initialize, use bottom of debug memory */
+		if (pdata->id == ADSP_A_ID)
+			memid = ADSP_A_MBRAIN_MEM_ID;
+		else
+			memid = ADSP_B_MBRAIN_MEM_ID;
+
+		buffer = adsp_get_reserve_mem_virt(memid);
+		addr = adsp_get_reserve_mem_phys(memid);
+		size = adsp_get_reserve_mem_size(memid);
+
+		if (!buffer || !addr || size < ADSP_MBRAIN_SIZE)
+			return -ENOMEM;
+
+		adsp_mbrain_vbuf = vmalloc(ADSP_MBRAIN_SIZE);
+		if (!adsp_mbrain_vbuf)
+			return -ENOMEM;
+
+		kfifo_init(&pdata->mbrainfifo, buffer, size);
+
+		info[0] = addr;
+		info[1] = size;
+		pr_info("%s(), rsv mem addr:%llx, size:%llu", __func__, info[0], info[1]);
+
+		/* register MBrain callback */
+		adsp_ipi_registration(ADSP_IPI_MBRAIN_DONE,
+				      adsp_mbrain_notify_dump, "mbrain_notify_dump");
+
+		/* enable ADSP MBrain */
+		kfifo_reset(&pdata->mbrainfifo);
+
+		pr_info("%s(), send info to adsp kfifo:%d/%d", __func__,
+			kfifo_avail(&pdata->mbrainfifo),
+			kfifo_size(&pdata->mbrainfifo));
+
+		if (_adsp_register_feature(pdata->id, SYSTEM_FEATURE_ID, 0) == 0) {
+			adsp_push_message(ADSP_IPI_MBRAIN_ENABLE, info, sizeof(info), 0, pdata->id);
+			_adsp_deregister_feature(pdata->id, SYSTEM_FEATURE_ID, 0);
+		}
+
+		pr_debug("%s(), init done %d, %p, %zu", __func__,
+			 kfifo_initialized(&pdata->mbrainfifo), buffer, size);
+	}
+
+	return 0;
+}
+
 /* ------------------------------ misc device ----------------------------- */
 /*==============================================================================
  *                     ioctl
@@ -238,6 +546,8 @@ const struct file_operations adsp_debug_ops = {
 	_IOR(AUDIO_DSP_IOC_MAGIC, 1, unsigned int)
 #define AUDIO_DSP_IOCTL_ADSP_RESET_CBK \
 	_IOR(AUDIO_DSP_IOC_MAGIC, 2, unsigned int)
+#define AUDIO_DSP_IOCTL_ADSP_HRT_BW \
+	_IOR(AUDIO_DSP_IOC_MAGIC, 3, unsigned int)
 
 union ioctl_param {
 	struct {
@@ -248,6 +558,10 @@ union ioctl_param {
 		int16_t flag;
 		uint16_t cid;
 	} cmd1;
+	struct {
+		uint16_t set;
+		uint16_t scene;
+	} cmd2;
 };
 
 /* user-space feature reset */
@@ -307,6 +621,12 @@ static long adsp_driver_ioctl(
 			break;
 		}
 
+		if (t.cmd0.fid == SYSTEM_FEATURE_ID) {
+			pr_debug("%s(), reg/dreg SYSTEM_FEATURE_ID is not permitted!\n", __func__);
+			ret = -EPERM;
+			break;
+		}
+
 		if (t.cmd0.enable)
 			ret = adsp_register_feature(t.cmd0.fid);
 		else
@@ -335,6 +655,15 @@ static long adsp_driver_ioctl(
 			ret = -EFAULT;
 			break;
 		}
+		break;
+	}
+	case AUDIO_DSP_IOCTL_ADSP_HRT_BW: {
+		if (copy_from_user(&t, (void *)arg, sizeof(t))) {
+			ret = -EFAULT;
+			break;
+		}
+
+		ret = adsp_icc_bw_req(t.cmd2.scene, t.cmd2.set);
 		break;
 	}
 	default:

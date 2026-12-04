@@ -22,7 +22,6 @@
 #include <linux/atomic.h>
 #include <asm/cacheflush.h>
 #include <linux/io.h>
-
 #include <linux/vmalloc.h>
 #include <linux/slab.h>
 #include <linux/list.h>
@@ -30,11 +29,13 @@
 #include <linux/hardirq.h>
 #include <linux/sched.h>
 #include <linux/debugfs.h>
+#include <linux/proc_fs.h>
 
 #include <linux/ftrace.h>
 #include <linux/trace_events.h>
 #include <linux/bug.h>
 #include <linux/sched/clock.h>
+#include <linux/atomic.h>
 
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 #include "mt-plat/aee.h"
@@ -52,11 +53,11 @@
 
 /* min buffer size is 0x400*32byte = 32KB */
 #define MMPROFILE_MIN_BUFFER_SIZE 0x400
-/* default buffer size is 0x18000*32byte = 3MB */
-#define MMPROFILE_DEFAULT_BUFFER_SIZE 0x18000
 /* max buffer size is 0x100000*32byte = 32MB */
 #define MMPROFILE_MAX_BUFFER_SIZE 0x100000
 #if IS_ENABLED(CONFIG_MTK_MMPROFILE_DEBUG)
+/* default buffer size is 0x18000*32byte = 3MB */
+#define MMPROFILE_DEFAULT_BUFFER_SIZE 0x18000
 /* min meta buffer size is 0x10000byte = 64KB */
 #define MMPROFILE_MIN_META_BUFFER_SIZE 0x10000
 /* default meta buffer size is 0x800000byte = 8MB */
@@ -65,6 +66,8 @@
 #define MMPROFILE_MAX_META_BUFFER_SIZE 0x4000000
 static unsigned int mmprofile_meta_datacookie = 1;
 #else
+/* min buffer size is 0x8000*32byte = 1MB */
+#define MMPROFILE_DEFAULT_BUFFER_SIZE 0x8000
 #define MMPROFILE_MIN_META_BUFFER_SIZE 0x0
 #define MMPROFILE_DEFAULT_META_BUFFER_SIZE 0x0
 #define MMPROFILE_MAX_META_BUFFER_SIZE 0x0
@@ -97,19 +100,17 @@ static bool mmp_trace_log_on;
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 #define mmp_aee(string, args...) do {	\
 	char disp_name[100];						\
-	snprintf(disp_name, 100, "[MMP]"string, ##args); \
-	aee_kernel_warning_api(__FILE__, __LINE__, \
-		DB_OPT_DEFAULT | DB_OPT_MMPROFILE_BUFFER | \
-		DB_OPT_DISPLAY_HANG_DUMP | DB_OPT_DUMP_DISPLAY, \
-		disp_name, "[MMP] error"string, ##args);		\
+	if (snprintf(disp_name, 100, "[MMP]"string, ##args) > 0)        \
+		aee_kernel_warning_api(__FILE__, __LINE__,              \
+			DB_OPT_DEFAULT | DB_OPT_MMPROFILE_BUFFER |      \
+			DB_OPT_DISPLAY_HANG_DUMP | DB_OPT_DUMP_DISPLAY, \
+			disp_name, "[MMP] error"string, ##args);        \
 	pr_info("MMP error: "string, ##args);				\
 } while (0)
 
 #else /* !CONFIG_MTK_AEE_FEATURE */
 #define mmp_aee(string, args...)                                               \
 	do {                                                                   \
-		char str[200];                                                 \
-		snprintf(str, 199, "MMP:" string, ##args);                     \
 		pr_err("[DDP Error]" string, ##args);                          \
 	} while (0)
 #endif /* CONFIG_MTK_AEE_FEATURE */
@@ -125,7 +126,7 @@ struct mmprofile_meta_datablock_t {
 	unsigned int cookie;
 	enum mmp_metadata_type data_type;
 	unsigned int data_size;
-	unsigned char meta_data[1];
+	unsigned char meta_data[];
 };
 
 static int bmmprofile_init_buffer;
@@ -136,6 +137,7 @@ static struct mmprofile_event_t *p_mmprofile_ring_buffer;
 #if IS_ENABLED(CONFIG_MTK_MMPROFILE_DEBUG)
 static unsigned char *p_mmprofile_meta_buffer;
 #endif
+static atomic_t map_refcnt = ATOMIC_INIT(0);
 
 static struct mmprofile_global_t mmprofile_globals
 __aligned(PAGE_SIZE) = {
@@ -154,6 +156,9 @@ __aligned(PAGE_SIZE) = {
 			sizeof(struct mmp_static_event_t),
 	.max_event_count = MMPROFILE_MAX_EVENT_COUNT,
 };
+
+static void *mmprofile_globals_user_mirror;
+static size_t mmprofile_globals_user_size;
 
 static struct mmprofile_regtable_t mmprofile_regtable = {
 	.list = LIST_HEAD_INIT(mmprofile_regtable.list),
@@ -216,7 +221,7 @@ void mmprofile_get_dump_buffer(unsigned int start, unsigned long *p_addr,
 	unsigned int region_pos;
 	unsigned int block_pos = 0;
 	unsigned int region_base = 0;
-	unsigned int copy_size;
+	unsigned int copy_size __maybe_unused;
 	*p_addr = (unsigned long)mmprofile_dump_block;
 	*p_size = MMPROFILE_DUMP_BLOCK_SIZE;
 	if (!bmmprofile_init_buffer) {
@@ -247,7 +252,7 @@ void mmprofile_get_dump_buffer(unsigned int start, unsigned long *p_addr,
 	    (region_base + sizeof(struct mmprofile_eventinfo_t) *
 	    (mmprofile_globals.reg_event_index + 1))) {
 		/* Register table */
-		mmp_event index;
+		mmp_event index __maybe_unused;
 		struct mmprofile_regtable_t *p_regtable;
 		struct mmprofile_eventinfo_t event_info_dummy = { 0, "" };
 		unsigned int src_pos;
@@ -318,12 +323,16 @@ void mmprofile_get_dump_buffer(unsigned int start, unsigned long *p_addr,
 		(mmprofile_globals.reg_event_index + 1);
 	if (total_pos < (region_base + mmprofile_globals.buffer_size_bytes)) {
 		/* Primary buffer */
+		atomic_inc(&map_refcnt);
 		region_pos = total_pos - region_base;
-		copy_size =
-		    mmprofile_fill_dump_block(p_mmprofile_ring_buffer,
-			    mmprofile_dump_block, &region_pos, &block_pos,
-			    mmprofile_globals.buffer_size_bytes,
-				MMPROFILE_DUMP_BLOCK_SIZE);
+		if (p_mmprofile_ring_buffer) {
+			copy_size =
+			    mmprofile_fill_dump_block(p_mmprofile_ring_buffer,
+				    mmprofile_dump_block, &region_pos, &block_pos,
+				    mmprofile_globals.buffer_size_bytes,
+					MMPROFILE_DUMP_BLOCK_SIZE);
+		}
+		atomic_dec(&map_refcnt);
 		if (block_pos == MMPROFILE_DUMP_BLOCK_SIZE)
 			return;
 	} else {
@@ -369,7 +378,7 @@ static void mmprofile_init_buffer(void)
 				(PAGE_SIZE - 1)) & (~(PAGE_SIZE - 1)));
 		b_reset_ring_buffer = 1;
 	} else if (mmprofile_globals.buffer_size_record !=
-		   mmprofile_globals.new_buffer_size_record) {
+		   mmprofile_globals.new_buffer_size_record && atomic_read(&map_refcnt) < 1) {
 		vfree(p_mmprofile_ring_buffer);
 		p_mmprofile_ring_buffer = NULL;
 		mmprofile_globals.buffer_size_record =
@@ -380,7 +389,7 @@ static void mmprofile_init_buffer(void)
 				(PAGE_SIZE - 1)) & (~(PAGE_SIZE - 1)));
 		b_reset_ring_buffer = 1;
 	}
-	if (b_reset_ring_buffer) {
+	if (b_reset_ring_buffer && atomic_read(&map_refcnt) < 1) {
 		p_mmprofile_ring_buffer =
 #ifdef CONFIG_MTK_USE_RESERVED_EXT_MEM
 		    (struct mmprofile_event_t *)
@@ -390,9 +399,11 @@ static void mmprofile_init_buffer(void)
 		    vmalloc(mmprofile_globals.buffer_size_bytes);
 #endif
 	}
-	MMP_LOG(ANDROID_LOG_DEBUG, "p_mmprofile_ring_buffer=0x%08lx",
-		(unsigned long)p_mmprofile_ring_buffer);
 
+	if (p_mmprofile_ring_buffer) {
+		MMP_MSG("p_mmprofile_ring_buffer=0x%08lx",
+			(unsigned long)p_mmprofile_ring_buffer);
+	}
 #if IS_ENABLED(CONFIG_MTK_MMPROFILE_DEBUG)
 	if (!p_mmprofile_meta_buffer) {
 		mmprofile_globals.meta_buffer_size =
@@ -421,7 +432,7 @@ static void mmprofile_init_buffer(void)
 		(unsigned long)p_mmprofile_meta_buffer);
 
 	if ((!p_mmprofile_ring_buffer) || (!p_mmprofile_meta_buffer)) {
-		if (p_mmprofile_ring_buffer) {
+		if (p_mmprofile_ring_buffer && atomic_read(&map_refcnt) < 1) {
 			vfree(p_mmprofile_ring_buffer);
 			p_mmprofile_ring_buffer = NULL;
 		}
@@ -443,7 +454,7 @@ static void mmprofile_init_buffer(void)
 	}
 #endif
 
-	if (b_reset_ring_buffer)
+	if (b_reset_ring_buffer && atomic_read(&map_refcnt) < 1 && p_mmprofile_ring_buffer)
 		memset((void *)(p_mmprofile_ring_buffer), 0,
 		       mmprofile_globals.buffer_size_bytes);
 #if IS_ENABLED(CONFIG_MTK_MMPROFILE_DEBUG)
@@ -477,8 +488,12 @@ static void mmprofile_reset_buffer(void)
 	if (bmmprofile_init_buffer) {
 		struct mmprofile_meta_datablock_t *p_block;
 
-		memset((void *)(p_mmprofile_ring_buffer), 0,
-			mmprofile_globals.buffer_size_bytes);
+		atomic_inc(&map_refcnt);
+		if (p_mmprofile_ring_buffer) {
+			memset((void *)(p_mmprofile_ring_buffer), 0,
+				mmprofile_globals.buffer_size_bytes);
+		}
+		atomic_dec(&map_refcnt);
 		mmprofile_globals.write_pointer = 0;
 
 		mutex_lock(&mmprofile_meta_buffer_mutex);
@@ -815,7 +830,7 @@ static void mmprofile_log_int(mmp_event event, enum mmp_log_type type,
 	size_t size;
 	struct mmprofile_event_t *p_event = NULL;
 	unsigned int index;
-	unsigned int lock;
+	unsigned int lock = 0;
 
 	if (!mmprofile_globals.enable)
 		return;
@@ -834,18 +849,22 @@ static void mmprofile_log_int(mmp_event event, enum mmp_log_type type,
 	index = (atomic_inc_return((atomic_t *)
 			&(mmprofile_globals.write_pointer)) - 1)
 	    % (mmprofile_globals.buffer_size_record);
+	atomic_inc(&map_refcnt);
 	/*check vmalloc address is valid or not*/
-	if (!pfn_valid(vmalloc_to_pfn((struct mmprofile_event_t *)
+	if (p_mmprofile_ring_buffer && !pfn_valid(vmalloc_to_pfn((struct mmprofile_event_t *)
 		&(p_mmprofile_ring_buffer[index])))) {
 		mmp_aee("write_pointer:0x%x,index:0x%x,line:%d\n",
 			mmprofile_globals.write_pointer, index, __LINE__);
 		pr_info("buffer_size_record:0x%x,new_buffer_size_record:0x%x\n",
 			mmprofile_globals.buffer_size_record,
 			mmprofile_globals.new_buffer_size_record);
+		atomic_dec(&map_refcnt);
 		return;
 	}
-	lock = atomic_inc_return((atomic_t *)
-		&(p_mmprofile_ring_buffer[index].lock));
+	if (p_mmprofile_ring_buffer) {
+		lock = atomic_inc_return((atomic_t *)
+			&(p_mmprofile_ring_buffer[index].lock));
+	}
 	/*atomic_t is INT, write_pointer is UINT, avoid convert error*/
 	if (mmprofile_globals.write_pointer ==
 		mmprofile_globals.buffer_size_record)
@@ -859,7 +878,7 @@ static void mmprofile_log_int(mmp_event event, enum mmp_log_type type,
 				(atomic_inc_return((atomic_t *)
 				&(mmprofile_globals.write_pointer)) - 1) %
 				(mmprofile_globals.buffer_size_record);
-			if (!pfn_valid(vmalloc_to_pfn
+			if (p_mmprofile_ring_buffer && !pfn_valid(vmalloc_to_pfn
 				((struct mmprofile_event_t *)
 					&(p_mmprofile_ring_buffer[index])))) {
 				mmp_aee("write_pt:0x%x,index:0x%x,line:%d\n",
@@ -868,11 +887,14 @@ static void mmprofile_log_int(mmp_event event, enum mmp_log_type type,
 				pr_info("buf_size:0x%x,new_buf_size:0x%x\n",
 					mmprofile_globals.buffer_size_record,
 				mmprofile_globals.new_buffer_size_record);
+				atomic_dec(&map_refcnt);
 				return;
 			}
-			lock =
-			    atomic_inc_return((atomic_t *) &
-					(p_mmprofile_ring_buffer[index].lock));
+			if (p_mmprofile_ring_buffer) {
+				lock =
+				    atomic_inc_return((atomic_t *) &
+						(p_mmprofile_ring_buffer[index].lock));
+			}
 			/*avoid convert error*/
 			if (mmprofile_globals.write_pointer ==
 				mmprofile_globals.buffer_size_record)
@@ -884,8 +906,14 @@ static void mmprofile_log_int(mmp_event event, enum mmp_log_type type,
 				break;
 		}
 	}
-	p_event = (struct mmprofile_event_t *)
-		&(p_mmprofile_ring_buffer[index]);
+	if (p_mmprofile_ring_buffer) {
+		p_event = (struct mmprofile_event_t *)
+			&(p_mmprofile_ring_buffer[index]);
+	}
+
+	if (p_event == NULL)
+		return;
+
 	system_time(&(p_event->time_low), &(p_event->time_high));
 	p_event->id = event;
 	p_event->flag = type;
@@ -900,6 +928,7 @@ static void mmprofile_log_int(mmp_event event, enum mmp_log_type type,
 		p_event->id = 0;
 		p_event->lock = 0;
 	}
+	atomic_dec(&map_refcnt);
 
 	if ((mmprofile_globals.event_state[event] & MMP_EVENT_STATE_FTRACE)
 	    || (type & MMPROFILE_FLAG_SYSTRACE)) {
@@ -935,7 +964,7 @@ static long mmprofile_log_meta_int(mmp_event event, enum mmp_log_type type,
 	struct mmp_metadata_t *p_meta_data, long b_from_user)
 {
 #if IS_ENABLED(CONFIG_MTK_MMPROFILE_DEBUG)
-	unsigned long retn;
+	unsigned long retn __maybe_unused;
 	void __user *p_data;
 	struct mmprofile_meta_datablock_t *p_node = NULL;
 	unsigned long block_size;
@@ -1461,6 +1490,13 @@ static struct dentry *g_p_debug_fs_global;
 static struct dentry *g_p_debug_fs_reset;
 static struct dentry *g_p_debug_fs_enable;
 
+static struct proc_dir_entry *g_p_proc_dir;
+static struct proc_dir_entry *g_p_proc_start;
+static struct proc_dir_entry *g_p_proc_buffer;
+static struct proc_dir_entry *g_p_proc_global;
+static struct proc_dir_entry *g_p_proc_reset;
+static struct proc_dir_entry *g_p_proc_enable;
+
 static ssize_t mmprofile_dbgfs_reset_write(struct file *file,
 	const char __user *buf, size_t size, loff_t *ppos)
 {
@@ -1475,7 +1511,9 @@ static ssize_t mmprofile_dbgfs_start_read(struct file *file, char __user *buf,
 	int r;
 
 	MMP_LOG(ANDROID_LOG_DEBUG, "start=%d", mmprofile_globals.start);
-	r = sprintf(str, "start = %d\n", mmprofile_globals.start);
+	r = snprintf(str, sizeof(str), "start = %d\n", mmprofile_globals.start);
+	if (r < 0)
+		MMP_MSG("%s snprintf fail\n", __func__);
 	return simple_read_from_buffer(buf, size, ppos, str, r);
 }
 
@@ -1503,7 +1541,9 @@ static ssize_t mmprofile_dbgfs_enable_read(struct file *file, char __user *buf,
 	int r;
 
 	MMP_LOG(ANDROID_LOG_DEBUG, "enable=%d", mmprofile_globals.enable);
-	r = sprintf(str, "enable = %d\n", mmprofile_globals.enable);
+	r = snprintf(str, sizeof(str), "enable = %d\n", mmprofile_globals.enable);
+	if (r < 0)
+		MMP_MSG("%s snprintf fail\n", __func__);
 	return simple_read_from_buffer(buf, size, ppos, str, r);
 }
 
@@ -1569,7 +1609,7 @@ static ssize_t mmprofile_dbgfs_global_read(struct file *file, char __user *buf,
 	size_t size, loff_t *ppos)
 {
 	return simple_read_from_buffer(buf, size, ppos, &mmprofile_globals,
-		MMPROFILE_GLOBALS_SIZE);
+		PAGE_ALIGN(sizeof(mmprofile_globals)));
 }
 
 #ifdef MMP_USE
@@ -1577,7 +1617,7 @@ static ssize_t mmprofile_dbgfs_global_write(struct file *file,
 	const char __user *buf, size_t size, loff_t *ppos)
 {
 	return simple_write_to_buffer(&mmprofile_globals,
-		MMPROFILE_GLOBALS_SIZE, ppos, buf, size);
+		PAGE_ALIGN(sizeof(mmprofile_globals)), ppos, buf, size);
 }
 #endif
 
@@ -1613,6 +1653,37 @@ static const struct file_operations mmprofile_dbgfs_global_fops = {
 
 
 /* Debug FS end */
+
+
+static const struct proc_ops mmprofile_proc_enable_fops = {
+	.proc_read = mmprofile_dbgfs_enable_read,
+	.proc_write = mmprofile_dbgfs_enable_write,
+	.proc_lseek = generic_file_llseek,
+};
+
+static const struct proc_ops mmprofile_proc_start_fops = {
+	.proc_read = mmprofile_dbgfs_start_read,
+	.proc_write = mmprofile_dbgfs_start_write,
+	.proc_lseek = generic_file_llseek,
+};
+
+static const struct proc_ops mmprofile_proc_reset_fops = {
+	.proc_write = mmprofile_dbgfs_reset_write,
+	.proc_lseek = generic_file_llseek,
+};
+
+static const struct proc_ops mmprofile_proc_buffer_fops = {
+	.proc_read = mmprofile_dbgfs_buffer_read,
+	.proc_lseek = generic_file_llseek,
+};
+
+static const struct proc_ops mmprofile_proc_global_fops = {
+	.proc_read = mmprofile_dbgfs_global_read,
+#ifdef MMP_USE
+	.proc_write = mmprofile_dbgfs_global_write,
+#endif
+	.proc_lseek = generic_file_llseek,
+};
 
 static char cmd_buf[128];
 static void process_dbg_cmd(char *cmd)
@@ -1866,7 +1937,7 @@ static long mmprofile_ioctl(struct file *file, unsigned int cmd,
 		unsigned int meta_data_count = 0;
 		unsigned int offset = 0;
 		unsigned int index;
-		unsigned int buffer_size = 0;
+		unsigned int buffer_size __maybe_unused = 0;
 		struct mmprofile_meta_datablock_t *p_meta_data_block;
 		struct mmprofile_metadata_t __user *p_meta_data =
 			(struct mmprofile_metadata_t __user *)(arg + 8);
@@ -1996,7 +2067,7 @@ static long mmprofile_ioctl_compat(struct file *file, unsigned int cmd,
 	unsigned long arg)
 {
 	long ret = 0;
-	unsigned long retn;
+	unsigned long retn __maybe_unused;
 
 	switch (cmd) {
 	case MMP_IOC_ENABLE:
@@ -2174,7 +2245,7 @@ static long mmprofile_ioctl_compat(struct file *file, unsigned int cmd,
 		unsigned int meta_data_count = 0;
 		unsigned int offset = 0;
 		unsigned int index;
-		unsigned int buffer_size = 0;
+		unsigned int buffer_size __maybe_unused = 0;
 		struct mmprofile_meta_datablock_t *p_meta_data_block;
 		struct mmprofile_metadata_t __user *p_meta_data;
 		unsigned int __user *p_user;
@@ -2289,16 +2360,45 @@ static long mmprofile_ioctl_compat(struct file *file, unsigned int cmd,
 }
 #endif
 
+static int mmprofile_prepare_globals_mirror(void)
+{
+	size_t size_expected = PAGE_ALIGN(sizeof(mmprofile_globals));
+
+	if (mmprofile_globals_user_mirror == NULL) {
+		mmprofile_globals_user_mirror = vzalloc(size_expected);
+		if (!mmprofile_globals_user_mirror)
+			return -ENOMEM;
+		mmprofile_globals_user_size = size_expected;
+	}
+
+	memcpy(mmprofile_globals_user_mirror,
+		&mmprofile_globals,
+		sizeof(mmprofile_globals));
+	return 0;
+}
+
+static void mmprofile_globals_userbuf_exit(void)
+{
+	vfree(mmprofile_globals_user_mirror);
+	mmprofile_globals_user_mirror = NULL;
+	mmprofile_globals_user_size = 0;
+}
+
 static int mmprofile_mmap(struct file *file, struct vm_area_struct *vma)
 {
+	//int ret = 0;
 	unsigned long pos = 0;
 	unsigned long i = 0;
 
 	if (mmprofile_globals.selected_buffer == MMPROFILE_GLOBALS_BUFFER) {
+		size_t size_expected = PAGE_ALIGN(sizeof(mmprofile_globals));
 
 		/* check user space buffer length */
-		if ((vma->vm_end - vma->vm_start) != MMPROFILE_GLOBALS_SIZE)
+		if ((vma->vm_end - vma->vm_start) != size_expected)
 			return -EINVAL;
+
+		if (mmprofile_prepare_globals_mirror())
+			return -EAGAIN;
 
 		pos = vma->vm_start;
 		for (i = 0; i < MMPROFILE_GLOBALS_SIZE;
@@ -2306,7 +2406,7 @@ static int mmprofile_mmap(struct file *file, struct vm_area_struct *vma)
 			if (remap_pfn_range
 			    (vma, pos,
 					vmalloc_to_pfn((void *)((unsigned long)
-					(&mmprofile_globals) + i)),
+					(mmprofile_globals_user_mirror) + i)),
 			     PAGE_SIZE, PAGE_READONLY))
 				return -EAGAIN;
 			/* pr_debug("pfn: 0x%08x\n", pfn); */
@@ -2314,27 +2414,34 @@ static int mmprofile_mmap(struct file *file, struct vm_area_struct *vma)
 	} else if (mmprofile_globals.selected_buffer ==
 		MMPROFILE_PRIMARY_BUFFER) {
 
+		mmprofile_init_buffer();
+		atomic_inc(&map_refcnt);
 		/* check user space buffer length */
 		if ((vma->vm_end - vma->vm_start) !=
-			mmprofile_globals.buffer_size_bytes)
+			mmprofile_globals.buffer_size_bytes) {
+			atomic_dec(&map_refcnt);
 			return -EINVAL;
+		}
 
-		mmprofile_init_buffer();
-
-		if (!bmmprofile_init_buffer)
+		if (!bmmprofile_init_buffer) {
+			atomic_dec(&map_refcnt);
 			return -EAGAIN;
+		}
 
 		pos = vma->vm_start;
 
 		for (i = 0; i < mmprofile_globals.buffer_size_bytes;
 		     i += PAGE_SIZE, pos += PAGE_SIZE) {
-			if (remap_pfn_range
+			if (p_mmprofile_ring_buffer && remap_pfn_range
 			    (vma, pos,
 					vmalloc_to_pfn((void *)((unsigned long)
 					p_mmprofile_ring_buffer + i)),
-			     PAGE_SIZE, PAGE_READONLY))
+			     PAGE_SIZE, PAGE_READONLY)) {
+				atomic_dec(&map_refcnt);
 				return -EAGAIN;
+			}
 		}
+		atomic_dec(&map_refcnt);
 	} else
 		return -EINVAL;
 	return 0;
@@ -2389,6 +2496,33 @@ static int mmprofile_probe(void)
 				&mmprofile_dbgfs_reset_fops);
 	}
 
+	g_p_proc_dir = proc_mkdir("mmprofile", NULL);
+	if (g_p_proc_dir) {
+		/* Create proc files. */
+		g_p_proc_enable =
+		    proc_create("enable", 0600,
+				g_p_proc_dir,
+				&mmprofile_proc_enable_fops);
+		g_p_proc_start =
+		    proc_create("start", 0600,
+				g_p_proc_dir,
+				&mmprofile_proc_start_fops);
+		g_p_proc_buffer =
+		    proc_create("buffer", 0400,
+				g_p_proc_dir,
+				&mmprofile_proc_buffer_fops);
+		g_p_proc_global =
+		    proc_create("global", 0400,
+				g_p_proc_dir,
+				&mmprofile_proc_global_fops);
+		g_p_proc_reset =
+		    proc_create("reset", 0200,
+				g_p_proc_dir,
+				&mmprofile_proc_reset_fops);
+	}
+
+
+
 	mmp_dev = kzalloc(sizeof(*mmp_dev), GFP_KERNEL);
 	if (!mmp_dev)
 		return -ENOMEM;
@@ -2416,6 +2550,14 @@ static int mmprofile_remove(void)
 	debugfs_remove(g_p_debug_fs_global);
 	debugfs_remove(g_p_debug_fs_buffer);
 	debugfs_remove(g_p_debug_fs_reset);
+
+	proc_remove(g_p_proc_dir);
+	proc_remove(g_p_proc_enable);
+	proc_remove(g_p_proc_start);
+	proc_remove(g_p_proc_global);
+	proc_remove(g_p_proc_buffer);
+	proc_remove(g_p_proc_reset);
+
 	return 0;
 }
 
@@ -2427,6 +2569,7 @@ static int __init mmprofile_init(void)
 
 static void __exit mmprofile_exit(void)
 {
+	mmprofile_globals_userbuf_exit();
 	mmprofile_remove();
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2019 MediaTek Inc.
+ * Copyright (c) 2024 MediaTek Inc.
  */
 
 #include <linux/backlight.h>
@@ -24,12 +24,12 @@
 
 #define CONFIG_MTK_PANEL_EXT
 #if defined(CONFIG_MTK_PANEL_EXT)
-#include "../mediatek/mediatek_v2/mtk_panel_ext.h"
-#include "../mediatek/mediatek_v2/mtk_drm_graphics_base.h"
+#include "mtk_panel_ext.h"
+#include "mtk_drm_graphics_base.h"
 #endif
 
 #ifdef CONFIG_MTK_ROUND_CORNER_SUPPORT
-#include "../mediatek/mtk_corner_pattern/mtk_data_hw_roundedpattern.h"
+#include "mtk_data_hw_roundedpattern.h"
 #endif
 
 struct lcm {
@@ -114,14 +114,13 @@ static void lcm_panel_get_data(struct lcm *ctx)
 }
 #endif
 
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
 static struct regulator *disp_bias_pos;
 static struct regulator *disp_bias_neg;
+static int regulator_inited;
 
-
-static int lcm_panel_bias_regulator_init(void)
+static int lcm_panel_bias_regulator_init(struct lcm *ctx)
 {
-	static int regulator_inited;
 	int ret = 0;
 
 	if (regulator_inited)
@@ -131,79 +130,104 @@ static int lcm_panel_bias_regulator_init(void)
 	disp_bias_pos = regulator_get(NULL, "dsv_pos");
 	if (IS_ERR(disp_bias_pos)) { /* handle return value */
 		ret = PTR_ERR(disp_bias_pos);
-		pr_info("get dsv_pos fail, error: %d\n", ret);
+		dev_info(ctx->dev, "get dsv_pos fail, error: %d\n", ret);
 		return ret;
 	}
 
 	disp_bias_neg = regulator_get(NULL, "dsv_neg");
 	if (IS_ERR(disp_bias_neg)) { /* handle return value */
 		ret = PTR_ERR(disp_bias_neg);
-		pr_info("get dsv_neg fail, error: %d\n", ret);
+		dev_info(ctx->dev, "get dsv_neg fail, error: %d\n", ret);
 		return ret;
 	}
 
 	regulator_inited = 1;
 	return ret; /* must be 0 */
-
 }
 
-static int lcm_panel_bias_enable(void)
+static void lcm_panel_bias_regulator_deinit(void)
+{
+	/* please only put regulator once in a driver */
+	regulator_put(disp_bias_pos);
+
+	regulator_put(disp_bias_neg);
+
+	regulator_inited = 0;
+}
+
+static int lcm_panel_bias_enable(struct lcm *ctx)
 {
 	int ret = 0;
 	int retval = 0;
 
-	lcm_panel_bias_regulator_init();
+	lcm_panel_bias_regulator_init(ctx);
 
 	/* set voltage with min & max*/
 	ret = regulator_set_voltage(disp_bias_pos, 5400000, 5400000);
 	if (ret < 0)
-		pr_info("set voltage disp_bias_pos fail, ret = %d\n", ret);
+		dev_info(ctx->dev, "set voltage disp_bias_pos fail, ret = %d\n", ret);
 	retval |= ret;
 
 	ret = regulator_set_voltage(disp_bias_neg, 5400000, 5400000);
 	if (ret < 0)
-		pr_info("set voltage disp_bias_neg fail, ret = %d\n", ret);
+		dev_info(ctx->dev, "set voltage disp_bias_neg fail, ret = %d\n", ret);
 	retval |= ret;
 
 	/* enable regulator */
 	ret = regulator_enable(disp_bias_pos);
 	if (ret < 0)
-		pr_info("enable regulator disp_bias_pos fail, ret = %d\n", ret);
+		dev_info(ctx->dev, "enable regulator disp_bias_pos fail, ret = %d\n",
+			ret);
 	retval |= ret;
 
 	ret = regulator_enable(disp_bias_neg);
 	if (ret < 0)
-		pr_info("enable regulator disp_bias_neg fail, ret = %d\n", ret);
+		dev_info(ctx->dev, "enable regulator disp_bias_neg fail, ret = %d\n",
+			ret);
 	retval |= ret;
 
 	return retval;
 }
 
-static int lcm_panel_bias_disable(void)
+static int lcm_panel_bias_disable(struct lcm *ctx)
 {
 	int ret = 0;
 	int retval = 0;
 
-	lcm_panel_bias_regulator_init();
+	lcm_panel_bias_regulator_init(ctx);
 
 	ret = regulator_disable(disp_bias_neg);
 	if (ret < 0)
-		pr_info("disable regulator disp_bias_neg fail, ret = %d\n", ret);
+		dev_info(ctx->dev, "disable regulator disp_bias_neg fail, ret = %d\n",
+			ret);
 	retval |= ret;
 
 	ret = regulator_disable(disp_bias_pos);
 	if (ret < 0)
-		pr_info("disable regulator disp_bias_pos fail, ret = %d\n", ret);
+		dev_info(ctx->dev, "disable regulator disp_bias_pos fail, ret = %d\n",
+			ret);
 	retval |= ret;
+
+	if (retval == 0)
+		lcm_panel_bias_regulator_deinit();
 
 	return retval;
 }
 #endif
 
+static void udelay_panel(unsigned int del)
+{
+	unsigned int count = del / 1000;
+
+	while (count--)
+		udelay(1000);
+	udelay(del % 1000);
+}
+
 static void lcm_panel_init(struct lcm *ctx)
 {
-	ctx->reset_gpio =
-		devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
+	pr_info("%s+\n", __func__);
+	ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio)) {
 		dev_info(ctx->dev, "%s: cannot get reset_gpio %ld\n",
 			__func__, PTR_ERR(ctx->reset_gpio));
@@ -211,11 +235,11 @@ static void lcm_panel_init(struct lcm *ctx)
 	}
 	gpiod_set_value(ctx->reset_gpio, 0);
 	gpiod_set_value(ctx->reset_gpio, 1);
-	udelay(1 * 1000);
+	udelay_panel(1 * 1000);
 	gpiod_set_value(ctx->reset_gpio, 0);
-	udelay(10 * 1000);
+	udelay_panel(10 * 1000);
 	gpiod_set_value(ctx->reset_gpio, 1);
-	udelay(10 * 1000);
+	udelay_panel(10 * 1000);
 	devm_gpiod_put(ctx->dev, ctx->reset_gpio);
 
 	lcm_dcs_write_seq_static(ctx, 0xFF, 0x24);
@@ -781,8 +805,8 @@ static int lcm_unprepare(struct drm_panel *panel)
 
 	ctx->error = 0;
 	ctx->prepared = false;
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
-	lcm_panel_bias_disable();
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
+	lcm_panel_bias_disable(ctx);
 #else
 	ctx->reset_gpio =
 		devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
@@ -805,7 +829,7 @@ static int lcm_unprepare(struct drm_panel *panel)
 	gpiod_set_value(ctx->bias_neg, 0);
 	devm_gpiod_put(ctx->dev, ctx->bias_neg);
 
-	udelay(1000);
+	udelay_panel(1000);
 
 	ctx->bias_pos = devm_gpiod_get_index(ctx->dev,
 		"bias", 0, GPIOD_OUT_HIGH);
@@ -826,12 +850,12 @@ static int lcm_prepare(struct drm_panel *panel)
 	struct lcm *ctx = panel_to_lcm(panel);
 	int ret;
 
-	pr_info("%s\n", __func__);
+	pr_info("%s+\n", __func__);
 	if (ctx->prepared)
 		return 0;
 
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
-	lcm_panel_bias_enable();
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
+	lcm_panel_bias_enable(ctx);
 #else
 	ctx->bias_pos = devm_gpiod_get_index(ctx->dev,
 		"bias", 0, GPIOD_OUT_HIGH);
@@ -843,7 +867,7 @@ static int lcm_prepare(struct drm_panel *panel)
 	gpiod_set_value(ctx->bias_pos, 1);
 	devm_gpiod_put(ctx->dev, ctx->bias_pos);
 
-	udelay(2000);
+	udelay_panel(2000);
 
 	ctx->bias_neg = devm_gpiod_get_index(ctx->dev,
 		"bias", 1, GPIOD_OUT_HIGH);
@@ -891,20 +915,22 @@ static int lcm_enable(struct drm_panel *panel)
 	return 0;
 }
 
-#define HFP (50)
+#define HFP (40)
 #define HSA (10)
 #define HBP (20)
-#define VFP (70)
+#define VFP (40)
 #define VSA (2)
 #define VBP (8)
 #define VAC (1920)
 #define HAC (1080)
+#define PHYSICAL_HEIGHT (132480)
+#define PHYSICAL_WIDTH (74520)
 static u32 fake_heigh = 1920;
 static u32 fake_width = 1080;
 static bool need_fake_resolution;
 
 static struct drm_display_mode default_mode = {
-	.clock = 138345,
+	.clock = 135930,
 	.hdisplay = HAC,
 	.hsync_start = HAC + HFP,
 	.hsync_end = HAC + HFP + HSA,
@@ -987,9 +1013,12 @@ static int lcm_get_virtual_width(void)
 
 static struct mtk_panel_params ext_params = {
 	.pll_clk = 443,
-	.vfp_low_power = 743,
+	.vfp_low_power = 1530,
 	.cust_esd_check = 0,
 	.esd_check_enable = 1,
+	.phy_timcon = {
+		.clk_hs_post = 0x24,
+	},
 	.lcm_esd_check_table[0] = {
 		.cmd = 0x53,
 		.count = 1,
@@ -997,12 +1026,14 @@ static struct mtk_panel_params ext_params = {
 	},
 	.wait_sof_before_dec_vfp = 1,
 #ifdef CONFIG_MTK_ROUND_CORNER_SUPPORT
-	.round_corner_en = 1,
+	.round_corner_en = 0,
 	.corner_pattern_height = ROUND_CORNER_H_TOP,
 	.corner_pattern_height_bot = ROUND_CORNER_H_BOT,
 	.corner_pattern_tp_size = sizeof(top_rc_pattern),
 	.corner_pattern_lt_addr = (void *)top_rc_pattern,
 #endif
+	.physical_width_um = PHYSICAL_WIDTH,
+	.physical_height_um = PHYSICAL_HEIGHT,
 };
 
 static struct mtk_panel_funcs ext_funcs = {
@@ -1047,6 +1078,7 @@ static void change_drm_disp_mode_params(struct drm_display_mode *mode)
 		mode->hsync_end = fake_width + HFP + HSA;
 		mode->htotal = fake_width + HFP + HSA + HBP;
 	}
+	mode->clock = 70626;//72960;
 }
 
 static int lcm_get_modes(struct drm_panel *panel, struct drm_connector *connector)
@@ -1105,6 +1137,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	int ret;
 	struct device_node *dsi_node, *remote_node = NULL, *endpoint = NULL;
 
+	pr_info("%s+\n", __func__);
 	dsi_node = of_get_parent(dev->of_node);
 	if (dsi_node) {
 		endpoint = of_graph_get_next_endpoint(dsi_node, NULL);
@@ -1132,7 +1165,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE
-			 | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+			 | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 			 | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
@@ -1152,6 +1185,10 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	}
 	devm_gpiod_put(dev, ctx->reset_gpio);
 
+#ifndef CONFIG_RT4831A_I2C
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
+	lcm_panel_bias_enable(ctx);
+#else
 	ctx->bias_pos = devm_gpiod_get_index(dev, "bias", 0, GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->bias_pos)) {
 		dev_info(dev, "%s: cannot get bias-pos 0 %ld\n",
@@ -1167,7 +1204,8 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx->bias_neg);
 	}
 	devm_gpiod_put(dev, ctx->bias_neg);
-
+#endif
+#endif
 	ctx->prepared = true;
 	ctx->enabled = true;
 
@@ -1193,14 +1231,18 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
-
+#if defined(CONFIG_MTK_PANEL_EXT)
+	struct mtk_panel_ctx *ext_ctx = find_panel_ctx(&ctx->panel);
+#endif
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&ctx->panel);
-
-	return 0;
+#if defined(CONFIG_MTK_PANEL_EXT)
+	mtk_panel_detach(ext_ctx);
+	mtk_panel_remove(ext_ctx);
+#endif
 }
 
 static const struct of_device_id lcm_of_match[] = {
@@ -1225,3 +1267,4 @@ module_mipi_dsi_driver(lcm_driver);
 MODULE_AUTHOR("Yi-Lun Wang <Yi-Lun.Wang@mediatek.com>");
 MODULE_DESCRIPTION("nt35695b VDO LCD Panel Driver");
 MODULE_LICENSE("GPL v2");
+

@@ -4,41 +4,30 @@
  * Author: Owen Chen <owen.chen@mediatek.com>
  */
 
-#include <linux/of.h>
-#include <linux/of_address.h>
-#include <linux/slab.h>
+#include <linux/clk.h>
+#include <linux/clk-provider.h>
+#include <linux/compiler_types.h>
+#include <linux/container_of.h>
+#include <linux/err.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
-#include <linux/time64.h>
-#include <linux/timekeeping.h>
-#include <linux/sched/clock.h>
+#include <linux/regmap.h>
+#include <linux/spinlock.h>
+#include <linux/slab.h>
 
-#include "clk-mtk.h"
 #include "clk-mux.h"
 
-static unsigned long long profile_time[4];
-static bool is_registered;
+struct mtk_clk_mux {
+	struct clk_hw hw;
+	struct regmap *regmap;
+	const struct mtk_mux *data;
+	spinlock_t *lock;
+	bool reparent;
+};
 
 static inline struct mtk_clk_mux *to_mtk_clk_mux(struct clk_hw *hw)
 {
 	return container_of(hw, struct mtk_clk_mux, hw);
-}
-
-static int mtk_clk_mux_enable(struct clk_hw *hw)
-{
-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 mask = BIT(mux->data->gate_shift);
-
-	return regmap_update_bits(mux->regmap, mux->data->mux_ofs,
-			mask, ~mask);
-}
-
-static void mtk_clk_mux_disable(struct clk_hw *hw)
-{
-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 mask = BIT(mux->data->gate_shift);
-
-	regmap_update_bits(mux->regmap, mux->data->mux_ofs, mask, mask);
 }
 
 static int mtk_clk_mux_enable_setclr(struct clk_hw *hw)
@@ -52,15 +41,18 @@ static int mtk_clk_mux_enable_setclr(struct clk_hw *hw)
 		__acquire(mux->lock);
 
 	regmap_write(mux->regmap, mux->data->clr_ofs,
-		BIT(mux->data->gate_shift));
+		     BIT(mux->data->gate_shift));
 
 	/*
-	 * If mux setting restore after vcore resume, it will
+	 * If the parent has been changed when the clock was disabled, it will
 	 * not be effective yet. Set the update bit to ensure the mux gets
 	 * updated.
 	 */
-	regmap_write(mux->regmap, mux->data->upd_ofs,
-		BIT(mux->data->upd_shift));
+	if (mux->reparent && mux->data->upd_shift >= 0) {
+		regmap_write(mux->regmap, mux->data->upd_ofs,
+			     BIT(mux->data->upd_shift));
+		mux->reparent = false;
+	}
 
 	if (mux->lock)
 		spin_unlock_irqrestore(mux->lock, flags);
@@ -81,198 +73,50 @@ static void mtk_clk_mux_disable_setclr(struct clk_hw *hw)
 static int mtk_clk_mux_is_enabled(struct clk_hw *hw)
 {
 	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 val = 0;
-
-	if (!is_registered)
-		return 0;
+	u32 val;
 
 	regmap_read(mux->regmap, mux->data->mux_ofs, &val);
 
 	return (val & BIT(mux->data->gate_shift)) == 0;
 }
 
-static int mtk_clk_hwv_mux_is_enabled(struct clk_hw *hw)
-{
-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 val = 0;
-
-	if (!is_registered)
-		return 0;
-
-	regmap_read(mux->hwv_regmap, mux->data->hwv_set_ofs, &val);
-
-	return (val & BIT(mux->data->gate_shift)) != 0;
-}
-
-static int mtk_clk_hwv_mux_is_done(struct clk_hw *hw)
-{
-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 val = 0;
-
-	regmap_read(mux->hwv_regmap, mux->data->hwv_sta_ofs, &val);
-
-	return (val & BIT(mux->data->gate_shift)) != 0;
-}
-
-static int mtk_clk_hwv_mux_enable(struct clk_hw *hw)
-{
-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 val, val2;
-	int i = 0, j = 0;
-
-	profile_time[2] = 0;
-	profile_time[3] = 0;
-	regmap_write(mux->hwv_regmap, mux->data->hwv_set_ofs,
-			BIT(mux->data->gate_shift));
-	profile_time[0] = sched_clock();
-
-	while (!mtk_clk_hwv_mux_is_enabled(hw)) {
-		if (i < MTK_WAIT_HWV_PREPARE_CNT)
-			udelay(MTK_WAIT_HWV_PREPARE_US);
-		else
-			goto hwv_prepare_fail;
-		i++;
-	}
-
-	profile_time[1] = sched_clock();
-	i = 0;
-
-	while (1) {
-		regmap_read(mux->hwv_regmap, mux->data->hwv_sta_ofs, &val);
-
-		if ((profile_time[2] == 0) && (val & BIT(mux->data->gate_shift)) != 0)
-			profile_time[2] = sched_clock();
-		else {
-			regmap_read(mux->regmap, mux->data->mux_ofs, &val2);
-			if ((val2 & BIT(mux->data->gate_shift)) == 0) {
-				profile_time[3] = sched_clock();
-				break;
-			} else if (j  > MTK_WAIT_HWV_STA_CNT)
-				goto hwv_sta_fail;
-			else
-				j++;
-		}
-
-		if (i < MTK_WAIT_HWV_DONE_CNT && j < MTK_WAIT_HWV_STA_CNT)
-			udelay(MTK_WAIT_HWV_DONE_US);
-		else
-			goto hwv_done_fail;
-
-		i++;
-	}
-
-	return 0;
-
-hwv_sta_fail:
-	mtk_clk_notify(mux->regmap, mux->hwv_regmap, NULL,
-			mux->data->mux_ofs, (mux->data->hwv_set_ofs / MTK_HWV_ID_OFS),
-			mux->data->gate_shift, CLK_EVT_LONG_BUS_LATENCY);
-hwv_done_fail:
-	regmap_read(mux->regmap, mux->data->mux_ofs, &val);
-	regmap_read(mux->hwv_regmap, mux->data->hwv_sta_ofs, &val2);
-	pr_err("%s mux enable timeout(%x %x)\n", clk_hw_get_name(hw), val, val2);
-hwv_prepare_fail:
-	regmap_read(mux->regmap, mux->data->hwv_sta_ofs, &val);
-	pr_err("%s mux prepare timeout(%x)\n", clk_hw_get_name(hw), val);
-
-	for (i = 0; i < 4; i++)
-		pr_err("[%d]%lld us", i, profile_time[i]);
-
-	mtk_clk_notify(mux->regmap, mux->hwv_regmap, NULL,
-			mux->data->mux_ofs, (mux->data->hwv_set_ofs / MTK_HWV_ID_OFS),
-			mux->data->gate_shift, CLK_EVT_HWV_CG_TIMEOUT);
-
-	return -EBUSY;
-}
-
-static void mtk_clk_hwv_mux_disable(struct clk_hw *hw)
-{
-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 val;
-	int i = 0;
-
-	regmap_write(mux->hwv_regmap, mux->data->hwv_clr_ofs,
-			BIT(mux->data->gate_shift));
-
-	while (mtk_clk_hwv_mux_is_enabled(hw)) {
-		if (i < MTK_WAIT_HWV_PREPARE_CNT)
-			udelay(MTK_WAIT_HWV_PREPARE_US);
-		else
-			goto hwv_prepare_fail;
-		i++;
-	}
-
-	i = 0;
-
-	while (!mtk_clk_hwv_mux_is_done(hw)) {
-		if (i < MTK_WAIT_HWV_DONE_CNT)
-			udelay(MTK_WAIT_HWV_DONE_US);
-		else
-			goto hwv_done_fail;
-		i++;
-	}
-
-	return;
-
-hwv_done_fail:
-	regmap_read(mux->regmap, mux->data->mux_ofs, &val);
-	pr_err("%s mux disable timeout(%dus)(%x)\n", clk_hw_get_name(hw),
-			i * MTK_WAIT_HWV_DONE_US, val);
-hwv_prepare_fail:
-	pr_err("%s mux unprepare timeout(%dus)\n", clk_hw_get_name(hw),
-			i * MTK_WAIT_HWV_PREPARE_US);
-
-	mtk_clk_notify(mux->regmap, mux->hwv_regmap, clk_hw_get_name(hw),
-			mux->data->mux_ofs, (mux->data->hwv_set_ofs / MTK_HWV_ID_OFS),
-			mux->data->gate_shift, CLK_EVT_HWV_CG_TIMEOUT);
-	return;
-}
-
 static u8 mtk_clk_mux_get_parent(struct clk_hw *hw)
 {
 	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
 	u32 mask = GENMASK(mux->data->mux_width - 1, 0);
-	u32 val = 0;
+	u32 val;
 
 	regmap_read(mux->regmap, mux->data->mux_ofs, &val);
 	val = (val >> mux->data->mux_shift) & mask;
 
+	if (mux->data->parent_index) {
+		int i;
+
+		for (i = 0; i < mux->data->num_parents; i++)
+			if (mux->data->parent_index[i] == val)
+				return i;
+
+		/* Not found: return an impossible index to generate error */
+		return mux->data->num_parents + 1;
+	}
+
 	return val;
-}
-
-static int mtk_clk_mux_set_parent_lock(struct clk_hw *hw, u8 index)
-{
-	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-	u32 mask = GENMASK(mux->data->mux_width - 1, 0);
-	unsigned long flags = 0;
-
-	if (mux->lock)
-		spin_lock_irqsave(mux->lock, flags);
-	else
-		__acquire(mux->lock);
-
-	regmap_update_bits(mux->regmap, mux->data->mux_ofs, mask,
-		index << mux->data->mux_shift);
-
-	if (mux->lock)
-		spin_unlock_irqrestore(mux->lock, flags);
-	else
-		__release(mux->lock);
-
-	return 0;
 }
 
 static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
 {
 	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
 	u32 mask = GENMASK(mux->data->mux_width - 1, 0);
-	u32 val = 0, orig = 0;
+	u32 val, orig;
 	unsigned long flags = 0;
 
 	if (mux->lock)
 		spin_lock_irqsave(mux->lock, flags);
 	else
 		__acquire(mux->lock);
+
+	if (mux->data->parent_index)
+		index = mux->data->parent_index[index];
 
 	regmap_read(mux->regmap, mux->data->mux_ofs, &orig);
 	val = (orig & ~(mask << mux->data->mux_shift))
@@ -284,9 +128,11 @@ static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
 		regmap_write(mux->regmap, mux->data->set_ofs,
 				index << mux->data->mux_shift);
 
-		if (mux->data->upd_shift >= 0)
+		if (mux->data->upd_shift >= 0) {
 			regmap_write(mux->regmap, mux->data->upd_ofs,
 					BIT(mux->data->upd_shift));
+			mux->reparent = true;
+		}
 	}
 
 	if (mux->lock)
@@ -297,123 +143,182 @@ static int mtk_clk_mux_set_parent_setclr_lock(struct clk_hw *hw, u8 index)
 	return 0;
 }
 
-const struct clk_ops mtk_mux_ops = {
-	.get_parent = mtk_clk_mux_get_parent,
-	.set_parent = mtk_clk_mux_set_parent_lock,
-};
-EXPORT_SYMBOL(mtk_mux_ops);
+static int mtk_clk_mux_determine_rate(struct clk_hw *hw,
+				      struct clk_rate_request *req)
+{
+	return clk_mux_determine_rate_flags(hw, req, 0);
+}
 
 const struct clk_ops mtk_mux_clr_set_upd_ops = {
 	.get_parent = mtk_clk_mux_get_parent,
 	.set_parent = mtk_clk_mux_set_parent_setclr_lock,
+	.determine_rate = mtk_clk_mux_determine_rate,
 };
-EXPORT_SYMBOL(mtk_mux_clr_set_upd_ops);
+EXPORT_SYMBOL_GPL(mtk_mux_clr_set_upd_ops);
 
-const struct clk_ops mtk_mux_gate_ops = {
-	.enable = mtk_clk_mux_enable,
-	.disable = mtk_clk_mux_disable,
-	.is_enabled = mtk_clk_mux_is_enabled,
-	.get_parent = mtk_clk_mux_get_parent,
-	.set_parent = mtk_clk_mux_set_parent_lock,
-};
-EXPORT_SYMBOL(mtk_mux_gate_ops);
-
-const struct clk_ops mtk_mux_gate_clr_set_upd_ops = {
+const struct clk_ops mtk_mux_gate_clr_set_upd_ops  = {
 	.enable = mtk_clk_mux_enable_setclr,
 	.disable = mtk_clk_mux_disable_setclr,
 	.is_enabled = mtk_clk_mux_is_enabled,
 	.get_parent = mtk_clk_mux_get_parent,
 	.set_parent = mtk_clk_mux_set_parent_setclr_lock,
+	.determine_rate = mtk_clk_mux_determine_rate,
 };
-EXPORT_SYMBOL(mtk_mux_gate_clr_set_upd_ops);
+EXPORT_SYMBOL_GPL(mtk_mux_gate_clr_set_upd_ops);
 
-const struct clk_ops mtk_hwv_mux_ops = {
-	.enable = mtk_clk_hwv_mux_enable,
-	.disable = mtk_clk_hwv_mux_disable,
-	.is_enabled = mtk_clk_hwv_mux_is_enabled,
-	.get_parent = mtk_clk_mux_get_parent,
-	.set_parent = mtk_clk_mux_set_parent_setclr_lock,
-};
-EXPORT_SYMBOL(mtk_hwv_mux_ops);
-
-static struct clk *mtk_clk_register_mux(const struct mtk_mux *mux,
-				 struct regmap *regmap,
-				 struct regmap *hw_voter_regmap,
-				 spinlock_t *lock)
+static struct clk_hw *mtk_clk_register_mux(struct device *dev,
+					   const struct mtk_mux *mux,
+					   struct regmap *regmap,
+					   spinlock_t *lock)
 {
 	struct mtk_clk_mux *clk_mux;
 	struct clk_init_data init = {};
-	struct clk *clk;
+	int ret;
 
 	clk_mux = kzalloc(sizeof(*clk_mux), GFP_KERNEL);
 	if (!clk_mux)
 		return ERR_PTR(-ENOMEM);
 
 	init.name = mux->name;
-	init.flags = mux->flags | CLK_SET_RATE_PARENT;
+	init.flags = mux->flags;
 	init.parent_names = mux->parent_names;
 	init.num_parents = mux->num_parents;
 	init.ops = mux->ops;
 
 	clk_mux->regmap = regmap;
-	clk_mux->hwv_regmap = hw_voter_regmap;
 	clk_mux->data = mux;
 	clk_mux->lock = lock;
 	clk_mux->hw.init = &init;
 
-	clk = clk_register(NULL, &clk_mux->hw);
-	if (IS_ERR(clk)) {
+	ret = clk_hw_register(dev, &clk_mux->hw);
+	if (ret) {
 		kfree(clk_mux);
-		return clk;
+		return ERR_PTR(ret);
 	}
 
-	return clk;
+	return &clk_mux->hw;
 }
 
-int mtk_clk_register_muxes(const struct mtk_mux *muxes,
+static void mtk_clk_unregister_mux(struct clk_hw *hw)
+{
+	struct mtk_clk_mux *mux;
+	if (!hw)
+		return;
+
+	mux = to_mtk_clk_mux(hw);
+
+	clk_hw_unregister(hw);
+	kfree(mux);
+}
+
+int mtk_clk_register_muxes(struct device *dev,
+			   const struct mtk_mux *muxes,
 			   int num, struct device_node *node,
 			   spinlock_t *lock,
-			   struct clk_onecell_data *clk_data)
+			   struct clk_hw_onecell_data *clk_data)
 {
-	struct regmap *regmap, *hw_voter_regmap;
-	struct clk *clk;
+	struct regmap *regmap;
+	struct clk_hw *hw;
 	int i;
 
-	is_registered = false;
-
-	regmap = syscon_node_to_regmap(node);
+	regmap = device_node_to_regmap(node);
 	if (IS_ERR(regmap)) {
-		pr_err("Cannot find regmap for %pOF: %ld\n", node,
-		       PTR_ERR(regmap));
+		pr_err("Cannot find regmap for %pOF: %pe\n", node, regmap);
 		return PTR_ERR(regmap);
 	}
-
-	hw_voter_regmap = syscon_regmap_lookup_by_phandle(node, "hw-voter-regmap");
-	if (IS_ERR(hw_voter_regmap))
-		hw_voter_regmap = NULL;
 
 	for (i = 0; i < num; i++) {
 		const struct mtk_mux *mux = &muxes[i];
 
-		if (IS_ERR_OR_NULL(clk_data->clks[mux->id])) {
-			clk = mtk_clk_register_mux(mux, regmap, hw_voter_regmap, lock);
-
-			if (IS_ERR(clk)) {
-				pr_err("Failed to register clk %s: %ld\n",
-				       mux->name, PTR_ERR(clk));
-				continue;
-			}
-
-			clk_data->clks[mux->id] = clk;
+		if (!IS_ERR_OR_NULL(clk_data->hws[mux->id])) {
+			pr_warn("%pOF: Trying to register duplicate clock ID: %d\n",
+				node, mux->id);
+			continue;
 		}
+
+		hw = mtk_clk_register_mux(dev, mux, regmap, lock);
+
+		if (IS_ERR(hw)) {
+			pr_err("Failed to register clk %s: %pe\n", mux->name,
+			       hw);
+			goto err;
+		}
+
+		clk_data->hws[mux->id] = hw;
 	}
 
-	is_registered = true;
-
 	return 0;
+
+err:
+	while (--i >= 0) {
+		const struct mtk_mux *mux = &muxes[i];
+
+		if (IS_ERR_OR_NULL(clk_data->hws[mux->id]))
+			continue;
+
+		mtk_clk_unregister_mux(clk_data->hws[mux->id]);
+		clk_data->hws[mux->id] = ERR_PTR(-ENOENT);
+	}
+
+	return PTR_ERR(hw);
 }
-EXPORT_SYMBOL(mtk_clk_register_muxes);
+EXPORT_SYMBOL_GPL(mtk_clk_register_muxes);
+
+void mtk_clk_unregister_muxes(const struct mtk_mux *muxes, int num,
+			      struct clk_hw_onecell_data *clk_data)
+{
+	int i;
+
+	if (!clk_data)
+		return;
+
+	for (i = num; i > 0; i--) {
+		const struct mtk_mux *mux = &muxes[i - 1];
+
+		if (IS_ERR_OR_NULL(clk_data->hws[mux->id]))
+			continue;
+
+		mtk_clk_unregister_mux(clk_data->hws[mux->id]);
+		clk_data->hws[mux->id] = ERR_PTR(-ENOENT);
+	}
+}
+EXPORT_SYMBOL_GPL(mtk_clk_unregister_muxes);
+
+/*
+ * This clock notifier is called when the frequency of the parent
+ * PLL clock is to be changed. The idea is to switch the parent to a
+ * stable clock, such as the main oscillator, while the PLL frequency
+ * stabilizes.
+ */
+static int mtk_clk_mux_notifier_cb(struct notifier_block *nb,
+				   unsigned long event, void *_data)
+{
+	struct clk_notifier_data *data = _data;
+	struct clk_hw *hw = __clk_get_hw(data->clk);
+	struct mtk_mux_nb *mux_nb = to_mtk_mux_nb(nb);
+	int ret = 0;
+
+	switch (event) {
+	case PRE_RATE_CHANGE:
+		mux_nb->original_index = mux_nb->ops->get_parent(hw);
+		ret = mux_nb->ops->set_parent(hw, mux_nb->bypass_index);
+		break;
+	case POST_RATE_CHANGE:
+	case ABORT_RATE_CHANGE:
+		ret = mux_nb->ops->set_parent(hw, mux_nb->original_index);
+		break;
+	}
+
+	return notifier_from_errno(ret);
+}
+
+int devm_mtk_clk_mux_notifier_register(struct device *dev, struct clk *clk,
+				       struct mtk_mux_nb *mux_nb)
+{
+	mux_nb->nb.notifier_call = mtk_clk_mux_notifier_cb;
+
+	return devm_clk_notifier_register(dev, clk, &mux_nb->nb);
+}
+EXPORT_SYMBOL_GPL(devm_mtk_clk_mux_notifier_register);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("MediaTek MUX");
-MODULE_AUTHOR("MediaTek Inc.");

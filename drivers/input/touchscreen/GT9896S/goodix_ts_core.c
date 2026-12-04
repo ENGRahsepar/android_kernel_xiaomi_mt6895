@@ -24,13 +24,14 @@
 #include <linux/of_platform.h>
 #include <linux/completion.h>
 #include <linux/debugfs.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/of_irq.h>
 #include <uapi/linux/sched/types.h>
 
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 #include "mtk_panel_ext.h"
-static struct gt9896s_ts_core *ts_core;
 #endif
+static struct gt9896s_ts_core *ts_core;
 
 #include "goodix_ts_core.h"
 #include <linux/spi/spi.h>
@@ -42,16 +43,31 @@ static struct gt9896s_ts_core *ts_core;
 
 #define GOOIDX_INPUT_PHYS	"goodix_ts/input0"
 
+//#define GT9896S_SYSFS
+
+#ifdef GT9896S_SYSFS
 static struct task_struct *gt9896s_polling_thread;
 static int gt9896s_ts_event_polling(void *arg);
 static int gt9896s_polling_flag;
+struct mutex irq_info_mutex;
+#endif
 
 struct gt9896s_module gt9896s_modules;
+static unsigned int x_last[GOODIX_MAX_TOUCH], y_last[GOODIX_MAX_TOUCH];
+#ifdef GT9896S_TZ
+#include <linux/thermal.h>
+#include <linux/math.h>
+static atomic_t delayed_reset;
+#endif
 
-#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
+#if IS_ENABLED(CONFIG_TRUSTONIC_TRUSTED_UI)
 struct gt9896s_ts_core *ts_core_for_tui;
 EXPORT_SYMBOL_GPL(ts_core_for_tui);
 #endif
+
+//disp_notify_reg_flag is used when gt9896s_ts_core_release
+//disp_notify_reg_flag is used only in gt9896s_later_init_thread
+static bool disp_notify_reg_flag;
 
 /**
  * __do_register_ext_module - register external module
@@ -330,6 +346,8 @@ void gt9896s_msg_printf(const char *fmt, ...)
 }
 EXPORT_SYMBOL_GPL(gt9896s_msg_printf);
 
+#ifdef GT9896S_SYSFS
+
 static int gt9896s_debugfs_init(void)
 {
 	struct dentry *r_b;
@@ -341,7 +359,7 @@ static int gt9896s_debugfs_init(void)
 		ts_err("Debugfs init failed\n");
 		goto exit;
 	}
-	r_b = debugfs_create_blob("gt9896s_ts", 0644, NULL, &gt9896s_dbg.buf);
+	r_b = debugfs_create_blob("gt9896s_ts", 0640, NULL, &gt9896s_dbg.buf);
 	if (!r_b) {
 		ts_err("Debugfs create failed\n");
 		return -ENOENT;
@@ -360,7 +378,7 @@ static void gt9896s_debugfs_exit(void)
 }
 
 /* show external module infomation */
-static ssize_t gt9896s_ts_extmod_show(struct device *dev,
+static ssize_t extmod_info_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct gt9896s_ext_module *module, *next;
@@ -387,7 +405,7 @@ static ssize_t gt9896s_ts_extmod_show(struct device *dev,
 }
 
 /* show driver infomation */
-static ssize_t gt9896s_ts_driver_info_show(struct device *dev,
+static ssize_t driver_info_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "DriverVersion:%s\n",
@@ -395,7 +413,7 @@ static ssize_t gt9896s_ts_driver_info_show(struct device *dev,
 }
 
 /* show chip infoamtion */
-static ssize_t gt9896s_ts_chip_info_show(struct device  *dev,
+static ssize_t chip_info_show(struct device  *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct gt9896s_ts_core *core_data =
@@ -420,7 +438,7 @@ static ssize_t gt9896s_ts_chip_info_show(struct device  *dev,
 }
 
 /* reset chip */
-static ssize_t gt9896s_ts_reset_store(struct device *dev,
+static ssize_t reset_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf,
 				     size_t count)
@@ -441,7 +459,7 @@ static ssize_t gt9896s_ts_reset_store(struct device *dev,
 
 }
 
-static ssize_t gt9896s_ts_read_cfg_show(struct device *dev,
+static ssize_t read_cfg_show(struct device *dev,
 				       struct device_attribute *attr,
 				       char *buf)
 {
@@ -531,7 +549,7 @@ static int gt9896s_ts_convert_0x_data(const u8 *buf, int buf_size,
 	return 0;
 }
 
-static ssize_t gt9896s_ts_send_cfg_store(struct device *dev,
+static ssize_t send_cfg_store(struct device *dev,
 				struct device_attribute *attr,
 				const char *buf, size_t count)
 {
@@ -589,7 +607,7 @@ exit:
 }
 
 /* show irq infomation */
-static ssize_t gt9896s_ts_irq_info_show(struct device *dev,
+static ssize_t irq_info_show(struct device *dev,
 				       struct device_attribute *attr,
 				       char *buf)
 {
@@ -610,11 +628,15 @@ static ssize_t gt9896s_ts_irq_info_show(struct device *dev,
 		return -EINVAL;
 
 	desc = irq_to_desc(core_data->irq);
-	offset += r;
-	r = snprintf(&buf[offset], PAGE_SIZE - offset, "disable-depth:%d\n",
-		     desc->depth);
-	if (r < 0)
-		return -EINVAL;
+	if (desc) {
+		offset += r;
+		r = snprintf(&buf[offset], PAGE_SIZE - offset, "disable-depth:%d\n",
+				desc->depth);
+		if (r < 0)
+			return -EINVAL;
+	} else {
+		ts_info("invalid desc!");
+	}
 
 	offset += r;
 	r = snprintf(&buf[offset], PAGE_SIZE - offset, "trigger-count:%zu\n",
@@ -633,7 +655,7 @@ static ssize_t gt9896s_ts_irq_info_show(struct device *dev,
 }
 
 /* enable/disable irq */
-static ssize_t gt9896s_ts_irq_info_store(struct device *dev,
+static ssize_t irq_info_store(struct device *dev,
 					struct device_attribute *attr,
 					const char *buf, size_t count)
 {
@@ -649,6 +671,7 @@ static ssize_t gt9896s_ts_irq_info_store(struct device *dev,
 	case 0:
 		gt9896s_polling_flag = 1;
 		ts_info("disable irq, polling mode, flag = %d", gt9896s_polling_flag);
+		mutex_lock(&irq_info_mutex);
 		if (gt9896s_polling_thread == NULL) {
 			gt9896s_polling_thread =
 				kthread_run(gt9896s_ts_event_polling,
@@ -656,23 +679,29 @@ static ssize_t gt9896s_ts_irq_info_store(struct device *dev,
 			ts_info("gt9896s_polling_thread, kthread_run");
 			if (IS_ERR(gt9896s_polling_thread)) {
 				ret = PTR_ERR(gt9896s_polling_thread);
+				gt9896s_polling_thread = NULL;
 				ts_err(" failed to create kernel thread: %d\n",
 					ret);
 			}
 		}
+		mutex_unlock(&irq_info_mutex);
 		break;
 	//change to touch irq mode
 	case 1:
 		gt9896s_polling_flag = 0;
 		ts_info("enable irq, irq mode, flag = %d", gt9896s_polling_flag);
+		mutex_lock(&irq_info_mutex);
 		if (gt9896s_polling_thread) {
 			kthread_stop(gt9896s_polling_thread);
 			gt9896s_polling_thread = NULL;
 		}
+		mutex_unlock(&irq_info_mutex);
 		break;
 	//use cmd to make touch power off
 	case 2:
+		mutex_lock(&irq_info_mutex);
 		ret = gt9896s_ts_power_off(core_data);
+		mutex_unlock(&irq_info_mutex);
 		if (ret < 0) {
 			ts_err("Failed to disable analog power: %d", ret);
 			return ret;
@@ -681,7 +710,9 @@ static ssize_t gt9896s_ts_irq_info_store(struct device *dev,
 		break;
 	//use cmd to make touch power on
 	case 3:
+		mutex_lock(&irq_info_mutex);
 		ret = gt9896s_ts_power_on(core_data);
+		mutex_unlock(&irq_info_mutex);
 		if (ret < 0) {
 			ts_err("Failed to enable analog power: %d", ret);
 			return ret;
@@ -712,6 +743,7 @@ static int gt9896s_ts_event_polling(void *arg)
 	ts_info("gt9896s_polling_thread, enter");
 	do {
 		usleep_range(30000, 35100);
+		atomic64_set(&ts_core->timestamp, ktime_to_ns(ktime_get()));
 		/* read touch data from touch device */
 		ret = ts_dev->hw_ops->event_handler(ts_dev, ts_event);
 		if (likely(ret >= 0)) {
@@ -730,14 +762,13 @@ static int gt9896s_ts_event_polling(void *arg)
 	return 0;
 }
 
-
 /*reg read/write */
 static u16 rw_addr;
 static u32 rw_len;
 static u8 rw_flag;
 static u8 store_buf[32];
 static u8 show_buf[PAGE_SIZE];
-static ssize_t gt9896s_ts_reg_rw_show(struct device *dev,
+static ssize_t reg_rw_show(struct device *dev,
 			struct device_attribute *attr, char *buf)
 {
 	int ret;
@@ -767,7 +798,7 @@ static ssize_t gt9896s_ts_reg_rw_show(struct device *dev,
 			rw_addr, rw_len, rw_len, show_buf);
 }
 
-static ssize_t gt9896s_ts_reg_rw_store(struct device *dev,
+static ssize_t reg_rw_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count)
 {
@@ -859,16 +890,16 @@ err_out:
 	return -EINVAL;
 }
 
-static DEVICE_ATTR(extmod_info, S_IRUGO, gt9896s_ts_extmod_show, NULL);
-static DEVICE_ATTR(driver_info, S_IRUGO, gt9896s_ts_driver_info_show, NULL);
-static DEVICE_ATTR(chip_info, S_IRUGO, gt9896s_ts_chip_info_show, NULL);
-static DEVICE_ATTR(reset, S_IWUSR | S_IWGRP, NULL, gt9896s_ts_reset_store);
-static DEVICE_ATTR(send_cfg, S_IWUSR | S_IWGRP, NULL, gt9896s_ts_send_cfg_store);
-static DEVICE_ATTR(read_cfg, S_IRUGO, gt9896s_ts_read_cfg_show, NULL);
-static DEVICE_ATTR(irq_info, S_IRUGO | S_IWUSR | S_IWGRP,
-		   gt9896s_ts_irq_info_show, gt9896s_ts_irq_info_store);
-static DEVICE_ATTR(reg_rw, S_IRUGO | S_IWUSR | S_IWGRP,
-		   gt9896s_ts_reg_rw_show, gt9896s_ts_reg_rw_store);
+static DEVICE_ATTR(extmod_info, 0440, extmod_info_show, NULL);
+static DEVICE_ATTR(driver_info, 0440, driver_info_show, NULL);
+static DEVICE_ATTR(chip_info, 0440, chip_info_show, NULL);
+static DEVICE_ATTR_WO(reset);
+static DEVICE_ATTR_WO(send_cfg);
+static DEVICE_ATTR(read_cfg, 0440, read_cfg_show, NULL);
+static DEVICE_ATTR(irq_info, 0640,
+		   irq_info_show, irq_info_store);
+static DEVICE_ATTR(reg_rw, 0640,
+		   reg_rw_show, reg_rw_store);
 
 static struct attribute *sysfs_attrs[] = {
 	&dev_attr_extmod_info.attr,
@@ -972,8 +1003,10 @@ static int gt9896s_ts_sysfs_init(struct gt9896s_ts_core *core_data)
 	ret = sysfs_create_group(&core_data->pdev->dev.kobj, &sysfs_group);
 	if (ret) {
 		ts_err("failed create core sysfs group");
+    #ifdef GT9896S_CONFIG_BIN
 		sysfs_remove_bin_file(&core_data->pdev->dev.kobj,
 				      &gt9896s_config_bin_attr);
+    #endif
 		return ret;
 	}
 
@@ -986,7 +1019,7 @@ static void gt9896s_ts_sysfs_exit(struct gt9896s_ts_core *core_data)
 			      &gt9896s_config_bin_attr);
 	sysfs_remove_group(&core_data->pdev->dev.kobj, &sysfs_group);
 }
-
+#endif
 /* event notifier */
 static BLOCKING_NOTIFIER_HEAD(ts_notifier_list);
 /**
@@ -1073,6 +1106,8 @@ void gt9896s_ts_report_finger(struct input_dev *dev,
 		if (!touch_data->coords[i].status)
 			continue;
 		if (touch_data->coords[i].status == TS_RELEASE) {
+			x_last[i] = 0;
+			y_last[i] = 0;
 			input_mt_slot(dev, i);
 			input_mt_report_slot_state(dev, MT_TOOL_FINGER, false);
 			continue;
@@ -1086,6 +1121,13 @@ void gt9896s_ts_report_finger(struct input_dev *dev,
 				 touch_data->coords[i].y);
 		input_report_abs(dev, ABS_MT_TOUCH_MAJOR,
 				 touch_data->coords[i].w);
+
+		if ((x_last[i] == 0) && (y_last[i] == 0))
+			ts_info("touch down, i=%d, x=%u, y=%u, x_last=%u, y_last=%u",
+				i, touch_data->coords[i].x, touch_data->coords[i].y,
+				x_last[i], y_last[i]);
+		x_last[i] = touch_data->coords[i].x;
+		y_last[i] = touch_data->coords[i].y;
 	}
 
 	/* report panel key */
@@ -1097,7 +1139,36 @@ void gt9896s_ts_report_finger(struct input_dev *dev,
 		else if (touch_data->keys[i].status == TS_RELEASE)
 			input_report_key(dev, touch_data->keys[i].code, 0);
 	}
+	input_set_timestamp(dev,
+		ns_to_ktime(atomic64_read(&ts_core->timestamp)));
 	input_sync(dev);
+
+#ifdef GT9896S_TZ
+	if ((atomic_read(&delayed_reset) == 1) && (touch_num == 0)) {
+		const struct gt9896s_ts_hw_ops *hw_ops = ts_hw_ops(ts_core);
+
+		if (hw_ops->reset){
+			if (hw_ops->reset(ts_core->ts_dev)) {
+				/* don't clear flag */
+				ts_err("Failed to reset for rebase operation.");
+			} else {
+				ts_info("Reset for rebase operation completed.");
+				atomic_set(&delayed_reset, 0);
+			}
+		} else {
+			ts_err("no reset hardware function.");
+			atomic_set(&delayed_reset, 0);
+		}
+	}
+#endif
+}
+
+static irqreturn_t gt9896s_ts_interrupt_func(int irq, void *data)
+{
+	struct gt9896s_ts_core *core_data = data;
+
+	atomic64_set(&core_data->timestamp, ktime_to_ns(ktime_get()));
+	return IRQ_WAKE_THREAD;
 }
 
 /**
@@ -1116,7 +1187,10 @@ static irqreturn_t gt9896s_ts_threadirq_func(int irq, void *data)
 	struct gt9896s_ts_event *ts_event = &core_data->ts_event;
 	u8 irq_flag = 0;
 	int r;
-
+#ifdef GT9896S_TZ
+	if (get_tz_bdata(core_data))
+		core_data->ts_core_tz.tz_irq_status = true;
+#endif
 	core_data->irq_trig_cnt++;
 	/* inform external module */
 	mutex_lock(&gt9896s_modules.mutex);
@@ -1172,7 +1246,8 @@ int gt9896s_ts_irq_setup(struct gt9896s_ts_core *core_data)
 
 	ts_info("IRQ:%u,flags:%d", core_data->irq, (int)ts_bdata->irq_flags);
 	r = devm_request_threaded_irq(&core_data->pdev->dev,
-				      core_data->irq, NULL,
+				      core_data->irq,
+				      gt9896s_ts_interrupt_func,
 				      gt9896s_ts_threadirq_func,
 				      ts_bdata->irq_flags | IRQF_ONESHOT,
 				      GOODIX_CORE_DRIVER_NAME,
@@ -1236,7 +1311,9 @@ static int gt9896s_ts_power_init(struct gt9896s_ts_core *core_data)
 			core_data->avdd = NULL;
 			return r;
 		}
-		r = regulator_set_voltage(core_data->avdd, 3000000, 3000000);
+		r = regulator_set_voltage(core_data->avdd,
+			core_data->ts_dev->board_data.power_voltage,
+			core_data->ts_dev->board_data.power_voltage);
 		if (r) {
 			ts_err("regulator_set_voltage failed %d\n", r);
 			return r;
@@ -1642,14 +1719,12 @@ static int gt9896s_ts_pen_dev_config(struct gt9896s_ts_core *core_data)
 void gt9896s_ts_input_dev_remove(struct gt9896s_ts_core *core_data)
 {
 	input_unregister_device(core_data->input_dev);
-	input_free_device(core_data->input_dev);
 	core_data->input_dev = NULL;
 }
 
 void gt9896s_ts_pen_dev_remove(struct gt9896s_ts_core *core_data)
 {
 	input_unregister_device(core_data->pen_dev);
-	input_free_device(core_data->pen_dev);
 	core_data->pen_dev = NULL;
 }
 
@@ -1667,6 +1742,10 @@ static void gt9896s_ts_esd_work(struct work_struct *work)
 	const struct gt9896s_ts_hw_ops *hw_ops = ts_hw_ops(core);
 	u8 data = GOODIX_ESD_TICK_WRITE_DATA;
 	int r = 0;
+	if (!hw_ops) {
+		ts_info("hw_ops is NULL");
+		return;
+	}
 
 	if (!atomic_read(&ts_esd->esd_on))
 		return;
@@ -1792,7 +1871,126 @@ int gt9896s_ts_esd_init(struct gt9896s_ts_core *core)
 
 	return 0;
 }
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+
+#ifdef GT9896S_TZ
+static void gt9896s_ts_tz_on(struct gt9896s_ts_core *core)
+{
+	struct gt9896s_ts_core_tz *ts_tz = &core->ts_core_tz;
+
+	if (!get_tz_bdata(core))
+		return;
+
+	if (atomic_read(&ts_tz->tz_on))
+		return;
+
+	atomic_set(&ts_tz->tz_on, 1);
+
+	if (!schedule_delayed_work(&ts_tz->tz_work, 2 * HZ))
+		ts_info("tz work already in workqueue");
+
+	ts_info("tz on");
+}
+
+static void gt9896s_ts_tz_off(struct gt9896s_ts_core *core)
+{
+	struct gt9896s_ts_core_tz *ts_tz = &core->ts_core_tz;
+	int ret;
+
+	if (!get_tz_bdata(core))
+		return;
+
+	if (!atomic_read(&ts_tz->tz_on))
+		return;
+
+	atomic_set(&ts_tz->tz_on, 0);
+	atomic_set(&delayed_reset, 0);
+	ret = cancel_delayed_work_sync(&ts_tz->tz_work);
+	ts_info("tz off, tz work state %d", ret);
+}
+
+void thermal_zone_monitor(struct gt9896s_ts_bdata_tz *ts_tz)
+{
+	static int last_reset_temp = INT_MAX;
+	int ret;
+	int temp;
+
+	if (!ts_tz)
+		return;
+
+	if (ts_tz->tz_dev == NULL) {
+		ts_info("Get thermal zone '%s'", ts_tz->tz_name);
+		ts_tz->tz_dev = thermal_zone_get_zone_by_name(ts_tz->tz_name);
+		if (IS_ERR_OR_NULL(ts_tz->tz_dev)) {
+			ts_err("Failed to get thermal zone '%s', error : %ld",
+					ts_tz->tz_name,
+					IS_ERR(ts_tz->tz_dev) ? PTR_ERR(ts_tz->tz_dev) : 0);
+			ts_tz->tz_dev = NULL;
+			return;
+		}
+	}
+	ret = thermal_zone_get_temp(ts_tz->tz_dev, &temp);
+	if (ret) {
+		ts_err("Failed to get thermal zone temperature");
+		return;
+	}
+
+	if ((temp < ts_tz->temperature_threshold) && ((last_reset_temp == INT_MAX)
+		|| abs(temp - last_reset_temp) >= ts_tz->temperature_difference)) {
+		if (atomic_read(&delayed_reset) == 1){
+			ts_info("current temp %d requires reset, no reset occurred at temp %d",
+					temp, last_reset_temp);
+		} else {
+			if (last_reset_temp == INT_MAX) {
+				ts_info("current temp %d requires reset, first time below zero",
+					temp);
+			} else {
+				ts_info("current temp %d requires reset, last reset at temp %d",
+					temp, last_reset_temp);
+			}
+			atomic_set(&delayed_reset, 1);
+		}
+		last_reset_temp = temp;
+	}
+}
+
+static void gt9896s_temp_monitor_work(struct work_struct *work)
+{
+	struct delayed_work *tzwork = to_delayed_work(work);
+	struct gt9896s_ts_core_tz *ts_tz = container_of(tzwork,
+			struct gt9896s_ts_core_tz, tz_work);
+	struct gt9896s_ts_core *core = container_of(ts_tz,
+			struct gt9896s_ts_core, ts_core_tz);
+
+	if (ts_tz->tz_irq_status)
+		goto exit;
+
+	if (!atomic_read(&ts_tz->tz_on))
+		return;
+
+	thermal_zone_monitor(get_tz_bdata(core));
+exit:
+	ts_tz->tz_irq_status = false;
+	schedule_delayed_work(&ts_tz->tz_work, 2 * HZ);
+}
+
+void gt9896s_ts_tz_init(struct gt9896s_ts_core *core)
+{
+	struct gt9896s_ts_core_tz *ts_tz = &core->ts_core_tz;
+
+	atomic_set(&delayed_reset, 0);
+
+	if (!get_tz_bdata(core))
+		return;
+
+	INIT_DELAYED_WORK(&ts_tz->tz_work, gt9896s_temp_monitor_work);
+
+	atomic_set(&ts_tz->tz_on, 0);
+	gt9896s_ts_tz_on(core);
+	ts_info("init temperature check work");
+}
+#endif
+
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 static int gt9896s_ts_power_on_reinit(void)
 {
 	int r;
@@ -1848,7 +2046,9 @@ static int gt9896s_ts_suspend(struct gt9896s_ts_core *core_data)
 	 * and charger detector to turn off the work
 	 */
 	gt9896s_ts_blocking_notify(NOTIFY_SUSPEND, NULL);
-
+#ifdef GT9896S_TZ
+	gt9896s_ts_tz_off(core_data);
+#endif
 	/* inform external module */
 	mutex_lock(&gt9896s_modules.mutex);
 	if (!list_empty(&gt9896s_modules.head)) {
@@ -1991,12 +2191,15 @@ static int gt9896s_ts_resume(struct gt9896s_ts_core *core_data)
 	 */
 	ts_info("try notify resume");
 	gt9896s_ts_blocking_notify(NOTIFY_RESUME, NULL);
+#ifdef GT9896S_TZ
+	gt9896s_ts_tz_on(core_data);
+#endif
 out:
 	ts_debug("Resume end");
 	return 0;
 }
 
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 /**
  * gt9896s_ts_disp_notifier_callback - mtk display notifier callback
  * Called by kernel during framebuffer blanck/unblank phrase
@@ -2013,19 +2216,17 @@ static int gt9896s_ts_disp_notifier_callback(struct notifier_block *nb,
 //resume: touch power on is after display to avoid display disturb
 			ts_info("%s IN", __func__);
 			if (*data == MTK_DISP_BLANK_UNBLANK) {
-#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
+#if IS_ENABLED(CONFIG_TRUSTONIC_TRUSTED_UI)
 				if (!atomic_read(&gt9896s_tui_flag))
 #endif
 					gt9896s_ts_resume(core_data);
 			}
-			ts_info("%s OUT", __func__);
 		} else if (value == MTK_DISP_EARLY_EVENT_BLANK) {
 //suspend: touch power off is before display to avoid touch report event
 //after screen is off
-			ts_info("%s IN", __func__);
 			if (*data == MTK_DISP_BLANK_POWERDOWN) {
 
-#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
+#if IS_ENABLED(CONFIG_TRUSTONIC_TRUSTED_UI)
 				if (!atomic_read(&gt9896s_tui_flag))
 #endif
 					gt9896s_ts_suspend(core_data);
@@ -2040,7 +2241,7 @@ static int gt9896s_ts_disp_notifier_callback(struct notifier_block *nb,
 }
 #endif
 #ifdef CONFIG_PM
-#if !IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if !IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 /**
  * gt9896s_ts_pm_suspend - PM suspend function
  * Called by kernel during system suspend phrase
@@ -2149,17 +2350,25 @@ int gt9896s_ts_stage2_init(struct gt9896s_ts_core *core_data)
 	}
 	ts_info("success register irq");
 
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	core_data->disp_notifier.notifier_call = gt9896s_ts_disp_notifier_callback;
 	if (mtk_disp_notifier_register("Touch", &core_data->disp_notifier))
 		ts_err("Failed to register disp notifier client:%d", r);
+	else
+		disp_notify_reg_flag = true;
 #endif
+
+#ifdef GT9896S_SYSFS
 	/*create sysfs files*/
 	gt9896s_ts_sysfs_init(core_data);
-
+#endif
 	/* esd protector */
 	gt9896s_ts_esd_init(core_data);
 
+#ifdef GT9896S_TZ
+	/* tz temperature monitor*/
+	gt9896s_ts_tz_init(core_data);
+#endif
 	/*
 	 * r = gt9896s_start_fwupdate_module(core_data);
 	 * if (r)
@@ -2185,10 +2394,15 @@ static int gt9896s_ts_probe(struct platform_device *pdev)
 	struct gt9896s_ts_device *ts_device;
 
 	int r;
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	void **ret = NULL;
 #endif
+#if IS_ENABLED(CONFIG_TRUSTONIC_TRUSTED_UI)
+	struct device_node *node = NULL;
+#endif
 	ts_info("%s IN", __func__);
+
+	disp_notify_reg_flag = false;
 
 	ts_device = pdev->dev.platform_data;
 	if (!ts_device || !ts_device->hw_ops) {
@@ -2247,7 +2461,7 @@ static int gt9896s_ts_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	ts_info("TP power_on reset!\n");
 	ts_core = core_data;
 	if (mtk_panel_tch_handle_init()) {
@@ -2257,7 +2471,7 @@ static int gt9896s_ts_probe(struct platform_device *pdev)
 #endif
 
 	/* for tui touch */
-#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
+#if IS_ENABLED(CONFIG_TRUSTONIC_TRUSTED_UI)
 	ts_core_for_tui = core_data;
 #endif
 
@@ -2275,9 +2489,35 @@ static int gt9896s_ts_probe(struct platform_device *pdev)
 		ts_info("Failed start cfg_bin_proc");
 		goto err;
 	}
+#ifdef GT9896S_SYSFS
+	mutex_init(&irq_info_mutex);
+#endif
 	ts_info("core probe OUT");
 	/* wakeup ext module register work */
 	complete_all(&gt9896s_modules.core_comp);
+
+#if IS_ENABLED(CONFIG_TRUSTONIC_TRUSTED_UI)
+	node = of_find_compatible_node(NULL, NULL, "mediatek,tui_common");
+	if (node) {
+		unsigned int tui_status = 0;
+
+		r = of_property_read_u32(node, "tui-is-registered", &tui_status);
+		if (r) {
+			ts_err("not find touch tui node %d", r);
+		} else {
+			if (tui_status == 1) {
+				ts_info("%s: %d set tui function\n", __func__, __LINE__);
+				register_tpd_tui_request(gt9896s_tpd_enter_tui,
+						gt9896s_tpd_exit_tui);
+			}
+		}
+		core_data->tui_spi_auto_clk = of_property_read_bool(node, "spi-auto-clk-enabled");
+		if (core_data->tui_spi_auto_clk)
+			ts_info("touch tui spi auto clk enable");
+		else
+			ts_info("touch tui spi auto clk disable");
+	}
+#endif
 	return 0;
 
 err:
@@ -2301,7 +2541,7 @@ err_init:
 	return r;
 }
 
-static int gt9896s_ts_remove(struct platform_device *pdev)
+static void gt9896s_ts_remove(struct platform_device *pdev)
 {
 	struct gt9896s_ts_core *core_data = platform_get_drvdata(pdev);
 
@@ -2310,16 +2550,17 @@ static int gt9896s_ts_remove(struct platform_device *pdev)
 		gt9896s_ts_esd_off(core_data);
 	gt9896s_remove_all_ext_modules();
 	gt9896s_ts_power_off(core_data);
+#ifdef GT9896S_SYSFS
 	gt9896s_debugfs_exit();
 	gt9896s_ts_sysfs_exit(core_data);
+#endif
 	// can't free the memory for tools or gesture module
 	//kfree(core_data);
-	return 0;
 }
 
 #ifdef CONFIG_PM
 static const struct dev_pm_ops dev_pm_ops = {
-#if !IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if !IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	.suspend = gt9896s_ts_pm_suspend,
 	.resume = gt9896s_ts_pm_resume,
 #endif
@@ -2356,8 +2597,9 @@ int gt9896s_ts_core_init(void)
 		mutex_init(&gt9896s_modules.mutex);
 		init_completion(&gt9896s_modules.core_comp);
 	}
-
+#ifdef GT9896S_SYSFS
 	gt9896s_debugfs_init();
+#endif
 	return platform_driver_register(&gt9896s_ts_driver);
 }
 
@@ -2365,6 +2607,13 @@ int gt9896s_ts_core_init(void)
 int gt9896s_ts_core_release(struct gt9896s_ts_core *core_data)
 {
 	ts_info("gt9896s core module removed");
+
+	if (disp_notify_reg_flag) {
+		if (mtk_disp_notifier_unregister(&core_data->disp_notifier))
+			ts_info("Error occurred when unregister disp_notifier");
+		else
+			disp_notify_reg_flag = false;
+	}
 
 	platform_driver_unregister(&gt9896s_ts_driver);
 	gt9896s_ts_dev_release();

@@ -23,10 +23,6 @@
 #include "hw_logger.h"
 #include "apu_regdump.h"
 
-#if IS_ENABLED(CONFIG_DEBUG_FS)
-int apu_keep_awake;
-#endif
-
 /* cmd */
 enum {
 	DPIDLE_CMD_LOCK_IPI = 0x5a00,
@@ -46,9 +42,14 @@ struct dpidle_msg {
 	uint32_t ack;
 };
 
+/* #define APU_DEEPIDLE_WQ */
+#define BOOT_WARN_LOG_TIME_US 3000
+
 static struct mtk_apu *g_apu;
 static struct work_struct pwron_dbg_wk;
+#ifdef APU_DEEPIDLE_WQ
 static struct workqueue_struct *apu_deepidle_workq;
+#endif
 static struct dpidle_msg recv_msg;
 
 static void apu_deepidle_pwron_dbg_fn(struct work_struct *work)
@@ -107,6 +108,8 @@ int apu_deepidle_power_on_aputop(struct mtk_apu *apu)
 	uint32_t wait_ms = 10000;
 	int retry = 0;
 	int ret;
+	u64 t, timertick;
+	unsigned long flags;
 
 	if (pm_runtime_suspended(apu->dev)) {
 
@@ -120,7 +123,17 @@ int apu_deepidle_power_on_aputop(struct mtk_apu *apu)
 				 ioread32(apu->md32_sysctrl + 0x838),
 				 ioread32(apu->md32_sysctrl + 0x840));
 
+		spin_lock_irqsave(&apu->reg_lock, flags);
 		apu->conf_buf->time_offset = sched_clock();
+		timertick = arch_timer_read_counter();
+		spin_unlock_irqrestore(&apu->reg_lock, flags);
+
+		/* Calculate time diff for warm boot */
+		apu->conf_buf->time_diff =
+			(timertick * 1000 / 13) - apu->conf_buf->time_offset;
+		apu->conf_buf->time_diff_cycle =
+			timertick - (apu->conf_buf->time_offset * 13 / 1000);
+
 		ret = hw_ops->power_on(apu);
 
 		if (ret == 0)
@@ -145,6 +158,11 @@ wait_for_warm_boot:
 					__func__, retry, (wait_ms/1000));
 				dev_info(dev, "APU warm boot timeout!!\n");
 				apu_regdump();
+				/*
+				 * since exception is triggered
+				 * so bypass power off timeout check
+				 */
+				apu->bypass_pwr_off_chk = true;
 				apusys_rv_aee_warn("APUSYS_RV",
 					"APUSYS_RV_TIMEOUT");
 				return -1;
@@ -161,12 +179,21 @@ wait_for_warm_boot:
 		if (ret == 0) {
 			dev_info(dev, "APU warm boot timeout!!\n");
 			apu_regdump();
+			apu->bypass_pwr_off_chk = true;
 			apusys_rv_aee_warn("APUSYS_RV",
 				"APUSYS_RV_TIMEOUT");
 			return -1;
 		}
 
-		dev_info(apu->dev, "%s: warm boot done\n", __func__);
+		ktime_get_ts64(&end);
+		delta = timespec64_sub(end, begin);
+		t = timespec64_to_ns(&delta);
+		if (t > BOOT_WARN_LOG_TIME_US * 1000)
+			dev_info(dev, "%s: warm boot done (%lldns)\n",
+				__func__, t);
+		else
+			apu_info_ratelimited(dev,
+				"%s: warm boot done\n", __func__);
 	}
 
 	return 0;
@@ -189,9 +216,8 @@ static int apu_deepidle_send_ack(struct mtk_apu *apu, uint32_t cmd, uint32_t ack
 	return ret;
 }
 
-static void apu_deepidle_work_func(struct work_struct *work)
+static void __apu_deepidle(struct mtk_apu *apu)
 {
-	struct mtk_apu *apu = container_of(work, struct mtk_apu, deepidle_work);
 	struct mtk_apu_hw_ops *hw_ops = &apu->platdata->ops;
 	struct dpidle_msg *msg = &recv_msg;
 	int ret;
@@ -200,27 +226,30 @@ static void apu_deepidle_work_func(struct work_struct *work)
 	case DPIDLE_CMD_LOCK_IPI:
 		ret = apu_ipi_lock(apu);
 		if (ret) {
-			dev_info(apu->dev, "%s: IPI busy, ret=%d\n",
-				 __func__, ret);
+			/* remove to reduce log */
+			/*
+			 * dev_info(apu->dev, "%s: IPI busy, ret=%d\n",
+			 *	 __func__, ret);
+			 */
 			apu_deepidle_send_ack(apu, DPIDLE_CMD_LOCK_IPI,
-					      DPIDLE_ACK_LOCK_BUSY);
+					DPIDLE_ACK_LOCK_BUSY);
 			return;
 		}
 		apu_deepidle_send_ack(apu, DPIDLE_CMD_LOCK_IPI,
-				      DPIDLE_ACK_OK);
+					DPIDLE_ACK_OK);
 		break;
 
 	case DPIDLE_CMD_UNLOCK_IPI:
 		apu_ipi_unlock(apu);
 		apu_deepidle_send_ack(apu, DPIDLE_CMD_UNLOCK_IPI,
-				      DPIDLE_ACK_OK);
+					DPIDLE_ACK_OK);
 		break;
 
 	case DPIDLE_CMD_PDN_UNLOCK:
 		hw_logger_deep_idle_enter_pre();
 
 		apu_deepidle_send_ack(apu, DPIDLE_CMD_PDN_UNLOCK,
-				      DPIDLE_ACK_OK);
+					DPIDLE_ACK_OK);
 
 		ret = hw_ops->power_off(apu);
 		if (ret) {
@@ -233,7 +262,7 @@ static void apu_deepidle_work_func(struct work_struct *work)
 
 		hw_logger_deep_idle_enter_post();
 		apu_ipi_unlock(apu);
-		dev_info(apu->dev, "power off done\n");
+		apu_info_ratelimited(apu->dev, "power off done\n");
 		break;
 
 	default:
@@ -242,12 +271,32 @@ static void apu_deepidle_work_func(struct work_struct *work)
 	}
 }
 
+#ifdef APU_DEEPIDLE_WQ
+static void apu_deepidle_work_func(struct work_struct *work)
+{
+	struct mtk_apu *apu = container_of(work,
+		struct mtk_apu, deepidle_work);
+
+	__apu_deepidle(apu);
+}
+#endif
+
 static void apu_deepidle_ipi_handler(void *data, unsigned int len, void *priv)
 {
 	struct mtk_apu *apu = (struct mtk_apu *)priv;
 
+	if (len > sizeof(recv_msg)) {
+		dev_info(apu->dev, "%s: len(%u) > %lu\n", __func__, len, sizeof(recv_msg));
+		return;
+	}
+
 	memcpy(&recv_msg, data, len);
+
+#ifdef APU_DEEPIDLE_WQ
 	queue_work(apu_deepidle_workq, &apu->deepidle_work);
+#else
+	__apu_deepidle(apu);
+#endif
 }
 
 int apu_deepidle_init(struct mtk_apu *apu)
@@ -255,6 +304,7 @@ int apu_deepidle_init(struct mtk_apu *apu)
 	struct device *dev = apu->dev;
 	int ret;
 
+#ifdef APU_DEEPIDLE_WQ
 	apu_deepidle_workq = alloc_workqueue("apu_deepidle",
 					     WQ_UNBOUND | WQ_HIGHPRI, 0);
 	if (!apu_deepidle_workq) {
@@ -264,8 +314,9 @@ int apu_deepidle_init(struct mtk_apu *apu)
 	}
 
 	INIT_WORK(&apu->deepidle_work, apu_deepidle_work_func);
+#endif
 
-	ret = apu_ipi_register(apu, APU_IPI_DEEP_IDLE,
+	ret = apu_ipi_register(apu, APU_IPI_DEEP_IDLE, NULL,
 			       apu_deepidle_ipi_handler, apu);
 	if (ret) {
 		dev_info(dev,
@@ -286,7 +337,9 @@ void apu_deepidle_exit(struct mtk_apu *apu)
 
 	apu_ipi_unregister(apu, APU_IPI_DEEP_IDLE);
 
+#ifdef APU_DEEPIDLE_WQ
 	if (apu_deepidle_workq)
 		destroy_workqueue(apu_deepidle_workq);
+#endif
 }
 

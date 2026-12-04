@@ -17,7 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
-#include <linux/remoteproc.h>
+#include <linux/remoteproc/mtk_ccu.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-subdev.h>
 #include <media/v4l2-device.h>
@@ -54,19 +54,15 @@
 #define MTK_DIP_DEV_META_BUF_DEFAULT_SIZE	(1024 * 128)
 #define MTK_DIP_DEV_META_BUF_POOL_MAX_SIZE	(1024 * 1024 * 16)
 #define MTK_IMGSYS_OPP_SET			2
-#define MTK_IMGSYS_CLK_LEVEL_CNT		5
-#define MTK_IMGSYS_DVFS_GROUP			4
+#define MTK_IMGSYS_CLK_LEVEL_CNT		10
+#define MTK_IMGSYS_DVFS_GROUP			3
 #define MTK_IMGSYS_QOS_GROUP			2
+#define MTK_IMGSYS_QOS_SC_MAX_ID		5
 
-#define MTK_IMGSYS_LOG_LENGTH			1024
+#define MTK_IMGSYS_LOG_LENGTH			256
 
-extern unsigned int nodes_num;
 
-#define	MTK_IMGSYS_VIDEO_NODE_SIGDEV_NORM_OUT	(nodes_num - 1)
-#define	MTK_IMGSYS_VIDEO_NODE_SIGDEV_OUT	(nodes_num - 2)
-#define	MTK_IMGSYS_VIDEO_NODE_CTRLMETA_OUT	(nodes_num - 3)
-#define	MTK_IMGSYS_VIDEO_NODE_TUNING_OUT	(nodes_num - 4)
-
+#define MTK_REQ_FD_CACHE_ARRAY_MAX		65536
 
 enum imgsys_user_state {
 	DIP_STATE_INIT	= 0,
@@ -92,6 +88,16 @@ struct mtk_imgsys_dev_format {
 	u32 flags;
 	u32 buffer_size;
 	u8 pass_1_align;
+};
+
+struct mtk_imgsys_req_fd_info {
+	u64	handle;
+	u64	req_addr_va;
+};
+
+struct mtk_imgsys_req_fd_list {
+	struct mtk_imgsys_req_fd_info info_array[MTK_REQ_FD_CACHE_ARRAY_MAX];
+	struct mutex lock;
 };
 
 // desc added {
@@ -229,12 +235,21 @@ struct imgsys_user_list {
 struct mtk_imgsys_dvfs {
 	struct device *dev;
 	struct regulator *reg;
+	struct clk *mmdvfs_clk;
+	unsigned int opp_num;
+	unsigned int clklv_num_dts[MTK_IMGSYS_OPP_SET];
+	unsigned int clklv_dts[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT];
+	unsigned int voltlv_dts[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT];
+	unsigned int clklv_num_fg[MTK_IMGSYS_OPP_SET];
+	unsigned int clklv_fg[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT*2];
+	unsigned int voltlv_fg[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT*2];
 	unsigned int clklv_num[MTK_IMGSYS_OPP_SET];
-	unsigned int clklv[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT];
-	unsigned int voltlv[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT];
+	unsigned int clklv[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT*2];
+	unsigned int voltlv[MTK_IMGSYS_OPP_SET][MTK_IMGSYS_CLK_LEVEL_CNT*2];
 	unsigned int clklv_idx[MTK_IMGSYS_OPP_SET];
 	unsigned int clklv_target[MTK_IMGSYS_OPP_SET];
 	unsigned int cur_volt;
+	unsigned long cur_freq;
 	unsigned long pixel_size[MTK_IMGSYS_DVFS_GROUP];
 	unsigned long freq;
 	unsigned int vss_task_cnt;
@@ -251,8 +266,14 @@ struct mtk_imgsys_qos {
 	struct device *dev;
 	struct mtk_imgsys_qos_path *qos_path;
 	unsigned long bw_total[MTK_IMGSYS_DVFS_GROUP][MTK_IMGSYS_QOS_GROUP];
+	unsigned long bw_avg[MTK_IMGSYS_DVFS_GROUP][MTK_IMGSYS_QOS_GROUP];
 	unsigned long ts_total[MTK_IMGSYS_DVFS_GROUP];
 	unsigned long req_cnt;
+	unsigned long avg_cnt;
+	u64 time_prev_req; /* unit is ms */
+	u32 sc_monitor;
+	u32 sc_nums;
+	u32 sc_id[MTK_IMGSYS_QOS_SC_MAX_ID];
 	bool isIdle;
 };
 
@@ -276,13 +297,14 @@ struct work_pool {
 };
 
 #define RUNNER_WQ_NR (4)
-typedef void (*debug_dump)(struct mtk_imgsys_dev *imgsys_dev, 		\
-	const struct module_ops *imgsys_modules, int imgsys_module_num,	\
+typedef void (*debug_dump)(struct mtk_imgsys_dev *imgsys_dev,
+	const struct module_ops *imgsys_modules, int imgsys_module_num,
 	unsigned int hw_comb);
 
 struct mtk_imgsys_dev {
 	struct device *dev;
 	struct device *dev_Me;
+	struct device *smmu_dev;
 	struct resource *imgsys_resource;
 	struct media_device mdev;
 	struct v4l2_device v4l2_dev;
@@ -295,11 +317,13 @@ struct mtk_imgsys_dev {
 	struct workqueue_struct *mdp_wq[RUNNER_WQ_NR];
 	struct imgsys_queue runnerque;
 	wait_queue_head_t flushing_waitq;
-
+	/* larb control */
+	struct device **larbs;
+	unsigned int larbs_num;
 	/* CCU control flow */
 	struct rproc *rproc_ccu_handle;
-
 	struct work_pool gwork_pool;
+	struct work_pool reqfd_cbinfo_pool;
 	atomic_t num_composing;	/* increase after ipi */
 	/*MDP/GCE callback workqueue */
 	struct workqueue_struct *mdpcb_wq;
@@ -307,6 +331,8 @@ struct mtk_imgsys_dev {
 	struct platform_device *mdp_pdev;
 	/* for SCP driver  */
 	struct platform_device *scp_pdev;
+    /* for IMGSYS cmdq driver  */
+	struct platform_device *imgcmdq_pdev;
 	struct rproc *rproc_handle;
 	struct mtk_imgsys_hw_working_buf_list imgsys_freebufferlist;
 	struct mtk_imgsys_hw_working_buf_list imgsys_usedbufferlist;
@@ -333,9 +359,17 @@ struct mtk_imgsys_dev {
 	struct mtk_imgsys_qos qos_info;
 	struct mutex dvfs_qos_lock;
 	struct mutex power_ctrl_lock;
+	struct mutex vss_blk_lock;
 	debug_dump dump;
 	atomic_t imgsys_user_cnt;
 	struct kref init_kref;
+	struct mtk_imgsys_req_fd_list req_fd_cache;
+#ifdef MTK_IOVA_SINK2KERNEL
+	u64 (*imgsys_get_iova)(struct dma_buf *dma_buf, s32 ionFd,
+		struct mtk_imgsys_dev *imgsys_dev,
+		struct mtk_imgsys_dev_buffer *dev_buf);
+	int (*is_singledev_mode)(struct mtk_imgsys_request *req);
+#endif
 };
 
 /* contained in struct mtk_imgsys_user's done_list */
@@ -397,6 +431,7 @@ struct gce_timeout_work {
 	void *pipe;
 	uint32_t fail_uinfo_idx;
 	int8_t fail_isHWhang;
+	int hang_event;
 };
 
 struct gce_cb_work {
@@ -414,7 +449,7 @@ struct req_frameparam {
 	u8		num_inputs;
 	u8		num_outputs;
 	struct img_sw_addr	self_data;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct req_frame {
 	struct req_frameparam frameparam;
@@ -443,6 +478,7 @@ struct mtk_imgsys_request {
 	atomic_t buf_count;
 	atomic_t swfrm_cnt;
 	struct mtk_imgsys_time_state tstate;
+	u64 *req_stat;
 #ifdef BATCH_MODE_V3
 	// V3 added {
 	/* Batch mode unprocessed_count */
@@ -528,6 +564,12 @@ bool is_desc_mode(struct mtk_imgsys_request *req);
 
 int is_singledev_mode(struct mtk_imgsys_request *req);
 
+bool mtk_imgsys_is_smvr(struct mtk_imgsys_request *req);
+
+u64 mtk_imgsys_get_iova(struct dma_buf *dma_buf, s32 ionFd,
+				struct mtk_imgsys_dev *imgsys_dev,
+				struct mtk_imgsys_dev_buffer *dev_buf);
+
 bool is_desc_fmt(const struct mtk_imgsys_dev_format *dev_fmt);
 
 void mtk_imgsys_desc_ipi_params_config(struct mtk_imgsys_request *req);
@@ -548,7 +590,7 @@ int mtk_imgsys_hw_streamon(struct mtk_imgsys_pipe *pipe);
 static inline struct mtk_imgsys_pipe*
 mtk_imgsys_dev_get_pipe(struct mtk_imgsys_dev *imgsys_dev, unsigned int pipe_id)
 {
-	if (pipe_id < 0 && pipe_id >= MTK_IMGSYS_PIPE_ID_TOTAL_NUM)
+	if (pipe_id >= MTK_IMGSYS_PIPE_ID_TOTAL_NUM)
 		return NULL;
 
 	return &imgsys_dev->imgsys_pipe[pipe_id];
@@ -679,6 +721,8 @@ void flush_fd_kva_list(struct mtk_imgsys_dev *imgsys_dev);
 struct type ## _list { \
 	struct type node; \
 	struct list_head link; \
+	struct list_head entry; \
+	struct work_pool *pool; \
 }
 
 /*
@@ -744,9 +788,13 @@ struct swfrm_info_t {
 	void *pipe;
 	uint32_t fail_uinfo_idx;
 	int8_t fail_isHWhang;
+	int timeout_event;
 	struct timeval eqtime;
 	int chan_id;
+	uint64_t *req_stat;
 	char *hw_ts_log;
+	uint8_t is_capture;
+	uint8_t is_ndd;
 };
 #define HWTOKEN_MAX 100
 struct cleartoken_info_t {
@@ -781,6 +829,7 @@ DECLARE_VLIST(swfrm_info_t);
 struct buf_va_info_t {
 	int buf_fd;
 	unsigned long kva;
+	struct iosys_map map;
 	void *dma_buf_putkva;
 	struct dma_buf_attachment *attach;
 	struct sg_table *sgt;

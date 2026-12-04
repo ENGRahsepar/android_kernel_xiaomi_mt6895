@@ -22424,8 +22424,8 @@ enum {
 	MT6338_DLSRC_44100HZ = 0x7,
 	MT6338_DLSRC_48000HZ = 0x8,
 	MT6338_DLSRC_96000HZ = 0x9,
-	MT6338_DLSRC_192000HZ = 0x10,
-	MT6338_DLSRC_384000HZ = 11,
+	MT6338_DLSRC_192000HZ = 0xa,
+	MT6338_DLSRC_384000HZ = 0xb,
 };
 
 enum {
@@ -22601,14 +22601,14 @@ enum {
 };
 
 enum {
-	PGA_3_MUX_AIN0,
+	PGA_3_MUX_AIN0 = 0,
 	PGA_3_MUX_AIN2,
 	PGA_3_MUX_AIN3,
 	PGA_3_MUX_AIN5,
 };
 
 enum {
-	PGA_4_MUX_AIN2,
+	PGA_4_MUX_AIN2 = 0,
 	PGA_4_MUX_AIN3,
 	PGA_4_MUX_AIN4,
 	PGA_4_MUX_AIN6,
@@ -22638,6 +22638,13 @@ enum {
 	DMIC_MUX_DMIC_DATA1,
 	DMIC_MUX_DMIC_DATA2,
 	DMIC_MUX_DMIC_DATA3,
+};
+
+enum {
+	VOW_PBUF_MUX_CH_0 = 0,
+	VOW_PBUF_MUX_CH_1,
+	VOW_PBUF_MUX_CH_2,
+	VOW_PBUF_MUX_CH_3
 };
 
 enum {
@@ -22691,6 +22698,12 @@ enum {
 	MT6338_DL_GAIN_NORMAL = 0xf74f,
 	/* SA suggest apply -0.3db to audio/speech path */
 };
+
+enum {
+	VOW_SCP_FIFO = 0,
+	VOW_STANDALONE_CODEC = 1
+};
+
 struct dc_trim_data {
 	bool calibrated;
 	int mic_vinp_mv;
@@ -22777,6 +22790,7 @@ struct mt6338_priv {
 
 	/* vow control */
 	int vow_enable;
+	int vow_setup;
 	int reg_afe_vow_vad_cfg0;
 	int reg_afe_vow_vad_cfg1;
 	int reg_afe_vow_vad_cfg2;
@@ -22785,6 +22799,7 @@ struct mt6338_priv {
 	int reg_afe_vow_vad_cfg5;
 	int reg_afe_vow_periodic;
 	unsigned int vow_channel;
+	unsigned int vow_pbuf_active_bit;
 	struct mt6338_vow_periodic_on_off_data vow_periodic_param;
 	/* vow dmic low power mode, 1: enable, 0: disable */
 	int vow_dmic_lp;
@@ -22847,5 +22862,6 @@ void mt6338_mtkaif_calibration_enable(struct snd_soc_component *cmpnt);
 void mt6338_mtkaif_calibration_disable(struct snd_soc_component *cmpnt);
 void mt6338_set_mtkaif_calibration_phase(struct snd_soc_component *cmpnt,
 					 int phase_1, int phase_2, int phase_3);
+extern bool mt6338_probe_done;
 
 #endif/* end _MT6338_H_ */

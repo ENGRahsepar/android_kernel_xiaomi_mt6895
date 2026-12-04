@@ -25,9 +25,7 @@
 #define GPUFREQ_DVFS_ENABLE             (1)
 #define GPUFREQ_CUST_INIT_ENABLE        (0)
 #define GPUFREQ_CUST_INIT_OPPIDX        (0)
-/* misc setting control */
 #define GPUFREQ_VCORE_DVFS_ENABLE       (1)
-#define GPUFREQ_CG_CONTROL_ENABLE       (1)
 
 /**************************************************
  * Clock Setting
@@ -126,8 +124,6 @@ struct gpufreq_core_mask_info g_core_mask_table[] = {
  */
 #define VGPU_MAX_VOLT                   (119375)        /* mV x 100 */
 #define VGPU_MIN_VOLT                   (30000)         /* mV x 100 */
-#define VSTACK_MAX_VOLT                 (119375)        /* mV x 100 */
-#define VSTACK_MIN_VOLT                 (30000)         /* mV x 100 */
 #define VSRAM_MAX_VOLT                  (119375)        /* mV x 100 */
 #define VSRAM_MIN_VOLT                  (40000)         /* mV x 100 */
 #define PMIC_STEP                       (625)           /* mV x 100 */
@@ -159,16 +155,6 @@ struct gpufreq_core_mask_info g_core_mask_table[] = {
 #define VCORE_LEVEL_4                   (75000)
 
 /**************************************************
- * Power Throttling Setting
- **************************************************/
-#define GPUFREQ_BATT_OC_ENABLE          (1)
-#define GPUFREQ_BATT_PERCENT_ENABLE     (0)
-#define GPUFREQ_LOW_BATT_ENABLE         (1)
-#define GPUFREQ_BATT_OC_FREQ            (470000)
-#define GPUFREQ_BATT_PERCENT_IDX        (0)
-#define GPUFREQ_LOW_BATT_FREQ           (470000)
-
-/**************************************************
  * Adaptive Volt Scaling (AVS) Setting
  **************************************************/
 #define GPUFREQ_AVS_ENABLE              (0)
@@ -180,8 +166,6 @@ struct gpufreq_core_mask_info g_core_mask_table[] = {
 #define GPUFREQ_ASENSOR_ENABLE          (0)
 #define GPUFREQ_AGING_KEEP_FGPU         (800000)
 #define GPUFREQ_AGING_KEEP_VGPU         (VCORE_LEVEL_3)
-#define GPUFREQ_AGING_KEEP_FSTACK       (586000)
-#define GPUFREQ_AGING_KEEP_VSTACK       (65000)
 #define GPUFREQ_AGING_GAP_MIN           (-3)
 #define GPUFREQ_AGING_GAP_1             (2)
 #define GPUFREQ_AGING_GAP_2             (4)
@@ -253,14 +237,6 @@ struct gpufreq_mtcmos_info {
 #endif /* GPUFREQ_PDCv2_ENABLE */
 };
 
-struct gpufreq_adj_info {
-	int oppidx;
-	unsigned int freq;
-	unsigned int volt;
-	unsigned int vsram;
-	unsigned int vaging;
-};
-
 struct gpufreq_status {
 	struct gpufreq_opp_info *signed_table;
 	struct gpufreq_opp_info *working_table;
@@ -281,18 +257,6 @@ struct gpufreq_status {
 	unsigned int cur_vsram;
 };
 
-/**************************************************
- * GPU Platform OPP Table Definition
- **************************************************/
-#define GPUOP(_freq, _volt, _vsram, _posdiv, _vaging, _power) \
-	{                                  \
-		.freq = _freq,                 \
-		.volt = _volt,                 \
-		.vsram = _vsram,               \
-		.posdiv = _posdiv,             \
-		.vaging = _vaging,             \
-		.power = _power                \
-	}
 
 #define SIGNED_OPP_GPU_NUM              ARRAY_SIZE(g_default_gpu)
 struct gpufreq_opp_info g_default_gpu[] = {
@@ -348,6 +312,7 @@ struct gpufreq_opp_info g_default_stack[] = {
 	GPUOP(219000, 50000, VSRAM_LEVEL_0, POSDIV_POWER_8, 0, 0), /* 40 sign off */
 };
 
+#if 0
 /**************************************************
  * Segment Adjustment
  **************************************************/
@@ -357,75 +322,75 @@ struct gpufreq_opp_info g_default_stack[] = {
 		.freq = _freq,                 \
 		.volt = _volt,                 \
 		.vsram = _vsram,               \
-		.vaging = _vaging,             \
 	}
+#endif
 
 #define SEGMENT_ADJ_NUM                 ARRAY_SIZE(g_segment_adj)
 //TODO dummy
 struct gpufreq_adj_info g_segment_adj[] = {
-	ADJOP(25, 0, 65000, 0, 0), /* sign off */
-	ADJOP(26, 0, 64375, 0, 0),
-	ADJOP(27, 0, 64375, 0, 0),
-	ADJOP(28, 0, 63750, 0, 0),
-	ADJOP(29, 0, 63750, 0, 0),
-	ADJOP(30, 0, 63125, 0, 0),
-	ADJOP(31, 0, 63125, 0, 0),
-	ADJOP(32, 0, 62500, 0, 0),
-	ADJOP(33, 0, 62500, 0, 0),
-	ADJOP(34, 0, 61875, 0, 0),
-	ADJOP(35, 0, 61875, 0, 0),
-	ADJOP(36, 0, 61250, 0, 0),
-	ADJOP(37, 0, 61250, 0, 0),
-	ADJOP(38, 0, 60625, 0, 0),
-	ADJOP(39, 0, 60625, 0, 0),
-	ADJOP(40, 0, 60000, 0, 0), /* sign off */
+	ADJOP(25, 0, 65000, 0), /* sign off */
+	ADJOP(26, 0, 64375, 0),
+	ADJOP(27, 0, 64375, 0),
+	ADJOP(28, 0, 63750, 0),
+	ADJOP(29, 0, 63750, 0),
+	ADJOP(30, 0, 63125, 0),
+	ADJOP(31, 0, 63125, 0),
+	ADJOP(32, 0, 62500, 0),
+	ADJOP(33, 0, 62500, 0),
+	ADJOP(34, 0, 61875, 0),
+	ADJOP(35, 0, 61875, 0),
+	ADJOP(36, 0, 61250, 0),
+	ADJOP(37, 0, 61250, 0),
+	ADJOP(38, 0, 60625, 0),
+	ADJOP(39, 0, 60625, 0),
+	ADJOP(40, 0, 60000, 0), /* sign off */
 };
 
 //TODO rebecca wait for Project team's data
 /* MCL50 flavor load */
 #define MCL50_ADJ_NUM                   ARRAY_SIZE(g_mcl50_adj)
 struct gpufreq_adj_info g_mcl50_adj[] = {
-	ADJOP(0,  0, 66875, 0, 0), /*  0 sign off */
-	ADJOP(1,  0, 66875, 0, 0),
-	ADJOP(2,  0, 66250, 0, 0),
-	ADJOP(3,  0, 66250, 0, 0),
-	ADJOP(4,  0, 65625, 0, 0),
-	ADJOP(5,  0, 65625, 0, 0),
-	ADJOP(6,  0, 65000, 0, 0),
-	ADJOP(7,  0, 65000, 0, 0),
-	ADJOP(8,  0, 64375, 0, 0), /*  8 sign off */
-	ADJOP(9,  0, 64375, 0, 0),
-	ADJOP(10, 0, 63750, 0, 0),
-	ADJOP(11, 0, 63125, 0, 0),
-	ADJOP(12, 0, 62500, 0, 0),
-	ADJOP(13, 0, 61875, 0, 0),
-	ADJOP(14, 0, 61250, 0, 0),
-	ADJOP(15, 0, 60625, 0, 0),
-	ADJOP(16, 0, 60000, 0, 0), /* 16 sign off */
-	ADJOP(17, 0, 60000, 0, 0),
-	ADJOP(18, 0, 59375, 0, 0),
-	ADJOP(19, 0, 58750, 0, 0),
-	ADJOP(20, 0, 58125, 0, 0),
-	ADJOP(21, 0, 57500, 0, 0),
-	ADJOP(22, 0, 56875, 0, 0),
-	ADJOP(23, 0, 56250, 0, 0),
-	ADJOP(24, 0, 55625, 0, 0),
-	ADJOP(25, 0, 55000, 0, 0),
-	ADJOP(26, 0, 54375, 0, 0),
-	ADJOP(27, 0, 53750, 0, 0),
-	ADJOP(28, 0, 53125, 0, 0),
-	ADJOP(29, 0, 52500, 0, 0),
-	ADJOP(30, 0, 51875, 0, 0),
-	ADJOP(31, 0, 51250, 0, 0),
-	ADJOP(32, 0, 50625, 0, 0), /* 32 sign off */
-	ADJOP(33, 0, 50625, 0, 0),
-	ADJOP(34, 0, 50000, 0, 0),
-	ADJOP(35, 0, 50000, 0, 0),
-	ADJOP(36, 0, 49375, 0, 0),
-	ADJOP(37, 0, 49375, 0, 0),
-	ADJOP(38, 0, 48750, 0, 0),
-	ADJOP(39, 0, 48750, 0, 0),
-	ADJOP(40, 0, 48125, 0, 0), /* 40 sign off */
+	ADJOP(0,  0, 66875, 0), /*  0 sign off */
+	ADJOP(1,  0, 66875, 0),
+	ADJOP(2,  0, 66250, 0),
+	ADJOP(3,  0, 66250, 0),
+	ADJOP(4,  0, 65625, 0),
+	ADJOP(5,  0, 65625, 0),
+	ADJOP(6,  0, 65000, 0),
+	ADJOP(7,  0, 65000, 0),
+	ADJOP(8,  0, 64375, 0), /*  8 sign off */
+	ADJOP(9,  0, 64375, 0),
+	ADJOP(10, 0, 63750, 0),
+	ADJOP(11, 0, 63125, 0),
+	ADJOP(12, 0, 62500, 0),
+	ADJOP(13, 0, 61875, 0),
+	ADJOP(14, 0, 61250, 0),
+	ADJOP(15, 0, 60625, 0),
+	ADJOP(16, 0, 60000, 0), /* 16 sign off */
+	ADJOP(17, 0, 60000, 0),
+	ADJOP(18, 0, 59375, 0),
+	ADJOP(19, 0, 58750, 0),
+	ADJOP(20, 0, 58125, 0),
+	ADJOP(21, 0, 57500, 0),
+	ADJOP(22, 0, 56875, 0),
+	ADJOP(23, 0, 56250, 0),
+	ADJOP(24, 0, 55625, 0),
+	ADJOP(25, 0, 55000, 0),
+	ADJOP(26, 0, 54375, 0),
+	ADJOP(27, 0, 53750, 0),
+	ADJOP(28, 0, 53125, 0),
+	ADJOP(29, 0, 52500, 0),
+	ADJOP(30, 0, 51875, 0),
+	ADJOP(31, 0, 51250, 0),
+	ADJOP(32, 0, 50625, 0), /* 32 sign off */
+	ADJOP(33, 0, 50625, 0),
+	ADJOP(34, 0, 50000, 0),
+	ADJOP(35, 0, 50000, 0),
+	ADJOP(36, 0, 49375, 0),
+	ADJOP(37, 0, 49375, 0),
+	ADJOP(38, 0, 48750, 0),
+	ADJOP(39, 0, 48750, 0),
+	ADJOP(40, 0, 48125, 0), /* 40 sign off */
 };
 
 /**************************************************
@@ -433,46 +398,12 @@ struct gpufreq_adj_info g_mcl50_adj[] = {
  **************************************************/
 #define AVS_ADJ_NUM                     ARRAY_SIZE(g_avs_adj)
 struct gpufreq_adj_info g_avs_adj[] = {
-	ADJOP(0,  0, 0, 0, 0),
-	ADJOP(8,  0, 0, 0, 0),
-	ADJOP(16, 0, 0, 0, 0),
-	ADJOP(32, 0, 0, 0, 0),
-	ADJOP(40, 0, 0, 0, 0),
+	ADJOP(0,  0, 0, 0),
+	ADJOP(8,  0, 0, 0),
+	ADJOP(16, 0, 0, 0),
+	ADJOP(32, 0, 0, 0),
+	ADJOP(40, 0, 0, 0),
 };
 
-//TODO aging table num
-/**************************************************
- * Aging Adjustment
- **************************************************/
-unsigned int g_aging_table[][SIGNED_OPP_STACK_NUM] = {
-	{ /* aging table 0 */
-		625, 625, 625, 625, 625, 625, 625, 625, 625, 625,  /* OPP 0~9   */
-		625, 625, 625, 625, 625, 625, 625, 625, 625, 625,  /* OPP 10~19 */
-		625, 625, 625, 625, 625, 625, 625, 625, 625, 625,  /* OPP 20~29 */
-		625, 625, 625, 625, 625, 625, 625, 625, 625, 625,  /* OPP 30~39 */
-		625,                                               /* OPP 40    */
-	},
-	{ /* aging table 1 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 0~9   */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 10~19 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 20~29 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 30~39 */
-		0,                            /* OPP 40    */
-	},
-	{ /* aging table 2 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 0~9   */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 10~19 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 20~29 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 30~39 */
-		0,                            /* OPP 40    */
-	},
-	{ /* aging table 3 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 0~9   */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 10~19 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 20~29 */
-		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* OPP 30~39 */
-		0,                            /* OPP 40    */
-	},
-};
 
 #endif /* __GPUFREQ_MT6895_H__ */

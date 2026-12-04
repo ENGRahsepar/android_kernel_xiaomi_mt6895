@@ -56,6 +56,8 @@ struct mtk_base_afe;
 struct audio_hw_buffer;
 struct platform_device;
 struct ipi_msg_t;
+typedef bool (*has_video_cb_t)(void);
+typedef int (*offlad_vp_event)(void);
 
 int mtk_scp_ipi_send(int task_scene, int data_type, int ack_type,
 		     uint16_t msg_id, uint32_t param1, uint32_t param2,
@@ -87,6 +89,9 @@ int afe_pcm_ipi_to_dsp(int command, struct snd_pcm_substream *substream,
 int set_dsp_base(struct mtk_base_dsp *pdsp);
 void *get_dsp_base(void);
 
+void update_pcm_cpu_qos(struct snd_pcm_substream *substream, const int task_id);
+void update_memif_cpu_qos(const int task_id);
+
 int mtk_adsp_allocate_mem(struct snd_pcm_substream *substream,
 			  unsigned int size);
 int mtk_adsp_free_mem(struct snd_pcm_substream *substream);
@@ -108,11 +113,12 @@ struct mtk_base_afe *get_afe_base(void);
 int mtk_dsp_register_feature(int id);
 int mtk_dsp_deregister_feature(int id);
 
+int wait_dsp_ready(void);
 int mtk_audio_register_notify(void);
 
-int mtk_spk_send_ipi_buf_to_dsp(void *data_buffer, uint32_t data_size);
-int mtk_spk_recv_ipi_buf_from_dsp(int8_t *buffer,
-				  int16_t size,
-				  uint32_t *buf_len);
+int mtk_get_ipi_buf_scene_adsp(void);
+int register_vp_notifier(void);
+void hook_has_video_cb(has_video_cb_t cb);
+void hook_vp_sync_cb(offlad_vp_event cb);
 
 #endif

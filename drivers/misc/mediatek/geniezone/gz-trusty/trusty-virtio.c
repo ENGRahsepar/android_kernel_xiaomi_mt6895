@@ -110,7 +110,7 @@ struct trusty_vdev {
 	void *config;
 	struct fw_rsc_vdev *vdev_descr;
 	uint vring_num;
-	struct trusty_vring vrings[0];
+	struct trusty_vring vrings[];
 };
 
 #define vdev_to_tvdev(vd)  container_of((vd), struct trusty_vdev, vdev)
@@ -239,7 +239,7 @@ static void kick_vq(struct trusty_ctx *tctx,
 	dev_dbg(tctx->dev, "%s: vdev_id=%d: vq_id=%d\n",
 		__func__, tvdev->notifyid, tvr->notifyid);
 
-	ret = trusty_std_call32(tctx->trusty_dev, smcnr_kick_vq,
+	ret = gz_trusty_std_call32(tctx->trusty_dev, smcnr_kick_vq,
 				tvdev->notifyid, tvr->notifyid, 0);
 	if (ret) {
 		dev_info(tctx->dev, "vq notify (%d, %d) returned %d\n",
@@ -268,7 +268,7 @@ static void kick_vqs(struct trusty_ctx *tctx)
 static int trusty_vqueue_to_cpu(struct trusty_ctx *tctx, struct virtqueue *vq)
 {
 	struct trusty_vring *tvr = vq->priv;
-	u32 api_ver = trusty_get_api_version(tctx->trusty_dev);
+	u32 api_ver = gz_trusty_get_api_version(tctx->trusty_dev);
 	int cpu = -1;
 
 	if (unlikely(api_ver < TRUSTY_API_VERSION_MULTI_VQUEUE))
@@ -278,7 +278,10 @@ static int trusty_vqueue_to_cpu(struct trusty_ctx *tctx, struct virtqueue *vq)
 	if (tvr->notifyid >= TIPC_TXVQ_NOTIFYID_START)
 		cpu = tvr->notifyid - TIPC_TXVQ_NOTIFYID_START;
 
-	return cpu_possible(cpu) ? cpu : -1;
+	if (cpu < 0)
+		return -1;
+	else
+		return cpu_possible(cpu) ? cpu : -1;
 }
 
 static bool trusty_virtio_notify(struct virtqueue *vq)
@@ -286,13 +289,13 @@ static bool trusty_virtio_notify(struct virtqueue *vq)
 	struct trusty_vring *tvr = vq->priv;
 	struct trusty_vdev *tvdev = tvr->tvdev;
 	struct trusty_ctx *tctx = tvdev->tctx;
-	u32 api_ver = trusty_get_api_version(tctx->trusty_dev);
+	u32 api_ver = gz_trusty_get_api_version(tctx->trusty_dev);
 
 	if (api_ver < TRUSTY_API_VERSION_SMP_NOP) {
 		atomic_set(&tvr->needs_kick, 1);
 		complete(&tctx->task_info[TRUSTY_TASK_KICK_ID].run);
 	} else {
-		trusty_enqueue_nop(tctx->trusty_dev, &tvr->kick_nop,
+		gz_trusty_enqueue_nop(tctx->trusty_dev, &tvr->kick_nop,
 				   trusty_vqueue_to_cpu(tctx, vq));
 	}
 
@@ -354,7 +357,7 @@ static int trusty_virtio_start(struct trusty_ctx *tctx, void *va, size_t sz)
 	/* Send NOP to secure world to init per-cpu resource */
 	for_each_online_cpu(cpu) {
 		dev_dbg(tctx->dev, "%s: init per cpu %d\n", __func__, cpu);
-		trusty_enqueue_nop(tctx->trusty_dev, NULL, cpu);
+		gz_trusty_enqueue_nop(tctx->trusty_dev, NULL, cpu);
 	}
 
 	return 0;
@@ -368,7 +371,7 @@ static void trusty_virtio_reset(struct virtio_device *vdev)
 
 	dev_dbg(&vdev->dev, "reset vdev_id=%d\n", tvdev->notifyid);
 
-	trusty_std_call32(tctx->trusty_dev, smcnr_vdev_reset,
+	gz_trusty_std_call32(tctx->trusty_dev, smcnr_vdev_reset,
 			  tvdev->notifyid, 0, 0);
 }
 
@@ -434,7 +437,7 @@ static void _del_vqs(struct virtio_device *vdev)
 
 	for (i = 0; i < tvdev->vring_num; i++, tvr++) {
 		/* dequeue kick_nop */
-		trusty_dequeue_nop(tvdev->tctx->trusty_dev, &tvr->kick_nop);
+		gz_trusty_dequeue_nop(tvdev->tctx->trusty_dev, &tvr->kick_nop);
 
 		/* delete vq */
 		if (tvr->vq) {
@@ -519,15 +522,14 @@ err_new_virtqueue:
 static int trusty_virtio_find_vqs(struct virtio_device *vdev,
 				  unsigned int nvqs,
 				  struct virtqueue *vqs[],
-				  vq_callback_t *callbacks[],
-				  const char *const names[],
-				  const bool *ctx, struct irq_affinity *desc)
+				  struct virtqueue_info vqs_info[],
+				  struct irq_affinity *desc)
 {
 	uint i;
 	int ret;
 
 	for (i = 0; i < nvqs; i++) {
-		vqs[i] = _find_vq(vdev, i, callbacks[i], names[i]);
+		vqs[i] = _find_vq(vdev, i, vqs_info[i].callback, vqs_info[i].name);
 		if (IS_ERR(vqs[i])) {
 			ret = PTR_ERR(vqs[i]);
 			_del_vqs(vdev);
@@ -799,7 +801,7 @@ static int trusty_virtio_add_devices(struct trusty_ctx *tctx)
 	 * it may multiple tctx in other device,
 	 * in tipc scope there is one tctx
 	 */
-	ret = trusty_call_notifier_register(tctx->trusty_dev,
+	ret = gz_trusty_call_notifier_register(tctx->trusty_dev,
 					    &tctx->call_notifier);
 	if (ret) {
 		dev_info(tctx->dev, "%s: failed (%d) to register notifier\n",
@@ -807,7 +809,7 @@ static int trusty_virtio_add_devices(struct trusty_ctx *tctx)
 		goto err_register_notifier;
 	}
 
-	ret = trusty_callback_notifier_register(tctx->trusty_dev,
+	ret = gz_trusty_callback_notifier_register(tctx->trusty_dev,
 					    &tctx->callback_notifier);
 	if (ret) {
 		dev_info(tctx->dev, "%s: failed (%d) to register notifier\n",
@@ -830,10 +832,10 @@ static int trusty_virtio_add_devices(struct trusty_ctx *tctx)
 	return 0;
 
 err_start_virtio:
-	trusty_callback_notifier_unregister(tctx->trusty_dev,
+	gz_trusty_callback_notifier_unregister(tctx->trusty_dev,
 					&tctx->callback_notifier);
 err_register_callback:
-	trusty_call_notifier_unregister(tctx->trusty_dev, &tctx->call_notifier);
+	gz_trusty_call_notifier_unregister(tctx->trusty_dev, &tctx->call_notifier);
 err_register_notifier:
 err_parse_descr:
 	_remove_devices_locked(tctx);
@@ -865,7 +867,7 @@ static int trusty_task_kick(void *data)
 				&tctx->task_info[TRUSTY_TASK_KICK_ID].run, timeout);
 		if (atomic_read(&tctx->task_info[TRUSTY_TASK_KICK_ID].task_num)) {
 			kick_vqs(tctx);
-			trusty_dump_systrace(tctx->trusty_dev, NULL);
+			gz_trusty_dump_systrace(tctx->trusty_dev, NULL);
 		} else
 			timeout = msecs_to_jiffies(1000);
 	}
@@ -913,7 +915,7 @@ static void trusty_task_default_bind(struct trusty_ctx *tctx, int mode)
 		return;
 	}
 
-	mask = (u32)trusty_fast_call32(tctx->trusty_dev, smcnr_get_cmask,
+	mask = (u32)gz_trusty_fast_call32(tctx->trusty_dev, smcnr_get_cmask,
 			  0, 0, 0);
 	dev_info(tctx->dev, "%s mask=0x%x\n", __func__, mask);
 	if (mask == 0xffffffff)
@@ -1001,7 +1003,8 @@ static int trusty_thread_create(struct trusty_ctx *tctx)
 
 			init_completion(&task_info->rdy[task_cnt]);
 			task_info->fd[task_cnt] =
-				kthread_run(trusty_task_ptr, (void *)tctx, task_name);
+				kthread_run(trusty_task_ptr, (void *)tctx, "%s",
+						task_name);
 			if (IS_ERR(task_info->fd[task_cnt])) {
 				dev_info(tctx->dev, "%s unable create kthread\n", __func__);
 				ret = PTR_ERR(task_info->fd[task_cnt]);
@@ -1111,15 +1114,15 @@ err_thread_create:
 	return ret;
 }
 
-static int trusty_virtio_remove(struct platform_device *pdev)
+static void trusty_virtio_remove(struct platform_device *pdev)
 {
 	struct trusty_ctx *tctx = platform_get_drvdata(pdev);
 
 	dev_info(&pdev->dev, "removing\n");
 
 	/* unregister call notifier and wait until workqueue is done */
-	trusty_call_notifier_unregister(tctx->trusty_dev, &tctx->call_notifier);
-	trusty_callback_notifier_unregister(tctx->trusty_dev,
+	gz_trusty_call_notifier_unregister(tctx->trusty_dev, &tctx->call_notifier);
+	gz_trusty_callback_notifier_unregister(tctx->trusty_dev,
 					&tctx->callback_notifier);
 
 	/* remove virtio devices */
@@ -1136,7 +1139,6 @@ static int trusty_virtio_remove(struct platform_device *pdev)
 
 	/* free context */
 	kfree(tctx);
-	return 0;
 }
 
 static const struct of_device_id trusty_of_match[] = {

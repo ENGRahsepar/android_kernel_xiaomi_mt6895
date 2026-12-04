@@ -8,11 +8,11 @@
 
 #include <linux/device.h>
 #include <linux/of_address.h>
-#include <linux/dma-iommu.h>
 #include <linux/pm_runtime.h>
 #include <linux/remoteproc.h>
 #include "mtk_imgsys-engine.h"
 #include "mtk_imgsys-debug.h"
+/* TODO */
 #include "smi.h"
 
 #define DL_CHECK_ENG_NUM 11
@@ -46,6 +46,7 @@ void __iomem *adlBRegBA;
 void imgsys_main_init(struct mtk_imgsys_dev *imgsys_dev)
 {
 	struct resource adl;
+
 	pr_info("%s: +.\n", __func__);
 
 	imgsysmainRegBA = of_iomap(imgsys_dev->dev->of_node, REG_MAP_E_TOP);
@@ -102,7 +103,11 @@ void imgsys_main_init(struct mtk_imgsys_dev *imgsys_dev)
 		return;
 	}
 
-	of_address_to_resource(imgsys_dev->dev->of_node, REG_MAP_E_ADL_A, &adl);
+	adl.start = 0;
+	if (of_address_to_resource(imgsys_dev->dev->of_node, REG_MAP_E_ADL_A, &adl)) {
+		dev_info(imgsys_dev->dev, "%s: of_address_to_resource fail\n", __func__);
+		return;
+	}
 	if (adl.start) {
 		adlARegBA = of_iomap(imgsys_dev->dev->of_node, REG_MAP_E_ADL_A);
 		if (!adlARegBA) {
@@ -138,16 +143,13 @@ void imgsys_main_set_init(struct mtk_imgsys_dev *imgsys_dev)
 	unsigned int HwIdx = 0;
 	uint32_t count;
 	uint32_t value;
+	int i, num;
 
 	pr_debug("%s: +.\n", __func__);
 
-	mtk_smi_larb_clamp(9, 1);
-	mtk_smi_larb_clamp(10, 1);
-	mtk_smi_larb_clamp(11, 1);
-	mtk_smi_larb_clamp(15, 1);
-	mtk_smi_larb_clamp(22, 1);
-	mtk_smi_larb_clamp(23, 1);
-	mtk_smi_larb_clamp(18, 1);
+	num = imgsys_dev->larbs_num - 1;
+	for (i = 0; i < num; i++)
+		mtk_smi_larb_clamp_and_lock(imgsys_dev->larbs[i], 1);
 
 	iowrite32(0xFFFFFFFF, (void *)(dipRegBA + SW_RST));
 	iowrite32(0xFFFFFFFF, (void *)(dip1RegBA + SW_RST));
@@ -219,13 +221,10 @@ void imgsys_main_set_init(struct mtk_imgsys_dev *imgsys_dev)
 
 	iowrite32(0x00CF00FF, (void *)(imgsysmainRegBA + SW_RST));
 	iowrite32(0x0, (void *)(imgsysmainRegBA + SW_RST));
-	mtk_smi_larb_clamp(9, 0);
-	mtk_smi_larb_clamp(10, 0);
-	mtk_smi_larb_clamp(11, 0);
-	mtk_smi_larb_clamp(15, 0);
-	mtk_smi_larb_clamp(22, 0);
-	mtk_smi_larb_clamp(23, 0);
-	mtk_smi_larb_clamp(18, 0);
+
+	for (i = 0; i < num; i++)
+		mtk_smi_larb_clamp_and_lock(imgsys_dev->larbs[i], 0);
+
 	pr_debug("%s: -.\n", __func__);
 }
 
@@ -285,7 +284,7 @@ void imgsys_debug_dump_routine(struct mtk_imgsys_dev *imgsys_dev,
 	int i = 0;
 
 	dev_info(imgsys_dev->dev,
-			"%s: hw comb set: 0x%lx\n",
+			"%s: hw comb set: 0x%x\n",
 			__func__, hw_comb);
 
 	imgsys_dl_debug_dump(imgsys_dev, hw_comb);
@@ -314,7 +313,6 @@ void imgsys_debug_dump_routine(struct mtk_imgsys_dev *imgsys_dev,
 			imgsys_modules[i].dump(imgsys_dev, hw_comb);
 	}
 }
-EXPORT_SYMBOL(imgsys_debug_dump_routine);
 
 void imgsys_cg_debug_dump(struct mtk_imgsys_dev *imgsys_dev)
 {

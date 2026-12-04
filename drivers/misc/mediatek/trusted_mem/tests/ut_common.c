@@ -22,6 +22,9 @@
 #include <linux/kthread.h>
 #include <linux/completion.h>
 #include <linux/sizes.h>
+#include <linux/dma-heap.h>
+#include <linux/mm.h>
+#include <uapi/linux/dma-heap.h>
 
 #include "private/mld_helper.h"
 #include "private/tmem_error.h"
@@ -33,6 +36,32 @@
 #include "private/ut_cmd.h"
 #include "tests/ut_common.h"
 #include "ssmr/memory_ssmr.h"
+
+#define ONE_STRESS_THREAD (2)
+#define MAX_ALLOC (1000)
+#define MAXORDER (9) //page order: 0~8
+#define KEEPORDER (5)
+#define MAX_STRESS_THREAD (16)
+#define LOW_ORDER_GFP (GFP_HIGHUSER | __GFP_ZERO | __GFP_COMP)
+#define MID_ORDER_GFP (LOW_ORDER_GFP | __GFP_NOWARN)
+#define HIGH_ORDER_GFP                                                         \
+	(((GFP_HIGHUSER | __GFP_ZERO | __GFP_NOWARN | __GFP_NORETRY) &         \
+	  ~__GFP_RECLAIM) |                                                    \
+	 __GFP_COMP)
+
+struct order_t {
+	struct list_head order_list;
+	spinlock_t lock;
+	unsigned long long num;
+	int order;
+	bool req;
+};
+
+static struct order_t *order_arr;
+static struct completion wait_for_trigger;
+static struct task_struct *threads[MAX_STRESS_THREAD];
+static gfp_t order_flags[] = { LOW_ORDER_GFP, MID_ORDER_GFP, HIGH_ORDER_GFP };
+static atomic_t finish_count;
 
 static enum UT_RET_STATE regmgr_state_check(int mem_idx, int region_final_state)
 {
@@ -97,10 +126,11 @@ static enum UT_RET_STATE mem_alloc_variant(enum TRUSTED_MEM_TYPE mem_type,
 					   bool clean, bool un_order_sz_enable)
 {
 	int ret;
-	u32 alignment, chunk_size, handle, ref_count;
+	u32 alignment, chunk_size, ref_count;
 	u32 try_size;
 	u32 max_try_size = SZ_16M;
 	u32 min_alloc_sz = tmem_core_get_min_chunk_size(mem_type);
+	u64 handle;
 
 	for (chunk_size = min_alloc_sz; chunk_size <= max_try_size;
 	     chunk_size *= 2) {
@@ -149,7 +179,8 @@ enum UT_RET_STATE mem_alloc_simple_test(enum TRUSTED_MEM_TYPE mem_type,
 					int un_order_sz_cfg)
 {
 	int ret;
-	u32 handle, ref_count;
+	u32 ref_count;
+	u64 handle;
 	bool un_order_sz_enable =
 		(un_order_sz_cfg == MEM_UNORDER_SIZE_TEST_CFG_ENABLE);
 
@@ -178,16 +209,244 @@ enum UT_RET_STATE mem_alloc_simple_test(enum TRUSTED_MEM_TYPE mem_type,
 	return UT_STATE_PASS;
 }
 
+int ut_multi_thread(void *from)
+{
+	struct page *page = NULL, *tmpage = NULL;
+	struct order_t *order_i = (struct order_t *)from;
+	unsigned long long req_num = order_i->num;
+	bool req_status = order_i->req;
+	int count, entry, gfp_flag_index;
+	gfp_t gfp_flag;
+
+	allow_signal(SIGKILL|SIGSTOP);
+
+	wait_for_completion(&wait_for_trigger);
+
+	pr_debug("[cpu_num -> %d], req_num=%llu\n", smp_processor_id(),
+		 req_num);
+	if (req_status) {
+		gfp_flag_index = order_i->order / 3;
+		gfp_flag = order_flags[gfp_flag_index];
+		// gfp_flag = order_mvable_flags[gfp_flag_index];
+		while (req_num > 0) {
+			page = alloc_pages(gfp_flag, order_i->order);
+			if (!page) {
+				pr_debug("Failed to alloc pages, order:%d\n",
+					 order_i->order);
+				order_i->req = false;
+				goto out;
+			}
+			list_add_tail(&page->lru, &order_i->order_list);
+			req_num -= 1;
+		}
+	}
+
+out:
+	count = 1;
+	entry = (SZ_2M / 2) / (SZ_4K * int_pow(2, order_i->order));
+	pr_debug("Free pages order:%d, entry:%d\n", order_i->order, entry);
+	list_for_each_entry_safe (page, tmpage, &order_i->order_list, lru) {
+		if (order_i->order > KEEPORDER || count % entry != 0) {
+			list_del(&page->lru);
+			__free_pages(page, compound_order(page));
+		}
+		count++;
+	}
+
+	if (!order_i->req)
+		order_i->req = true;
+	atomic_inc(&finish_count);
+
+	return 0;
+}
+
+int ut_multi_thread_memory_order_free_UT(void)
+{
+	unsigned long long count = 0;
+	struct page *page, *tmpage;
+	int i;
+
+	for (i = 0; i < MAXORDER; ++i) {
+		count = 0;
+		list_for_each_entry_safe (
+			page, tmpage, &order_arr[i].order_list, lru) {
+			list_del(&page->lru);
+			__free_pages(page, compound_order(page));
+			count++;
+		}
+		pr_info("Free pages order[%d]: %llu\n",
+			order_arr[i].order, count);
+	}
+	pr_info("Memory Each Order Free UT DONE\n");
+
+	return 0;
+}
+
+int ut_multi_thread_memory_fragment_UT(void)
+{
+	int i, loop_count;
+	uint32_t ut_loop;
+
+	ut_loop = 1;
+
+	loop_count = 0;
+	while (loop_count <= ut_loop) {
+		for (i = 0; i < MAXORDER; i++) {
+			threads[i] = kthread_create(
+				ut_multi_thread, (void *)&order_arr[i],
+				"stress_test_multi_thread_sec_heap_alloc");
+			wake_up_process(threads[i]);
+		}
+		complete_all(&wait_for_trigger);
+		do {
+			wfi();
+		} while (atomic_read(&finish_count) != MAXORDER);
+		atomic_set(&finish_count, 0);
+		loop_count++;
+	}
+	pr_info("Memory Fragmentatation UT DONE\n");
+
+	return 0;
+}
+
+int mtk_mem_frag_ut_init(void)
+{
+	int i, size;
+
+	size = MAXORDER * sizeof(struct order_t);
+	order_arr = kzalloc(size, GFP_KERNEL);
+	for (i = 0; i < MAXORDER; ++i) {
+		INIT_LIST_HEAD(&order_arr[i].order_list);
+		spin_lock_init(&order_arr[i].lock);
+		order_arr[i].num = int_pow(MAXORDER + 1 - i, 6) / 2;
+		order_arr[i].order = i;
+		order_arr[i].req = true;
+		pr_info("Set order_arr[%d].num: %llu\n", i, order_arr[i].num);
+	}
+	atomic_set(&finish_count, 0);
+	init_completion(&wait_for_trigger);
+
+	return 0;
+}
+
+
+enum UT_RET_STATE mem_order_free_test(void)
+{
+	mtk_mem_frag_ut_init();
+	ut_multi_thread_memory_order_free_UT();
+	kfree(order_arr);
+
+	return UT_STATE_PASS;
+}
+
+enum UT_RET_STATE mem_fragmentation_test(void)
+{
+	mtk_mem_frag_ut_init();
+	ut_multi_thread_memory_fragment_UT();
+	kfree(order_arr);
+
+	return UT_STATE_PASS;
+}
+
+int ut_multi_thread_mtkSecHeap(void *from)
+{
+	struct dma_heap *dma_heap;
+	struct dma_buf *ut_dmabuf;
+	// u64 randon = 0;
+	char sec_heap_name[32];
+	int i;
+	int loop;
+	u64 size;
+
+	strcpy(sec_heap_name, "mtk_svp_page-uncached");
+	loop = MAX_ALLOC;
+
+	for (i = 0; i < loop; i++) {
+		dma_heap = dma_heap_find(sec_heap_name);
+		if (!dma_heap) {
+			pr_info("heap_find fail\n");
+			goto sec_out1;
+		}
+		size = get_random_u64() % 0x100000;
+		ut_dmabuf = dma_heap_buffer_alloc(dma_heap, size,
+						  O_RDWR | O_CLOEXEC,
+						  DMA_HEAP_VALID_HEAP_FLAGS);
+		dma_heap_put(dma_heap);
+		if (IS_ERR(ut_dmabuf)) {
+			pr_info("dma_buf allocated fail PTR_ERR = %ld\n",
+				PTR_ERR(ut_dmabuf));
+			goto sec_out1;
+		}
+		dma_heap_buffer_free(ut_dmabuf);
+	}
+
+sec_out1:
+
+	strscpy(sec_heap_name, "mtk_prot_page-uncached");
+	loop = MAX_ALLOC;
+
+	for (i = 0; i < loop; i++) {
+		dma_heap = dma_heap_find(sec_heap_name);
+		if (!dma_heap) {
+			pr_info("heap_find fail\n");
+			goto sec_out2;
+		}
+		size = get_random_u64() % 0x200000;
+		ut_dmabuf = dma_heap_buffer_alloc(dma_heap, size,
+						  O_RDWR | O_CLOEXEC,
+						  DMA_HEAP_VALID_HEAP_FLAGS);
+		dma_heap_put(dma_heap);
+		if (IS_ERR(ut_dmabuf)) {
+			pr_info("dma_buf allocated fail PTR_ERR = %ld\n",
+				PTR_ERR(ut_dmabuf));
+			goto sec_out2;
+		}
+		dma_heap_buffer_free(ut_dmabuf);
+	}
+
+sec_out2:
+
+	strscpy(sec_heap_name, "mtk_wfd_page-uncached", sizeof(sec_heap_name));
+	loop = MAX_ALLOC;
+
+	for (i = 0; i < loop; i++) {
+		dma_heap = dma_heap_find(sec_heap_name);
+		if (!dma_heap) {
+			pr_info("heap_find fail\n");
+			goto sec_out3;
+		}
+		size = get_random_u64() % 0x5000;
+		ut_dmabuf = dma_heap_buffer_alloc(dma_heap, size,
+						  O_RDWR | O_CLOEXEC,
+						  DMA_HEAP_VALID_HEAP_FLAGS);
+		dma_heap_put(dma_heap);
+		if (IS_ERR(ut_dmabuf)) {
+			pr_info("dma_buf allocated fail PTR_ERR = %ld\n",
+				PTR_ERR(ut_dmabuf));
+			goto sec_out3;
+		}
+		dma_heap_buffer_free(ut_dmabuf);
+	}
+
+sec_out3:
+	return 0;
+}
+
 enum UT_RET_STATE mem_alloc_page_test(enum TRUSTED_MEM_TYPE mem_type,
 					u8 *mem_owner, int region_final_state,
 					int un_order_sz_cfg)
 {
-	int ret;
-	u32 handle, ref_count;
+	int i;
 
-	ret = tmem_core_alloc_chunk(mem_type, 0, SZ_1G + SZ_512M + SZ_16M, &ref_count,
-				    &handle, mem_owner, 0, 0);
-	ASSERT_NE(0, ret, "alloc status check");
+	pr_info("%s:%d\n", __func__, __LINE__);
+
+	for (i = 0; i < ONE_STRESS_THREAD; i++) {
+		threads[i] = kthread_create(
+			ut_multi_thread_mtkSecHeap, NULL,
+			"stress_test_multi_thread_sec_heap_alloc");
+		pr_info("thread[%d]=%llx\n", i, (u64)threads[i]);
+		wake_up_process(threads[i]);
+	}
 
 	return UT_STATE_PASS;
 }
@@ -197,8 +456,9 @@ enum UT_RET_STATE mem_alloc_alignment_test(enum TRUSTED_MEM_TYPE mem_type,
 					   int region_final_state)
 {
 	int ret;
-	u32 alignment, chunk_size, handle, ref_count;
+	u32 alignment, chunk_size, ref_count;
 	u32 min_chunk_sz = tmem_core_get_min_chunk_size(mem_type);
+	u64 handle;
 
 	/* alignment is less than size, we expect result by defines:
 	 * expect fail if TMEM_SMALL_ALIGNMENT_AUTO_ADJUST is not defined
@@ -243,7 +503,7 @@ enum UT_RET_STATE mem_alloc_alignment_test(enum TRUSTED_MEM_TYPE mem_type,
 	return UT_STATE_PASS;
 }
 
-static u32 *g_mem_handle_list;
+static u64 *g_mem_handle_list;
 enum UT_RET_STATE mem_handle_list_init(enum TRUSTED_MEM_TYPE mem_type)
 {
 	int max_pool_size = tmem_core_get_max_pool_size(mem_type);
@@ -253,7 +513,7 @@ enum UT_RET_STATE mem_handle_list_init(enum TRUSTED_MEM_TYPE mem_type)
 
 	if (INVALID(g_mem_handle_list)) {
 		g_mem_handle_list =
-			mld_kmalloc(sizeof(u32) * max_handle_cnt, GFP_KERNEL);
+			mld_kmalloc(sizeof(u64) * max_handle_cnt, GFP_KERNEL);
 	}
 	ASSERT_NOTNULL(g_mem_handle_list, "alloc memory for mem handles");
 
@@ -269,7 +529,7 @@ static enum UT_RET_STATE mem_handle_list_re_init(enum TRUSTED_MEM_TYPE mem_type,
 	mem_handle_list_deinit();
 	if (INVALID(g_mem_handle_list)) {
 		g_mem_handle_list =
-			mld_kmalloc(sizeof(u32) * max_handle_cnt, GFP_KERNEL);
+			mld_kmalloc(sizeof(u64) * max_handle_cnt, GFP_KERNEL);
 	}
 	ASSERT_NOTNULL(g_mem_handle_list, "alloc memory for mem handles");
 
@@ -301,7 +561,7 @@ mem_alloc_saturation_variant(enum TRUSTED_MEM_TYPE mem_type, u8 *mem_owner,
 	int ret;
 	int chunk_num;
 	u32 alignment = 0, chunk_size, ref_count;
-	u32 one_more_handle;
+	u64 one_more_handle;
 	int max_pool_size = tmem_core_get_max_pool_size(mem_type);
 	int max_items;
 	u32 min_chunk_sz = get_saturation_test_min_chunk_size(mem_type);
@@ -325,19 +585,29 @@ mem_alloc_saturation_variant(enum TRUSTED_MEM_TYPE mem_type, u8 *mem_owner,
 
 			if (mem_type == TRUSTED_MEM_SVP_REGION) {
 				/* test trusted_mem_api_query_pa() iff svp enable */
-				if (is_svp_on_mtee()) {
-					tmem_query_gz_handle_to_pa(mem_type, alignment, chunk_size,
-						&ref_count, &g_mem_handle_list[chunk_num],
-						mem_owner, 0, 0, &phy_addr);
-					pr_info("trusted_mem_api_query_pa(): \
-						gz_handle=0x%x, pa=0x%lx\n",
+				if (is_svp_on_mtee() && is_ffa_enabled()) {
+					tmem_query_ffa_handle_to_pa(g_mem_handle_list[chunk_num],
+						&phy_addr);
+					pr_info("ffa_handle_to_pa: ffa_handle=0x%llx, pa=0x%llx\n",
 						g_mem_handle_list[chunk_num], phy_addr);
-                                } else {
-					tmem_query_sec_handle_to_pa(mem_type, alignment, chunk_size,
-						&ref_count, &g_mem_handle_list[chunk_num],
+				} else if (is_svp_on_mtee()) {
+					tmem_query_gz_handle_to_pa(mem_type, alignment, chunk_size,
+						&ref_count, (u32 *)&g_mem_handle_list[chunk_num],
 						mem_owner, 0, 0, &phy_addr);
-					pr_info("trusted_mem_api_query_pa(): \
-						sec_handle=0x%x, pa=0x%lx\n",
+					pr_info("gz_handle_query_pa: gz_handle=0x%llx, pa=0x%llx\n",
+						g_mem_handle_list[chunk_num], phy_addr);
+				} else {
+					tmem_query_sec_handle_to_pa(mem_type, alignment, chunk_size,
+						&ref_count, (u32 *)&g_mem_handle_list[chunk_num],
+						mem_owner, 0, 0, &phy_addr);
+					pr_info("sec_handle_query_pa: sec_handle=0x%llx, pa=0x%llx\n",
+						g_mem_handle_list[chunk_num], phy_addr);
+				}
+			} else if (mem_type == TRUSTED_MEM_PROT_REGION) {
+				if (is_ffa_enabled()) {
+					tmem_query_ffa_handle_to_pa(g_mem_handle_list[chunk_num],
+						&phy_addr);
+					pr_info("ffa_handle_to_pa: ffa_handle=0x%llx, pa=0x%llx\n",
 						g_mem_handle_list[chunk_num], phy_addr);
 				}
 			}
@@ -393,10 +663,11 @@ mem_regmgr_region_defer_off_test(enum TRUSTED_MEM_TYPE mem_type, u8 *mem_owner,
 				 int region_final_state)
 {
 	int ret;
-	u32 handle, ref_count;
+	u32 ref_count;
 	int defer_ms = (REGMGR_REGION_DEFER_OFF_DELAY_MS - 100);
 	int defer_end_ms = (REGMGR_REGION_DEFER_OFF_OPERATION_LATENCY_MS + 100);
 	u32 min_chunk_sz = tmem_core_get_min_chunk_size(mem_type);
+	u64 handle;
 
 	/* alloc op will turn on regmgr region */
 	ret = tmem_core_alloc_chunk(mem_type, min_chunk_sz, min_chunk_sz,
@@ -445,8 +716,9 @@ static enum UT_RET_STATE mem_delay_after_free(enum TRUSTED_MEM_TYPE mem_type,
 {
 	int ret;
 	int chunk_num;
-	u32 handle, ref_count;
+	u32 ref_count;
 	u32 min_chunk_sz = tmem_core_get_min_chunk_size(mem_type);
+	u64 handle;
 
 	for (chunk_num = 0; chunk_num < alloc_cnt; chunk_num++) {
 		ret = tmem_core_alloc_chunk(mem_type, 0, min_chunk_sz,
@@ -544,7 +816,7 @@ struct mem_thread_param {
 	char name[MEM_THREAD_NAME_LEN];
 	int alloc_chunk_size;
 	int alloc_total_size;
-	u32 *handle_list;
+	u64 *handle_list;
 	int thread_id;
 	bool running;
 	enum TRUSTED_MEM_TYPE mem_type;
@@ -591,6 +863,7 @@ static enum UT_RET_STATE mem_create_run_thread(enum TRUSTED_MEM_TYPE mem_type)
 {
 	int idx;
 	int chunk_cnt;
+	int ret;
 	u32 min_alloc_sz = tmem_core_get_min_chunk_size(mem_type);
 	u32 max_total_sz =
 		tmem_core_get_max_pool_size(mem_type) / MEM_SPAWN_THREAD_COUNT;
@@ -603,8 +876,11 @@ static enum UT_RET_STATE mem_create_run_thread(enum TRUSTED_MEM_TYPE mem_type)
 	for (idx = 0; idx < MEM_SPAWN_THREAD_COUNT; idx++) {
 		memset(&thread_param[mem_type][idx], 0x0,
 		       sizeof(struct mem_thread_param));
-		snprintf(thread_param[mem_type][idx].name, MEM_THREAD_NAME_LEN,
+		ret = snprintf(thread_param[mem_type][idx].name, MEM_THREAD_NAME_LEN,
 			 "mem%d_thread_%d", mem_type, idx);
+		if (ret)
+			pr_debug("[UT_TEST] snprintf fail\n");
+
 		thread_param[mem_type][idx].mem_type = mem_type;
 		thread_param[mem_type][idx].alloc_chunk_size = min_alloc_sz;
 		thread_param[mem_type][idx].alloc_total_size = max_total_sz;
@@ -613,7 +889,7 @@ static enum UT_RET_STATE mem_create_run_thread(enum TRUSTED_MEM_TYPE mem_type)
 		thread_param[mem_type][idx].running = false;
 		thread_param[mem_type][idx].thread_id = idx;
 		thread_param[mem_type][idx].handle_list =
-			mld_kmalloc(sizeof(u32) * chunk_cnt, GFP_KERNEL);
+			mld_kmalloc(sizeof(u64) * chunk_cnt, GFP_KERNEL);
 		ASSERT_NOTNULL(thread_param[mem_type][idx].handle_list,
 			       "create handle list");
 		init_completion(&thread_param[mem_type][idx].comp);
@@ -621,7 +897,7 @@ static enum UT_RET_STATE mem_create_run_thread(enum TRUSTED_MEM_TYPE mem_type)
 		mem_kthread[mem_type][idx] =
 			kthread_run(mem_thread_alloc_test,
 				    (void *)&thread_param[mem_type][idx],
-				    thread_param[mem_type][idx].name);
+				    "%s", thread_param[mem_type][idx].name);
 		if (IS_ERR(mem_kthread[mem_type][idx]))
 			ASSERT_NOTNULL(NULL, "create kthread");
 		thread_param[mem_type][idx].running = true;
@@ -684,11 +960,12 @@ mem_alloc_mixed_size_test_with_alignment(enum TRUSTED_MEM_TYPE mem_type,
 	int chunk_idx;
 	u32 try_size;
 	u32 max_try_size = SZ_16M;
-	u32 handle, ref_count;
+	u32 ref_count;
 	u32 max_pool_size = tmem_core_get_max_pool_size(mem_type);
 	u32 next_free_pos = 0x0;
 	int remained_free_size;
 	u32 used_size;
+	u64 handle;
 
 	if (!is_mtee_mchunks(mem_type))
 		return UT_STATE_FAIL;

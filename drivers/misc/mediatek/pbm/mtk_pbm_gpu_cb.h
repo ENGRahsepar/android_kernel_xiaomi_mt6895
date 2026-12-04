@@ -13,8 +13,7 @@ struct pbm_gpu_callback_table {
 	unsigned int (*get_min_pb)(enum gpufreq_target);
 	unsigned int (*get_cur_pb)(enum gpufreq_target);
 	unsigned int (*get_cur_vol)(enum gpufreq_target);
-	int (*get_opp_by_pb)(enum gpufreq_target, unsigned int);
-	int (*set_limit)(enum gpufreq_target, enum gpuppm_limiter, int, int);
+	int (*set_limit)(enum gpufreq_target, enum gpuppm_limiter, int ceiling, int floor);
 };
 #endif
 

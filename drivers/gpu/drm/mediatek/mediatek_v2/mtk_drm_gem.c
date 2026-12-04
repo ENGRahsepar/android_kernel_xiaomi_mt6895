@@ -6,17 +6,25 @@
 #include <drm/drm_gem.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
-#include <drm/mediatek_drm.h>
+#include <uapi/drm/mediatek_drm.h>
 #include <linux/iommu.h>
+#include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_prime.h>
 #include <linux/kmemleak.h>
+#include <linux/dma-heap.h>
+#include <uapi/linux/dma-heap.h>
+#include <linux/dma-direction.h>
+#include <linux/scatterlist.h>
 
 #include "mtk_drm_drv.h"
 #include "mtk_drm_gem.h"
 #include "mtk_fence.h"
 #include "mtk_drm_session.h"
 #include "mtk_drm_mmp.h"
+#include "iommu_debug.h"
 #include <soc/mediatek/smi.h>
+#include "slbc_ops.h"
+#include "mtk_heap.h"
 #ifdef IF_ZERO
 #include "mt_iommu.h"
 #include "mtk_iommu_ext.h"
@@ -27,7 +35,11 @@
 #include "../mml/mtk-mml-driver.h"
 #include <linux/of_platform.h>
 
-extern bool g_mml_debug;
+static const struct drm_gem_object_funcs mtk_drm_gem_object_funcs = {
+	.free = mtk_drm_gem_free_object,
+	.get_sg_table = mtk_gem_prime_get_sg_table,
+	.vm_ops = &drm_gem_dma_vm_ops,
+};
 
 static struct mtk_drm_gem_obj *mtk_drm_gem_init(struct drm_device *dev,
 						unsigned long size)
@@ -40,6 +52,8 @@ static struct mtk_drm_gem_obj *mtk_drm_gem_init(struct drm_device *dev,
 	mtk_gem_obj = kzalloc(sizeof(*mtk_gem_obj), GFP_KERNEL);
 	if (!mtk_gem_obj)
 		return ERR_PTR(-ENOMEM);
+
+	mtk_gem_obj->base.funcs = &mtk_drm_gem_object_funcs;
 
 	ret = drm_gem_object_init(dev, &mtk_gem_obj->base, size);
 	if (ret != 0) {
@@ -64,7 +78,8 @@ static struct sg_table *mtk_gem_vmap_pa(struct mtk_drm_gem_obj *mtk_gem,
 	struct page **pages;
 	pgprot_t pgprot;
 	void *va_align;
-	struct sg_table *sgt;
+	struct sg_table *sgt = NULL;
+	int ret = 0;
 	unsigned long attrs;
 
 	size = mtk_gem->size;
@@ -73,8 +88,10 @@ static struct sg_table *mtk_gem_vmap_pa(struct mtk_drm_gem_obj *mtk_gem,
 	npages = sz_align / PAGE_SIZE;
 
 	pages = kmalloc_array(npages, sizeof(struct page *), GFP_KERNEL);
-	if (!pages)
+	if (!pages) {
+		DDPPR_ERR("pages creation failed\n");
 		return NULL;
+	}
 
 	pgprot = cached ? PAGE_KERNEL : pgprot_writecombine(PAGE_KERNEL);
 	for (i = 0; i < npages; i++)
@@ -84,13 +101,23 @@ static struct sg_table *mtk_gem_vmap_pa(struct mtk_drm_gem_obj *mtk_gem,
 
 	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
 	if (!sgt) {
+		kfree(pages);
+		vunmap(va_align);
 		DDPPR_ERR("sgt creation failed\n");
 		return NULL;
 	}
 
-	sg_alloc_table_from_pages(sgt, pages, npages, 0, size, GFP_KERNEL);
+	ret = sg_alloc_table_from_pages(sgt, pages, npages, 0, size, GFP_KERNEL);
+
+	if (ret < 0) {
+		DDPPR_ERR("sg_alloc_table_from_pages failed with ret %d\n", ret);
+		kfree(pages);
+		kfree(sgt);
+		vunmap(va_align);
+		return NULL;
+	}
 	attrs = DMA_ATTR_SKIP_CPU_SYNC;
-	dma_map_sg_attrs(dev, sgt->sgl, sgt->nents, 0, attrs);
+	dma_map_sg_attrs(mtk_smmu_get_shared_device(dev), sgt->sgl, sgt->nents, 0, attrs);
 	*fb_pa = sg_dma_address(sgt->sgl);
 
 	mtk_gem->cookie = va_align;
@@ -110,7 +137,7 @@ static inline void *mtk_gem_dma_alloc(struct device *dev, size_t size,
 	DDPINFO("D_ALLOC:%s[%d], dma:0x%p, size:%ld\n", name, line,
 			dma_handle, size);
 	DRM_MMP_EVENT_START(dma_alloc, line, 0);
-	va = dma_alloc_attrs(dev, size, dma_handle,
+	va = dma_alloc_attrs(mtk_smmu_get_shared_device(dev), size, dma_handle,
 					flag, attrs);
 
 	DRM_MMP_EVENT_END(dma_alloc, (unsigned long)dma_handle,
@@ -127,7 +154,7 @@ static inline void mtk_gem_dma_free(struct device *dev, size_t size,
 			dma_handle, size);
 	DRM_MMP_EVENT_START(dma_free, (unsigned long)dma_handle,
 			(unsigned long)size);
-	dma_free_attrs(dev, size, cpu_addr, dma_handle,
+	dma_free_attrs(mtk_smmu_get_shared_device(dev), size, cpu_addr, dma_handle,
 					attrs);
 
 	DRM_MMP_EVENT_END(dma_free, line, 0);
@@ -150,7 +177,10 @@ struct mtk_drm_gem_obj *mtk_drm_fb_gem_insert(struct drm_device *dev,
 
 	obj = &mtk_gem->base;
 
-	mtk_gem->size = size;
+	if (vramsize == 0)
+		mtk_gem->size = size;
+	else
+		mtk_gem->size = vramsize;
 	mtk_gem->dma_attrs = DMA_ATTR_WRITE_COMBINE;
 
 	sgt = mtk_gem_vmap_pa(mtk_gem, fb_base, 0, dev->dev, &fb_pa);
@@ -166,8 +196,8 @@ struct mtk_drm_gem_obj *mtk_drm_fb_gem_insert(struct drm_device *dev,
 	mtk_gem->kvaddr = mtk_gem->cookie;
 	mtk_gem->sg = sgt;
 
-	DDPINFO("%s cookie = %p dma_addr = %pad size = %zu\n", __func__,
-		mtk_gem->cookie, &mtk_gem->dma_addr, size);
+	DDPINFO("%s cookie = %p dma_addr = %p size = %zu vramsize = %d\n",
+		__func__, mtk_gem->cookie, &mtk_gem->dma_addr, size, vramsize);
 
 	return mtk_gem;
 }
@@ -176,12 +206,17 @@ void mtk_drm_fb_gem_release(struct drm_device *dev)
 {
 	struct mtk_drm_private *priv = dev->dev_private;
 	struct mtk_drm_gem_obj *mtk_gem = priv->fb_info.fb_gem;
+	struct sg_table *sg = mtk_gem->sg;
 
-	sg_free_table(mtk_gem->sg);
+	dma_unmap_sg_attrs(mtk_smmu_get_shared_device(dev->dev), sg->sgl, sg->nents,
+			DMA_BIDIRECTIONAL, DMA_ATTR_SKIP_CPU_SYNC);
+	sg_free_table(sg);
+	vunmap(mtk_gem->kvaddr);
 	drm_gem_object_release(&mtk_gem->base);
 
 	kfree(mtk_gem->sg);
 	kfree(mtk_gem);
+	priv->fb_info.fb_gem = NULL;
 }
 
 struct mtk_drm_gem_obj *mtk_drm_gem_create(struct drm_device *dev, size_t size,
@@ -228,10 +263,82 @@ err_gem_free:
 	return ERR_PTR(ret);
 }
 
+struct mtk_drm_gem_obj *mtk_drm_gem_create_from_heap(struct drm_device *dev,
+				       const char *heap, size_t size)
+{
+	struct mtk_drm_private *priv = dev->dev_private;
+	struct mtk_drm_gem_obj *mtk_gem;
+	struct drm_gem_object *obj;
+	struct dma_heap *dma_heap;
+	struct dma_buf *dma_buf;
+	struct dma_buf_attachment *attach;
+	struct sg_table *sgt;
+	struct iosys_map map = {};
+	int ret;
+
+	mtk_gem = mtk_drm_gem_init(dev, size);
+	if (IS_ERR(mtk_gem))
+		return ERR_CAST(mtk_gem);
+
+	obj = &mtk_gem->base;
+
+	dma_heap = dma_heap_find(heap);
+	if (!dma_heap) {
+		DDPPR_ERR("heap find fail\n");
+		goto err_gem_free;
+	}
+	dma_buf = dma_heap_buffer_alloc(dma_heap, size,
+			O_RDWR | O_CLOEXEC, DMA_HEAP_VALID_HEAP_FLAGS);
+	if (IS_ERR(dma_buf)) {
+		DDPPR_ERR("buffer alloc fail\n");
+		dma_heap_put(dma_heap);
+		goto err_gem_free;
+	}
+	dma_heap_put(dma_heap);
+
+	attach = dma_buf_attach(dma_buf, priv->dma_dev);
+	if (IS_ERR(attach)) {
+		DDPPR_ERR("attach fail, return\n");
+		dma_heap_buffer_free(dma_buf);
+		goto err_gem_free;
+	}
+	sgt = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
+	if (IS_ERR(sgt)) {
+		DDPPR_ERR("map failed, detach and return\n");
+		dma_buf_detach(dma_buf, attach);
+		dma_heap_buffer_free(dma_buf);
+		goto err_gem_free;
+	}
+	mtk_gem->dma_addr = sg_dma_address(sgt->sgl);
+	mtk_gem->sg = sgt;
+	mtk_gem->size = dma_buf->size;
+	ret = dma_buf_vmap_unlocked(dma_buf, &map);
+	if (ret) {
+		DDPPR_ERR("map failed\n");
+		/* svp buff can not be mapped */
+		//dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
+		//dma_buf_detach(dma_buf, attach);
+		//dma_heap_buffer_free(dma_buf);
+		mtk_gem->kvaddr = NULL;
+	} else
+		mtk_gem->kvaddr = map.vaddr;
+
+	return mtk_gem;
+
+err_gem_free:
+	drm_gem_object_release(obj);
+	kfree(mtk_gem);
+	return NULL;
+}
+
 void mtk_drm_gem_free_object(struct drm_gem_object *obj)
 {
 	struct mtk_drm_gem_obj *mtk_gem = to_mtk_gem_obj(obj);
 	struct mtk_drm_private *priv = obj->dev->dev_private;
+	DRM_MMP_MARK(ion_import_free,
+		(unsigned long)mtk_gem->dma_addr,
+		(unsigned long)((unsigned long long)(mtk_gem->dma_addr >> 4 & 0x030000000ul)
+		| mtk_gem->size));
 
 	if (mtk_gem->sg)
 		drm_prime_gem_destroy(obj, mtk_gem->sg);
@@ -316,11 +423,11 @@ static int mtk_drm_gem_object_mmap(struct drm_gem_object *obj,
 	 * dma_alloc_attrs() allocated a struct page table for mtk_gem, so clear
 	 * VM_PFNMAP flag that was set by drm_gem_mmap_obj()/drm_gem_mmap().
 	 */
-	vma->vm_flags &= ~VM_PFNMAP;
+	vm_flags_clear(vma, VM_PFNMAP);
 	vma->vm_pgoff = 0;
 
-	ret = dma_mmap_attrs(priv->dma_dev, vma, mtk_gem->cookie,
-			     mtk_gem->dma_addr, obj->size, mtk_gem->dma_attrs);
+	ret = dma_mmap_attrs(mtk_smmu_get_shared_device(priv->dma_dev), vma,
+			mtk_gem->cookie, mtk_gem->dma_addr, obj->size, mtk_gem->dma_attrs);
 	if (ret)
 		drm_gem_vm_close(vma);
 
@@ -350,6 +457,35 @@ int mtk_drm_gem_mmap(struct file *filp, struct vm_area_struct *vma)
 	obj = vma->vm_private_data;
 
 	return mtk_drm_gem_object_mmap(obj, vma);
+}
+
+void mtk_drm_invalidate_slc(struct dma_buf *buf_hnd)
+{
+	int gid;
+
+	gid = dma_buf_get_gid(buf_hnd);
+	if (gid < 0)
+		return;
+
+	DDPDBG("%s gid:%d\n", __func__, gid);
+	slbc_invalidate(ID_OVL_R, gid);
+	slbc_gid_release(ID_OVL_R, gid);
+}
+
+void mtk_drm_validate_slc(struct dma_buf *buf_hnd)
+{
+	struct slbc_gid_data slbc_data = {0};
+	int gid = 0;
+
+	gid = dma_buf_get_gid(buf_hnd);
+	if (gid < 0)
+		return;
+
+	DDPDBG("%s gid:%d\n", __func__, gid);
+	slbc_data.dma_size = buf_hnd->size;
+	slbc_data.sign = SLC_DATA_MAGIC;
+	slbc_gid_request(ID_OVL_R, &gid, &slbc_data);
+	slbc_validate(ID_OVL_R, gid);
 }
 
 void mtk_drm_gem_ion_free_handle(struct dma_buf *buf_hnd,
@@ -413,8 +549,8 @@ struct sg_table *mtk_gem_prime_get_sg_table(struct drm_gem_object *obj)
 		return ERR_PTR(-ENOMEM);
 	}
 
-	ret = dma_get_sgtable_attrs(priv->dma_dev, sgt, mtk_gem->cookie,
-				    mtk_gem->dma_addr, obj->size,
+	ret = dma_get_sgtable_attrs(mtk_smmu_get_shared_device(priv->dma_dev), sgt,
+					mtk_gem->cookie, mtk_gem->dma_addr, obj->size,
 				    mtk_gem->dma_attrs);
 	if (ret) {
 		DDPPR_ERR("failed to allocate sgt, %d\n", ret);
@@ -430,12 +566,24 @@ struct sg_table *mtk_gem_prime_get_sg_table(struct drm_gem_object *obj)
 	return sgt;
 }
 
+struct drm_gem_object *mtk_gem_prime_import(struct drm_device *dev,
+					    struct dma_buf *dma_buf)
+{
+	struct mtk_drm_private *private = dev_get_drvdata(dev->dev);
+
+	if (!private->attach_share_dev)
+		private->attach_share_dev = mtk_smmu_get_shared_device(dev->dev);
+
+	return drm_gem_prime_import_dev(dev, dma_buf,
+		private->attach_share_dev);
+}
+
 struct drm_gem_object *
 mtk_gem_prime_import_sg_table(struct drm_device *dev,
 			      struct dma_buf_attachment *attach,
 			      struct sg_table *sg)
 {
-	struct mtk_drm_gem_obj *mtk_gem;
+	struct mtk_drm_gem_obj *mtk_gem = NULL;
 #ifdef IF_ZERO
 	int ret;
 	struct scatterlist *s;
@@ -448,13 +596,19 @@ mtk_gem_prime_import_sg_table(struct drm_device *dev,
 			dev,
 			attach,
 			sg);
-	mtk_gem = mtk_drm_gem_init(dev, attach->dmabuf->size);
+	if (attach && attach->dmabuf)
+		mtk_gem = mtk_drm_gem_init(dev, attach->dmabuf->size);
 
 	if (IS_ERR(mtk_gem)) {
 		DDPPR_ERR("%s:%d mtk_gem error:0x%p\n",
 				__func__, __LINE__,
 				mtk_gem);
 		return ERR_PTR(PTR_ERR(mtk_gem));
+	} else if (!mtk_gem) {
+		DDPPR_ERR("%s:%d mtk_gem error:0x%p\n",
+				__func__, __LINE__,
+				mtk_gem);
+		return ERR_PTR(-ENOMEM);
 	}
 
 #ifdef IF_ZERO
@@ -479,11 +633,17 @@ mtk_gem_prime_import_sg_table(struct drm_device *dev,
 		goto err_gem_free;
 	}
 #endif
-
-	mtk_gem->sec = false;
+	if (disp_sec_cb.cb != NULL && attach->dmabuf)
+		mtk_gem->sec = disp_sec_cb.cb(DISP_SEC_CHECK, NULL, 0, attach->dmabuf);
+	else
+		mtk_gem->sec = false;
 	mtk_gem->dma_addr = sg_dma_address(sg->sgl);
 	mtk_gem->size = attach->dmabuf->size;
 	mtk_gem->sg = sg;
+	DRM_MMP_MARK(ion_import_dma,
+		(unsigned long)mtk_gem->dma_addr,
+		(unsigned long)((unsigned long long)(mtk_gem->dma_addr >> 4 & 0x030000000ul)
+		| mtk_gem->size));
 
 	DDPDBG("%s:%d sec:%d, addr:0x%llx, size:%ld, sg:0x%p -\n",
 			__func__, __LINE__,
@@ -565,7 +725,7 @@ static void prepare_output_buffer(struct drm_device *dev,
 
 	/* create second fence for WDMA when decouple mirror mode */
 	buf->layer_id = mtk_fence_get_interface_timeline_id();
-	output_buf = mtk_fence_prepare_buf(dev, buf);
+	output_buf = mtk_fence_prepare_buf(dev, buf, false, NULL, false, NULL);
 	if (output_buf) {
 		buf->interface_fence_fd = output_buf->fence;
 		buf->interface_index = output_buf->idx;
@@ -590,7 +750,7 @@ int mtk_gem_submit_ioctl(struct drm_device *dev, void *data,
 		args->layer_id = mtk_fence_get_output_timeline_id();
 
 	if (args->layer_en) {
-		buf = mtk_fence_prepare_buf(dev, args);
+		buf = mtk_fence_prepare_buf(dev, args, false, NULL, false, NULL);
 		if (buf != NULL) {
 			args->fence_fd = buf->fence;
 			args->index = buf->idx;
@@ -628,7 +788,7 @@ void print_mml_frame_buffer(struct mml_frame_buffer frame_buf)
 			frame_buf.src.fd[0], frame_buf.src.size[0],
 			frame_buf.src.fd[1], frame_buf.src.size[1],
 			frame_buf.src.fd[2], frame_buf.src.size[2]);
-	DDPMSG("cnt:%d, fence:%d, flush:%d, invalid:%d\n",
+	DDP_EXTEND_MSG("cnt:%d, fence:%d, flush:%d, invalid:%d\n",
 			frame_buf.src.cnt, frame_buf.src.fence,
 			frame_buf.src.flush, frame_buf.src.invalid);
 	DDPMSG("dest:(cnt:%d)\n", frame_buf.dest_cnt);
@@ -639,7 +799,7 @@ void print_mml_frame_buffer(struct mml_frame_buffer frame_buf)
 			frame_buf.dest[i].fd[1], frame_buf.dest[i].size[1],
 			frame_buf.dest[i].fd[2], frame_buf.dest[i].size[2]);
 
-		DDPMSG("cnt:%d, fence:%d, flush:%d, invalid:%d\n",
+		DDP_EXTEND_MSG("cnt:%d, fence:%d, flush:%d, invalid:%d\n",
 			frame_buf.dest[i].cnt, frame_buf.dest[i].fence,
 			frame_buf.dest[i].flush, frame_buf.dest[i].invalid);
 	}
@@ -657,9 +817,9 @@ void print_mml_frame_info(struct mml_frame_info info)
 		info.src.width, info.src.height,
 		info.src.y_stride, info.src.uv_stride,
 		info.src.vert_stride, info.src.format, info.src.profile);
-	DDPMSG("plane_offset[0]:%d, plane_offset[1]:%d, plane_offset[2]:%d, p_c:%d, sec:%d\n",
+	DDPMSG("plane_offset[0]:%d, plane_offset[1]:%d, plane_offset[2]:%d, p_c:%d, sec:%d, a:%d\n",
 		info.src.plane_offset[0], info.src.plane_offset[1], info.src.plane_offset[2],
-		info.src.plane_cnt, info.src.secure);
+		info.src.plane_cnt, info.src.secure, info.alpha);
 	DDPMSG("dest_cnt:%d\n", info.dest_cnt);
 	for (; i < MML_MAX_OUTPUTS; ++i) {
 		DDPMSG("dest cfg[%d]:\n", i);
@@ -680,16 +840,17 @@ void print_mml_frame_info(struct mml_frame_info info)
 		DDPMSG("l:%d, t:%d, w:%d, h:%d\n",
 			info.dest[i].compose.left, info.dest[i].compose.top,
 			info.dest[i].compose.width, info.dest[i].compose.height);
-		DDPMSG("[MMLPQParamParser] en_sharp[%d], en_ur[%d], en_dc[%d],",
+		DDP_EXTEND_MSG("[MMLPQParamParser] en_sharp[%d], en_ur[%d], en_dc[%d],",
 			info.dest[i].pq_config.en_sharp, info.dest[i].pq_config.en_ur,
 			info.dest[i].pq_config.en_dc);
-		DDPMSG("en_color[%d], en_hdr[%d], en_ccorr[%d], en_dre[%d]",
+		DDP_EXTEND_MSG("en_color[%d], en_hdr[%d], en_ccorr[%d], en_dre[%d]",
 			info.dest[i].pq_config.en_color, info.dest[i].pq_config.en_hdr,
 			info.dest[i].pq_config.en_ccorr, info.dest[i].pq_config.en_dre);
-		DDPMSG("rotate:%d, flip:%d, pq_config.en:%d\n",
-			info.dest[i].rotate, info.dest[i].flip, info.dest[i].pq_config);
+		DDP_EXTEND_MSG("rotate:%d, flip:%d, pq_config.en:%d\n",
+			info.dest[i].rotate, info.dest[i].flip,
+			info.dest[i].pq_config.en);
 	}
-	DDPMSG("mode:%d, layer_id:%d\n", info.mode, info.layer_id);
+	DDPMSG("mode:%d, ovlsys_id:%d\n", info.mode, info.ovlsys_id);
 	DDPMSG("====  frame_info e ====\n");
 }
 
@@ -720,7 +881,7 @@ void print_mml_submit(struct mml_submit *args)
 				args->pq_param[i]->src_hdr_video_mode,
 				args->pq_param[i]->video_param.video_id,
 				args->pq_param[i]->video_param.time_stamp);
-			DDPMSG("ishdr2sdr:%d, param_table:%d, pq_user_info:%d\n",
+			DDP_EXTEND_MSG("ishdr2sdr:%d, param_table:%d, pq_user_info:%d\n",
 				args->pq_param[i]->video_param.ishdr2sdr,
 				args->pq_param[i]->video_param.param_table,
 				args->pq_param[i]->user_info);
@@ -739,69 +900,159 @@ int mtk_drm_ioctl_mml_gem_submit(struct drm_device *dev, void *data,
 	struct mml_submit *submit_user = (struct mml_submit *)data;
 	struct mtk_drm_private *priv = dev->dev_private;
 	struct mml_drm_ctx *mml_ctx = NULL;
-	struct mml_submit* submit_kernel;
+	struct mml_submit *submit_kernel;
 	struct drm_crtc *crtc;
+	struct mtk_drm_crtc *mtk_crtc;
+	enum mml_mode new_mode = MML_MODE_UNKNOWN;
+	bool skip_free = false;
 
 	DDPINFO("%s:%d +\n", __func__, __LINE__);
+	if (priv)
+		ret = wait_event_interruptible(priv->kernel_pm.wq,
+			atomic_read(&priv->kernel_pm.status) == KERNEL_PM_RESUME);
+	if (unlikely(ret != 0))
+		DDPMSG("%s kernel_pm wait queue woke up accidently\n", __func__);
 
-	if (!mtk_drm_helper_get_opt(priv->helper_opt, MTK_DRM_OPT_MML_PRIMARY)) {
+	if (priv && !mtk_drm_helper_get_opt(priv->helper_opt, MTK_DRM_OPT_MML_PRIMARY)) {
 		DDPINFO("%s:%d MTK_DRM_OPT_MML_PRIMARY is not support\n", __func__, __LINE__);
 		return -EINVAL;
 	}
 
-	submit_kernel = kzalloc(sizeof(struct mml_submit), GFP_KERNEL);
-	memcpy(submit_kernel, submit_user, sizeof(struct mml_submit));
-	submit_kernel->job = kzalloc(sizeof(struct mml_job), GFP_KERNEL);
+	if (!submit_user)
+		return -EFAULT;
 
-	if (submit_user->job) {
-		copy_from_user(submit_kernel->job, submit_user->job, sizeof(struct mml_job));
-	} else {
-		DDPMSG("mtk_drm_ioctl_mml_gem_submit submit_user->job is null\n");
+	submit_kernel = kzalloc(sizeof(struct mml_submit), GFP_KERNEL);
+	if (!submit_kernel) {
+		DDPMSG("[%s][%d][%d] kzalloc fail\n", __func__, __LINE__, ret);
+		return -EFAULT;
 	}
 
-	for (i = 0; i < MML_MAX_OUTPUTS; i++)
-	{
+	memcpy(submit_kernel, submit_user, sizeof(struct mml_submit));
+	memset(&submit_kernel->pq_param, 0, sizeof(submit_kernel->pq_param));
+	submit_kernel->job = kzalloc(sizeof(struct mml_job), GFP_KERNEL);
+	if (!submit_kernel->job) {
+		ret = -EFAULT;
+		DDPMSG("[%s][%d][%d] kzalloc fail\n", __func__, __LINE__, ret);
+		goto err_handle_create;
+	}
+
+	if (submit_user->job) {
+		ret = copy_from_user(submit_kernel->job, submit_user->job, sizeof(struct mml_job));
+		if (ret) {
+			DDPMSG("[%s][%d][%d] copy_from_user fail\n", __func__, __LINE__, ret);
+			goto err_handle_create;
+		}
+	} else
+		DDPMSG("[%s] submit_user->job is null\n", __func__);
+
+	submit_kernel->buffer.src.use_dma = false;
+	submit_kernel->buffer.seg_map.use_dma = false;
+
+	for (i = 0; i < MML_MAX_OUTPUTS; i++) {
+		submit_kernel->buffer.dest[i].use_dma = false;
 		if (submit_user->pq_param[i]) {
-			submit_kernel->pq_param[i] = kzalloc(sizeof(struct mml_pq_param), GFP_KERNEL);
-			copy_from_user(submit_kernel->pq_param[i], submit_user->pq_param[i],
+			submit_kernel->pq_param[i] =
+				kzalloc(sizeof(struct mml_pq_param), GFP_KERNEL);
+			if (!submit_kernel->pq_param[i]) {
+				ret = -EFAULT;
+				DDPMSG("[%s][%d][%d] kzalloc fail\n", __func__, __LINE__, ret);
+				goto err_handle_create;
+			}
+
+			ret = copy_from_user(submit_kernel->pq_param[i], submit_user->pq_param[i],
 				sizeof(struct mml_pq_param));
+			if (ret) {
+				DDPMSG("[%s][%d][%d] copy_from_user fail\n",
+				__func__, __LINE__, ret);
+				goto err_handle_create;
+			}
 			//copy_from_user(submit_kernel->pq_param[i]->gralloc_extra_handle,
 			//	submit_user->pq_param[i]->gralloc_extra_handle, sizeof(void *));
 		} else {
-			DDPMSG("mtk_drm_ioctl_mml_gem_submit submit_user->pq_param[i] is null\n");
+			DDPMSG("%s submit_user->pq_param[i] is null\n", __func__);
 		}
 	}
 
 	crtc = list_first_entry(&(dev)->mode_config.crtc_list,
 		typeof(*crtc), head);
-	mml_ctx = mtk_drm_get_mml_drm_ctx(dev, crtc);
-
-	if (g_mml_debug) {
+	mtk_crtc = to_mtk_crtc(crtc);
+	if (mtk_crtc->mml_debug & DISP_MML_DBG_LOG) {
 		DDPINFO("%s:%d\n", __func__, __LINE__);
 		print_mml_submit(submit_kernel);
 		DDPINFO("%s:%d\n", __func__, __LINE__);
 	}
 
-	if (mml_ctx > 0) {
+	mml_ctx = mtk_drm_get_mml_drm_ctx(dev, crtc);
+	if (mml_ctx) {
 		DDPINFO("%s:%d mml_drm_submit +\n", __func__, __LINE__);
 		ret = mml_drm_submit(mml_ctx, submit_kernel, NULL);
 		DDPINFO("%s:%d mml_drm_submit - ret:%d, job(id,fence):(%d,%d)\n",
 			__func__, __LINE__, ret,
 			submit_kernel->job->jobid, submit_kernel->job->fence);
-		if (ret) {
-			DDPMSG("submit failed: %d\n", ret);
-		}
+
+		if (ret == 0 && priv && priv->dpc_dev &&
+			!mtk_drm_helper_get_opt(priv->helper_opt,
+				MTK_DRM_OPT_VIDLE_FULL_SCENARIO) &&
+			mtk_drm_helper_get_opt(priv->helper_opt,
+				MTK_DRM_OPT_VIDLE_DECOUPLE_MODE)) {
+			new_mode = submit_kernel->info.mode;
+			if (new_mode == MML_MODE_MML_DECOUPLE && !mtk_crtc->is_mml_dc)
+				mtk_crtc->mml_link_state = MML_DC_ENTERING;
+			else if (new_mode != MML_MODE_MML_DECOUPLE && mtk_crtc->is_mml_dc)
+				mtk_crtc->mml_link_state = MML_STOP_DC;
+			else
+				mtk_crtc->mml_link_state = NON_MML;
+			mtk_crtc->is_mml_dc = (new_mode == MML_MODE_MML_DECOUPLE);
+
+			if ((mtk_crtc->mml_link_state == MML_DC_ENTERING) &&
+			    !mtk_vidle_is_ff_enabled()) {
+				DDP_MUTEX_LOCK(&mtk_crtc->lock, __func__, __LINE__);
+				mtk_drm_idlemgr_kick(__func__, crtc, false);
+				CRTC_MMP_MARK((int)drm_crtc_index(crtc), enter_vidle,
+						mtk_crtc->mml_link_state, new_mode);
+				mtk_vidle_enable(true, priv);
+				mtk_vidle_config_ff(true);
+				DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
+			} else if ((mtk_crtc->mml_link_state == MML_STOP_DC) &&
+				   mtk_vidle_is_ff_enabled()) {
+				DDP_MUTEX_LOCK(&mtk_crtc->lock, __func__, __LINE__);
+				mtk_drm_idlemgr_kick(__func__, crtc, false);
+				CRTC_MMP_MARK((int)drm_crtc_index(crtc), leave_vidle,
+						mtk_crtc->mml_link_state, new_mode);
+				mtk_vidle_config_ff(false);
+				mtk_vidle_enable(false, priv);
+				DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
+			}
+			DDP_MUTEX_LOCK_CONDITION(&mtk_crtc->mml_cfg_dc_lock, __func__, __LINE__, false);
+			if (mtk_crtc->mml_cfg_dc != NULL) {
+				for (i = 0; i < MML_MAX_OUTPUTS; i++)
+					kfree(mtk_crtc->mml_cfg_dc->pq_param[i]);
+				kfree(mtk_crtc->mml_cfg_dc->job);
+				kfree(mtk_crtc->mml_cfg_dc);
+				mtk_crtc->mml_cfg_dc = NULL;
+			}
+			mtk_crtc->mml_cfg_dc = submit_kernel;
+			skip_free = true;
+		} else if (ret)
+			DDPMSG("%s, submit failed: %d\n", __func__, ret);
 	}
 
-	if (submit_user && submit_user->job) {
-		copy_to_user(submit_user->job, submit_kernel->job, sizeof(struct mml_job));
+	if (submit_user->job) {
+		ret = copy_to_user(submit_user->job, submit_kernel->job, sizeof(struct mml_job));
+		if (ret)
+			DDPMSG("[%s][%d][%d] copy_to_user fail\n", __func__, __LINE__, ret);
 	}
 
-	for (i = 0; i < MML_MAX_OUTPUTS; i++)
-	{
-		if (submit_user->pq_param[i]) {
+	mml_drm_put_context(mml_ctx);	/* ref cnt dec */
+	if (skip_free) {
+		DDP_MUTEX_UNLOCK_CONDITION(&mtk_crtc->mml_cfg_dc_lock, __func__, __LINE__, false);
+		return ret;
+	}
+
+err_handle_create:
+	for (i = 0; i < MML_MAX_OUTPUTS; i++) {
+		if (submit_kernel->pq_param[i])
 			kfree(submit_kernel->pq_param[i]);
-		}
 	}
 	kfree(submit_kernel->job);
 	kfree(submit_kernel);
@@ -810,3 +1061,161 @@ int mtk_drm_ioctl_mml_gem_submit(struct drm_device *dev, void *data,
 
 	return ret;
 }
+
+/*for mtee architecture of svp*/
+struct drm_prime_member {
+	struct dma_buf *dma_buf;
+	uint32_t handle;
+
+	struct rb_node dmabuf_rb;
+	struct rb_node handle_rb;
+};
+
+static int __prime_add_buf_handle(struct drm_prime_file_private *prime_fpriv,
+	struct dma_buf *dma_buf, uint32_t handle)
+{
+	struct drm_prime_member *member;
+	struct rb_node **p, *rb;
+
+	member = kmalloc(sizeof(*member), GFP_KERNEL);
+	if (!member)
+		return -ENOMEM;
+
+	get_dma_buf(dma_buf);
+	member->dma_buf = dma_buf;
+	member->handle = handle;
+
+	rb = NULL;
+	p = &prime_fpriv->dmabufs.rb_node;
+	while (*p) {
+		struct drm_prime_member *pos;
+
+		rb = *p;
+		pos = rb_entry(rb, struct drm_prime_member, dmabuf_rb);
+		if (dma_buf > pos->dma_buf)
+			p = &rb->rb_right;
+		else
+			p = &rb->rb_left;
+	}
+	rb_link_node(&member->dmabuf_rb, rb, p);
+	rb_insert_color(&member->dmabuf_rb, &prime_fpriv->dmabufs);
+
+	rb = NULL;
+	p = &prime_fpriv->handles.rb_node;
+	while (*p) {
+		struct drm_prime_member *pos;
+
+		rb = *p;
+		pos = rb_entry(rb, struct drm_prime_member, handle_rb);
+		if (handle > pos->handle)
+			p = &rb->rb_right;
+		else
+			p = &rb->rb_left;
+	}
+	rb_link_node(&member->handle_rb, rb, p);
+	rb_insert_color(&member->handle_rb, &prime_fpriv->handles);
+
+	return 0;
+}
+
+static int __prime_lookup_buf_handle(struct drm_prime_file_private *prime_fpriv,
+				       struct dma_buf *dma_buf,
+				       uint32_t *handle)
+{
+	struct rb_node *rb;
+
+	rb = prime_fpriv->dmabufs.rb_node;
+	while (rb) {
+		struct drm_prime_member *member;
+
+		member = rb_entry(rb, struct drm_prime_member, dmabuf_rb);
+		if (member->dma_buf == dma_buf) {
+			*handle = member->handle;
+			return 0;
+		} else if (member->dma_buf < dma_buf) {
+			rb = rb->rb_right;
+		} else {
+			rb = rb->rb_left;
+		}
+	}
+
+	return -ENOENT;
+}
+
+int mtk_drm_sec_hnd_to_gem_hnd(struct drm_device *dev, void *data,
+			       struct drm_file *file_priv)
+{
+	struct drm_mtk_sec_gem_hnd *args = data;
+	struct mtk_drm_gem_obj *mtk_gem_obj = NULL;
+	struct drm_gem_object *obj = NULL;
+	struct dma_buf *dma_buf;
+	int prime_fd;
+	int sec = -1;
+	int ret = -1;
+
+	mtk_gem_obj = kzalloc(sizeof(*mtk_gem_obj), GFP_KERNEL);
+	if (!mtk_gem_obj)
+		return -ENOMEM;
+
+	mtk_gem_obj->base.funcs = &mtk_drm_gem_object_funcs;
+
+	mtk_gem_obj->sec = true;
+	prime_fd = args->sec_hnd;
+	dma_buf = dma_buf_get(prime_fd);
+	if (IS_ERR(dma_buf)) {
+		kfree(mtk_gem_obj);
+		return PTR_ERR(dma_buf);
+	}
+
+	mutex_lock(&file_priv->prime.lock);
+	ret = __prime_lookup_buf_handle(&file_priv->prime,
+			dma_buf, &args->gem_hnd);
+	if (ret == 0)
+		goto out_put;
+
+	DDPDBG("%s+++\n", __func__);
+	if (disp_mtee_cb.cb != NULL)
+		sec = disp_mtee_cb.cb(DISP_SEC_FD_TO_SEC_HDL, prime_fd, mtk_gem_obj,
+					NULL, NULL, 0, 0, 0, 0, 0);
+
+	drm_gem_private_object_init(dev, &mtk_gem_obj->base, 0);
+
+	obj = &mtk_gem_obj->base;
+	if (obj->dma_buf) {
+		WARN_ON(obj->dma_buf != dma_buf);
+	} else {
+		obj->dma_buf = dma_buf;
+		get_dma_buf(dma_buf);
+	}
+
+	ret =  drm_gem_handle_create(file_priv, &mtk_gem_obj->base, &args->gem_hnd);
+	drm_gem_object_put(obj);
+	if (ret)
+		goto out_put;
+
+	ret = __prime_add_buf_handle(&file_priv->prime,
+			dma_buf, args->gem_hnd);
+	if (ret)
+		goto fail;
+	mutex_unlock(&file_priv->prime.lock);
+	dma_buf_put(dma_buf);
+
+	return 0;
+
+fail:
+	/* hmm, if driver attached, we are relying on the free-object path
+	 * to detach.. which seems ok..
+	 */
+	drm_gem_handle_delete(file_priv, args->gem_hnd);
+	dma_buf_put(dma_buf);
+	kfree(mtk_gem_obj);
+	return ret;
+
+out_put:
+	mutex_unlock(&file_priv->prime.lock);
+	dma_buf_put(dma_buf);
+	kfree(mtk_gem_obj);
+	return ret;
+}
+
+MODULE_IMPORT_NS(DMA_BUF);

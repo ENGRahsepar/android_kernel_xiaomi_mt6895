@@ -17,7 +17,6 @@
 #include "share_memory.h"
 
 static DEFINE_MUTEX(bus_user_lock);
-static atomic_t sensor_list_sequence;
 static DECLARE_COMPLETION(sensor_list_done);
 static DEFINE_SPINLOCK(rx_notify_lock);
 static struct sensor_comm_notify rx_notify;
@@ -61,8 +60,6 @@ static int sensor_list_seq_get_list(struct sensor_info *list,
 	 */
 	reinit_completion(&sensor_list_done);
 
-	/* safe sequence given by atomic, round from 0 to 255 */
-	notify.sequence = atomic_inc_return(&sensor_list_sequence);
 	notify.sensor_type = SENSOR_TYPE_INVALID;
 	notify.command = SENS_COMM_NOTIFY_LIST_CMD;
 	notify.length = 0;
@@ -112,14 +109,15 @@ static int sensor_list_seq_get_list(struct sensor_info *list,
 		}
 		list[i].sensor_type = info.sensor_type;
 		list[i].gain = info.gain;
-		strlcpy(list[i].name, info.name, sizeof(list[i].name));
-		strlcpy(list[i].vendor, info.vendor, sizeof(list[i].vendor));
+		strscpy(list[i].name, info.name, sizeof(list[i].name));
+		strscpy(list[i].vendor, info.vendor, sizeof(list[i].vendor));
 		i++;
 	}
 	return i;
 }
 
-int sensor_list_get_list(struct sensor_info *list, unsigned int num)
+static int __sensor_list_get_list_v1(struct sensor_info *list,
+		unsigned int num)
 {
 	int retry = 0, ret = 0;
 	const int max_retry = 3;
@@ -131,6 +129,52 @@ int sensor_list_get_list(struct sensor_info *list, unsigned int num)
 	mutex_unlock(&bus_user_lock);
 
 	return ret;
+}
+
+static int __sensor_list_get_list_v2(struct sensor_info *list,
+		unsigned int num)
+{
+	int ret = 0;
+	const uint32_t len = 4096;
+	uint8_t *buffer = kzalloc(len, GFP_KERNEL);
+	unsigned int i = 0;
+	struct share_mem_info *info, *start, *end;
+
+	if (!buffer)
+		return -ENOMEM;
+
+	ret = share_buffer_comm_with(common_sbc, SENSOR_TYPE_INVALID,
+		SHARE_BUFFER_LIST_CMD, 0, NULL, 0, buffer, len);
+	if (ret < 0)
+		goto out;
+
+	start = (struct share_mem_info *)buffer;
+	end = (struct share_mem_info *)(buffer + ret);
+	for (i = 0, info = start; i < num && info < end; info++) {
+		if (info->sensor_type >= SENSOR_TYPE_SENSOR_MAX ||
+				!info->sensor_type || !info->gain) {
+			pr_err("read wrong sensor info\n");
+			continue;
+		}
+		list[i].sensor_type = info->sensor_type;
+		list[i].gain = info->gain;
+		strscpy(list[i].name, info->name, sizeof(list[i].name));
+		strscpy(list[i].vendor, info->vendor, sizeof(list[i].vendor));
+		i++;
+	}
+	ret = i;
+
+out:
+	kfree(buffer);
+	return ret;
+}
+
+int sensor_list_get_list(struct sensor_info *list, unsigned int num)
+{
+	if (share_buffer_enabled())
+		return __sensor_list_get_list_v2(list, num);
+	else
+		return __sensor_list_get_list_v1(list, num);
 }
 
 static int sensor_list_share_mem_cfg(struct share_mem_config *cfg,
@@ -146,8 +190,6 @@ static int sensor_list_share_mem_cfg(struct share_mem_config *cfg,
 int sensor_list_init(void)
 {
 	unsigned long flags = 0;
-
-	atomic_set(&sensor_list_sequence, 0);
 
 	spin_lock_irqsave(&rx_notify_lock, flags);
 	memset(&rx_notify, 0, sizeof(rx_notify));

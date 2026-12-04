@@ -92,8 +92,7 @@ char panel_firmware_buf[128];
 char panel_config_buf[128];
 
 static struct goodix_ts_board_data *touch_filter_bdata;
-static int goodix_i2c_probe(struct i2c_client *client,
-	const struct i2c_device_id *dev_id);
+static int goodix_i2c_probe(struct i2c_client *client);
 
 static int goodix_parse_dt_display(struct goodix_ts_board_data *board_data)
 {
@@ -258,31 +257,35 @@ int gt9886_touch_filter_register(void)
 static int goodix_parse_dt_resolution(struct device_node *node,
 		struct goodix_ts_board_data *board_data)
 {
-	int r, err;
+	int r;
 
 	if (gt9886_find_touch_node != 1) {
 		r = of_property_read_u32(node, "goodix,panel-max-x",
 					 &board_data->panel_max_x);
-		if (r)
-			err = -ENOENT;
+		if (r) {
+			ts_err("Invalid panel-max-x");
+			return -ENOENT;
+		}
 		r = of_property_read_u32(node, "goodix,panel-max-y",
 					 &board_data->panel_max_y);
-		if (r)
-			err = -ENOENT;
+		if (r) {
+			ts_err("Invalid panel-max-y");
+			return -ENOENT;
+		}
 		/* For unreal lcm test */
 		r = of_property_read_u32(node, "goodix,input-max-x",
 					 &board_data->input_max_x);
 		if (r)
-			err = -ENOENT;
+			ts_err("Invalid input-max-x");
 		r = of_property_read_u32(node, "goodix,input-max-y",
 					&board_data->input_max_y);
 		if (r)
-			err = -ENOENT;
+			ts_err("Invalid input-max-y");
 	}
 	r = of_property_read_u32(node, "goodix,panel-max-id",
 				&board_data->panel_max_id);
 	if (r) {
-		err = -ENOENT;
+		ts_err("Invalid panel-max-id");
 	} else {
 		if (board_data->panel_max_id > GOODIX_MAX_TOUCH)
 			board_data->panel_max_id = GOODIX_MAX_TOUCH;
@@ -291,12 +294,12 @@ static int goodix_parse_dt_resolution(struct device_node *node,
 	r = of_property_read_u32(node, "goodix,panel-max-w",
 				&board_data->panel_max_w);
 	if (r)
-		err = -ENOENT;
+		ts_err("Invalid panel-max-w");
 
 	r = of_property_read_u32(node, "goodix,panel-max-p",
 				&board_data->panel_max_p);
 	if (r)
-		err = -ENOENT;
+		ts_err("Invalid panel-max-p");
 
 	board_data->swap_axis = of_property_read_bool(node,
 			"goodix,swap-axis");
@@ -306,6 +309,7 @@ static int goodix_parse_dt_resolution(struct device_node *node,
 
 	board_data->y2y = of_property_read_bool(node,
 			"goodix,y2y");
+
 	return 0;
 }
 
@@ -1601,7 +1605,7 @@ static int goodix_read_config(struct goodix_ts_device *dev,
 		usleep_range(10000, 11000);
 	}
 	if (cmd_flag != TS_CMD_REG_READY) {
-		ts_err("Wait for IC ready IDEL state timeout:addr 0x%x\n",
+		ts_err("Wait for IC ready IDLE state timeout:addr 0x%x\n",
 		       cmd_reg);
 		r = -EAGAIN;
 		goto exit;
@@ -1698,7 +1702,7 @@ static int goodix_hw_init(struct goodix_ts_device *ts_dev)
 			ts_dev->board_data,
 			ts_dev->chip_version.sensor_id);
 	if (r < 0)
-		ts_info("Cann't find customized parameters");
+		ts_info("Can't find customized parameters");
 
 	ts_dev->normal_cfg->delay = 500;
 	/* send normal-cfg to firmware */
@@ -1943,16 +1947,16 @@ static int goodix_remap_trace_id(struct goodix_ts_device *dev,
 
 	}
 
-   /*
-	*for (i = 0; i < touch_num; i++) {
-	*	ts_info("remap data%d:0x%02x,0x%02x,0x%02x,0x%02x,"
-	*			"0x%02x,0x%02x,0x%02x,0x%02x",
-	*			i, coor_buf[i * 8], coor_buf[i * 8 + 1],
-	*			coor_buf[i * 8 + 2], coor_buf[i * 8 + 3],
-	*			coor_buf[i * 8 + 4], coor_buf[i * 8 + 5],
-	*			coor_buf[i * 8 + 6], coor_buf[i * 8 + 7]);
-	*}
-	*/
+/*
+ *for (i = 0; i < touch_num; i++) {
+ *ts_info("remap data%d:0x%02x,0x%02x,0x%02x,0x%02x,"
+ *"0x%02x,0x%02x,0x%02x,0x%02x",
+ *i, coor_buf[i * 8], coor_buf[i * 8 + 1],
+ *coor_buf[i * 8 + 2], coor_buf[i * 8 + 3],
+ *coor_buf[i * 8 + 4], coor_buf[i * 8 + 5],
+ *coor_buf[i * 8 + 6], coor_buf[i * 8 + 7]);
+ *}
+ */
 	/*realign coor data by new trace ID*/
 	for (i = 0; i < touch_num - 1; i++) {
 		small = &coor_buf[BYTES_PER_COORD * i];
@@ -2331,10 +2335,9 @@ static const struct goodix_ts_hw_ops hw_i2c_ops = {
 
 static struct platform_device *goodix_pdev;
 
-static int goodix_i2c_remove(struct i2c_client *client)
+static void goodix_i2c_remove(struct i2c_client *client)
 {
 	platform_device_unregister(goodix_pdev);
-	return 0;
 }
 
 #ifdef CONFIG_OF
@@ -2378,8 +2381,7 @@ static void goodix_pdev_release(struct device *dev)
 	kfree(goodix_pdev);
 }
 
-static int goodix_i2c_probe(struct i2c_client *client,
-	const struct i2c_device_id *dev_id)
+static int goodix_i2c_probe(struct i2c_client *client)
 {
 	struct goodix_ts_device *ts_device = NULL;
 	struct goodix_ts_board_data *ts_bdata = NULL;
@@ -2413,9 +2415,9 @@ static int goodix_i2c_probe(struct i2c_client *client,
 			if (strcmp("r66451_fhdp_dphy_cmd_tianma_120hz", gt9886_lcm_buf) == 0) {
 				if (ts_bdata->panel_max_x == 1080
 					&& ts_bdata->panel_max_y == 2340) {
-					strlcpy(panel_config_buf,
+					strscpy(panel_config_buf,
 						"gt9886_cfg_90hz6885", 20);
-					strlcpy(panel_firmware_buf,
+					strscpy(panel_firmware_buf,
 						"gt9886_firmware_6885af", 23);
 				} else {
 					ts_info("%s, fault firmware!", gt9886_lcm_buf);
@@ -2426,9 +2428,9 @@ static int goodix_i2c_probe(struct i2c_client *client,
 					gt9886_lcm_buf) == 0)) {
 				if (ts_bdata->panel_max_x == 1080
 					&& ts_bdata->panel_max_y == 2280) {
-					strlcpy(panel_config_buf,
+					strscpy(panel_config_buf,
 						"gt9886_cfg_6877v01", 19);
-					strlcpy(panel_firmware_buf,
+					strscpy(panel_firmware_buf,
 						"gt9886_firmware_6877v01", 24);
 				} else {
 					ts_info("%s, fault firmware!", gt9886_lcm_buf);

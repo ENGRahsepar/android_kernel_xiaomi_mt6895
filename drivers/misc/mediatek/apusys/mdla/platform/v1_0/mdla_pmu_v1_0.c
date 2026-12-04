@@ -54,7 +54,7 @@ struct mdla_pmu_hnd {
 	u8 mode;
 	u8 number_of_event;
 	u16 event[MDLA_PMU_COUNTERS];
-} __attribute__((__packed__));
+} __packed;
 
 struct mdla_pmu_info {
 	u64 cmd_id;
@@ -492,7 +492,7 @@ static int mdla_pmu_ioctl(struct file *filp,
 	switch (command) {
 	case IOCTL_PERF_SET_EVENT:
 		perf_data.handle = mdla_pmu_counter_alloc(core_id);
-		if (perf_data.handle >= 0)
+		if ((int)perf_data.handle > 0)
 			mdla_pmu_counter_event_set(core_id,
 				perf_data.handle,
 				(perf_data.interface << 16) | perf_data.event);

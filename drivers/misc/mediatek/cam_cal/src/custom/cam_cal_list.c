@@ -14,11 +14,17 @@
 
 struct stCAM_CAL_LIST_STRUCT g_camCalList[] = {
 	/*Below is commom sensor */
+	{HI1339_SENSOR_ID, 0xB0, Common_read_region},
+	{OV13B10LZ_SENSOR_ID, 0xB0, Common_read_region},
+	{GC5035_SENSOR_ID,  0x7E, Common_read_region},
+	{HI1339SUBOFILM_SENSOR_ID, 0xA2, Common_read_region},
+	{HI1339SUBTXD_SENSOR_ID, 0xA2, Common_read_region},
 	{OV48B_SENSOR_ID, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K},
 	{IMX766_SENSOR_ID, 0xA0, Common_read_region, MAX_EEPROM_SIZE_32K},
 	{IMX766DUAL_SENSOR_ID, 0xA2, Common_read_region, MAX_EEPROM_SIZE_16K},
 	{GC8054_SENSOR_ID, 0xA2, Common_read_region, MAX_EEPROM_SIZE_16K},
 	{S5K3P9SP_SENSOR_ID, 0xA0, Common_read_region},
+	{IMX481_SENSOR_ID, 0xA2, Common_read_region},
 	{GC02M0_SENSOR_ID, 0xA8, Common_read_region},
 	{IMX586_SENSOR_ID, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K},
 	{IMX576_SENSOR_ID, 0xA2, Common_read_region},
@@ -35,6 +41,8 @@ struct stCAM_CAL_LIST_STRUCT g_camCalList[] = {
 	{IMX350_SENSOR_ID, 0xA0, Common_read_region},
 	{IMX386_MONO_SENSOR_ID, 0xA0, Common_read_region},
 	{IMX499_SENSOR_ID, 0xA0, Common_read_region},
+	{IMX06C_SENSOR_ID, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K},
+	{S5KJN1SQ03_SENSOR_ID, 0xA8, Common_read_region, MAX_EEPROM_SIZE_16K},
 	/*  ADD before this line */
 	{0, 0, 0}       /*end of list */
 };

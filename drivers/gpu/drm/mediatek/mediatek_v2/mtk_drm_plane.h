@@ -8,7 +8,7 @@
 
 #include <drm/drm_crtc.h>
 #include <linux/types.h>
-#include <drm/mediatek_drm.h>
+#include <uapi/drm/mediatek_drm.h>
 #include "../mml/mtk-mml.h"
 
 #define MAKE_DISP_FORMAT_ID(id, bpp) (((id) << 8) | (bpp))
@@ -104,22 +104,37 @@ enum MTK_FMT_MODIFIER {
 };
 
 enum MTK_PLANE_PROP {
-	PLANE_PROP_NEXT_BUFF_IDX,
+	PLANE_PROP_NEXT_BUFF_IDX,	/* 0 */
 	PLANE_PROP_LYE_BLOB_IDX,
-	PLANE_PROP_ALPHA_CON,
-	PLANE_PROP_PLANE_ALPHA,
 	PLANE_PROP_DATASPACE,
-	PLANE_PROP_VPITCH,
+	PLANE_PROP_VPITCH,			/* 5 */
 	PLANE_PROP_COMPRESS,
 	PLANE_PROP_DIM_COLOR,
 	PLANE_PROP_IS_MML,
 	PLANE_PROP_MML_SUBMIT,
+	PLANE_PROP_BUFFER_ALLOC_ID,	/* 10 */
+	PLANE_PROP_OVL_CSC_SET_BRIGHTNESS,
+	PLANE_PROP_OVL_CSC_SET_COLORTRANSFORM,
+	PLANE_PROP_OVL_Y2R_MATRIX_IDX,
+	PLANE_PROP_DIRTY_ROI_NUM,
+	PLANE_PROP_DIRTY_ROI_X,
+	PLANE_PROP_DIRTY_ROI_Y,
+	PLANE_PROP_DIRTY_ROI_W,
+	PLANE_PROP_DIRTY_ROI_H,
+	PLANE_PROP_MODE,
 	PLANE_PROP_MAX,
+};
+
+struct mtk_crtc_ovl_csc_config {
+	int setbrightness[16];
+	int setcolortransform[16];
 };
 
 struct mtk_drm_plane {
 	struct drm_plane base;
 	struct drm_property *plane_property[PLANE_PROP_MAX];
+	int csc_bc_en;
+	struct mtk_crtc_ovl_csc_config occ;
 };
 
 #define to_mtk_plane(x) container_of(x, struct mtk_drm_plane, base)
@@ -139,11 +154,15 @@ struct mtk_plane_pending_state {
 	unsigned int dst_y;
 	unsigned int width;
 	unsigned int height;
+	unsigned int dst_roi;
+	unsigned int offset;
 	bool dirty;
 	bool is_sec;
 	enum mml_mode mml_mode;
 	struct mml_submit *mml_cfg;
 	uint64_t prop_val[PLANE_PROP_MAX];
+	unsigned int pq_loop_type;	/* 0 = none, 1 = DL in, 2 = DL out and DL in */
+	uint64_t pts;
 };
 
 struct mtk_plane_input_config {
@@ -194,6 +213,7 @@ struct mtk_plane_input_config {
 
 struct mtk_plane_comp_state {
 	uint32_t comp_id;
+	uint32_t blender_comp_id;
 	uint32_t lye_id;
 	int32_t ext_lye_id;
 	uint32_t layer_caps;
@@ -209,6 +229,9 @@ struct mtk_plane_state {
 	uint64_t prop_val[PLANE_PROP_MAX];
 	enum mml_mode mml_mode;
 	struct mml_submit *mml_cfg;
+	bool layer_off_done;
+	bool mtk_prop_change;
+	bool drm_prop_change;
 };
 
 #define to_mtk_plane_state(x) container_of(x, struct mtk_plane_state, base)

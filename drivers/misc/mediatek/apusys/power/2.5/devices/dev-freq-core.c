@@ -69,7 +69,7 @@ static int core_devfreq_target(struct device *dev,
 			goto out;
 	}
 	apupw_dbg_pwr_tag_update(ad, *rate, volt);
-	advfs_info(dev, "[%s] rate %luMhz volt %dmV\n",
+	advfs_info(dev, "[%s] rate %luMhz volt %lumV\n",
 			__func__, TOMHZ(*rate), TOMV(volt));
 
 out:
@@ -91,7 +91,7 @@ static int core_devfreq_curFreq(struct device *dev, unsigned long *freq)
 	}
 
 	if (!*freq)
-		advfs_err(dev, "[%s] fail, return %luMHz", TOMHZ(*freq));
+		advfs_warn(dev, "[%s] fail, return %luMHz", __func__, TOMHZ(*freq));
 	return 0;
 }
 
@@ -213,7 +213,7 @@ out:
 }
 
 
-static int core_devfreq_remove(struct platform_device *pdev)
+static void core_devfreq_remove(struct platform_device *pdev)
 {
 	struct apu_dev *ad = platform_get_drvdata(pdev);
 
@@ -227,7 +227,6 @@ static int core_devfreq_remove(struct platform_device *pdev)
 	/* remove apu_device from list */
 	apu_del_devfreq(ad);
 	ad->plat_ops->uninit_devfreq(ad);
-	return 0;
 }
 
 static const struct apu_plat_data mt6873_core_data = {
@@ -245,10 +244,19 @@ static const struct apu_plat_data mt6853_core_data = {
 	.child_volt_limit = 600000, /* max voltage(mv) child can raise */
 };
 
+static const struct apu_plat_data mt6877_core_data = {
+	.user = APUCORE,
+	.clkgp_name = "mt6877_core",
+	.rgulgp_name = "mt6873_core",
+	.plat_ops_name = "mt68xx_platops",
+	.child_volt_limit = 600000, /* max voltage(mv) child can raise */
+};
+
 static const struct of_device_id core_devfreq_of_match[] = {
 	{ .compatible = "mtk6873,apucore", .data = &mt6873_core_data },
 	{ .compatible = "mtk6853,apucore", .data = &mt6853_core_data },
 	{ .compatible = "mtk688x,apucore", .data = &mt6853_core_data },
+	{ .compatible = "mtk6877,apucore", .data = &mt6877_core_data },
 	{ },
 };
 

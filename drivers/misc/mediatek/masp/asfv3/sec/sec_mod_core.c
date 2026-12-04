@@ -53,10 +53,10 @@ long sec_core_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return -ENOTTY;
 	if (_IOC_DIR(cmd) & _IOC_READ)
 		err = !access_ok((void __user *)arg,
-				             _IOC_SIZE(cmd));
+							_IOC_SIZE(cmd));
 	if (_IOC_DIR(cmd) & _IOC_WRITE)
 		err = !access_ok((void __user *)arg,
-				             _IOC_SIZE(cmd));
+							_IOC_SIZE(cmd));
 	if (err)
 		return -EFAULT;
 

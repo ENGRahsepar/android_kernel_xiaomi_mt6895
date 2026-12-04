@@ -23,8 +23,6 @@ void osal_kfree(void *buf);
 void *osal_kmalloc(unsigned int size);
 unsigned long osal_copy_from_user(void *to, void *from, unsigned long size);
 unsigned long osal_copy_to_user(void *to, void *from, unsigned long size);
-int osal_hacc_lock(void);
-void osal_hacc_unlock(void);
 int osal_verify_lock(void);
 void osal_verify_unlock(void);
 int osal_secro_lock(void);

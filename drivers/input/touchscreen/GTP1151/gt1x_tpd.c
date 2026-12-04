@@ -784,7 +784,6 @@ static s32 tpd_i2c_probe(struct i2c_client *client,
 	int err = 0;
 	/*int count = 0;*/
 
-	GTP_INFO("%s enter.", __func__);
 #ifdef CONFIG_MTK_BOOT
 	if (get_boot_mode() == RECOVERY_BOOT)
 		return 0;

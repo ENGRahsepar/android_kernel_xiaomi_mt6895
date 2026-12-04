@@ -12,6 +12,7 @@
 #include <linux/io.h>
 #include <linux/mailbox_controller.h>
 #include <linux/module.h>
+#include <linux/platform_device.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
@@ -31,6 +32,20 @@
 #define T_IRQ_OFFSET_H		(FIXED_MBOX_SIZE - 8)
 #define T_IRQ_OFFSET_L		(FIXED_MBOX_SIZE - 4)
 #endif
+
+/* for secure mode*/
+#include <linux/arm-smccc.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h>
+
+enum mtk_tinysys_sspm_kernel_op {
+	MTK_TINYSYS_SSPM_KERNEL_OP_MBOX_CLEAR = 0,
+	MTK_TINYSYS_SSPM_KERNEL_OP_MD2SPM_IPC_CLEAR = 1,
+	MTK_TINYSYS_SSPM_KERNEL_OP_NUM,
+};
+
+static unsigned int secure_mbox_clr_support;
+static unsigned int secure_sspm_md2spm_clr_support;
+
 #define INTR_SET_OFS	0x0
 #define INTR_CLR_OFS	0x4
 
@@ -39,13 +54,14 @@
 
 
 struct mhu_link {
-	unsigned irq;
+	unsigned int irq; /* GIC irq */
 	void __iomem *tx_reg;
 	void __iomem *rx_reg;
 #ifdef MBOX_TIMESTAMP
 	void __iomem *shmem;
 	resource_size_t shmem_size;
 #endif
+	unsigned int mbox_irq; /* for secure mode*/
 };
 
 struct mtk_mbu {
@@ -54,6 +70,30 @@ struct mtk_mbu {
 	struct mbox_chan chan[MBOX_CHANS];
 	struct mbox_controller mbox;
 };
+
+/* for secure mode */
+static inline uint64_t sspm_do_mbox_clear(unsigned int mbox_irq)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_TINYSYS_SSPM_CONTROL,
+			MTK_TINYSYS_SSPM_KERNEL_OP_MBOX_CLEAR,
+			mbox_irq, 0, 0, 0, 0, 0, &res);
+
+	return res.a0;
+}
+
+/* Clear SSPM2SPM_IPC */
+static inline uint64_t sspm_do_md2spm_clear(void)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_TINYSYS_SSPM_CONTROL,
+			MTK_TINYSYS_SSPM_KERNEL_OP_MD2SPM_IPC_CLEAR,
+			0, 0, 0, 0, 0, 0, &res);
+
+	return res.a0;
+}
 
 static irqreturn_t tinysys_mbox_rx_interrupt(int irq, void *p)
 {
@@ -70,13 +110,25 @@ static irqreturn_t tinysys_mbox_rx_interrupt(int irq, void *p)
 
 	val = readl_relaxed(mlink->rx_reg + INTR_CLR_OFS);
 #if MBOX_DEBUG
-	dev_notice(chan->mbox->dev,"[scmi] tinysys_mbox_rx_interrupt chan:%px txdone_method:%x\n", chan, chan->txdone_method);
+	dev_notice(chan->mbox->dev,
+	           "[scmi] tinysys_mbox_rx_interrupt chan:%px txdone_method:%x\n",
+	           chan, chan->txdone_method);
 #endif
 	if (!val)
 		return IRQ_NONE;
 
-	writel_relaxed(1, mlink->rx_reg + INTR_CLR_OFS);
+	/* for secure mode */
+	if (secure_mbox_clr_support)
+		sspm_do_mbox_clear(mlink->mbox_irq);
+	else
+		writel_relaxed(1, mlink->rx_reg + INTR_CLR_OFS);
+
+	/* free channel */
 	mbox_chan_received_data(chan, (void *)&val);
+
+	/* Clear SSPM2SPM_IPC */
+	if (secure_sspm_md2spm_clr_support)
+		sspm_do_md2spm_clear();
 
 	return IRQ_HANDLED;
 }
@@ -87,7 +139,7 @@ static bool tinysys_mbox_last_tx_done(struct mbox_chan *chan)
 	u32 val = readl_relaxed(mlink->tx_reg + INTR_SET_OFS);
 
 #if MBOX_DEBUG
-	if(val == 0)
+	if (val == 0)
 		dev_notice(chan->mbox->dev, "[scmi] last_tx_done\n");
 #endif
 	return (val == 0);
@@ -120,14 +172,22 @@ static void scmi_timeout_set(void *ignore, int *timeout)
 	int rx_timeout = msecs_to_jiffies(2000);
 	*timeout = rx_timeout;
 }
+
+static void tinysys_mbox_unregister_timeout(void *unused)
+{
+	unregister_trace_android_vh_scmi_timeout_sync(scmi_timeout_set, NULL);
+	tracepoint_synchronize_unregister();
+}
 #endif
 static int tinysys_mbox_startup(struct mbox_chan *chan)
 {
 	struct mhu_link *mlink = chan->con_priv;
 	int ret;
 
-	ret = request_irq(mlink->irq, tinysys_mbox_rx_interrupt,
-			  IRQF_NO_SUSPEND | IRQF_TRIGGER_NONE, "mtk_tinysys_mbox", chan);
+	ret = request_threaded_irq(mlink->irq, NULL,
+			  tinysys_mbox_rx_interrupt,
+			  IRQF_NO_SUSPEND | IRQF_TRIGGER_NONE | IRQF_ONESHOT,
+			  "mtk_tinysys_mbox", chan);
 	if (ret) {
 		dev_notice(chan->mbox->dev,
 			"Unable to acquire IRQ %d\n", mlink->irq);
@@ -153,6 +213,7 @@ static const struct mbox_chan_ops tinysys_mbox_chan_ops = {
 static int tinysys_mbox_probe(struct platform_device *pdev)
 {
 	int err, i;
+	int secure_ret; /* for secure mode */
 	struct mtk_mbu *mbu;
 	struct device *dev = &pdev->dev;
 	struct resource *res;
@@ -162,22 +223,12 @@ static int tinysys_mbox_probe(struct platform_device *pdev)
 	struct resource shmem_res;
 	resource_size_t size;
 #endif
-#ifdef CONFIG_MTK_SCMI_TIMEOUT_HOOK
-	int ret;
-#endif
 
 	/* Allocate memory for device */
 	mbu = devm_kzalloc(dev, sizeof(*mbu), GFP_KERNEL);
 	if (!mbu)
 		return -ENOMEM;
-#ifdef CONFIG_MTK_SCMI_TIMEOUT_HOOK
-	/* register tracepoint of scmi mailbox rx timeout */
-	ret = register_trace_android_vh_scmi_timeout_sync(scmi_timeout_set, NULL);
-	if (ret) {
-		dev_notice(dev, "scmi register hooks fail");
-		return ret;
-	}
-#endif
+
 	for (i = 0; i < MBOX_CHANS; i++) {
 		res = platform_get_resource(pdev, IORESOURCE_MEM, i);
 		mbu->base = devm_ioremap_resource(dev, res);
@@ -188,23 +239,53 @@ static int tinysys_mbox_probe(struct platform_device *pdev)
 		}
 #ifdef MBOX_TIMESTAMP
 		shmem = of_parse_phandle(dev->of_node, "shmem", i);
-		err  = of_address_to_resource(shmem, 0, &shmem_res);
+		if (!shmem)
+			return -EINVAL;
+		err = of_address_to_resource(shmem, 0, &shmem_res);
 		of_node_put(shmem);
 		if (err) {
 			dev_err(dev, "failed to get scmi profile memory\n");
 			return err;
 		}
 		size = resource_size(&shmem_res);
+		if (size < FIXED_MBOX_SIZE)
+			return -EINVAL;
 		mbu->mlink[i].shmem = devm_ioremap(dev, shmem_res.start, size);
+		if (!mbu->mlink[i].shmem)
+			return -ENOMEM;
 		mbu->mlink[i].shmem_size = size;
 #endif
 		mbu->chan[i].con_priv = &mbu->mlink[i];
+
 		mbu->mlink[i].irq = platform_get_irq(pdev, i);
-		if (!mbu->mlink[i].irq) {
-			dev_notice(dev, "failed to get irq");
-		}
+		if (mbu->mlink[i].irq < 0)
+			return mbu->mlink[i].irq;
+
+		mbu->mlink[i].mbox_irq = i; /* for secure mode*/
 		mbu->mlink[i].rx_reg = mbu->base;
 		mbu->mlink[i].tx_reg = mbu->base;
+	}
+
+	/* for secure mode*/
+	secure_ret = of_property_read_u32(pdev->dev.of_node,
+		"secure-sspm-mbox-clr", &secure_mbox_clr_support);
+
+	if ((!secure_ret) && secure_mbox_clr_support) {
+		pr_notice("[scmi] secure-sspm-mbox-clr support, secure_mbox_clr_support: %d\n",
+			secure_mbox_clr_support);
+	} else {
+		pr_notice("[scmi] secure-sspm-mbox-clr not support\n");
+	}
+
+	/* notify spm */
+	secure_ret = of_property_read_u32(pdev->dev.of_node,
+		"secure-sspm-md2spm-clr", &secure_sspm_md2spm_clr_support);
+
+	if ((!secure_ret) && secure_sspm_md2spm_clr_support) {
+		pr_notice("[scmi] secure-sspm-md2spm-clr support, secure_sspm_md2spm_clr_support: %d\n",
+			secure_sspm_md2spm_clr_support);
+	} else {
+		pr_notice("[scmi] secure-sspm_md2spm-clr not support\n");
 	}
 
 	plat_data = (struct tinysys_mbox_plat *)of_device_get_match_data(dev);
@@ -222,6 +303,15 @@ static int tinysys_mbox_probe(struct platform_device *pdev)
 	mbu->mbox.txpoll_period = 1;
 
 	platform_set_drvdata(pdev, mbu);
+
+#ifdef CONFIG_MTK_SCMI_TIMEOUT_HOOK
+	err = register_trace_android_vh_scmi_timeout_sync(scmi_timeout_set, NULL);
+	if (err)
+		return err;
+	err = devm_add_action_or_reset(dev, tinysys_mbox_unregister_timeout, NULL);
+	if (err)
+		return err;
+#endif
 
 	err = devm_mbox_controller_register(dev, &mbu->mbox);
 	if (err) {
@@ -248,17 +338,8 @@ static const struct of_device_id tinysys_mbox_of_ids[] = {
 	{}
 };
 
-static int tinysys_mbox_remove(struct platform_device *pdev)
-{
-#ifdef CONFIG_MTK_SCMI_TIMEOUT_HOOK
-	unregister_trace_android_vh_scmi_timeout_sync(scmi_timeout_set, NULL);
-#endif
-	return 0;
-}
-
 static struct platform_driver tinysys_mbox_drv = {
 	.probe = tinysys_mbox_probe,
-	.remove = tinysys_mbox_remove,
 	.driver = {
 		.name = "mtk_tinysys_mbox",
 		.of_match_table = tinysys_mbox_of_ids,
@@ -278,3 +359,4 @@ static __init int mtk_tinysys_mbox_driver(void)
 
 module_init(mtk_tinysys_mbox_driver);
 MODULE_LICENSE("GPL v2");
+

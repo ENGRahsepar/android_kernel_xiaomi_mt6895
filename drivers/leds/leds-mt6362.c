@@ -11,9 +11,10 @@
 #include <linux/interrupt.h>
 #include <linux/led-class-flash.h>
 #include <media/v4l2-flash-led-class.h>
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
+/*#(CONFIG_MTK_CHARGER)
 #include <charger_class.h>
 #endif
+*/
 
 #if IS_ENABLED(CONFIG_MTK_FLASHLIGHT)
 #include "flashlight-core.h"
@@ -274,6 +275,9 @@ static int mt6362_fled_brightness_set(struct led_classdev *cdev,
 	}
 
 	if (brightness == LED_OFF) {
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_DLPT)
+		flashlight_kicker_pbm(0);
+#endif
 		rv = regmap_update_bits(data->regmap, mtcdev->source_enable_reg,
 					mtcdev->source_enable_mask, 0);
 		if (rv)
@@ -385,9 +389,10 @@ static int mt6362_fled_strobe_set(struct led_classdev_flash *flcdev, bool state)
 	const struct led_flash_setting *fs = &flcdev->brightness;
 	struct mt6362_flash_cdev *mtcdev = (void *)flcdev;
 	int rv;
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
+/*#if IS_ENABLED(CONFIG_MTK_CHARGER)
 	union charger_propval chg_propval;
 #endif
+*/
 
 	dev_info(lcdev->dev, "%s state:%d\n", __func__, state);
 	if (!(state ^ test_bit(mtcdev->idx, &data->fl_strb_flags))) {
@@ -423,13 +428,14 @@ static int mt6362_fled_strobe_set(struct led_classdev_flash *flcdev, bool state)
 			return rv;
 
 		if (!data->fl_strb_flags) {
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
+/*#if IS_ENABLED(CONFIG_MTK_CHARGER)
 			chg_propval.intval = 1;
 			rv = charger_dev_set_property(data->chg_dev,
 				CHARGER_PROP_BLEED_DISCHARGE, &chg_propval);
 			if (rv)
 				return rv;
 #endif
+*/
 			rv = regmap_update_bits(data->regmap, MT6362_REG_FLEDEN,
 						MT6362_FLEDSTRBEN_MASK,
 						MT6362_FLEDSTRBEN_MASK);
@@ -449,13 +455,14 @@ static int mt6362_fled_strobe_set(struct led_classdev_flash *flcdev, bool state)
 			if (rv)
 				return rv;
 			usleep_range(400, 500);
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
+/*#if IS_ENABLED(CONFIG_MTK_CHARGER)
 			chg_propval.intval = 0;
 			rv = charger_dev_set_property(data->chg_dev,
 				CHARGER_PROP_BLEED_DISCHARGE, &chg_propval);
 			if (rv)
 				return rv;
 #endif
+*/
 		}
 
 		rv = _mt6362_fled_flash_brightness_set(flcdev, fs->min);
@@ -869,6 +876,8 @@ static ssize_t mt6362_strobe_store(struct flashlight_arg arg)
 	struct led_classdev_flash *flcdev;
 	struct led_classdev *lcdev;
 
+	if (arg.channel < 0 || arg.channel >= MT6362_FLASH_LEDMAX)
+		return -EINVAL;
 	flcdev = mt6362_flash_class[arg.channel];
 	lcdev = &flcdev->led_cdev;
 	mt6362_fled_brightness_set(lcdev, 1);
@@ -962,7 +971,7 @@ static int mt6362_leds_parse_dt(struct platform_device *pdev,
 		of_property_read_u32(child, "ct", &mtcdev->dev_id.ct);
 		of_property_read_u32(child, "part", &mtcdev->dev_id.part);
 		snprintf(mtcdev->dev_id.name, FLASHLIGHT_NAME_SIZE,
-				flcdev->led_cdev.name);
+				"%s", flcdev->led_cdev.name);
 		mtcdev->dev_id.channel = reg;
 		mt6362_flash_class[reg] = flcdev;
 		mtcdev->dev_id.decouple = 0;
@@ -1069,7 +1078,7 @@ static int mt6362_leds_probe(struct platform_device *pdev)
 		return rv;
 	}
 
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
+/*#if IS_ENABLED(CONFIG_MTK_CHARGER)
 	data->chg_dev = get_charger_by_name("primary_chg");
 	if (!data->chg_dev) {
 		dev_err(&pdev->dev,
@@ -1077,6 +1086,7 @@ static int mt6362_leds_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 #endif
+*/
 
 	dev_info(&pdev->dev, "mt6362 probe done\n");
 	return 0;

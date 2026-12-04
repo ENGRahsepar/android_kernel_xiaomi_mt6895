@@ -9,7 +9,7 @@
 #include <asm/ptrace.h>
 #include <linux/elf.h>
 #include <linux/elfcore.h>
-#include <stdarg.h>
+#include <linux/stdarg.h>
 #include <mt-plat/aee.h>
 
 #ifdef __aarch64__
@@ -24,10 +24,6 @@
 #define reg_ip	ARM_ip
 #define reg_fp	ARM_fp
 #endif
-
-#define MRDUMP_CPU_MAX 12
-
-#define MRDUMP_GO_DUMP "MRDUMP11"
 
 #define KSYM_32        1
 #define KSYM_64        2
@@ -80,7 +76,7 @@ struct mrdump_crash_record {
 	union {
 		struct mrdump_arm32_reg arm32_reg;
 		struct mrdump_arm64_reg arm64_reg;
-	} cpu_reg[0];
+	} cpu_reg[];
 };
 
 /* mrdump_ksyms_param->flag */
@@ -109,14 +105,14 @@ struct mrdump_machdesc {
 	uint64_t tcr_el1_t1sz;
 
 	uint64_t kimage_vaddr;
-	uint64_t dram_start; /* deprecated */
+	uint64_t kimage_offset;
 	uint64_t dram_end; /* deprecated */
-	uint64_t kimage_stext;
-	uint64_t kimage_etext;
-	uint64_t kimage_stext_real;
+	uint64_t kimage_stext; /* deprecated */
+	uint64_t kimage_etext; /* deprecated */
+	uint64_t kimage_stext_real; /* deprecated */
 	uint64_t kimage_voffset;
 	uint64_t kernel_pac_mask;
-	uint64_t unused1;
+	uint64_t page_size;
 
 	uint64_t vmalloc_start;
 	uint64_t vmalloc_end;
@@ -131,7 +127,7 @@ struct mrdump_machdesc {
 	uint64_t pageflags;
 	uint32_t struct_page_size;
 
-	uint64_t dfdmem_pa;
+	uint64_t dfdmem_pa; /* deprecated */
 
 	struct mrdump_ksyms_param kallsyms;
 };
@@ -164,10 +160,10 @@ struct mrdump_mini_header {
 	struct mrdump_mini_reg_desc reg_desc[ELF_NGREG];
 };
 
-#define MRDUMP_MINI_NR_SECTION 60
+#define MRDUMP_MINI_NR_SECTION 120
 #define MRDUMP_MINI_SECTION_SIZE (32 * 1024)
 #define NT_IPANIC_MISC 4095
-#define MRDUMP_MINI_NR_MISC 40
+#define MRDUMP_MINI_NR_MISC 80
 #define MRDUMP_MINI_MISC_LOAD "load"
 
 struct mrdump_mini_elf_misc {
@@ -215,16 +211,16 @@ struct mrdump_mini_elf_header {
 
 enum AEE_EXTRA_FILE_ID {
 	AEE_EXTRA_FILE_UFS,
+	AEE_EXTRA_FILE_UFS1,
 	AEE_EXTRA_FILE_MMC,
 	AEE_EXTRA_FILE_BLOCKIO,
 	AEE_EXTRA_FILE_ADSP,
 	AEE_EXTRA_FILE_CCU,
+	AEE_EXTRA_FILE_IOMMU,
+	AEE_EXTRA_FILE_MME,
+	AEE_EXTRA_FILE_CMDQ,
 	AEE_EXTRA_FILE_NUM
 };
-
-int mrdump_init(void);
-void mrdump_save_ctrlreg(int cpu);
-void mrdump_save_per_cpu_reg(int cpu, struct pt_regs *regs);
 
 int mrdump_common_die(int reboot_reason, const char *msg, struct pt_regs *regs);
 void mrdump_mini_add_hang_raw(unsigned long vaddr, unsigned long size);
@@ -249,8 +245,5 @@ static inline void mrdump_set_extra_dump(enum AEE_EXTRA_FILE_ID id,
 extern void mlog_get_buffer(char **ptr, int *size)__attribute__((weak));
 extern void get_msdc_aee_buffer(unsigned long *buff,
 	unsigned long *size)__attribute__((weak));
-#if IS_ENABLED(CONFIG_MTK_AEE_HANGDET)
-extern void kwdt_regist_irq_info(void (*fn)(void));
-#endif
 #endif
 

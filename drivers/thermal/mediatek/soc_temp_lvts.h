@@ -10,14 +10,25 @@
  *==================================================
  */
 #define LK_LVTS_MAGIC (0x0000555)
+#define TFA_LVTS_MAGIC (0x0000777)
+#define CSRAM_DEFAULT_VALUE (666666666)
 
 #define DISABLE_THERMAL_HW_REBOOT (-274000)
+
+#define SCP_APPOINTED_CONTROLLER  (5)
+#define SCP_APPOINTED_SENSOR   (0)
 
 #define CLOCK_26MHZ_CYCLE_NS	(38)
 #define BUS_ACCESS_US		(2)
 
 #define FEATURE_DEVICE_AUTO_RCK	(BIT(0))
 #define FEATURE_CK26M_ACTIVE	(BIT(1))
+#define FEATURE_SCP_OC		(BIT(2))
+#define FEATURE_6989_SCP_OC		(BIT(3))
+#define FEATURE_CHANGE_REBOOT_TEMP_IN_TFA  (BIT(4))
+#define FEATURE_THERMAL_REBOOT_KERNEL_BYPASS   (BIT(5))
+#define FEATURE_GATING_WHEN_THERMAL_REBOOT  (BIT(6))
+#define SCP_OC_DUMP_LOG         (0)
 #define ENABLE_FEATURE(feature)		(lvts_data->feature_bitmap |= feature)
 #define DISABLE_FEATURE(feature)	(lvts_data->feature_bitmap &= (~feature))
 #define IS_ENABLE(feature)		(lvts_data->feature_bitmap & feature)
@@ -127,12 +138,23 @@ struct formula_coeff {
 	enum calibration_mode cali_mode;
 };
 
+enum sensor_switch_status {
+	SEN_OFF,
+	SEN_ON
+};
+
+enum interrupt_type {
+	HOT,
+	COLD,
+	OTHER
+};
+
 struct tc_settings {
 	unsigned int domain_index;
 	unsigned int addr_offset;
 	unsigned int num_sensor;
 	unsigned int sensor_map[ALL_SENSING_POINTS]; /* In sensor ID */
-	unsigned int device_id[ALL_SENSING_POINTS]; /* In LVTS Device ID */
+	enum sensor_switch_status sensor_on_off[ALL_SENSING_POINTS]; /* sensor on/off choice */
 	struct speed_settings tc_speed;
 	/* HW filter setting
 	 * 000: Get one sample
@@ -162,6 +184,7 @@ struct sensor_cal_data {
 	unsigned int *count_rc;
 	unsigned int *count_rc_now;
 	unsigned int *efuse_data;
+	unsigned int *op_cali;
 
 	unsigned int default_golden_temp;
 	unsigned int default_golden_temp_ht;
@@ -181,6 +204,8 @@ struct platform_ops {
 	unsigned int (*lvts_temp_to_raw)(struct formula_coeff *co, unsigned int id, int temp);
 	void (*check_cal_data)(struct lvts_data *lvts_data);
 	void (*update_coef_data)(struct lvts_data *lvts_data);
+	bool (*read_apu_temp_in_csram)(struct lvts_data *lvts_data,
+		unsigned int tz_id, int *temperature);
 };
 
 struct power_domain {
@@ -218,6 +243,20 @@ struct lvts_data {
 	struct sensor_cal_data cal_data;
 	bool init_done; /*lvts driver init finish*/
 	unsigned int *irq_bitmap;
+	int enable_dump_log;
+	bool clock_gate_no_need;
+	bool reset_no_need;
+	bool spm_lvts;
+	int enable_runtime_log;
+	bool op_cali_support;
+	bool is_tsfdc_n3e_ver;
+	bool dump_wo_pause;
+	int  gpu_power_ctrl_id;
+	bool mcu_sensor_id_remap;
+	bool ap_domain_no_irq;
+	bool debug_addr_v2;
+	bool lvts_int_debug;
+	bool init_flow_in_kernel;
 };
 
 struct soc_temp_tz {
@@ -240,6 +279,15 @@ struct lvts_match_data {
 struct lvts_id {
 	unsigned int hw_version;
 	char	chip[32];
+};
+
+/* For E1/E2/... chip discrimination */
+struct tag_chipid {
+	u32 size;
+	u32 hw_code;
+	u32 hw_subcode;
+	u32 hw_ver;
+	u32 sw_ver;
 };
 
 /*==================================================
@@ -292,6 +340,7 @@ struct lvts_id {
 #define LVTS_SINGLE_SENSE	(1 << 9)
 #define ENABLE_SENSING_POINT(num)	(LVTS_SINGLE_SENSE | GENMASK((num - 1), 0))
 #define DISABLE_SENSING_POINT	(LVTS_SINGLE_SENSE | 0x0)
+#define LVTS_GATE_VALID (1UL << 20)
 #define LVTSMONCTL1_0	0x004
 #define LVTSMONCTL2_0	0x008
 #define LVTSMONINT_0	0x00C
@@ -312,11 +361,16 @@ struct lvts_id {
 #define HOT_INT1_EN		(1 << 6)
 #define HOT_INT0_EN		(1 << 1)
 
+#define COLD_INT3_EN		(1 << 22)
+#define COLD_INT2_EN		(1 << 10)
+#define COLD_INT1_EN		(1 << 5)
+#define COLD_INT0_EN		(1 << 0)
+
 #define LVTSMONINTSTS_0	0x010
 #define LVTSMONIDET0_0	0x014
 #define LVTSMONIDET1_0	0x018
-#define LVTSMONIDET2_0	0x01C
-#define LVTSMONIDET3_0	0x020
+#define LVTSMAXDVRDATA_0	0x01C
+#define LVTSMAXMSRDATA_0	0x020
 #define LVTSH2NTHRE_0	0x024
 #define LVTSHTHRE_0	0x028
 #define LVTSCTHRE_0	0x02C
@@ -353,6 +407,17 @@ struct lvts_id {
 #define LVTSEDATA01_0	0x058
 #define LVTSEDATA02_0	0x05C
 #define LVTSEDATA03_0	0x060
+#define LVTSATPTGT_0    0x064
+#define LVTSGSLOPE_0    0x068
+#define LVTSMSROFT_0	0x06C
+#define LVTSATP0_0		0x070
+#define LVTSATP1_0		0x074
+#define LVTSATP2_0		0x078
+#define LVTSATP3_0		0x07C
+#define LVTSOVSP0_0     0x080
+#define LVTSOVSP1_0     0x084
+#define LVTSOVSP2_0     0x088
+#define LVTSOVSP3_0     0x08C
 #define LVTSMSR0_0	0x090
 #define MRS_RAW_MASK		GENMASK(15, 0)
 #define MRS_RAW_VALID_BIT	BIT(16)
@@ -420,4 +485,13 @@ struct lvts_id {
 #define THERMAL_PROTECTION_STAGE_1		0x20000000
 #define THERMAL_PROTECTION_STAGE_2		0x40000000
 #define THERMAL_PROTECTION_STAGE_3		0x80000000
+
+/*SYSRAM offset*/
+#define LVTS_DEBUG1_OFFSET          (0x0E0)
+#define LVTS_DEBUG2_OFFSET          (0x120)
+#define LVTS_DEBUG2_V2_OFFSET       (0x340)
+#define LVTS_DEBUG3_OFFSET          (0x0EC)
+#define LVTS_DEBUG4_OFFSET          (0x200)
+#define LVTS_DEBUG_INT_SET          (0x2E0)
+#define LVTS_DEBUG_INT_STS          (0x380)
 #endif /* __MTK_SOC_TEMP_LVTS_H__ */

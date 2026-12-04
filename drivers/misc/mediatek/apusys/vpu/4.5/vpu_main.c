@@ -12,7 +12,9 @@
 #include <linux/printk.h>
 #include <linux/uaccess.h>
 #include <linux/of_irq.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/of_platform.h>
 
 /* internal headers */
 #include "vpu_cfg.h"
@@ -31,11 +33,97 @@
 #include "vpu_tag.h"
 #include "vpu_hw.h"
 
+#include "apu.h"
+#include "apu_config.h"
+
 struct vpu_platform vpu_plat_mt6885;
 
 static void vpu_exit_drv_plat(void);
 static int vpu_suspend(struct vpu_device *vd);
 static int vpu_resume(struct vpu_device *vd);
+
+#define VPU_NUM_MAX 3
+struct vpu_probe_info probe_info[VPU_NUM_MAX];
+
+int vpu_set_init_info(struct mtk_apu *apu)
+{
+	int i;
+	struct vpu_probe_info *p;
+	struct platform_device *pdev;
+	struct vpu_init_info *info;
+	struct vpu_device *vd = NULL;
+	struct vpu_misc *misc;
+
+	if (!apu || !apu->conf_buf) {
+		vpu_cmd_debug("invalid argument: apu or conf_buf\n");
+		return -EINVAL;
+	}
+
+	info = (struct vpu_init_info *)
+		get_apu_config_user_ptr(apu->conf_buf, eVPU_INIT_INFO);
+
+	for (i = 0; i < vpu_drv->vp->core_num; i++) {
+		p = &probe_info[i];
+
+		if (!p->np) {
+			vpu_cmd_debug("probe_info %d invalid\n", i);
+			return -EPROBE_DEFER;
+		}
+
+		if (p->bound)
+			continue;
+
+		pdev = of_find_device_by_node(p->np);
+
+		if (!pdev) {
+			vpu_cmd_debug("vpu pdev%d failed\n", i);
+			return -EINVAL;
+		}
+
+		vd = (struct vpu_device *)platform_get_drvdata(pdev);
+		info->algo_info_ptr[2 * i] = vd->iova_algo_info.m.pa;
+		info->algo_info_ptr[2 * i + 1] = vd->iova_preload_info.m.pa;
+		info->rst_vec[i]   = vd->iova_reset.addr;
+		info->dmem_addr[i] = vd->dmem.res->start;
+		info->imem_addr[i] = vd->imem.res->start;
+		info->iram_addr[i] = vd->iova_iram.addr;
+		info->cmd_addr[i]  = vd->iova_cmd.m.pa;
+		info->log_addr[i]  = vd->iova_work.m.pa;
+		info->log_size[i]  = vd->iova_work.m.length;
+		p->bound = 1;
+	}
+
+	info->vpu_num = i;
+	if (!vd) {
+		vpu_cmd_debug("vd init failed\n");
+		return -EINVAL;
+	}
+
+	if (!info->cfg_addr && info->vpu_num) {
+		misc = (void *)vpu_drv->iova_cfg.m.va;
+		memset(misc, 0, sizeof(*misc));
+		misc->ulog_lv = 0x3;
+		misc->pwr_off_delay = 3000;
+		vd_mops(vd)->sync_for_device(vd->dev, &vpu_drv->iova_cfg);
+		info->cfg_addr = vpu_drv->iova_cfg.addr;
+		info->cfg_size = vpu_drv->iova_cfg.size;
+	}
+	return 0;
+}
+EXPORT_SYMBOL(vpu_set_init_info);
+
+int vpu_init_info_remove(struct mtk_apu *apu)
+{
+	int i;
+	struct vpu_probe_info *p;
+
+	for (i = 0; i < VPU_NUM_MAX; i++) {
+		p = &probe_info[i];
+		p->bound = 0;
+	}
+	return 0;
+}
+EXPORT_SYMBOL(vpu_init_info_remove);
 
 /* handle different user query */
 static int vpu_ucmd_handle(struct vpu_device *vd,
@@ -170,7 +258,7 @@ int vpu_send_cmd_rt(int op, void *hnd, struct apusys_device *adev)
 		vpu_trace_begin("vpu_%d|%s|cmd execute kid: 0x%08llx",
 			vd->id, __func__, cmd->kid);
 		vpu_cmd_debug("%s: vpu%d: EXECUTE, kva: %p kid: 0x%llx subcmd_idx: 0x%x\n",
-			__func__, vd->id, (unsigned long)cmd->cmdbufs[0].kva,
+			__func__, vd->id, (void *)cmd->cmdbufs[0].kva,
 			cmd->kid, cmd->subcmd_idx);
 		/* overwrite vpu_req->boost from apusys_cmd */
 		req->power_param.boost_value = cmd->boost;
@@ -232,7 +320,7 @@ int vpu_send_cmd(int op, void *hnd, struct apusys_device *adev)
 		vpu_trace_begin("vpu_%d|%s|cmd execute kid: 0x%08llx",
 			vd->id, __func__, cmd->kid);
 		vpu_cmd_debug("%s: vpu%d: EXECUTE, kva: %p kid: 0x%llx subcmd_idx: 0x%x\n",
-			__func__, vd->id, (unsigned long)cmd->cmdbufs[0].kva,
+			__func__, vd->id, (void *)cmd->cmdbufs[0].kva,
 			cmd->kid, cmd->subcmd_idx);
 		req->prio = 0;
 		/* overwrite vpu_req->boost from apusys_cmd */
@@ -256,6 +344,8 @@ int vpu_send_cmd(int op, void *hnd, struct apusys_device *adev)
 			      __func__, vd->id,
 			      *(uint32_t *)ucmd->kva, ucmd->size);
 		return vpu_ucmd_handle(vd, ucmd);
+	case APUSYS_CMD_VALIDATE:
+		return ret;
 	default:
 		vpu_cmd_debug("%s: vpu%d: unknown command: %d\n",
 			      __func__, vd->id, op);
@@ -290,8 +380,8 @@ int vpu_kbuf_alloc(struct vpu_device *vd)
 		return -ENOMEM;
 	}
 
-	period = ((uint64_t)(timespec64_to_ns(&end)
-		- timespec64_to_ns(&start)));
+	period = (uint64_t)((uint64_t)(timespec64_to_ns(&end)
+		- (uint64_t)timespec64_to_ns(&start)));
 
 	mops->sync_for_cpu(vd->dev, &vd->iova_kernel);
 
@@ -456,16 +546,29 @@ static int vpu_shared_get(struct platform_device *pdev,
 
 	kref_init(&vpu_drv->iova_ref);
 
-	if (!vpu_drv->mva_algo) {
+	if (!vpu_drv->mva_algo && vd->id == 0) {
 		cops->emi_mpu_set(vpu_drv->bin_pa, vpu_drv->bin_size);
 
 		if (mops->dts(vd->dev, "algo", &vpu_drv->iova_algo))
 			goto error;
+		if (!vpu_drv->iova_algo.size)
+			return 0;
 		iova = mops->alloc(vd->dev, &vpu_drv->iova_algo);
 		if (!iova)
 			goto error;
 		vpu_drv->mva_algo = iova;
 		vpu_drv->iova_algo.addr = iova;
+	}
+
+	if (!vpu_drv->mva_cfg) {
+		vpu_drv->iova_cfg.bin = VPU_MEM_ALLOC;
+		vpu_drv->iova_cfg.size = __ALIGN_KERNEL(sizeof(struct vpu_misc),
+			0x1000);
+		iova = mops->alloc(vd->dev, &vpu_drv->iova_cfg);
+		if (!iova)
+			goto error;
+		vpu_drv->mva_cfg = iova;
+		vpu_drv->iova_cfg.addr = iova;
 	}
 
 	return 0;
@@ -521,15 +624,11 @@ static int vpu_iomem_dts(struct platform_device *pdev,
 static int vpu_init_dev_mem(struct platform_device *pdev,
 	struct vpu_device *vd)
 {
-	struct resource *res;
 	dma_addr_t iova = 0;
 	int ret = 0;
 	struct vpu_mem_ops *mops = vd_mops(vd);
 	struct vpu_config *cfg = vd_cfg(vd);
 	struct device *dev = vd->dev;
-
-	/* registers */
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 
 	if (vpu_iomem_dts(pdev, "reg", 0, &vd->reg) ||
 		vpu_iomem_dts(pdev, "dmem", 1, &vd->dmem) ||
@@ -574,6 +673,11 @@ error:
 	return -ENOMEM;
 }
 
+static int vpu_init_dev_irq_rv(struct platform_device *pdev,
+	struct vpu_device *vd)
+{
+	return 0;
+}
 
 static int vpu_init_dev_irq(struct platform_device *pdev,
 	struct vpu_device *vd)
@@ -592,7 +696,11 @@ static int vpu_init_dev_irq(struct platform_device *pdev,
 	return 0;
 }
 
-typedef int (*cmd_handler_t)(int op, void *hnd, struct apusys_device *adev);
+static int vpu_init_adev_rv(struct vpu_device *vd,
+	struct apusys_device *adev, int type, cmd_handler_t hndl)
+{
+	return 0;
+}
 
 static int vpu_init_adev(struct vpu_device *vd,
 	struct apusys_device *adev, int type, cmd_handler_t hndl)
@@ -602,6 +710,7 @@ static int vpu_init_adev(struct vpu_device *vd,
 	adev->dev_type = type;
 	adev->preempt_type = APUSYS_PREEMPT_WAITCOMPLETED;
 	adev->private = vd;
+	adev->idx = vd->id;
 	adev->send_cmd = hndl;
 	memset(adev->meta_data, 0, sizeof(adev->meta_data));
 
@@ -672,8 +781,18 @@ static int vpu_init_dev_plat(struct platform_device *pdev,
 static int vpu_probe(struct platform_device *pdev)
 {
 	struct vpu_device *vd;
-
+	struct vpu_probe_ops *probe_ops = NULL;
 	int ret = 0;
+	int id = 0;
+
+	ret = of_property_read_u32(pdev->dev.of_node, "id", &id);
+	if (ret) {
+		dev_info(&pdev->dev, "unable to get core ID: %d\n", ret);
+		goto out;
+	}
+
+	if (id != 0 && !vpu_drv)
+		return -EPROBE_DEFER;
 
 	vd = vpu_alloc(pdev);
 	if (!vd)
@@ -694,8 +813,10 @@ static int vpu_probe(struct platform_device *pdev)
 		kref_init(&vpu_drv->ref);
 
 		ret = vpu_init_bin(pdev->dev.of_node);
-		if (ret)
+		if (ret) {
+			dev_info(&pdev->dev, "vpu_init_bin fails\n");
 			goto out;
+		}
 
 		vpu_init_debug();
 
@@ -717,6 +838,14 @@ static int vpu_probe(struct platform_device *pdev)
 	ret = vpu_init_dev_plat(pdev, vd);
 	if (ret)
 		goto out;
+
+	probe_ops = vd_probe_ops(vd);
+
+	if (!probe_ops) {
+		dev_info(&pdev->dev, "Invalid probe_ops\n");
+		ret = -EFAULT;
+		goto out;
+	}
 
 	if (vpu_drv->bin_type != vpu_drv->vp->cfg->bin_type) {
 		dev_info(&pdev->dev,
@@ -740,7 +869,7 @@ static int vpu_probe(struct platform_device *pdev)
 	if (ret)
 		goto free;
 
-	ret = vpu_init_dev_irq(pdev, vd);
+	ret = probe_ops->init_dev_irq(pdev, vd);
 	if (ret)
 		goto free;
 
@@ -750,7 +879,7 @@ static int vpu_probe(struct platform_device *pdev)
 		goto free;
 
 	/* power initialization */
-	ret = vpu_init_dev_pwr(pdev, vd);
+	ret = probe_ops->init_power(pdev, vd);
 	if (ret)
 		goto hw_free;
 
@@ -760,13 +889,13 @@ static int vpu_probe(struct platform_device *pdev)
 		goto hw_free;
 
 	/* register device to APUSYS */
-	ret = vpu_init_adev(vd, &vd->adev,
+	ret = probe_ops->init_adev(vd, &vd->adev,
 		APUSYS_DEVICE_VPU, vpu_send_cmd);
 	if (ret)
 		goto hw_free;
 
 	if (xos_type(vd) == VPU_XOS) {
-		ret = vpu_init_adev(vd, &vd->adev_rt,
+		ret = probe_ops->init_adev(vd, &vd->adev_rt,
 			APUSYS_DEVICE_VPU_RT, vpu_send_cmd_rt);
 		if (ret)
 			goto hw_free;
@@ -790,7 +919,7 @@ out:
 	return ret;
 }
 
-static int vpu_remove(struct platform_device *pdev)
+static void vpu_remove(struct platform_device *pdev)
 {
 	struct vpu_device *vd = platform_get_drvdata(pdev);
 
@@ -808,8 +937,6 @@ static int vpu_remove(struct platform_device *pdev)
 	vpu_exit_dev_pwr(pdev, vd);
 	vpu_dev_del(vd);
 	vpu_free(pdev);
-
-	return 0;
 }
 
 static int vpu_suspend(struct vpu_device *vd)
@@ -832,6 +959,30 @@ static int vpu_resume(struct vpu_device *vd)
 	return 0;
 }
 
+struct vpu_probe_ops vpu_probe_ops_ap = {
+	.init_adev = vpu_init_adev,
+	.init_power = vpu_init_dev_pwr,
+	.init_dev_irq = vpu_init_dev_irq,
+};
+
+struct vpu_probe_ops vpu_probe_ops_rv = {
+	.init_adev = vpu_init_adev_rv,
+	.init_power = vpu_init_dev_pwr_rv,
+	.init_dev_irq = vpu_init_dev_irq_rv,
+};
+
+struct vpu_platform vpu_plat_mt8188 = {
+	.bops = &vpu_bops_preload,
+	.mops = &vpu_mops_v2,
+	.sops = &vpu_sops_mt68xx,
+	.cops = &vpu_cops_mt8188,
+	.reg = &vpu_reg_mt68xx,
+	.cfg = &vpu_cfg_mt68xx,
+	.cmd_ops = &vpu_cmd_ops_rv,
+	.probe_ops = &vpu_probe_ops_rv,
+	.core_num = 1,
+};
+
 struct vpu_platform vpu_plat_mt6885 = {
 	.bops = &vpu_bops_preload,
 	.mops = &vpu_mops_v2,
@@ -839,6 +990,9 @@ struct vpu_platform vpu_plat_mt6885 = {
 	.cops = &vpu_cops_mt6885,
 	.reg = &vpu_reg_mt68xx,
 	.cfg = &vpu_cfg_mt68xx,
+	.cmd_ops = &vpu_cmd_ops_ap,
+	.probe_ops = &vpu_probe_ops_ap,
+	.core_num = 2,
 };
 
 struct vpu_platform vpu_plat_mt68xx = {
@@ -848,6 +1002,9 @@ struct vpu_platform vpu_plat_mt68xx = {
 	.cops = &vpu_cops_mt68xx,
 	.reg = &vpu_reg_mt68xx,
 	.cfg = &vpu_cfg_mt68xx,
+	.cmd_ops = &vpu_cmd_ops_ap,
+	.probe_ops = &vpu_probe_ops_ap,
+	.core_num = 2,
 };
 
 struct vpu_platform vpu_plat_mt67xx = {
@@ -857,6 +1014,9 @@ struct vpu_platform vpu_plat_mt67xx = {
 	.cops = &vpu_cops_mt67xx,
 	.reg = &vpu_reg_mt67xx,
 	.cfg = &vpu_cfg_mt67xx,
+	.cmd_ops = &vpu_cmd_ops_ap,
+	.probe_ops = &vpu_probe_ops_ap,
+	.core_num = 2,
 };
 
 static const struct of_device_id vpu_of_ids[] = {
@@ -864,8 +1024,10 @@ static const struct of_device_id vpu_of_ids[] = {
 	{.compatible = "mediatek,mt6873-vpu_core", .data = &vpu_plat_mt68xx},
 	{.compatible = "mediatek,mt6853-vpu_core", .data = &vpu_plat_mt68xx},
 	{.compatible = "mediatek,mt6893-vpu_core", .data = &vpu_plat_mt68xx},
+	{.compatible = "mediatek,mt6877-vpu_core", .data = &vpu_plat_mt68xx},
 	{.compatible = "mediatek,mt6785-vpu_core", .data = &vpu_plat_mt67xx},
 	{.compatible = "mediatek,mt6779-vpu_core", .data = &vpu_plat_mt67xx},
+	{.compatible = "mediatek,mt8188-vpu_core", .data = &vpu_plat_mt8188},
 	{}
 };
 

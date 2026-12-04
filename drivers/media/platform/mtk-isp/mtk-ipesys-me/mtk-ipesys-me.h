@@ -2,7 +2,7 @@
 /*
  * Copyright (c) 2018 MediaTek Inc.
  *
- * Author: Frederic Chen <frederic.chen@mediatek.com>
+ * Author: Marvin Lin <Marvin.Lin@mediatek.com>
  *
  */
 

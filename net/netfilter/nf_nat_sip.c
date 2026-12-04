@@ -291,8 +291,10 @@ next:
 		int doff = *dptr - (const char *)skb->data;
 		struct udphdr *uh;
 
-		if (doff <= 0)
+		if (doff <= 0) {
+			DEBUG_NET_WARN_ON_ONCE(1);
 			return NF_DROP;
+		}
 
 		/* ct_sip_info->forced_dport only expected with UDP */
 		if (nf_ct_protonum(ct) != IPPROTO_UDP)
@@ -427,19 +429,7 @@ static unsigned int nf_nat_sip_expect(struct sk_buff *skb, unsigned int protoff,
 	exp->dir = !dir;
 	exp->expectfn = nf_nat_sip_expected;
 
-	for (; port != 0; port++) {
-		int ret;
-
-		exp->tuple.dst.u.udp.port = htons(port);
-		ret = nf_ct_expect_related(exp, NF_CT_EXP_F_SKIP_MASTER);
-		if (ret == 0)
-			break;
-		else if (ret != -EBUSY) {
-			port = 0;
-			break;
-		}
-	}
-
+	port = nf_nat_exp_find_port(exp, port);
 	if (port == 0) {
 		nf_ct_helper_log(skb, ct, "all ports in use for SIP");
 		return NF_DROP;
@@ -681,6 +671,7 @@ static void __exit nf_nat_sip_fini(void)
 	RCU_INIT_POINTER(nf_nat_sip_hooks, NULL);
 	nf_ct_helper_expectfn_unregister(&sip_nat);
 	synchronize_rcu();
+	nf_ct_helper_expectfn_destroy(&sip_nat);
 }
 
 static const struct nf_nat_sip_hooks sip_hooks = {

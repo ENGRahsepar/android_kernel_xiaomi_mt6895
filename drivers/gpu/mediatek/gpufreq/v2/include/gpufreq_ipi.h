@@ -14,40 +14,11 @@
 /**************************************************
  * Definition
  **************************************************/
-#define GPUFREQ_IPI_DATA_LEN \
-	(sizeof(struct gpufreq_ipi_data) / sizeof(unsigned int))
-#define GPUFREQ_SHARED_STATUS_SIZE \
-	sizeof(struct gpufreq_shared_status)
+#define GPUFREQ_IPI_DATA_LEN            (sizeof(struct gpufreq_ipi_data) / sizeof(unsigned int))
 
 /**************************************************
  * IPI Command ID
  **************************************************/
-static char *gpufreq_ipi_cmd_name[] = {
-	/* Common */
-	"CMD_INIT_SHARED_MEM",        // 0
-	"CMD_GET_FREQ_BY_IDX",        // 1
-	"CMD_GET_POWER_BY_IDX",       // 2
-	"CMD_GET_OPPIDX_BY_FREQ",     // 3
-	"CMD_GET_LEAKAGE_POWER",      // 4
-	"CMD_SET_LIMIT",              // 5
-	"CMD_POWER_CONTROL",          // 6
-	"CMD_COMMIT",                 // 7
-	/* Debug */
-	"CMD_GET_DEBUG_OPP_INFO",     // 8
-	"CMD_GET_DEBUG_LIMIT_INFO",   // 9
-	"CMD_GET_WORKING_TABLE",      // 10
-	"CMD_GET_SIGNED_TABLE",       // 11
-	"CMD_GET_LIMIT_TABLE",        // 12
-	"CMD_SWITCH_LIMIT",           // 13
-	"CMD_FIX_TARGET_OPPIDX",      // 14
-	"CMD_FIX_CUSTOM_FREQ_VOLT",   // 15
-	"CMD_SET_STRESS_TEST",        // 16
-	"CMD_SET_AGING_MODE",         // 17
-	"CMD_SET_GPM_MODE",           // 18
-	"CMD_SET_TEST_MODE",          // 19
-	"CMD_NUM",                    // 20
-};
-
 enum gpufreq_ipi_cmd {
 	/* Common */
 	CMD_INIT_SHARED_MEM           = 0,
@@ -57,27 +28,50 @@ enum gpufreq_ipi_cmd {
 	CMD_GET_LEAKAGE_POWER         = 4,
 	CMD_SET_LIMIT                 = 5,
 	CMD_POWER_CONTROL             = 6,
-	CMD_COMMIT                    = 7,
+	CMD_ACTIVE_SLEEP_CONTROL      = 7,
+	CMD_COMMIT                    = 8,
+	CMD_DUAL_COMMIT               = 9,
+	CMD_PDCA_CONFIG               = 10,
 	/* Debug */
-	CMD_GET_DEBUG_OPP_INFO        = 8,
-	CMD_GET_DEBUG_LIMIT_INFO      = 9,
-	CMD_GET_WORKING_TABLE         = 10,
-	CMD_GET_SIGNED_TABLE          = 11,
-	CMD_GET_LIMIT_TABLE           = 12,
-	CMD_SWITCH_LIMIT              = 13,
-	CMD_FIX_TARGET_OPPIDX         = 14,
+	CMD_UPDATE_DEBUG_OPP_INFO     = 11,
+	CMD_SWITCH_LIMIT              = 12,
+	CMD_FIX_TARGET_OPPIDX         = 13,
+	CMD_FIX_DUAL_TARGET_OPPIDX    = 14,
 	CMD_FIX_CUSTOM_FREQ_VOLT      = 15,
-	CMD_SET_STRESS_TEST           = 16,
-	CMD_SET_AGING_MODE            = 17,
-	CMD_SET_GPM_MODE              = 18,
-	CMD_SET_TEST_MODE             = 19,
-	CMD_NUM                       = 20,
+	CMD_FIX_DUAL_CUSTOM_FREQ_VOLT = 16,
+	CMD_SET_MFGSYS_CONFIG         = 17,
+	CMD_MSSV_COMMIT               = 18,
+	CMD_NUM                       = 19,
 };
+
+#define GPUFREQ_IPI_CMD_STRING(id) \
+	( \
+		id == CMD_INIT_SHARED_MEM ? __stringify(CMD_INIT_SHARED_MEM) : \
+		id == CMD_GET_FREQ_BY_IDX ? __stringify(CMD_GET_FREQ_BY_IDX) : \
+		id == CMD_GET_POWER_BY_IDX ? __stringify(CMD_GET_POWER_BY_IDX) : \
+		id == CMD_GET_OPPIDX_BY_FREQ ? __stringify(CMD_GET_OPPIDX_BY_FREQ) : \
+		id == CMD_GET_LEAKAGE_POWER ? __stringify(CMD_GET_LEAKAGE_POWER) : \
+		id == CMD_SET_LIMIT ? __stringify(CMD_SET_LIMIT) : \
+		id == CMD_POWER_CONTROL ? __stringify(CMD_POWER_CONTROL) : \
+		id == CMD_ACTIVE_SLEEP_CONTROL ? __stringify(CMD_ACTIVE_SLEEP_CONTROL) : \
+		id == CMD_COMMIT ? __stringify(CMD_COMMIT) : \
+		id == CMD_DUAL_COMMIT ? __stringify(CMD_DUAL_COMMIT) : \
+		id == CMD_PDCA_CONFIG ? __stringify(CMD_PDCA_CONFIG) : \
+		id == CMD_UPDATE_DEBUG_OPP_INFO ? __stringify(CMD_UPDATE_DEBUG_OPP_INFO) : \
+		id == CMD_SWITCH_LIMIT ? __stringify(CMD_SWITCH_LIMIT) : \
+		id == CMD_FIX_TARGET_OPPIDX ? __stringify(CMD_FIX_TARGET_OPPIDX) : \
+		id == CMD_FIX_DUAL_TARGET_OPPIDX ? __stringify(CMD_FIX_DUAL_TARGET_OPPIDX) : \
+		id == CMD_FIX_CUSTOM_FREQ_VOLT ? __stringify(CMD_FIX_CUSTOM_FREQ_VOLT) : \
+		id == CMD_FIX_DUAL_CUSTOM_FREQ_VOLT ? __stringify(CMD_FIX_DUAL_CUSTOM_FREQ_VOLT) : \
+		id == CMD_SET_MFGSYS_CONFIG ? __stringify(CMD_SET_MFGSYS_CONFIG) : \
+		id == CMD_MSSV_COMMIT ? __stringify(CMD_MSSV_COMMIT) : "CMD_UNKNOWN" \
+	)
 
 /**************************************************
  * IPI Data Structure
  **************************************************/
 struct gpufreq_ipi_data {
+	unsigned int magic;
 	enum gpufreq_ipi_cmd cmd_id;
 	unsigned int target;
 	union {
@@ -88,12 +82,11 @@ struct gpufreq_ipi_data {
 		unsigned int power;
 		unsigned int power_state;
 		unsigned int mode;
+		unsigned int value;
 		struct {
-			unsigned long long status_base;
-			unsigned long long debug_base;
-			unsigned int status_size;
-			unsigned int debug_size;
-		} addr;
+			unsigned long long base;
+			unsigned int size;
+		} shared_mem;
 		struct {
 			unsigned int freq;
 			unsigned int volt;
@@ -102,46 +95,26 @@ struct gpufreq_ipi_data {
 			unsigned int limiter;
 			int ceiling_info;
 			int floor_info;
-		} setlimit;
+		} set_limit;
+		struct {
+			unsigned int target;
+			unsigned int val;
+		} mfg_cfg;
+		struct {
+			unsigned int target;
+			unsigned int val;
+		} mssv;
+		struct {
+			int gpu_oppidx;
+			int stack_oppidx;
+		} dual_commit;
+		struct {
+			unsigned int fgpu;
+			unsigned int vgpu;
+			unsigned int fstack;
+			unsigned int vstack;
+		} dual_custom;
 	} u;
-};
-
-struct gpufreq_shared_status {
-	int cur_oppidx_gpu;
-	int cur_oppidx_stack;
-	int opp_num_gpu;
-	int opp_num_stack;
-	unsigned int cur_fgpu;
-	unsigned int cur_fstack;
-	unsigned int cur_vgpu;
-	unsigned int cur_vstack;
-	unsigned int cur_vsram_gpu;
-	unsigned int cur_vsram_stack;
-	unsigned int cur_power_gpu;
-	unsigned int cur_power_stack;
-	unsigned int max_power_gpu;
-	unsigned int max_power_stack;
-	unsigned int min_power_gpu;
-	unsigned int min_power_stack;
-	unsigned int cur_ceiling_gpu;
-	unsigned int cur_floor_gpu;
-	unsigned int cur_ceiling_stack;
-	unsigned int cur_floor_stack;
-	unsigned int cur_c_limiter_gpu;
-	unsigned int cur_f_limiter_gpu;
-	unsigned int cur_c_limiter_stack;
-	unsigned int cur_f_limiter_stack;
-	unsigned int power_control;
-	unsigned int dvfs_state;
-	unsigned int shader_present;
-	int power_count;
-	unsigned int aging_enable;
-	unsigned int avs_enable;
-	unsigned int sb_version;
-	unsigned int ptp_version;
-	struct gpufreq_debug_opp_info opp_info;
-	struct gpufreq_debug_limit_info limit_info;
-	struct gpufreq_asensor_info asensor_info;
 };
 
 #endif /* __GPUFREQ_IPI_H__ */

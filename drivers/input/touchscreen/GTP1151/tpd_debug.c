@@ -32,24 +32,15 @@ module_param(tpd_debug_time, int, 0644);
 
 void tpd_debug_set_time(void)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 	struct timespec64 t;
-#else
-	struct timeval t;
-#endif
+
 
 	if (!tpd_debug_time && !tpd_em_log)
 		return;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 	ktime_get_ts64(&t);
 	tpd_last_2_int_time[0] = tpd_last_2_int_time[1];
 	tpd_last_2_int_time[1] = (t.tv_sec & 0xFFF) * 1000000 + (long)t.tv_nsec/1000;
-#else
-	do_gettimeofday(&t);
-	tpd_last_2_int_time[0] = tpd_last_2_int_time[1];
-	tpd_last_2_int_time[1] = (t.tv_sec & 0xFFF) * 1000000 + t.tv_usec;
-#endif
 
 	/*  */
 	/* Start profiling while receive touch DOWN event */
@@ -267,21 +258,13 @@ static struct miscdevice tpd_debug_log_dev = {
 noinline void MET_touch(int raw_x, int raw_y,
 			int cal_x, int cal_y, int p, int down)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 	struct timespec64 t;
-#else
-	struct timeval t;
-#endif
 	long tusec, tsec;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+
 	ktime_get_ts64(&t);
 	tusec = (long)t.tv_nsec/1000;
 	tsec = t.tv_sec;
-#else
-	do_gettimeofday(&t);
-	tusec = t.tv_usec;
-	tsec = t.tv_sec;
-#endif
+
 	if ((tpd_down_status == 0 && down == 1) ||
 		(tpd_down_status == 1 && down == 0)) {
 		trace_MET_touch("EV_KEY",
@@ -346,11 +329,8 @@ void tpd_em_log_store(int raw_x, int raw_y,
 	/* static struct proc_dir_entry *entry = NULL; */
 	/* struct tpd_em_log_struct *tpd_em_log_struct_new; */
 	unsigned char *buffer = NULL;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+
 	struct timespec64 t;
-#else
-	struct timeval t;
-#endif
 	long tusec, tsec;
 	/* unsigned int unit = tpd_log_line_buffer; */
 
@@ -359,15 +339,11 @@ void tpd_em_log_store(int raw_x, int raw_y,
 		pr_info("not buffer\n");
 		return;
 	}
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+
 	ktime_get_ts64(&t);
 	tusec = (long)t.tv_nsec/1000;
 	tsec = t.tv_sec;
-#else
-	do_gettimeofday(&t);
-	tusec = t.tv_usec;
-	tsec = t.tv_sec;
-#endif
+
 	if (down == TPD_TYPE_INT_DOWN) {
 		snprintf(buffer, tpd_log_line_buffer,
 			"[%5lu.%06lu][tpd_em_log] int trigger down\n",

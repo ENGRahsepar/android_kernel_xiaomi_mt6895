@@ -34,8 +34,7 @@ extern uint32_t mddp_debug_log_level_s;
 // Struct definition - log level/class.
 // -----------------------------------------------------------------------------
 #define MDDP_DEBUG_LOG_CLASS_MASK       0xF0
-#define MDDP_IS_VALID_LOG_CLASS(_class) \
-	((_class >= MDDP_LC_OFF) && (_class <= MDDP_LC_ALL))
+#define MDDP_IS_VALID_LOG_CLASS(_class) (_class <= MDDP_LC_ALL)
 enum mddp_log_class_e {
 	MDDP_LC_OFF = 0,                    /* 0 */
 	MDDP_LC_CTRL = 0x1,                 /* 1 */
@@ -46,8 +45,7 @@ enum mddp_log_class_e {
 };
 
 #define MDDP_DEBUG_LOG_LV_MASK          0x0F
-#define MDDP_IS_VALID_LOG_LEVEL(_level) \
-	((_level >= MDDP_LL_CRIT) && (_level <= MDDP_LL_ALL))
+#define MDDP_IS_VALID_LOG_LEVEL(_level) (_level <= MDDP_LL_ALL)
 enum mddp_log_level_e {
 	MDDP_LL_CRIT,                       /* 0 */
 	MDDP_LL_ERR,                        /* 1 */
@@ -73,14 +71,29 @@ enum mddp_dstate_id_e {
 	MDDP_DSTATE_ID_SUSPEND_TAG,
 	MDDP_DSTATE_ID_RESUME_TAG,
 	MDDP_DSTATE_ID_GET_OFFLOAD_STATS,
+	MDDP_DSTATE_ID_GET_MD_LOG,
 
 	MDDP_DSTATE_ID_NUM,
+};
+
+enum mddp_md_log_id_e {
+	MDDP_MD_LOG_ID_START,
+	MDDP_MD_LOG_ID_STOP,
+	MDDP_MD_LOG_ID_GET_LOG,
+
+	MDDP_MD_LOG_ID_NUM,
 };
 
 #define MDDP_DSTATE_STR_SZ 96
 struct mddp_dstate_t {
 	enum mddp_dstate_id_e   id;
-	uint8_t                 str[MDDP_DSTATE_STR_SZ];
+	uint8_t                 *str;
+};
+
+#define MD_LOG_START_SZ 90
+struct mddp_md_log_t {
+	enum mddp_md_log_id_e   id;
+	uint8_t                 *str;
 };
 
 static struct mddp_dstate_t mddp_dstate_temp_s[] = {
@@ -96,6 +109,14 @@ static struct mddp_dstate_t mddp_dstate_temp_s[] = {
 	"[%s] Resume tag"},
 	{MDDP_DSTATE_ID_GET_OFFLOAD_STATS,
 	"[%s] Get offload stats, rx(%08llu), tx(%08llu)"},
+};
+
+static struct mddp_md_log_t mddp_md_log_temp_s[] = {
+	{MDDP_MD_LOG_ID_START,
+	"==================== [%s] START MD LOG ===================="},
+	{MDDP_MD_LOG_ID_STOP,
+	"==================== [%s] STOP MD LOG ===================="},
+	{MDDP_MD_LOG_ID_GET_LOG, "[%s] %s"},
 };
 
 //------------------------------------------------------------------------------

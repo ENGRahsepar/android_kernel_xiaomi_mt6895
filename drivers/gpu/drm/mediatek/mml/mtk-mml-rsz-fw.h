@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Copyright (c) 2021 MediaTek Inc.
+ * Copyright (c) 2022 MediaTek Inc.
  */
 
 #ifndef __MTK_MML_RSZ_FW_H__
@@ -36,6 +36,7 @@ struct rsz_fw_out {
 	u32 vert_cubic_trunc;
 	u32 con1;
 	u32 con2;
+	u32 con3;
 	u32 tap_adapt;
 	u32 etc_ctrl;
 	u32 etc_switch_max_min1;
@@ -48,31 +49,6 @@ struct rsz_fw_out {
 	u32 etc_sim_port_gaincon2;
 	u32 etc_sim_port_gaincon3;
 	u32 etc_blend;
-};
-
-struct rsz_cal_param {
-	u32 yuv_422_t_yuv_444;
-	s32 hori_luma_int_ofst;
-	s32 hori_luma_sub_ofst;
-	s32 vert_luma_int_ofst;
-	s32 vert_luma_sub_ofst;
-	bool int_wclr_en;
-	bool tap_adapt_en;
-	s32 tap_adapt_slope;
-	u32 tap_adapt_fallback_ratio;
-	u32 tap_adapt_var_coring;
-	u32 tap_adapt_dc_coring;
-	u32 tap_adapt_edge_thr;
-	u32 signal_enhance_mode;
-	u32 hori_tbl;
-	u32 vert_tbl;
-	bool hori_cubic_trunc_en;
-	u32 hori_luma_cubic_trunc_bit;
-	u32 hori_chroma_cubic_trunc_bit;
-	u32 vert_luma_cubic_trunc_bit;
-	u32 vert_chroma_cubic_trunc_bit;
-	s32 hori_trunc_bit;
-	s32 vert_trunc_bit;
 };
 
 /* rsz_fw - RSZ firmware calculate RSZ settings

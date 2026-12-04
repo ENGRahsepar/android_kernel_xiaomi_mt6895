@@ -35,6 +35,7 @@ void *mtk_swpm_sysfs_procfs_seq_start(struct seq_file *sf, loff_t *ppos)
 void *mtk_swpm_sysfs_procfs_seq_next(struct seq_file *sf
 			, void *v, loff_t *ppos)
 {
+	++*ppos;
 	return NULL;
 }
 
@@ -83,7 +84,7 @@ static int mtk_swpm_sysfs_procfs_open(
 
 	if (error == 0) {
 		((struct seq_file *)filp->private_data)->private
-			= PDE_DATA(inode);
+			= pde_data(inode);
 	}
 	return 0;
 }

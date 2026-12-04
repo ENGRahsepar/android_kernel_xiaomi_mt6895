@@ -3,53 +3,56 @@
  * Copyright (c) 2021 MediaTek Inc.
  */
 
-#include <linux/kernel.h>
-#include <linux/module.h>
-#include <linux/init.h>
-#include <linux/moduleparam.h>
-#include <linux/slab.h>
-#include <linux/unistd.h>
-#include <linux/sched.h>
-#include <linux/fs.h>
-#include <linux/uaccess.h>
-#include <linux/version.h>
-#include <linux/spinlock.h>
-#include <linux/semaphore.h>
-#include <linux/delay.h>
-#include <linux/kthread.h>
-#include <linux/errno.h>
-#include <linux/cdev.h>
-#include <linux/device.h>
-#include <linux/mutex.h>
-#include <linux/string.h>
-#include <linux/random.h>
-#include <linux/memory.h>
-#include <linux/io.h>
-#include <linux/proc_fs.h>
 #include <crypto/hash.h>
-
-#include <linux/rpmb.h>
-
-#include <linux/scatterlist.h>
+#include <linux/arm-smccc.h>
+#include <linux/cdev.h>
+#include <linux/delay.h>
+#include <linux/device.h>
+#include <linux/errno.h>
+#include <linux/fs.h>
+#include <linux/init.h>
+#include <linux/io.h>
+#include <linux/kernel.h>
+#include <linux/kthread.h>
+#include <linux/memory.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sd.h>
-#include <linux/of.h>
-#include <net/sock.h>
-#include <net/net_namespace.h>
+#include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/netlink.h>
+#include <linux/of.h>
+#include <linux/proc_fs.h>
+#include <linux/random.h>
+#include <linux/rpmb.h>
+#include <linux/scatterlist.h>
+#include <linux/sched.h>
+#include <linux/semaphore.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
+#include <linux/unistd.h>
+#include <linux/version.h>
+#include <linux/vmalloc.h>
+#include <net/genetlink.h>
+#include <net/net_namespace.h>
+#include <net/sock.h>
 
-#if IS_ENABLED(CONFIG_SCSI_UFS_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SCSI_UFS_MEDIATEK)
+#include <linux/platform_device.h>
+#include "ufs-mediatek-sip.h"
 #include "ufs-mediatek.h"
 #endif
 
-#if IS_ENABLED(CONFIG_MMC_MTK_PRO)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_PRO)
 #include <uapi/linux/mmc/ioctl.h>
-#include "core.h"
-#include "mmc_ops.h"
+#include "core/core.h"
+#include "core/mmc_ops.h"
 #include "mtk-mmc.h"
-#include "queue.h"
+#include "core/queue.h"
 #include "rpmb-mtk.h"
 
 static struct mmc_host *mtk_mmc_host[] = {NULL};
@@ -57,7 +60,7 @@ static struct mmc_host *mtk_mmc_host[] = {NULL};
 
 /* #define __RPMB_MTK_DEBUG_MSG */
 /* #define __RPMB_MTK_DEBUG_HMAC_VERIFY */
-/* #define __RPMB_KERNEL_NL_SUPPORT */
+#define __RPMB_KERNEL_NL_SUPPORT
 #define __RPMB_IOCTL_SUPPORT
 
 /* TEE usage */
@@ -76,12 +79,14 @@ static struct dciMessage_t *rpmb_gp_dci;
 #ifdef __RPMB_KERNEL_NL_SUPPORT
 struct sock *rpmb_mtk_sock;
 static u32 nl_pid = 100;
-#define NETLINK_RPMB_MTK 30
 
 wait_queue_head_t wait_rpmb;
 static bool rpmb_done_flag;
+static bool rpmb_rsp_valid;
+/* protect nl_rpmb_req */
 struct mutex rpmb_lock;
 
+#define NL_RPMB_TRANSFER_DEFAULT_BLK (512U)
 
 /**
  * struct storage_rpmb_req - request format for STORAGE_RPMB_SEND
@@ -99,9 +104,20 @@ struct nl_rpmb_send_req {
 	u32 reliable_write_size;
 	u32 write_size;
 	u32 read_size;
-	u32 __reserved;
-	u8  payload[MAX_RPMB_REQUEST_SIZE+512];
+	u8  region;
+	u8 __reserved1;
+	u16 __reserved2;
+#if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
+	u8 payload[MAX_RPMB_REQUEST_SIZE + 512];
+#define RPMB_REQ_HDR_SIZE \
+	(sizeof(struct nl_rpmb_send_req) - MAX_RPMB_REQUEST_SIZE - 512)
+#else
+	u8 payload[NL_RPMB_TRANSFER_DEFAULT_BLK + 512];
+#define RPMB_REQ_HDR_SIZE \
+	(sizeof(struct nl_rpmb_send_req) - NL_RPMB_TRANSFER_DEFAULT_BLK - 512)
+#endif
 };
+
 
 static struct nl_rpmb_send_req nl_rpmb_req;
 #endif
@@ -129,13 +145,30 @@ static struct nl_rpmb_send_req nl_rpmb_req;
 
 #define RPMB_NAME "rpmb"
 
-#ifndef MIN
-#define MIN(a, b) (((a) < (b)) ? (a) : (b))
-#endif
+enum ufs_ioctl {
+	RPMB_IOCTL_PROGRAM_KEY_REGION0 = 1,
+	RPMB_IOCTL_WRITE_DATA = 3,
+	RPMB_IOCTL_READ_DATA = 4,
+	RPMB_IOCTL_PROGRAM_KEY_REGION3 = 5,
+};
 
-#define RPMB_IOCTL_PROGRAM_KEY  1
-#define RPMB_IOCTL_WRITE_DATA   3
-#define RPMB_IOCTL_READ_DATA    4
+enum rpmb_region {
+	RPMB_REGION0 = 0,
+	RPMB_REGION1,
+	RPMB_REGION2,
+	RPMB_REGION3,
+	RPMB_MAX_REGION_CNT
+};
+
+/* RPMB KEYS */
+enum ufs_key_type {
+	RPMB_AUTH_KEY_REGION0 = 0,
+	RPMB_AUTH_KEY_REGION1,
+	RPMB_AUTH_KEY_REGION2,
+	RPMB_AUTH_KEY_REGION3,
+	MTEE_ENC_KEY,  /* MTEE RPMB key */
+	UFS_KEY_COUNT
+};
 
 struct rpmb_ioc_param {
 	unsigned char *keybytes;
@@ -196,18 +229,18 @@ enum {
 /* Debug message event */
 #define DBG_EVT_NONE (0) /* No event */
 #define DBG_EVT_CMD  (1U << 0)/* SEC CMD related event */
-#define DBG_EVT_FUNC (1U << 1U)/* SEC function event */
+#define DBG_EVT_DBG  (1U << 1U)/* SEC DBG event */
 #define DBG_EVT_INFO (1U << 2U)/* SEC information event */
 #define DBG_EVT_WRN  (1U << 30U) /* Warning event */
 #define DBG_EVT_ERR  (0x80000000U) /* Error event, 1 << 31 */
 #ifdef __RPMB_MTK_DEBUG_MSG
-#define DBG_EVT_DBG_INFO  (DBG_EVT_ERR) /* Error event */
+#define DBG_EVT_DBG_INFO  (DBG_EVT_INFO) /* Error event */
 #else
-#define DBG_EVT_DBG_INFO  (1U << 2U) /* Information event */
+#define DBG_EVT_DBG_INFO  (DBG_EVT_DBG) /* Information event */
 #endif
 #define DBG_EVT_ALL  (0xffffffffU)
 
-static u32 dbg_evt = DBG_EVT_ALL;
+static u32 dbg_evt = (DBG_EVT_INFO | DBG_EVT_WRN | DBG_EVT_ERR);
 #define DBG_EVT_MASK (dbg_evt)
 
 #define MSG(evt, fmt, args...) \
@@ -358,29 +391,19 @@ static int rpmb_cal_hmac(struct rpmb_frame *frame, int blk_cnt,
 }
 #endif
 
-static void rpmb_dump_frame(u8 *data_frame)
+static void rpmb_dump_frame(struct rpmb_frame *frame)
 {
-	MSG(DBG_INFO, "mac, frame[196] = 0x%x\n", data_frame[196]);
-	MSG(DBG_INFO, "mac, frame[197] = 0x%x\n", data_frame[197]);
-	MSG(DBG_INFO, "mac, frame[198] = 0x%x\n", data_frame[198]);
-	MSG(DBG_INFO, "data,frame[228] = 0x%x\n", data_frame[228]);
-	MSG(DBG_INFO, "data,frame[229] = 0x%x\n", data_frame[229]);
-	MSG(DBG_INFO, "nonce, frame[484] = 0x%x\n", data_frame[484]);
-	MSG(DBG_INFO, "nonce, frame[485] = 0x%x\n", data_frame[485]);
-	MSG(DBG_INFO, "nonce, frame[486] = 0x%x\n", data_frame[486]);
-	MSG(DBG_INFO, "nonce, frame[487] = 0x%x\n", data_frame[487]);
-	MSG(DBG_INFO, "wc, frame[500] = 0x%x\n", data_frame[500]);
-	MSG(DBG_INFO, "wc, frame[501] = 0x%x\n", data_frame[501]);
-	MSG(DBG_INFO, "wc, frame[502] = 0x%x\n", data_frame[502]);
-	MSG(DBG_INFO, "wc, frame[503] = 0x%x\n", data_frame[503]);
-	MSG(DBG_INFO, "addr, frame[504] = 0x%x\n", data_frame[504]);
-	MSG(DBG_INFO, "addr, frame[505] = 0x%x\n", data_frame[505]);
-	MSG(DBG_INFO, "blkcnt,frame[506] = 0x%x\n", data_frame[506]);
-	MSG(DBG_INFO, "blkcnt,frame[507] = 0x%x\n", data_frame[507]);
-	MSG(DBG_INFO, "result, frame[508] = 0x%x\n", data_frame[508]);
-	MSG(DBG_INFO, "result, frame[509] = 0x%x\n", data_frame[509]);
-	MSG(DBG_INFO, "type, frame[510] = 0x%x\n", data_frame[510]);
-	MSG(DBG_INFO, "type, frame[511] = 0x%x\n", data_frame[511]);
+	print_hex_dump(KERN_DEBUG, "rpmb key/mac ", DUMP_PREFIX_OFFSET, 16, 8,
+		frame->key_mac, RPMB_KEY_LEN, false);
+	print_hex_dump(KERN_DEBUG, "rpmb data ", DUMP_PREFIX_OFFSET, 16, 8,
+		frame->data, 32, false);
+	print_hex_dump(KERN_DEBUG, "rpmb nonce ", DUMP_PREFIX_OFFSET, 16, 8,
+		frame->nonce, sizeof(frame->nonce), false);
+	pr_debug("rpmb wc=0x%x",	be32_to_cpu(frame->write_counter));
+	pr_debug("rpmb addr=0x%x",	be16_to_cpu(frame->addr));
+	pr_debug("rpmb blkcnt=0x%x",	be16_to_cpu(frame->block_count));
+	pr_debug("rpmb result=0x%x",	be16_to_cpu(frame->result));
+	pr_debug("rpmb type=0x%x",	be16_to_cpu(frame->req_resp));
 }
 
 static struct rpmb_frame *rpmb_alloc_frames(unsigned int cnt)
@@ -389,7 +412,7 @@ static struct rpmb_frame *rpmb_alloc_frames(unsigned int cnt)
 }
 
 #ifdef __RPMB_KERNEL_NL_SUPPORT
-static int nl_rpmb_cmd_req(const struct rpmb_data *rpmbd)
+static int nl_rpmb_cmd_req(const struct rpmb_data *rpmbd, u8 region)
 {
 	int ret = 0;
 
@@ -405,6 +428,7 @@ static int nl_rpmb_cmd_req(const struct rpmb_data *rpmbd)
 	write_buf = req->payload;
 
 	mutex_lock(&rpmb_lock);
+	req->region = region;
 
 	switch (type) {
 	case RPMB_PROGRAM_KEY:
@@ -428,6 +452,8 @@ static int nl_rpmb_cmd_req(const struct rpmb_data *rpmbd)
 		req->read_size = cnt_out * 512;
 		break;
 
+	case RPMB_PURGE_ENABLE:
+	case RPMB_PURGE_STATUS_READ:
 	case RPMB_GET_WRITE_COUNTER:
 		cnt_in = 1;
 		cnt_out = 1;
@@ -450,11 +476,13 @@ static int nl_rpmb_cmd_req(const struct rpmb_data *rpmbd)
 		return -EINVAL;
 	}
 
+	/* clear flag */
+	rpmb_done_flag = false;
+	rpmb_rsp_valid = false;
 
-	rpmb_done_flag = false; /* clear flag */
-	msg_len = 16 + req->reliable_write_size + req->write_size;
+	msg_len = RPMB_REQ_HDR_SIZE + req->reliable_write_size + req->write_size;
 
-	ret = rpmb_mtk_snd_msg(&nl_rpmb_req, msg_len);
+	ret = rpmb_mtk_snd_msg(req, msg_len);
 	if (ret != 0) {
 		MSG(ERR, "%s, rpmb message IO error!!!(0x%x)\n",
 		    __func__, ret);
@@ -464,36 +492,44 @@ static int nl_rpmb_cmd_req(const struct rpmb_data *rpmbd)
 
 	ret = wait_event_timeout(wait_rpmb,
 				 rpmb_done_flag,
-				 msecs_to_jiffies(10000));
+				 msecs_to_jiffies(5000));
 	if (ret == 0) {
 		MSG(ERR, "[%s] rpmb operation timeout.", __func__);
 		ret = -ETIMEDOUT;
+		goto out;
 	}
 
-	/* copy frame to rpmb_data */
+	if (!rpmb_rsp_valid) {
+		MSG(ERR, "[%s] response invalid.", __func__);
+		ret = -EAGAIN;
+		goto out;
+	}
+
+	/* copy frame to rpmb_data only if valid */
 	read_buf = req->payload;
 	if (req->read_size)
 		memcpy(rpmbd->ocmd.frames, read_buf, req->read_size);
 
+	ret = 0;
+out:
 	mutex_unlock(&rpmb_lock);
 
-	return 0;
+	return ret;
 }
 #endif
 
-#if IS_ENABLED(CONFIG_SCSI_UFS_MEDIATEK)
-static int rpmb_req_get_wc_ufs(u8 *keybytes, u32 *wc, u8 *frame)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SCSI_UFS_MEDIATEK)
+static int rpmb_req_get_wc_ufs(u8 region, u8 *keybytes, u32 *wc, u8 *frame)
 {
 	struct rpmb_data rpmbdata;
-	struct rpmb_dev *rawdev_ufs_rpmb;
 	u8 nonce[RPMB_SZ_NONCE] = {0};
-	u8 hmac[RPMB_SZ_MAC];
+	u8 hmac[RPMB_SZ_MAC] = {0};
 	int ret, i;
-
-	MSG(INFO, "%s start!!!\n", __func__);
+#ifndef __RPMB_KERNEL_NL_SUPPORT
+	struct rpmb_dev *rawdev_ufs_rpmb;
 
 	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
-
+#endif
 	do {
 		/*
 		 * Initial frame buffers
@@ -549,11 +585,11 @@ static int rpmb_req_get_wc_ufs(u8 *keybytes, u32 *wc, u8 *frame)
 
 		rpmbdata.ocmd.nframes = 1;
 
-		#ifdef __RPMB_KERNEL_NL_SUPPORT
-		ret = nl_rpmb_cmd_req(&rpmbdata);
-		#else
-		ret = rpmb_cmd_req(rawdev_ufs_rpmb, &rpmbdata);
-		#endif
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+		ret = nl_rpmb_cmd_req(&rpmbdata, region);
+#else
+		ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, region);
+#endif
 
 		if (ret) {
 			MSG(ERR, "%s, nl_rpmb_cmd_req IO error!!!(0x%x)\n",
@@ -613,7 +649,7 @@ static int rpmb_req_get_wc_ufs(u8 *keybytes, u32 *wc, u8 *frame)
 				RPMB_SZ_NONCE) != 0) {
 				MSG(ERR, "%s, nonce compare error!!!\n",
 					__func__);
-				rpmb_dump_frame((u8 *)rpmbdata.ocmd.frames);
+				rpmb_dump_frame(rpmbdata.ocmd.frames);
 				ret = RPMB_NONCE_ERROR;
 				break;
 			}
@@ -644,15 +680,74 @@ static int rpmb_req_get_wc_ufs(u8 *keybytes, u32 *wc, u8 *frame)
 	return ret;
 }
 
-#if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
-static int rpmb_req_read_data_ufs(u8 *frame, u32 blk_cnt)
+static int _rpmb_req_program_key(u8 region, u8 *key)
 {
-	struct rpmb_data rpmbdata;
+	struct rpmb_data data;
 	struct rpmb_dev *rawdev_ufs_rpmb;
+	struct rpmb_frame *key_frame;
 	int ret;
 
 	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
 
+	/*
+	 * Alloc output frame to avoid overwriting input frame
+	 * buffer provided by TEE
+	 */
+	data.ocmd.frames = rpmb_alloc_frames(1);
+	data.icmd.frames = rpmb_alloc_frames(1);
+
+	if (data.ocmd.frames == NULL || data.icmd.frames == NULL) {
+		ret = RPMB_ALLOC_ERROR;
+		goto out;
+	}
+
+	key_frame = &data.icmd.frames[0];
+
+	/* Fill program key frame */
+	memcpy(key_frame->key_mac, key, RPMB_KEY_LEN);
+	key_frame->req_resp = cpu_to_be16(RPMB_REQ_PROGRAM_KEY);
+
+	data.ocmd.nframes = 1;
+	data.icmd.nframes = 1;
+	data.req_type = RPMB_PROGRAM_KEY;
+
+	rpmb_dump_frame(&data.icmd.frames[0]);
+
+	/* Send to kernel driver instead of netlink */
+	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &data, region);
+	if (ret)
+		MSG(ERR, "%s: rpmb_cmd_req IO error, ret %d (0x%x)\n",
+			__func__, ret, ret);
+
+	rpmb_dump_frame(&data.ocmd.frames[0]);
+
+	if (data.ocmd.frames->result) {
+		MSG(ERR, "%s, result error!!! (%x)\n", __func__,
+			cpu_to_be16(data.ocmd.frames->result));
+		ret = RPMB_RESULT_ERROR;
+	}
+
+	/* Clean sensitive key data */
+	memset(key_frame, 0, sizeof(*key_frame));
+out:
+	kfree(data.ocmd.frames);
+	kfree(data.icmd.frames);
+
+	MSG(DBG_INFO, "%s: ret 0x%x\n", __func__, ret);
+
+	return ret;
+}
+
+#if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
+static int rpmb_req_read_data_ufs(u8 *frame, u32 blk_cnt)
+{
+	struct rpmb_data rpmbdata;
+	int ret;
+#ifndef __RPMB_KERNEL_NL_SUPPORT
+	struct rpmb_dev *rawdev_ufs_rpmb;
+
+	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
+#endif
 	MSG(DBG_INFO, "%s: blk_cnt: %d\n", __func__, blk_cnt);
 
 	rpmbdata.req_type = RPMB_READ_DATA;
@@ -661,18 +756,18 @@ static int rpmb_req_read_data_ufs(u8 *frame, u32 blk_cnt)
 
 	/*
 	 * We need to fill-in block_count by ourselves for UFS case.
-	 * TEE does not fill-in this field because eMMC spec specifiy it as 0.
+	 * TEE does not fill-in this field because eMMC spec specify it as 0.
 	 */
 	rpmbdata.icmd.frames->block_count = cpu_to_be16((u16)blk_cnt);
 
 	rpmbdata.ocmd.nframes = blk_cnt;
 	rpmbdata.ocmd.frames = (struct rpmb_frame *)frame;
 
-	#ifdef __RPMB_KERNEL_NL_SUPPORT
-	ret = nl_rpmb_cmd_req(&rpmbdata);
-	#else
-	ret = rpmb_cmd_req(rawdev_ufs_rpmb, &rpmbdata);
-	#endif
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+	ret = nl_rpmb_cmd_req(&rpmbdata, 0);
+#else
+	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, 0);
+#endif
 
 	if (ret)
 		MSG(ERR, "%s: nl_rpmb_cmd_req IO error, ret %d (0x%x)\n",
@@ -681,22 +776,21 @@ static int rpmb_req_read_data_ufs(u8 *frame, u32 blk_cnt)
 	MSG(DBG_INFO, "%s: result 0x%x\n", __func__,
 		rpmbdata.ocmd.frames->result);
 
-	MSG(DBG_INFO, "%s: ret 0x%x\n", __func__, ret);
-
 	return ret;
 }
 
 static int rpmb_req_write_data_ufs(u8 *frame, u32 blk_cnt)
 {
 	struct rpmb_data rpmbdata;
-	struct rpmb_dev *rawdev_ufs_rpmb;
 	int ret;
 #ifdef __RPMB_MTK_DEBUG_HMAC_VERIFY
 	u8 *key_mac;
 #endif
+#ifndef __RPMB_KERNEL_NL_SUPPORT
+	struct rpmb_dev *rawdev_ufs_rpmb;
 
 	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
-
+#endif
 	MSG(DBG_INFO, "%s: blk_cnt: %d\n", __func__, blk_cnt);
 
 	/*
@@ -731,11 +825,11 @@ static int rpmb_req_write_data_ufs(u8 *frame, u32 blk_cnt)
 	kfree(key_mac);
 #endif
 
-	#ifdef __RPMB_KERNEL_NL_SUPPORT
-	ret = nl_rpmb_cmd_req(&rpmbdata);
-	#else
-	ret = rpmb_cmd_req(rawdev_ufs_rpmb, &rpmbdata);
-	#endif
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+	ret = nl_rpmb_cmd_req(&rpmbdata, 0);
+#else
+	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, 0);
+#endif
 
 	if (ret)
 		MSG(ERR, "%s: nl_rpmb_cmd_req IO error, ret %d (0x%x)\n",
@@ -761,16 +855,100 @@ out:
 	return ret;
 }
 
-int rpmb_req_program_key_ufs(u8 *frame, u32 blk_cnt)
+static int rpmb_req_purge_enable(u8 region, u8 *frame)
 {
+	int ret = 0;
 	struct rpmb_data data;
+#ifndef __RPMB_KERNEL_NL_SUPPORT
 	struct rpmb_dev *rawdev_ufs_rpmb;
-	int ret;
 
 	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
+#endif
+	data.ocmd.nframes = 1;
+	data.ocmd.frames = rpmb_alloc_frames(1);
 
-	MSG(DBG_INFO, "%s: blk_cnt: %d\n", __func__, blk_cnt);
+	if (!data.ocmd.frames)
+		return RPMB_ALLOC_ERROR;
 
+	data.icmd.nframes = 1;
+	data.icmd.frames = (struct rpmb_frame *)frame;
+
+	data.req_type = RPMB_PURGE_ENABLE;
+
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+	ret = nl_rpmb_cmd_req(&data, region);
+#else
+	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &data, region);
+#endif
+
+	if (ret)
+		MSG(ERR, "%s: rpmb_cmd_req IO error, ret %d (0x%x)\n",
+			__func__, ret, ret);
+
+	/*
+	 * Microtrust TEE will check write counter in the first frame,
+	 * thus we copy response frame to the first frame.
+	 */
+	memcpy(frame, data.ocmd.frames, RPMB_SZ_FRAME);
+
+	kfree(data.ocmd.frames);
+
+	MSG(DBG_INFO, "%s: ret 0x%x\n", __func__, ret);
+
+	return ret;
+}
+
+static int rpmb_req_read_purge_status(u8 region, u8 *frame)
+{
+	int ret = 0;
+	struct rpmb_data data;
+#ifndef __RPMB_KERNEL_NL_SUPPORT
+	struct rpmb_dev *rawdev_ufs_rpmb;
+
+	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
+#endif
+	data.ocmd.nframes = 1;
+	data.ocmd.frames = rpmb_alloc_frames(1);
+
+	if (!data.ocmd.frames)
+		return RPMB_ALLOC_ERROR;
+
+	data.icmd.nframes = 1;
+	data.icmd.frames = (struct rpmb_frame *)frame;
+
+	data.req_type = RPMB_PURGE_STATUS_READ;
+
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+	ret = nl_rpmb_cmd_req(&data, region);
+#else
+	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &data, region);
+#endif
+	if (ret)
+		MSG(ERR, "%s: rpmb_cmd_req IO error, ret %d (0x%x)\n",
+			__func__, ret, ret);
+
+	/*
+	 * Microtrust TEE will check write counter in the first frame,
+	 * thus we copy response frame to the first frame.
+	 */
+	memcpy(frame, data.ocmd.frames, RPMB_SZ_FRAME);
+
+	kfree(data.ocmd.frames);
+
+	MSG(DBG_INFO, "%s: ret 0x%x\n", __func__, ret);
+
+	return ret;
+}
+
+static int rpmb_req_program_key_ufs(u8 region, u8 *frame)
+{
+	struct rpmb_data data;
+	int ret;
+#ifndef __RPMB_KERNEL_NL_SUPPORT
+	struct rpmb_dev *rawdev_ufs_rpmb;
+
+	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
+#endif
 	/*
 	 * Alloc output frame to avoid overwriting input frame
 	 * buffer provided by TEE
@@ -786,8 +964,11 @@ int rpmb_req_program_key_ufs(u8 *frame, u32 blk_cnt)
 	data.icmd.nframes = 1;
 	data.icmd.frames = (struct rpmb_frame *)frame;
 
-	ret = rpmb_cmd_req(rawdev_ufs_rpmb, &data);
-
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+	ret = nl_rpmb_cmd_req(&data, region);
+#else
+	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &data, region);
+#endif
 	if (ret)
 		MSG(ERR, "%s: rpmb_cmd_req IO error, ret %d (0x%x)\n",
 			__func__, ret, ret);
@@ -796,7 +977,9 @@ int rpmb_req_program_key_ufs(u8 *frame, u32 blk_cnt)
 	 * Microtrust TEE will check write counter in the first frame,
 	 * thus we copy response frame to the first frame.
 	 */
-	memcpy(frame, data.ocmd.frames, 512);
+	/* TODO: fix for multi region case */
+	if (region == RPMB_REGION0)
+		memcpy(frame, data.ocmd.frames, RPMB_SZ_FRAME);
 
 	if (data.ocmd.frames->result) {
 		MSG(ERR, "%s, result error!!! (%x)\n", __func__,
@@ -815,17 +998,21 @@ int rpmb_req_program_key_ufs(u8 *frame, u32 blk_cnt)
 static int rpmb_req_ioctl_write_data_ufs(struct rpmb_ioc_param *param)
 {
 	struct rpmb_data rpmbdata;
-	struct rpmb_dev *rawdev_ufs_rpmb;
 	u32 i, tran_size, left_size = param->data_len;
 	u32 wc = 0xFFFFFFFFU;
 	u16 iCnt, tran_blkcnt, left_blkcnt;
 	u16 blkaddr;
-	u8 hmac[RPMB_SZ_MAC], rpmb_key[RPMB_SZ_KEY];
+	u8 hmac[RPMB_SZ_MAC] = {0};
+	u8 rpmb_key[RPMB_SZ_KEY] = {0};
 	u8 *dataBuf, *dataBuf_start;
 	size_t size_for_hmac;
 	int ret = 0;
 	u8 user_param_data;
+#ifndef __RPMB_KERNEL_NL_SUPPORT
+	struct rpmb_dev *rawdev_ufs_rpmb;
 
+	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
+#endif
 	MSG(DBG_INFO, "%s start!!!\n", __func__);
 
 	ret = get_user(user_param_data, param->databytes);
@@ -836,7 +1023,6 @@ static int rpmb_req_ioctl_write_data_ufs(struct rpmb_ioc_param *param)
 	if (ret != 0)
 		return -EFAULT;
 
-	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
 
 	/* copy key first */
 	ret = copy_from_user(rpmb_key, param->keybytes, RPMB_SZ_KEY);
@@ -873,7 +1059,8 @@ static int rpmb_req_ioctl_write_data_ufs(struct rpmb_ioc_param *param)
 		MSG(DBG_INFO, "%s, total_blkcnt = 0x%x, tran_blkcnt = 0x%x\n",
 		    __func__, left_blkcnt, tran_blkcnt);
 
-		ret = rpmb_req_get_wc_ufs(rpmb_key, &wc, NULL);
+		/* TODO: support region select*/
+		ret = rpmb_req_get_wc_ufs(RPMB_REGION0, rpmb_key, &wc, NULL);
 		if (ret) {
 			MSG(ERR, "%s, rpmb_req_get_wc_ufs error!!!(0x%x)\n",
 			    __func__, ret);
@@ -985,11 +1172,11 @@ static int rpmb_req_ioctl_write_data_ufs(struct rpmb_ioc_param *param)
 		/*
 		 * Send write data request.
 		 */
-		#ifdef __RPMB_KERNEL_NL_SUPPORT
-		ret = nl_rpmb_cmd_req(&rpmbdata);
-		#else
-		ret = rpmb_cmd_req(rawdev_ufs_rpmb, &rpmbdata);
-		#endif
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+		ret = nl_rpmb_cmd_req(&rpmbdata, 0);
+#else
+		ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, 0);
+#endif
 
 		if (ret) {
 			MSG(ERR, "%s, nl_rpmb_cmd_req IO error!!!(0x%x)\n",
@@ -1060,17 +1247,21 @@ out:
 static int rpmb_req_ioctl_read_data_ufs(struct rpmb_ioc_param *param)
 {
 	struct rpmb_data rpmbdata;
-	struct rpmb_dev *rawdev_ufs_rpmb;
 	u32 i, tran_size, left_size = param->data_len;
 	u16 iCnt, tran_blkcnt, left_blkcnt;
 	u16 blkaddr;
 	u8 nonce[RPMB_SZ_NONCE] = {0};
-	u8 hmac[RPMB_SZ_MAC], rpmb_key[RPMB_SZ_KEY];
+	u8 hmac[RPMB_SZ_MAC] = {0};
+	u8 rpmb_key[RPMB_SZ_KEY] = {0};
 	u8 *dataBuf, *dataBuf_start;
 	size_t size_for_hmac;
 	int ret = 0;
 	u8 user_param_data;
+#ifndef __RPMB_KERNEL_NL_SUPPORT
+	struct rpmb_dev *rawdev_ufs_rpmb;
 
+	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
+#endif
 	MSG(DBG_INFO, "%s start!!!\n", __func__);
 
 	ret = get_user(user_param_data, param->databytes);
@@ -1080,8 +1271,6 @@ static int rpmb_req_ioctl_read_data_ufs(struct rpmb_ioc_param *param)
 	ret = get_user(user_param_data, param->keybytes);
 	if (ret != 0)
 		return -EFAULT;
-
-	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
 
 	/* copy key first */
 	ret = copy_from_user(rpmb_key, param->keybytes, RPMB_SZ_KEY);
@@ -1159,11 +1348,11 @@ static int rpmb_req_ioctl_read_data_ufs(struct rpmb_ioc_param *param)
 
 		rpmbdata.ocmd.nframes = tran_blkcnt;
 
-		#ifdef __RPMB_KERNEL_NL_SUPPORT
-		ret = nl_rpmb_cmd_req(&rpmbdata);
-		#else
-		ret = rpmb_cmd_req(rawdev_ufs_rpmb, &rpmbdata);
-		#endif
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+		ret = nl_rpmb_cmd_req(&rpmbdata, 0);
+#else
+		ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, 0);
+#endif
 
 		if (ret) {
 			MSG(ERR, "%s, nl_rpmb_cmd_req IO error!!!(0x%x)\n",
@@ -1276,44 +1465,40 @@ out:
 #if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
 static enum mc_result rpmb_gp_execute_ufs(u32 cmdId)
 {
-	int ret;
-
 	switch (cmdId) {
 
 	case DCI_RPMB_CMD_READ_DATA:
-
 		MSG(DBG_INFO, "%s: DCI_RPMB_CMD_READ_DATA\n", __func__);
-
-		ret = rpmb_req_read_data_ufs(rpmb_gp_dci->request.frame,
+		rpmb_req_read_data_ufs(rpmb_gp_dci->request.frame,
 					rpmb_gp_dci->request.blks);
-
 		break;
-
 	case DCI_RPMB_CMD_GET_WCNT:
-
 		MSG(DBG_INFO, "%s: DCI_RPMB_CMD_GET_WCNT\n", __func__);
-
-		ret = rpmb_req_get_wc_ufs(NULL, NULL, rpmb_gp_dci->request.frame);
-
+		rpmb_req_get_wc_ufs(rpmb_gp_dci->request.region,
+					NULL, NULL, rpmb_gp_dci->request.frame);
 		break;
-
 	case DCI_RPMB_CMD_WRITE_DATA:
-
 		MSG(DBG_INFO, "%s: DCI_RPMB_CMD_WRITE_DATA\n", __func__);
-
-		ret = rpmb_req_write_data_ufs(rpmb_gp_dci->request.frame,
+		rpmb_req_write_data_ufs(rpmb_gp_dci->request.frame,
 					rpmb_gp_dci->request.blks);
-
 		break;
-
+	case DCI_RPMB_CMD_PURGE_EN:
+		MSG(DBG_INFO, "%s: DCI_RPMB_CMD_PURGE_EN\n", __func__);
+		rpmb_req_purge_enable(rpmb_gp_dci->request.region, rpmb_gp_dci->request.frame);
+		break;
+	case DCI_RPMB_CMD_PURGE_STATUS:
+		MSG(DBG_INFO, "%s: DCI_RPMB_CMD_PURGE_STATUS\n", __func__);
+		rpmb_req_read_purge_status(rpmb_gp_dci->request.region, rpmb_gp_dci->request.frame);
+		break;
 	case DCI_RPMB_CMD_PROGRAM_KEY:
 		MSG(INFO, "%s: DCI_RPMB_CMD_PROGRAM_KEY.\n", __func__);
-		rpmb_dump_frame(rpmb_gp_dci->request.frame);
+		rpmb_dump_frame((struct rpmb_frame *)rpmb_gp_dci->request.frame);
 
-		ret = rpmb_req_program_key_ufs(rpmb_gp_dci->request.frame, 1);
+		/* program both region 0 and region 1 key */
+		rpmb_req_program_key_ufs(RPMB_REGION1, rpmb_gp_dci->request.frame);
+		rpmb_req_program_key_ufs(RPMB_REGION0, rpmb_gp_dci->request.frame);
 
 		break;
-
 	default:
 		MSG(ERR, "%s: receive an unknown command id(%d).\n",
 			__func__, cmdId);
@@ -1326,7 +1511,7 @@ static enum mc_result rpmb_gp_execute_ufs(u32 cmdId)
 #endif
 #endif
 
-#if IS_ENABLED(CONFIG_MMC_MTK_PRO)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_PRO)
 /*
  * CHECK THIS!!! Copy from block.c mmc_blk_data structure.
  */
@@ -1389,6 +1574,8 @@ int emmc_rpmb_switch(struct mmc_card *card, struct emmc_rpmb_blk_data *md)
 		return 0;
 
 	if (md->part_type == EXT_CSD_PART_CONFIG_ACC_RPMB) {
+		if (card && card->host && card->host->cqe_enabled)
+			card->host->cqe_ops->cqe_wait_for_idle(card->host);
 		if (card->ext_csd.cmdq_en) {
 			ret = mmc_cmdq_disable(card);
 			if (ret) {
@@ -1623,7 +1810,7 @@ error:
 	return ret;
 }
 
-int emmc_rpmb_req_set_key(struct mmc_card *card, u8 *key)
+int rpmb_req_ioctl_set_key(struct mmc_card *card, u8 *key)
 {
 	struct emmc_rpmb_req rpmb_req;
 	struct s_rpmb *rpmb_frame;
@@ -1668,6 +1855,7 @@ free:
 	return ret;
 }
 
+#if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
 static int rpmb_gp_execute_emmc(u32 cmdId)
 {
 	int ret;
@@ -1750,13 +1938,14 @@ static int rpmb_gp_execute_emmc(u32 cmdId)
 
 	return 0;
 }
+#endif
 
 int rpmb_req_get_wc_emmc(struct mmc_card *card, u8 *key, u32 *wc)
 {
 	struct emmc_rpmb_req rpmb_req;
 	struct s_rpmb *rpmb_frame;
 	u8 nonce[RPMB_SZ_NONCE] = {0};
-	u8 hmac[RPMB_SZ_MAC];
+	u8 hmac[RPMB_SZ_MAC] = {0};
 	int ret;
 
 	MSG(INFO, "%s start!!!\n", __func__);
@@ -1832,29 +2021,30 @@ int rpmb_req_ioctl_write_data_emmc(struct mmc_card *card,
 	struct s_rpmb *rpmb_frame;
 	u32 tran_size, left_size = param->data_len;
 	u32 wc = 0xFFFFFFFF;
-	u16 iCnt, total_blkcnt, tran_blkcnt, left_blkcnt;
+	u16 iCnt, total_blkcnt;
 	u16 blkaddr;
-	u8 hmac[RPMB_SZ_MAC];
-	u8 *dataBuf, *dataBuf_start;
-	int i, ret = 0;
+	u8 hmac[RPMB_SZ_MAC] = {0};
+	int ret = 0;
 #ifdef RPMB_MULTI_BLOCK_ACCESS
+	int i = 0;
+	u16 tran_blkcnt, left_blkcnt;
+	u8 *dataBuf, *dataBuf_start;
 	u8 write_blks_one_time = 0;
 	u32 size_for_hmac;
 #endif
 
 	MSG(INFO, "%s start!!!\n", __func__);
 
+	total_blkcnt = ((param->data_len % RPMB_SZ_DATA) ?
+					(param->data_len / RPMB_SZ_DATA + 1) :
+					(param->data_len / RPMB_SZ_DATA));
+
+#ifdef RPMB_MULTI_BLOCK_ACCESS
 	i = 0;
 	tran_blkcnt = 0;
 	dataBuf = NULL;
 	dataBuf_start = NULL;
-
-	left_blkcnt = total_blkcnt = ((param->data_len % RPMB_SZ_DATA) ?
-					(param->data_len / RPMB_SZ_DATA + 1) :
-					(param->data_len / RPMB_SZ_DATA));
-
-
-#ifdef RPMB_MULTI_BLOCK_ACCESS
+	left_blkcnt = total_blkcnt;
 
 	/*
 	 * For RPMB write data, the elements we need in the data frame is
@@ -2004,7 +2194,7 @@ int rpmb_req_ioctl_write_data_emmc(struct mmc_card *card,
 
 	for (iCnt = 0; iCnt < total_blkcnt; iCnt++) {
 
-		ret = rpmb_req_get_wc_emmc(card, param->key, &wc);
+		ret = rpmb_req_get_wc_emmc(card, param->keybytes, &wc);
 		if (ret)
 			break;
 
@@ -2032,9 +2222,9 @@ int rpmb_req_ioctl_write_data_emmc(struct mmc_card *card,
 			tran_size = left_size;
 
 		memcpy(rpmb_frame->data,
-			param->data + iCnt * RPMB_SZ_DATA, tran_size);
+			param->databytes + iCnt * RPMB_SZ_DATA, tran_size);
 
-		hmac_sha256(param->key, 32, rpmb_frame->data, 284,
+		hmac_sha256(param->keybytes, 32, rpmb_frame->data, 284,
 			rpmb_frame->mac);
 
 		ret = emmc_rpmb_req_handle(card, &rpmb_req);
@@ -2047,7 +2237,7 @@ int rpmb_req_ioctl_write_data_emmc(struct mmc_card *card,
 		/*
 		 * Authenticate response write data frame.
 		 */
-		hmac_sha256(param->key, 32, rpmb_frame->data, 284, hmac);
+		hmac_sha256(param->keybytes, 32, rpmb_frame->data, 284, hmac);
 
 		if (memcmp(hmac, rpmb_frame->mac, RPMB_SZ_MAC) != 0) {
 			MSG(ERR, "%s, hmac compare error!!!\n", __func__);
@@ -2092,27 +2282,29 @@ int rpmb_req_ioctl_read_data_emmc(struct mmc_card *card,
 	 */
 	struct s_rpmb *rpmb_frame;
 	u32 tran_size, left_size = param->data_len;
-	u16 iCnt, total_blkcnt, tran_blkcnt, left_blkcnt;
+	u16 iCnt, total_blkcnt;
 	u16 blkaddr;
 	u8 nonce[RPMB_SZ_NONCE] = {0};
-	u8 hmac[RPMB_SZ_MAC];
-	u8 *dataBuf, *dataBuf_start;
-	int i, ret = 0;
+	u8 hmac[RPMB_SZ_MAC] = {0};
+	int ret = 0;
 #ifdef RPMB_MULTI_BLOCK_ACCESS
+	u16 tran_blkcnt, left_blkcnt;
+	u8 *dataBuf, *dataBuf_start;
 	u32 size_for_hmac;
-#endif
-	MSG(INFO, "%s start!!!\n", __func__);
 
-	i = 0;
+	int i = 0;
 	tran_blkcnt = 0;
 	dataBuf = NULL;
 	dataBuf_start = NULL;
-	left_blkcnt = total_blkcnt = ((param->data_len % RPMB_SZ_DATA) ?
+#endif
+	MSG(INFO, "%s start!!!\n", __func__);
+
+	total_blkcnt = ((param->data_len % RPMB_SZ_DATA) ?
 					(param->data_len / RPMB_SZ_DATA + 1) :
 					(param->data_len / RPMB_SZ_DATA));
 
 #ifdef RPMB_MULTI_BLOCK_ACCESS
-
+	left_blkcnt = total_blkcnt;
 	blkaddr = param->addr;
 
 	while (left_blkcnt) {
@@ -2276,7 +2468,7 @@ int rpmb_req_ioctl_read_data_emmc(struct mmc_card *card,
 		/*
 		 * Authenticate response read data frame.
 		 */
-		hmac_sha256(param->key, 32, rpmb_frame->data, 284, hmac);
+		hmac_sha256(param->keybytes, 32, rpmb_frame->data, 284, hmac);
 
 		if (memcmp(hmac, rpmb_frame->mac, RPMB_SZ_MAC) != 0) {
 			MSG(ERR, "%s, hmac compare error!!!\n", __func__);
@@ -2302,7 +2494,7 @@ int rpmb_req_ioctl_read_data_emmc(struct mmc_card *card,
 		else
 			tran_size = left_size;
 
-		memcpy(param->data + RPMB_SZ_DATA * iCnt,
+		memcpy(param->databytes + RPMB_SZ_DATA * iCnt,
 			rpmb_frame->data, tran_size);
 
 		left_size -= tran_size;
@@ -2347,16 +2539,17 @@ static int rpmb_gp_listenDci(void *arg)
 		MSG(INFO, "%s: wait notification done!! cmdId = %x\n",
 			__func__, cmdId);
 
-#if IS_ENABLED(CONFIG_MMC_MTK_PRO)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_PRO)
 		/* Received exception. */
 		if (mmc && mmc->card)
 			mc_ret = rpmb_gp_execute_emmc(cmdId);
 		else
 #endif
-#if IS_ENABLED(CONFIG_SCSI_UFS_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SCSI_UFS_MEDIATEK)
 			mc_ret = rpmb_gp_execute_ufs(cmdId);
 #endif
 		/* Notify the STH*/
+		MSG(INFO, "%s, Nwd Call notify to Swd...\n", __func__);
 		mc_ret = mc_notify(&rpmb_gp_session);
 		if (mc_ret != MC_DRV_OK) {
 			MSG(ERR, "%s: mcNotify returned: %d\n",
@@ -2476,12 +2669,45 @@ static int rpmb_open(struct inode *pinode, struct file *pfile)
 	return 0;
 }
 
-#if IS_ENABLED(CONFIG_SCSI_UFS_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SCSI_UFS_MEDIATEK)
+static int rpmb_get_key(enum ufs_key_type type, u8 *key)
+{
+	u16 i;
+	struct arm_smccc_res res;
+	int batch_size = sizeof(ulong) * 2;
+	unsigned long ret;
+
+	/* Get key from TFA */
+	for (i = 0; i < RPMB_KEY_LEN; i += batch_size) {
+		ufs_mtk_rpmb_key(type, i, res);
+		ret = res.a0;
+		if (ret) {
+			MSG(ERR, "%s: smc call failed (%lu)\n", __func__, ret);
+			return -1;
+		}
+		*((ulong *)&key[i]) = res.a1;
+		*((ulong *)&key[i + sizeof(ulong)]) = res.a2;
+	}
+
+	pr_debug("%s: Dump region %d key", __func__, type);
+	print_hex_dump(KERN_DEBUG, "key", DUMP_PREFIX_OFFSET, 16, 8, key, RPMB_KEY_LEN, false);
+
+	return 0;
+}
+
 static long rpmb_ioctl_ufs(struct file *pfile, unsigned int cmd, unsigned long arg)
 {
 	int err = 0;
 	unsigned long n;
+	u8 key[RPMB_KEY_LEN];
 	struct rpmb_ioc_param param;
+	struct rpmb_dev *rawdev_ufs_rpmb;
+	struct ufs_hba *hba;
+	struct ufs_mtk_host *host;
+
+	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
+	hba = dev_get_drvdata(rawdev_ufs_rpmb->dev.parent);
+	host = ufshcd_get_variant(hba);
 
 	n = copy_from_user(&param, (void *)arg, sizeof(param));
 
@@ -2489,22 +2715,17 @@ static long rpmb_ioctl_ufs(struct file *pfile, unsigned int cmd, unsigned long a
 		MSG(ERR, "%s, copy from user failed: %x\n", __func__, err);
 		return -EFAULT;
 	}
+	MSG(DBG_INFO, "%s: cmd=%d", __func__, cmd);
 
 	switch (cmd) {
-
-	case RPMB_IOCTL_PROGRAM_KEY:
-
+	case RPMB_IOCTL_PROGRAM_KEY_REGION0:
 		MSG(DBG_INFO, "%s, cmd = RPMB_IOCTL_PROGRAM_KEY not support\n",
 		    __func__);
 
 		break;
-
 	case RPMB_IOCTL_READ_DATA:
-
 		MSG(DBG_INFO, "%s, cmd = RPMB_IOCTL_READ_DATA!!!!\n", __func__);
-
 		err = rpmb_req_ioctl_read_data_ufs(&param);
-
 		if (err != 0) {
 			MSG(ERR, "%s, rpmb_req_ioctl_read_data_ufs() error!(%x)\n",
 			    __func__, err);
@@ -2512,26 +2733,47 @@ static long rpmb_ioctl_ufs(struct file *pfile, unsigned int cmd, unsigned long a
 		}
 
 		n = copy_to_user((void *)arg, &param, sizeof(param));
-
 		if (n != 0UL) {
 			MSG(ERR, "%s, copy to user failed: %x\n",
 			    __func__, err);
 			err = -EFAULT;
 			break;
 		}
-
 		break;
-
 	case RPMB_IOCTL_WRITE_DATA:
-
 		MSG(DBG_INFO, "%s, cmd = RPMB_IOCTL_WRITE_DATA!!!\n", __func__);
-
 		err = rpmb_req_ioctl_write_data_ufs(&param);
-
 		if (err != 0)
 			MSG(ERR, "%s, rpmb_req_ioctl_write_data_ufs() error!(%x)\n",
 			    __func__, err);
+		break;
+	case RPMB_IOCTL_PROGRAM_KEY_REGION3:
+		if (!host->atag) {
+			MSG(ERR, "%s: invalid atag", __func__);
+			err = -EINVAL;
+			break;
+		}
 
+		if (host->atag->rpmb_r3_kst != RPMB_KEY_ST_NOT_PROGRAMMED) {
+			MSG(ERR, "%s: MTEE RPMB key state(%d). Program key not allowed.\n",
+			    __func__, host->atag->rpmb_r3_kst);
+			break;
+		}
+
+		err = rpmb_get_key(RPMB_AUTH_KEY_REGION3, key);
+		if (err) {
+			MSG(ERR, "Get RPMB key %d failed(%d)", RPMB_REGION3, err);
+			err = -EFAULT;
+		} else {
+			err = _rpmb_req_program_key(RPMB_REGION3, key);
+			if (err) {
+				MSG(ERR, "MTEE program RPMB key %d failed (%d)", RPMB_REGION3, err);
+				err = -EIO;
+			}
+		}
+
+		/* Clean buffer after use */
+		memset(key, 0, sizeof(key));
 		break;
 
 	default:
@@ -2544,7 +2786,8 @@ static long rpmb_ioctl_ufs(struct file *pfile, unsigned int cmd, unsigned long a
 }
 #endif
 
-#if IS_ENABLED(CONFIG_MMC_MTK_PRO)
+
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_PRO)
 long rpmb_ioctl_emmc(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct mmc_host *mmc = mtk_mmc_host[0];
@@ -2613,12 +2856,12 @@ long rpmb_ioctl_emmc(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 
 	switch (cmd) {
-	case RPMB_IOCTL_PROGRAM_KEY:
+	case RPMB_IOCTL_PROGRAM_KEY_REGION0:
 
 		MSG(INFO, "%s, cmd = RPMB_IOCTL_PROGRAM_KEY!!!!!!!!!!!!!!\n",
 			__func__);
 
-		ret = emmc_rpmb_req_set_key(card, param.keybytes);
+		ret = rpmb_req_ioctl_set_key(card, param.keybytes);
 
 		break;
 
@@ -2669,93 +2912,196 @@ static int rpmb_close(struct inode *pinode, struct file *pfile)
 }
 
 #ifdef __RPMB_KERNEL_NL_SUPPORT
+
+static int rpmb_mtk_rcv_msg(struct sk_buff *skb, struct genl_info *info);
+
+#define RPMB_GENL_PORT 0
+enum rpmb_cmds {
+	RPMB_GENL_CMD_UNSPEC,
+	RPMB_GENL_CMD_REQ,  /* kernel to proxy*/
+	RPMB_GENL_CMD_RESP,      /* proxy to kernel */
+	RPMB_GENL_CMD_SET_READY, /* proxy to kernel */
+	__RPMB_GENL_CMD_MAX
+};
+
+/* attributes */
+enum {
+	RPMB_GENL_ATTR_UNSPEC,
+	RPMB_GENL_ATTR_REQ,
+	__RPMB_GENL_ATTR_MAX
+};
+
+#define RPMB_GENL_ATTR_MAX (__RPMB_GENL_ATTR_MAX + 1)
+
+/* attribute policy */
+static struct nla_policy rpmb_genl_pols[RPMB_GENL_ATTR_MAX + 1] = {
+	[RPMB_GENL_ATTR_REQ] = NLA_POLICY_RANGE(NLA_BINARY, 16, sizeof(struct nl_rpmb_send_req)),
+};
+
+
+/* Operations for our Generic Netlink family */
+static struct genl_ops genl_ops[] = {
+	{
+		.cmd	= RPMB_GENL_CMD_RESP,
+		.policy = rpmb_genl_pols,
+		.doit	= rpmb_mtk_rcv_msg,
+	},
+	{
+		.cmd	= RPMB_GENL_CMD_SET_READY,
+		.doit	= rpmb_mtk_rcv_msg,
+	},
+};
+
+/* family definition */
+static struct genl_family rpmb_genlf = {
+	  .name = "rpmb_genl",
+	  .version = 1,
+	  .ops = genl_ops,
+	  .n_ops = ARRAY_SIZE(genl_ops),
+	  .maxattr = RPMB_GENL_ATTR_MAX,
+	  .policy = rpmb_genl_pols,
+};
+
+static bool rpmb_genl_inited;
+static bool rpmb_proxy_ready;
+
 static int rpmb_mtk_snd_msg(void *pbuf, u16 len)
 {
 	struct sk_buff *skb = NULL;
-	struct nlmsghdr *nlh = NULL;
-	static int nlseq;
+	void *hdr;
 	int ret;
 
-	skb = nlmsg_new(len, GFP_ATOMIC);
+	if (!rpmb_genl_inited) {
+		MSG(ERR, "%s: rpmb genl not ready\n", __func__);
+		return -EIO;
+	}
+
+	if (!rpmb_proxy_ready) {
+		MSG(ERR, "%s: rpmb proxy not ready\n", __func__);
+		return -EIO;
+	}
+
+	MSG(DBG_INFO, "%s:enter, len=%d, id=%d\n", __func__, len, rpmb_genlf.id);
+
+	skb = genlmsg_new(len, GFP_ATOMIC);
 	if (!skb) {
-		MSG(ERR, "%s netlink alloc failure\n", __func__);
-		ret = -ENOBUFS;
-		goto send_fail;
+		MSG(ERR, "%s: genl alloc failure\n", __func__);
+		return -ENOBUFS;
 	}
 
-	nlh = nlmsg_put(skb, nl_pid, nlseq, NETLINK_RPMB_MTK, len, 0);
-	if (!nlh) {
-		MSG(ERR, "%s nlmsg_put failure\n", __func__);
-		ret = -ENOBUFS;
-		nlmsg_free(skb);
-		goto send_fail_skb;
+	hdr = genlmsg_put(skb, nl_pid, 0, &rpmb_genlf, 0, RPMB_GENL_CMD_REQ);
+	if (unlikely(!hdr)) {
+		MSG(ERR, "%s: genl msg put failure\n", __func__);
+		ret = -EIO;
+		goto failed;
 	}
 
-	memcpy(nlmsg_data(nlh), pbuf, len);
+	ret = nla_put(skb, RPMB_GENL_ATTR_REQ, len, pbuf);
+	if (ret) {
+		MSG(ERR, "%s: genl attr(%d) put failure\n", __func__, RPMB_GENL_ATTR_REQ);
+		goto failed;
+	}
 
-	ret = netlink_unicast(rpmb_mtk_sock, skb, nl_pid, MSG_DONTWAIT);
+	genlmsg_end(skb, hdr);
+
+	ret = genlmsg_unicast(&init_net, skb, nl_pid);
 	if (ret < 0) {
-		MSG(ERR, "%s send failed ret=%d, pid=%d\n",
-			__func__, ret, nl_pid);
+		MSG(ERR, "%s: genl send failed ret=%d\n",
+			__func__, ret);
 		goto send_fail;
 	}
 
 	return 0;
-
-send_fail_skb:
-	kfree_skb(skb);
-
+failed:
+	nlmsg_free(skb);
 send_fail:
 	return ret;
 }
 
-static void rpmb_mtk_rcv_msg(struct sk_buff *skb)
+static int rpmb_mtk_rcv_msg(struct sk_buff *skb, struct genl_info *info)
 {
-	struct nlmsghdr *nlh = NULL;
-	void *data;
+	int ret = 0;
+	struct nlattr *attr;
+	struct genlmsghdr *genlhdr;
 	struct nl_rpmb_send_req *req = &nl_rpmb_req;
 
-	if (skb->len >= NLMSG_HDRLEN) {
-
-		nlh = nlmsg_hdr(skb);
-		data = NLMSG_DATA(nlh);
-
-		/* Copy data to rpmb frame */
-		memcpy(req, data, 16);
-		if (req->read_size % 512 == 0 &&
-			req->read_size <= MAX_RPMB_REQUEST_SIZE) {
-			memcpy(&req->payload[0], (void *)(data + 16),
-				req->read_size);
-		}
-
-		/* Wakeup rpmb thread */
-		rpmb_done_flag = true;
-		wake_up(&wait_rpmb);
+	if (!info) {
+		MSG(ERR, "%s: invalid info", __func__);
+		ret = -EINVAL;
+		goto out;
 	}
+
+	genlhdr = info->genlhdr;
+
+	MSG(DBG_INFO, "%s:enter sender.portid=%d, seq=%d\n", __func__, info->snd_portid, info->snd_seq);
+
+	if (genlhdr->cmd == RPMB_GENL_CMD_SET_READY) {
+		/* RPMB proxy ready */
+		MSG(INFO, "%s: RPMB proxy ready", __func__);
+		rpmb_proxy_ready = true;
+		return 0;
+	}
+
+	if (!info->attrs) {
+		MSG(ERR, "%s: invalid attrs", __func__);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	attr = info->attrs[RPMB_GENL_ATTR_REQ];
+	if (!attr) {
+		MSG(ERR, "%s: empty attr", __func__);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	MSG(DBG_INFO, "%s: attr.type=%d, attr.len=%d\n", __func__, attr->nla_type, attr->nla_len);
+
+	if (nla_len(attr) != req->read_size) {
+		MSG(ERR, "%s: read size (%d!=%d) mismatched.", __func__, req->read_size, nla_len(attr));
+		ret = -EINVAL;
+		goto out;
+	}
+#if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
+	if (req->read_size % 512 == 0 && req->read_size <= MAX_RPMB_REQUEST_SIZE) {
+#else
+	if (req->read_size % 512 == 0 && req->read_size <= NL_RPMB_TRANSFER_DEFAULT_BLK) {
+#endif
+		/* Copy rpmb response frames to payload */
+		memcpy(req->payload, nla_data(attr), nla_len(attr));
+	} else {
+		MSG(ERR, "%s: invalid read size %d", __func__, req->read_size);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	rpmb_rsp_valid = true;
+out:
+	/* Wakeup rpmb thread */
+	rpmb_done_flag = true;
+	wake_up(&wait_rpmb);
+	return ret;
 }
 
 static int rpmb_create_netlink(void)
 {
-	struct netlink_kernel_cfg cfg = {
-		.input = rpmb_mtk_rcv_msg,
-	};
+	int ret = 0;
 
-	rpmb_mtk_sock = netlink_kernel_create(&init_net,
-		NETLINK_RPMB_MTK, &cfg);
-
-	if (rpmb_mtk_sock == NULL) {
-		MSG(ERR, "netlink_kernel_create error\n");
-		return -EIO;
+	ret = genl_register_family(&rpmb_genlf);
+	if (ret) {
+		MSG(ERR, "%s: genl_register_family error\n", __func__);
+		return ret;
 	}
+	rpmb_genl_inited = true;
 
-	MSG(INFO, "%s netlink_kernel_create protocol = %d\n",
-		__func__, NETLINK_RPMB_MTK);
+	MSG(INFO, "%s: Family ver.=%d, id=%d\n", __func__,
+		rpmb_genlf.version, rpmb_genlf.id);
 
 	return 0;
 }
 #endif
 
-#if IS_ENABLED(CONFIG_SCSI_UFS_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SCSI_UFS_MEDIATEK)
 static const struct file_operations rpmb_fops_ufs = {
 	.owner = THIS_MODULE,
 	.open = rpmb_open,
@@ -2766,7 +3112,7 @@ static const struct file_operations rpmb_fops_ufs = {
 };
 #endif
 
-#if IS_ENABLED(CONFIG_MMC_MTK_PRO)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_PRO)
 static const struct file_operations rpmb_fops_emmc = {
 	.owner = THIS_MODULE,
 	.open = rpmb_open,
@@ -2775,6 +3121,22 @@ static const struct file_operations rpmb_fops_emmc = {
 	.write = NULL,
 	.read = NULL,
 };
+
+int mmc_rpmb_register(struct mmc_host *mmc)
+{
+	int ret = 0;
+
+	if (!(mmc->caps2 & MMC_CAP2_NO_MMC))
+		mtk_mmc_host[0] = mmc;
+	else if (!(mmc->caps2 & MMC_CAP2_NO_SD))
+		return ret;
+	else
+		return -EINVAL;
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mmc_rpmb_register);
+#endif
 
 static int dt_get_boot_type(void)
 {
@@ -2804,29 +3166,15 @@ static int dt_get_boot_type(void)
 	return ret;
 }
 
-int mmc_rpmb_register(struct mmc_host *mmc)
-{
-	int ret = 0;
-
-	if (!(mmc->caps2 & MMC_CAP2_NO_MMC))
-		mtk_mmc_host[0] = mmc;
-	else if (!(mmc->caps2 & MMC_CAP2_NO_SD))
-		return ret;
-	else
-		return -EINVAL;
-
-	return ret;
-}
-EXPORT_SYMBOL_GPL(mmc_rpmb_register);
-#endif
-
+#define RPMB_DEV  MKDEV(MAJOR(dev), 0U)
 static int __init rpmb_init(void)
 {
 	int alloc_ret;
 	int cdev_ret = -1;
-	unsigned int major;
-	dev_t dev;
-	struct device *device = NULL;
+	dev_t dev = 0;
+#ifdef __RPMB_IOCTL_SUPPORT
+	struct device *rpmb_device = NULL;
+#endif
 #if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
 	struct device_node *mobicore_node;
 	int ret = 0;
@@ -2842,41 +3190,39 @@ static int __init rpmb_init(void)
 		goto error;
 	}
 
-	major = MAJOR(dev);
-
-#if IS_ENABLED(CONFIG_MMC_MTK_PRO)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_PRO)
 	if (dt_get_boot_type() == BOOTDEV_SDMMC)
 		cdev_init(&rpmb_cdev, &rpmb_fops_emmc);
 	else
 #endif
-#if IS_ENABLED(CONFIG_SCSI_UFS_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SCSI_UFS_MEDIATEK)
 		cdev_init(&rpmb_cdev, &rpmb_fops_ufs);
 #else
 		return -EFAULT;
 #endif
 	rpmb_cdev.owner = THIS_MODULE;
 
-	cdev_ret = cdev_add(&rpmb_cdev, MKDEV(major, 0U), 1);
+	cdev_ret = cdev_add(&rpmb_cdev, RPMB_DEV, 1);
 	if (cdev_ret) {
 		MSG(ERR, "%s, init cdev_add failed!\n", __func__);
 		goto error;
 	}
 
 #ifdef __RPMB_IOCTL_SUPPORT
-	mtk_rpmb_class = class_create(THIS_MODULE, RPMB_NAME);
+	mtk_rpmb_class = class_create(RPMB_NAME);
 
 	if (IS_ERR(mtk_rpmb_class)) {
 		MSG(ERR, "%s, init class_create failed!\n", __func__);
 		goto error;
 	}
 
-	device = device_create(mtk_rpmb_class, NULL, MKDEV(major, 0), NULL,
+	rpmb_device = device_create(mtk_rpmb_class, NULL, RPMB_DEV, NULL,
 		RPMB_NAME "%d", 0);
-#endif
-	if (IS_ERR(device)) {
+	if (IS_ERR(rpmb_device)) {
 		MSG(ERR, "%s, init device_create failed!\n", __func__);
 		goto error;
 	}
+#endif
 
 #if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
 	mobicore_node = of_find_compatible_node(NULL, NULL,
@@ -2897,27 +3243,30 @@ static int __init rpmb_init(void)
 	open_th = kthread_run(rpmb_thread, NULL, "rpmb_open");
 	if (IS_ERR(open_th))
 		MSG(ERR, "%s, init kthread_run failed!\n", __func__);
-
-#ifdef __RPMB_KERNEL_NL_SUPPORT
-	if (rpmb_create_netlink()) {
-		MSG(ERR, "%s, init netlink failed!\n", __func__);
-		goto error;
-	}
-
-	init_waitqueue_head(&wait_rpmb);
-	mutex_init(&rpmb_lock);
 #endif
 
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+	init_waitqueue_head(&wait_rpmb);
+	mutex_init(&rpmb_lock);
+
+	if (rpmb_create_netlink()) {
+		MSG(ERR, "%s, init netlink failed!\n", __func__);
+	}
+#endif
+#if IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT)
 fake_out:
 #endif
 
 	MSG(INFO, "%s end!!!!\n", __func__);
 
 	return 0;
-
 error:
+
 #ifdef __RPMB_IOCTL_SUPPORT
-	if (mtk_rpmb_class)
+	if (!IS_ERR_OR_NULL(rpmb_device))
+		device_destroy(mtk_rpmb_class, RPMB_DEV);
+
+	if (!IS_ERR_OR_NULL(mtk_rpmb_class))
 		class_destroy(mtk_rpmb_class);
 #endif
 	if (cdev_ret == 0)

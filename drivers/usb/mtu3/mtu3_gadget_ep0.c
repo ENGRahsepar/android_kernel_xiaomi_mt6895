@@ -49,10 +49,6 @@ static char *decode_ep0_state(struct mtu3 *mtu)
 		return "TX-END";
 	case MU3D_EP0_STATE_STALL:
 		return "STALL";
-	case MU3D_EP0_STATE_RX_END:
-		return "RX-END";
-	case MU3D_EP0_STATE_TX_ENDED:
-		return "TX-ENDED";
 	default:
 		return "??";
 	}
@@ -68,16 +64,14 @@ forward_to_driver(struct mtu3 *mtu, const struct usb_ctrlrequest *setup)
 __releases(mtu->lock)
 __acquires(mtu->lock)
 {
-	int ret = -EINVAL;
+	int ret;
 
-	if (!mtu->gadget_driver)
+	if (!mtu->gadget_driver || !mtu->async_callbacks)
 		return -EOPNOTSUPP;
 
-	if (mtu->async_callbacks) {
-		spin_unlock(&mtu->lock);
-		ret = mtu->gadget_driver->setup(&mtu->g, setup);
-		spin_lock(&mtu->lock);
-	}
+	spin_unlock(&mtu->lock);
+	ret = mtu->gadget_driver->setup(&mtu->g, setup);
+	spin_lock(&mtu->lock);
 
 	dev_dbg(mtu->dev, "%s ret %d\n", __func__, ret);
 	return ret;
@@ -232,6 +226,8 @@ ep0_get_status(struct mtu3 *mtu, const struct usb_ctrlrequest *setup)
 
 		break;
 	case USB_RECIP_INTERFACE:
+		/* status of function remote wakeup, forward request */
+		handled = 0;
 		break;
 	case USB_RECIP_ENDPOINT:
 		epnum = (u8) le16_to_cpu(setup->wIndex);
@@ -403,10 +399,8 @@ static int ep0_handle_feature(struct mtu3 *mtu,
 		/* superspeed only */
 		if (value == USB_INTRF_FUNC_SUSPEND &&
 		    mtu->g.speed >= USB_SPEED_SUPER) {
-			/*
-			 * forward the request because function drivers
-			 * should handle it
-			 */
+			/* forward the request for function suspend */
+			mtu->may_wakeup = !!(index & USB_INTRF_FUNC_SUSPEND_RW);
 			handled = 0;
 		}
 		break;
@@ -511,25 +505,6 @@ static int handle_standard_request(struct mtu3 *mtu,
 	return handled;
 }
 
-static int ep0_send_ack(struct mtu3 *mtu)
-{
-	void __iomem *mbase = mtu->mac_base;
-	u32 csr = mtu3_readl(mbase, U3D_EP0CSR) & EP0_W1C_BITS;
-
-	if (mtu->ep0_state == MU3D_EP0_STATE_RX_END)
-		csr |= EP0_DATAEND | EP0_RXPKTRDY;
-	else if (mtu->ep0_state == MU3D_EP0_STATE_TX_ENDED)
-		csr |= EP0_DATAEND;
-	else
-		return -EINVAL;
-
-	mtu3_writel(mbase, U3D_EP0CSR, csr);
-
-	mtu->ep0_state = MU3D_EP0_STATE_SETUP;
-
-	return 0;
-}
-
 /* receive an data packet (OUT) */
 static void ep0_rx_state(struct mtu3 *mtu)
 {
@@ -563,9 +538,11 @@ static void ep0_rx_state(struct mtu3 *mtu)
 
 		maxp = mtu->g.ep0->maxpacket;
 		if (count < maxp || req->actual == req->length) {
-			mtu->ep0_state = MU3D_EP0_STATE_RX_END;
+			mtu->ep0_state = MU3D_EP0_STATE_SETUP;
 			dev_dbg(mtu->dev, "ep0 state: %s\n",
 				decode_ep0_state(mtu));
+
+			csr |= EP0_DATAEND;
 		} else {
 			req = NULL;
 		}
@@ -574,11 +551,11 @@ static void ep0_rx_state(struct mtu3 *mtu)
 		dev_dbg(mtu->dev, "%s: SENDSTALL\n", __func__);
 	}
 
+	mtu3_writel(mbase, U3D_EP0CSR, csr);
+
 	/* give back the request if have received all data */
 	if (req)
 		ep0_req_giveback(mtu, req);
-	else
-		mtu3_writel(mbase, U3D_EP0CSR, csr);
 
 }
 
@@ -766,11 +743,14 @@ irqreturn_t mtu3_ep0_isr(struct mtu3 *mtu)
 		}
 		break;
 	case MU3D_EP0_STATE_TX_END:
-		mtu->ep0_state = MU3D_EP0_STATE_TX_ENDED;
+		mtu3_writel(mbase, U3D_EP0CSR,
+			(csr & EP0_W1C_BITS) | EP0_DATAEND);
+
 		mreq = next_ep0_request(mtu);
 		if (mreq)
 			ep0_req_giveback(mtu, &mreq->request);
 
+		mtu->ep0_state = MU3D_EP0_STATE_SETUP;
 		ret = IRQ_HANDLED;
 		dev_dbg(mtu->dev, "ep0_state: %s\n", decode_ep0_state(mtu));
 		break;
@@ -787,8 +767,6 @@ irqreturn_t mtu3_ep0_isr(struct mtu3 *mtu)
 		ep0_handle_setup(mtu);
 		ret = IRQ_HANDLED;
 		break;
-	case MU3D_EP0_STATE_RX_END:
-	case MU3D_EP0_STATE_TX_ENDED:
 	default:
 		/* can't happen */
 		ep0_stall_set(mtu->ep0, true, 0);
@@ -828,8 +806,6 @@ static int ep0_queue(struct mtu3_ep *mep, struct mtu3_request *mreq)
 	case MU3D_EP0_STATE_SETUP:
 	case MU3D_EP0_STATE_RX:	/* control-OUT data */
 	case MU3D_EP0_STATE_TX:	/* control-IN data */
-	case MU3D_EP0_STATE_RX_END:
-	case MU3D_EP0_STATE_TX_ENDED:
 		break;
 	default:
 		dev_err(mtu->dev, "%s, error in ep0 state %s\n", __func__,
@@ -837,35 +813,22 @@ static int ep0_queue(struct mtu3_ep *mep, struct mtu3_request *mreq)
 		return -EINVAL;
 	}
 
+	if (mtu->delayed_status) {
+
+		mtu->delayed_status = false;
+		ep0_do_status_stage(mtu);
+		/* needn't giveback the request for handling delay STATUS */
+		return 0;
+	}
+
 	if (!list_empty(&mep->req_list))
 		return -EBUSY;
 
 	list_add_tail(&mreq->list, &mep->req_list);
 
-	if (mtu->delayed_status) {
-
-		mtu->delayed_status = false;
-		ep0_do_status_stage(mtu);
-		ep0_req_giveback(mtu, &mreq->request);
-		return 0;
-	}
-
 	/* sequence #1, IN ... start writing the data */
 	if (mtu->ep0_state == MU3D_EP0_STATE_TX)
 		ep0_tx_state(mtu);
-
-	/* status stage of OUT with data, issue IN status, then giveback */
-	else if (mtu->ep0_state == MU3D_EP0_STATE_RX_END
-		|| mtu->ep0_state == MU3D_EP0_STATE_TX_ENDED) {
-		int status;
-		if (mreq->request.length)
-			status = -EINVAL;
-		else {
-			status = ep0_send_ack(mtu);
-			ep0_req_giveback(mtu, &mreq->request);
-		}
-		return status;
-	}
 
 	return 0;
 }
@@ -929,11 +892,7 @@ static int mtu3_ep0_halt(struct usb_ep *ep, int value)
 	case MU3D_EP0_STATE_TX_END:
 	case MU3D_EP0_STATE_RX:
 	case MU3D_EP0_STATE_SETUP:
-	case MU3D_EP0_STATE_TX_ENDED:
 		ep0_stall_set(mtu->ep0, true, 0);
-		break;
-	case MU3D_EP0_STATE_RX_END:
-		ep0_stall_set(mtu->ep0, true, EP0_RXPKTRDY);
 		break;
 	default:
 		dev_dbg(mtu->dev, "ep0 can't halt in state %s\n",

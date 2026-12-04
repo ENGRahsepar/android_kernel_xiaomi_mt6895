@@ -15,7 +15,7 @@
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 
-#include "bus.h"
+#include "mux.h"
 #include "mux_switch.h"
 
 #define PROC_TYPEC "mtk_typec"
@@ -26,8 +26,8 @@
 /* struct typec_mux_switch */
 struct typec_mux_switch {
 	struct device *dev;
-	struct typec_switch *sw;
-	struct typec_mux *mux;
+	struct typec_switch_dev *sw;
+	struct typec_mux_dev *mux;
 	int orientation;
 	struct typec_mux_state state;
 	struct proc_dir_entry *root;
@@ -36,14 +36,14 @@ struct typec_mux_switch {
 /* struct mtk_typec_switch */
 struct mtk_typec_switch {
 	struct device *dev;
-	struct typec_switch *sw;
+	struct typec_switch_dev *sw;
 	struct list_head list;
 };
 
 /* struct mtk_typec_mux */
 struct mtk_typec_mux {
 	struct device *dev;
-	struct typec_mux *mux;
+	struct typec_mux_dev *mux;
 	struct list_head list;
 };
 
@@ -53,11 +53,11 @@ static DEFINE_MUTEX(mux_lock);
 static DEFINE_MUTEX(switch_lock);
 
 /* MUX */
-struct typec_mux *mtk_typec_mux_register(struct device *dev,
+struct typec_mux_dev *mtk_typec_mux_register(struct device *dev,
 			const struct typec_mux_desc *desc)
 {
 	struct mtk_typec_mux *typec_mux;
-	struct typec_mux *mux;
+	struct typec_mux_dev *mux;
 
 	mutex_lock(&mux_lock);
 	list_for_each_entry(typec_mux, &mux_list, list) {
@@ -79,6 +79,7 @@ struct typec_mux *mtk_typec_mux_register(struct device *dev,
 		mux = ERR_PTR(-EINVAL);
 		goto out;
 	}
+	typec_mux->dev = dev;
 	typec_mux->mux = mux;
 	list_add_tail(&typec_mux->list, &mux_list);
 out:
@@ -87,7 +88,7 @@ out:
 }
 EXPORT_SYMBOL_GPL(mtk_typec_mux_register);
 
-void mtk_typec_mux_unregister(struct typec_mux *mux)
+void mtk_typec_mux_unregister(struct typec_mux_dev *mux)
 {
 	struct mtk_typec_mux *typec_mux;
 
@@ -105,13 +106,13 @@ void mtk_typec_mux_unregister(struct typec_mux *mux)
 }
 EXPORT_SYMBOL_GPL(mtk_typec_mux_unregister);
 
-static int mtk_typec_mux_set(struct typec_mux *mux, struct typec_mux_state *state)
+static int mtk_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *state)
 {
 	struct typec_mux_switch *mux_sw = typec_mux_get_drvdata(mux);
 	struct mtk_typec_mux *typec_mux;
 	int ret = 0;
 
-	dev_info(mux_sw->dev, "%s %d %d\n", __func__,
+	dev_info(mux_sw->dev, "%s %lu %lu\n", __func__,
 		 mux_sw->state.mode, state->mode);
 
 	mutex_lock(&mux_lock);
@@ -121,9 +122,7 @@ static int mtk_typec_mux_set(struct typec_mux *mux, struct typec_mux_state *stat
 			typec_mux->mux->set(typec_mux->mux, state);
 	}
 
-	mux_sw->state.alt = state->alt;
-	mux_sw->state.mode = state->mode;
-	mux_sw->state.data = state->data;
+	mux_sw->state = *state;
 
 	mutex_unlock(&mux_lock);
 
@@ -134,13 +133,13 @@ static int proc_mux_show(struct seq_file *s, void *unused)
 {
 	struct typec_mux_switch *mux_sw = s->private;
 
-	seq_printf(s, "%d\n", mux_sw->state.mode);
+	seq_printf(s, "%lu\n", mux_sw->state.mode);
 	return 0;
 }
 
 static int proc_mux_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, proc_mux_show, PDE_DATA(inode));
+	return single_open(file, proc_mux_show, pde_data(inode));
 }
 
 static ssize_t proc_mux_write(struct file *file,
@@ -160,7 +159,7 @@ static ssize_t proc_mux_write(struct file *file,
 		return -EINVAL;
 
 	if (tmp > 2) {
-		dev_info(mux_sw->dev, "%s %d, INVALID: %d\n", __func__,
+		dev_info(mux_sw->dev, "%s %lu, INVALID: %u\n", __func__,
 			 mux_sw->state.mode, tmp);
 		return count;
 	}
@@ -180,11 +179,11 @@ static const struct proc_ops proc_mux_fops = {
 };
 
 /* SWITCH */
-struct typec_switch *mtk_typec_switch_register(struct device *dev,
+struct typec_switch_dev *mtk_typec_switch_register(struct device *dev,
 			const struct typec_switch_desc *desc)
 {
 	struct mtk_typec_switch *typec_sw;
-	struct typec_switch *sw;
+	struct typec_switch_dev *sw;
 
 	mutex_lock(&switch_lock);
 	list_for_each_entry(typec_sw, &switch_list, list) {
@@ -206,6 +205,7 @@ struct typec_switch *mtk_typec_switch_register(struct device *dev,
 		sw = ERR_PTR(-EINVAL);
 		goto out;
 	}
+	typec_sw->dev = dev;
 	typec_sw->sw = sw;
 	list_add_tail(&typec_sw->list, &switch_list);
 out:
@@ -214,7 +214,7 @@ out:
 }
 EXPORT_SYMBOL_GPL(mtk_typec_switch_register);
 
-void mtk_typec_switch_unregister(struct typec_switch *sw)
+void mtk_typec_switch_unregister(struct typec_switch_dev *sw)
 {
 	struct mtk_typec_switch *typec_sw;
 
@@ -231,10 +231,11 @@ void mtk_typec_switch_unregister(struct typec_switch *sw)
 }
 EXPORT_SYMBOL_GPL(mtk_typec_switch_unregister);
 
-static int mtk_typec_switch_set(struct typec_switch *sw,
+static int mtk_typec_switch_set(struct typec_switch_dev *sw,
 			      enum typec_orientation orientation)
 {
 	struct typec_mux_switch *mux_sw = typec_switch_get_drvdata(sw);
+	struct device_node *np = mux_sw->dev->of_node;
 	struct mtk_typec_switch *typec_sw;
 	int ret = 0;
 
@@ -245,6 +246,21 @@ static int mtk_typec_switch_set(struct typec_switch *sw,
 		return ret;
 
 	mutex_lock(&switch_lock);
+	if(of_property_read_bool(np, "mediatek,inverse-orientation")) {
+		switch (orientation) {
+		case TYPEC_ORIENTATION_NONE:
+			break;
+		case TYPEC_ORIENTATION_NORMAL:
+			orientation = TYPEC_ORIENTATION_REVERSE;
+			break;
+		case TYPEC_ORIENTATION_REVERSE:
+			orientation = TYPEC_ORIENTATION_NORMAL;
+			break;
+		default:
+			break;
+		}
+		dev_info(mux_sw->dev, "%s inverse orientation %d\n", __func__, orientation);
+	}
 
 	list_for_each_entry(typec_sw, &switch_list, list) {
 		if (!IS_ERR_OR_NULL(typec_sw->sw))
@@ -264,16 +280,16 @@ static int proc_switch_show(struct seq_file *s, void *unused)
 
 	switch (mux_sw->orientation) {
 	case TYPEC_ORIENTATION_NONE:
-		seq_printf(s, "NONE\n");
+		seq_puts(s, "NONE\n");
 		break;
 	case TYPEC_ORIENTATION_NORMAL:
-		seq_printf(s, "NORMAL\n");
+		seq_puts(s, "NORMAL\n");
 		break;
 	case TYPEC_ORIENTATION_REVERSE:
-		seq_printf(s, "REVERSE\n");
+		seq_puts(s, "REVERSE\n");
 		break;
 	default:
-		seq_printf(s, "INVALID\n");
+		seq_puts(s, "INVALID\n");
 	}
 
 	seq_printf(s, "%d\n", mux_sw->orientation);
@@ -282,7 +298,7 @@ static int proc_switch_show(struct seq_file *s, void *unused)
 
 static int proc_switch_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, proc_switch_show, PDE_DATA(inode));
+	return single_open(file, proc_switch_show, pde_data(inode));
 }
 
 static ssize_t proc_switch_write(struct file *file,
@@ -330,11 +346,11 @@ static int typec_mux_switch_procfs_init(struct typec_mux_switch *mux_sw)
 
 	root = proc_mkdir(PROC_MUX_SWITCH, NULL);
 	if (!root) {
-		dev_info(dev, "failed to creat %d dir\n", PROC_MUX_SWITCH);
+		dev_info(dev, "failed to creat %s dir\n", PROC_MUX_SWITCH);
 		return -ENOMEM;
 	}
 
-	file = proc_create_data(PROC_SWITCH, 0644,
+	file = proc_create_data(PROC_SWITCH, 0640,
 			root, &proc_switch_fops, mux_sw);
 	if (!file) {
 		dev_info(dev, "failed to creat proc file: %s\n", PROC_SWITCH);
@@ -342,7 +358,7 @@ static int typec_mux_switch_procfs_init(struct typec_mux_switch *mux_sw)
 		goto err;
 	}
 
-	file = proc_create_data(PROC_MUX, 0644,
+	file = proc_create_data(PROC_MUX, 0640,
 			root, &proc_mux_fops, mux_sw);
 	if (!file) {
 		dev_info(dev, "failed to creat proc file: %s\n", PROC_MUX);
@@ -368,8 +384,8 @@ static int typec_mux_switch_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct typec_mux_switch *mux_sw;
-	struct typec_switch_desc sw_desc;
-	struct typec_mux_desc mux_desc;
+	struct typec_switch_desc sw_desc = {};
+	struct typec_mux_desc mux_desc = {};
 	int ret = 0;
 
 	dev_info(dev, "%s\n", __func__);
@@ -412,16 +428,16 @@ static int typec_mux_switch_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int typec_mux_switch_remove(struct platform_device *pdev)
+static void typec_mux_switch_remove(struct platform_device *pdev)
 {
 	struct typec_mux_switch *mux_sw = dev_get_drvdata(&pdev->dev);
 
 	typec_mux_switch_procfs_exit(mux_sw);
-	return 0;
 }
 
 static const struct of_device_id typec_mux_switch_ids[] = {
 	{.compatible = "mediatek,typec_mux_switch",},
+	{.compatible = "mediatek,typec_switch",},
 	{},
 };
 

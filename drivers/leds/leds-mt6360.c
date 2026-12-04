@@ -4,20 +4,19 @@
  */
 
 #include <linux/init.h>
-#include <linux/module.h>
-#include <linux/kernel.h>
-#include <linux/regmap.h>
-#include <linux/platform_device.h>
 #include <linux/interrupt.h>
-#include <linux/of.h>
+#include <linux/kernel.h>
 #include <linux/led-class-flash.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <media/v4l2-flash-led-class.h>
 
 #include <linux/mfd/mt6360-private.h>
 
 #if IS_ENABLED(CONFIG_MTK_FLASHLIGHT)
 #include "flashlight-core.h"
-
 #include <linux/power_supply.h>
 #endif
 
@@ -42,106 +41,123 @@ enum {
 	MT6360_FLED_MAX,
 };
 
-/* ILED setting/reg */
-#define MT6360_SINKCUR_MAX1	(0x0d)
-#define MT6360_SINKCUR_MAX2	(0x0d)
-#define MT6360_SINKCUR_MAX3	(0x0d)
-#define MT6360_SINKCUR_MAX4	(0x1f)
-#define MT6360_CURRSEL_REG1	(MT6360_PMU_RGB1_ISNK)
-#define MT6360_CURRSEL_REG2	(MT6360_PMU_RGB2_ISNK)
-#define MT6360_CURRSEL_REG3	(MT6360_PMU_RGB3_ISNK)
-#define MT6360_CURRSEL_REG4	(MT6360_PMU_RGB_ML_ISNK)
-#define MT6360_CURRSEL_MASK1	(0x0f)
-#define MT6360_CURRSEL_MASK2	(0x0f)
-#define MT6360_CURRSEL_MASK3	(0x0f)
-#define MT6360_CURRSEL_MASK4	(0x1f)
-#define MT6360_LEDMODE_REG1	(MT6360_PMU_RGB1_ISNK)
-#define MT6360_LEDMODE_REG2	(MT6360_PMU_RGB2_ISNK)
-#define MT6360_LEDMODE_REG3	(MT6360_PMU_RGB3_ISNK)
-#define MT6360_LEDMODE_REG4	(0)
-#define MT6360_LEDMODE_MASK1	(0xc0)
-#define MT6360_LEDMODE_MASK2	(0xc0)
-#define MT6360_LEDMODE_MASK3	(0xc0)
-#define MT6360_LEDMODE_MASK4	(0)
-#define MT6360_PWMDUTY_REG1	(MT6360_PMU_RGB1_DIM)
-#define MT6360_PWMDUTY_REG2	(MT6360_PMU_RGB2_DIM)
-#define MT6360_PWMDUTY_REG3	(MT6360_PMU_RGB3_DIM)
-#define MT6360_PWMDUTY_REG4	(0)
-#define MT6360_PWMDUTY_MASK1	(0xff)
-#define MT6360_PWMDUTY_MASK2	(0xff)
-#define MT6360_PWMDUTY_MASK3	(0xff)
-#define MT6360_PWMDUTY_MASK4	(0)
-#define MT6360_PWMFREQ_REG1	(MT6360_PMU_RGB12_Freq)
-#define MT6360_PWMFREQ_REG2	(MT6360_PMU_RGB12_Freq)
-#define MT6360_PWMFREQ_REG3	(MT6360_PMU_RGB34_Freq)
-#define MT6360_PWMFREQ_REG4	(0)
-#define MT6360_PWMFREQ_MASK1	(0xe0)
-#define MT6360_PWMFREQ_MASK2	(0x1c)
-#define MT6360_PWMFREQ_MASK3	(0xe0)
-#define MT6360_PWMFREQ_MASK4	(0)
-#define MT6360_BREATH_REGBASE1	(MT6360_PMU_RGB1_Tr)
-#define MT6360_BREATH_REGBASE2	(MT6360_PMU_RGB2_Tr)
-#define MT6360_BREATH_REGBASE3	(MT6360_PMU_RGB3_Tr)
-#define MT6360_BREATH_REGBASE4	(0)
-#define MT6360_LEDEN_MASK1	(0x80)
-#define MT6360_LEDEN_MASK2	(0x40)
-#define MT6360_LEDEN_MASK3	(0x20)
-#define MT6360_LEDEN_MASK4	(0x10)
-#define MT6360_LEDEN_REG	(MT6360_PMU_RGB_EN)
-#define MT6360_LEDALLEN_MASK	(0xf0)
+#define MT6360_PMU_FLED_STRB_CTRL	0x373
+#define MT6360_PMU_FLED1_STRB_CTRL2	0x374
+#define MT6360_PMU_FLED1_TOR_CTRL	0x375
+#define MT6360_PMU_FLED2_STRB_CTRL2	0x378
+#define MT6360_PMU_FLED2_TOR_CTRL	0x379
+#define MT6360_PMU_FLED_EN		0x37E
+#define MT6360_PMU_RGB_EN		0x380
+#define MT6360_PMU_RGB1_ISNK		0x381
+#define MT6360_PMU_RGB2_ISNK		0x382
+#define MT6360_PMU_RGB3_ISNK		0x383
+#define MT6360_PMU_RGB_ML_ISNK		0x384
+#define MT6360_PMU_RGB1_DIM		0x385
+#define MT6360_PMU_RGB2_DIM		0x386
+#define MT6360_PMU_RGB3_DIM		0x387
+#define MT6360_PMU_RGB12_Freq		0x389
+#define MT6360_PMU_RGB34_Freq		0x38A
+#define MT6360_PMU_RGB1_Tr		0x38B
+#define MT6360_PMU_RGB2_Tr		0x38E
+#define MT6360_PMU_RGB3_Tr		0x391
 
-#define MT6360_CHRIND_MASK	(0x08)
+/* ILED setting/reg */
+#define MT6360_SINKCUR_MAX1		0x0d
+#define MT6360_SINKCUR_MAX2		0x0d
+#define MT6360_SINKCUR_MAX3		0x0d
+#define MT6360_SINKCUR_MAX4		0x1f
+#define MT6360_CURRSEL_REG1		MT6360_PMU_RGB1_ISNK
+#define MT6360_CURRSEL_REG2		MT6360_PMU_RGB2_ISNK
+#define MT6360_CURRSEL_REG3		MT6360_PMU_RGB3_ISNK
+#define MT6360_CURRSEL_REG4		MT6360_PMU_RGB_ML_ISNK
+#define MT6360_CURRSEL_MASK1		0x0f
+#define MT6360_CURRSEL_MASK2		0x0f
+#define MT6360_CURRSEL_MASK3		0x0f
+#define MT6360_CURRSEL_MASK4		0x1f
+#define MT6360_LEDMODE_REG1		MT6360_PMU_RGB1_ISNK
+#define MT6360_LEDMODE_REG2		MT6360_PMU_RGB2_ISNK
+#define MT6360_LEDMODE_REG3		MT6360_PMU_RGB3_ISNK
+#define MT6360_LEDMODE_REG4		0
+#define MT6360_LEDMODE_MASK1		0xc0
+#define MT6360_LEDMODE_MASK2		0xc0
+#define MT6360_LEDMODE_MASK3		0xc0
+#define MT6360_LEDMODE_MASK4		0
+#define MT6360_PWMDUTY_REG1		MT6360_PMU_RGB1_DIM
+#define MT6360_PWMDUTY_REG2		MT6360_PMU_RGB2_DIM
+#define MT6360_PWMDUTY_REG3		MT6360_PMU_RGB3_DIM
+#define MT6360_PWMDUTY_REG4		0
+#define MT6360_PWMDUTY_MASK1		0xff
+#define MT6360_PWMDUTY_MASK2		0xff
+#define MT6360_PWMDUTY_MASK3		0xff
+#define MT6360_PWMDUTY_MASK4		0
+#define MT6360_PWMFREQ_REG1		MT6360_PMU_RGB12_Freq
+#define MT6360_PWMFREQ_REG2		MT6360_PMU_RGB12_Freq
+#define MT6360_PWMFREQ_REG3		MT6360_PMU_RGB34_Freq
+#define MT6360_PWMFREQ_REG4		0
+#define MT6360_PWMFREQ_MASK1		0xe0
+#define MT6360_PWMFREQ_MASK2		0x1c
+#define MT6360_PWMFREQ_MASK3		0xe0
+#define MT6360_PWMFREQ_MASK4		0
+#define MT6360_BREATH_REGBASE1		MT6360_PMU_RGB1_Tr
+#define MT6360_BREATH_REGBASE2		MT6360_PMU_RGB2_Tr
+#define MT6360_BREATH_REGBASE3		MT6360_PMU_RGB3_Tr
+#define MT6360_BREATH_REGBASE4		0
+#define MT6360_LEDEN_MASK1		0x80
+#define MT6360_LEDEN_MASK2		0x40
+#define MT6360_LEDEN_MASK3		0x20
+#define MT6360_LEDEN_MASK4		0x10
+#define MT6360_LEDEN_REG		MT6360_PMU_RGB_EN
+#define MT6360_LEDALLEN_MASK		0xf0
+
+#define MT6360_CHRIND_MASK		0x08
 
 /* pattern order -> toff, tr1, tr2, ton, tf1, tf2 */
-#define MT6360_BRPATTERN_NUM	(6)
-#define MT6360_BREATHREG_NUM	(3)
+#define MT6360_BRPATTERN_NUM		6
+#define MT6360_BREATHREG_NUM		3
 
-/* FLED setting */
-#define MT6360_CSENABLE_REG1	(MT6360_PMU_FLED_EN)
-#define MT6360_CSENABLE_MASK1	(0x02)
-#define MT6360_CSENABLE_REG2	(MT6360_PMU_FLED_EN)
-#define MT6360_CSENABLE_MASK2	(0x01)
-#define MT6360_TORBRIGHT_MAX1	(0x1f)
-#define MT6360_TORBRIGHT_MAX2	(0x1f)
-#define MT6360_TORBRIGHT_REG1	(MT6360_PMU_FLED1_TOR_CTRL)
-#define MT6360_TORBRIGHT_MASK1	(0x1f)
-#define MT6360_STRBRIGHT_REG1	(MT6360_PMU_FLED1_STRB_CTRL2)
-#define MT6360_STRBRIGHT_MASK1	(0x7f)
-#define MT6360_TORBRIGHT_REG2	(MT6360_PMU_FLED2_TOR_CTRL)
-#define MT6360_TORBRIGHT_MASK2	(0x1f)
-#define MT6360_STRBRIGHT_REG2	(MT6360_PMU_FLED2_STRB_CTRL2)
-#define MT6360_STRBRIGHT_MASK2	(0x7f)
-#define MT6360_TORENABLE_REG1	(MT6360_PMU_FLED_EN)
-#define MT6360_TORENABLE_MASK1	(0x08)
-#define MT6360_TORENABLE_REG2	(MT6360_PMU_FLED_EN)
-#define MT6360_TORENABLE_MASK2	(0x08)
-#define MT6360_STRBENABLE_REG1	(MT6360_PMU_FLED_EN)
-#define MT6360_STRBENABLE_MASK1 (0x06)
-#define MT6360_STRBENABLE_REG2	(MT6360_PMU_FLED_EN)
-#define MT6360_STRBENABLE_MASK2 (0x04)
-#define MT6360_STRBTIMEOUT_REG	(MT6360_PMU_FLED_STRB_CTRL)
-#define MT6360_STRBTIMEOUT_MASK	(0x7f)
-#define MT6360_TORCHCUR_MIN	(25000)
-#define MT6360_TORCHCUR_STEP	(12500)
-#define MT6360_TORCHCUR_MAX	(400000)
-#define MT6360_STROBECUR_MIN	(50000)
-#define MT6360_STROBECUR_STEP	(12500)
-#define MT6360_STROBECUR_MAX	(1500000)
-#define MT6360_STRBTIMEOUT_MIN	(64000)
-#define MT6360_STRBTIMEOUT_STEP	(32000)
-#define MT6360_STRBTIMEOUT_MAX	(2432000)
+#define MT6360_CSENABLE_REG1		MT6360_PMU_FLED_EN
+#define MT6360_CSENABLE_MASK1		0x02
+#define MT6360_CSENABLE_REG2		MT6360_PMU_FLED_EN
+#define MT6360_CSENABLE_MASK2		0x01
+#define MT6360_TORBRIGHT_MAX1		0x1f
+#define MT6360_TORBRIGHT_MAX2		0x1f
+#define MT6360_TORBRIGHT_REG1		MT6360_PMU_FLED1_TOR_CTRL
+#define MT6360_TORBRIGHT_MASK1		0x1f
+#define MT6360_STRBRIGHT_REG1		MT6360_PMU_FLED1_STRB_CTRL2
+#define MT6360_STRBRIGHT_MASK1		0x7f
+#define MT6360_TORBRIGHT_REG2		MT6360_PMU_FLED2_TOR_CTRL
+#define MT6360_TORBRIGHT_MASK2		0x1f
+#define MT6360_STRBRIGHT_REG2		MT6360_PMU_FLED2_STRB_CTRL2
+#define MT6360_STRBRIGHT_MASK2		0x7f
+#define MT6360_TORENABLE_REG1		MT6360_PMU_FLED_EN
+#define MT6360_TORENABLE_MASK1		0x08
+#define MT6360_TORENABLE_REG2		MT6360_PMU_FLED_EN
+#define MT6360_TORENABLE_MASK2		0x08
+#define MT6360_STRBENABLE_REG1		MT6360_PMU_FLED_EN
+#define MT6360_STRBENABLE_MASK1		0x06
+#define MT6360_STRBENABLE_REG2		MT6360_PMU_FLED_EN
+#define MT6360_STRBENABLE_MASK2		0x04
+#define MT6360_STRBTIMEOUT_REG		MT6360_PMU_FLED_STRB_CTRL
+#define MT6360_STRBTIMEOUT_MASK		0x7f
+#define MT6360_TORCHCUR_MIN		25000
+#define MT6360_TORCHCUR_STEP		12500
+#define MT6360_TORCHCUR_MAX		400000
+#define MT6360_STROBECUR_MIN		25000
+#define MT6360_STROBECUR_STEP		12500
+#define MT6360_STROBECUR_MAX		1500000
+#define MT6360_STRBTIMEOUT_MIN		64000
+#define MT6360_STRBTIMEOUT_STEP		32000
+#define MT6360_STRBTIMEOUT_MAX		2432000
 
 #define MT6360_FLEDSUPPORT_FAULTS	(LED_FAULT_UNDER_VOLTAGE |\
 					 LED_FAULT_SHORT_CIRCUIT |\
 					 LED_FAULT_INPUT_VOLTAGE |\
 					 LED_FAULT_TIMEOUT)
 
-/* debug info */
-#define MT6360_PMU_CHG_CTRL1	(0x11)
-#define MT6360_PMU_CHG_CTRL2	(0x12)
-#define MT6360_MASK_HZ_EN	(0x04)
-#define MT6360_MASK_CFO_EN	(0x02)
-#define MT6360_FLED_CHG_VINOVP	(MT6360_PMU_CHG_MASK2)
+#define MT6360_PMU_CHG_CTRL1		0x311
+#define MT6360_PMU_CHG_CTRL2		0x312
+#define MT6360_MASK_HZ_EN		0x04
+#define MT6360_MASK_CFO_EN		0x02
 
 struct mt6360_led_platform_data {
 	u32 rgbon_sync;
@@ -389,44 +405,33 @@ static inline bool mt6360_fled_check_flags_if_any(unsigned long *flags)
 	return (*flags) ? true : false;
 }
 
-static int mt6360_fled_strobe_brightness_set(
+#define MT6360_REGVAL_ISTROBE_25MA	0x80
+#define MT6360_ULTRA_STROBE_THRESHOLD	50000
+static int __mt6360_fled_strobe_brightness_set(
 			   struct led_classdev_flash *fled_cdev, u32 brightness)
 {
 	struct led_classdev *led_cdev = &fled_cdev->led_cdev;
 	struct mt6360_led_info *mli = dev_get_drvdata(led_cdev->dev->parent);
 	struct led_flash_setting *fs = &fled_cdev->brightness;
 	struct mt6360_fled_classdev *mtfled_cdev = (void *)fled_cdev;
-	int id = mtfled_cdev->index, shift;
+	int id = mtfled_cdev->index;
 	u32 val;
 
 	dev_dbg(led_cdev->dev,
 		"%s: id[%d], brightness %u\n", __func__, id, brightness);
-	val = brightness;
-	val = (val - fs->min) / fs->step;
-	shift = ffs(mtfled_cdev->strobe_bright_mask) - 1;
-	return regmap_update_bits(mli->regmap, mtfled_cdev->strobe_bright_reg,
-				 mtfled_cdev->strobe_bright_mask, val << shift);
+	if (brightness < MT6360_ULTRA_STROBE_THRESHOLD)
+		val = MT6360_REGVAL_ISTROBE_25MA;
+	else
+		val = (brightness - MT6360_ULTRA_STROBE_THRESHOLD) / fs->step;
+	return regmap_write(mli->regmap, mtfled_cdev->strobe_bright_reg, val);
 }
 
-static int mt6360_fled_strobe_brightness_get(
-			  struct led_classdev_flash *fled_cdev, u32 *brightness)
+static int mt6360_fled_strobe_brightness_set(struct led_classdev_flash *flcdev,
+					    u32 brightness)
 {
-	struct led_classdev *led_cdev = &fled_cdev->led_cdev;
-	struct mt6360_led_info *mli = dev_get_drvdata(led_cdev->dev->parent);
-	struct led_flash_setting *fs = &fled_cdev->brightness;
-	struct mt6360_fled_classdev *mtfled_cdev = (void *)fled_cdev;
-	int id = mtfled_cdev->index, shift, ret;
-	u32 regval = 0;
+	struct led_classdev *lcdev = &flcdev->led_cdev;
 
-	dev_dbg(led_cdev->dev, "%s: id[%d]\n", __func__, id);
-	ret = regmap_read(mli->regmap, mtfled_cdev->strobe_bright_reg, &regval);
-	if (ret < 0)
-		return ret;
-	regval &= mtfled_cdev->strobe_bright_mask;
-	shift = ffs(mtfled_cdev->strobe_bright_mask) - 1;
-	regval >>= shift;
-	/* convert to microamp value */
-	*brightness = regval * fs->step + fs->min;
+	dev_info(lcdev->dev, "%s brightness:%d\n", __func__, brightness);
 	return 0;
 }
 
@@ -436,20 +441,14 @@ static int mt6360_fled_strobe_set(
 	struct led_classdev *led_cdev = &fled_cdev->led_cdev;
 	struct mt6360_led_info *mli = dev_get_drvdata(led_cdev->dev->parent);
 	struct mt6360_fled_classdev *mtfled_cdev = (void *)fled_cdev;
+	const struct led_flash_setting *fs = &fled_cdev->brightness;
 	int id = mtfled_cdev->index, ret, regval = 0;
+	unsigned long prev = mli->fl_strobe_flags, curr = prev;
 
-	/* Un-mask fled_chg_vinovp */
-	ret = regmap_update_bits(mli->regmap,
-				 MT6360_FLED_CHG_VINOVP, 0x08, 0);
-	if (ret < 0)
-		dev_err(led_cdev->dev, "Fail to set fled_chg_vinovp, %d\n", ret);
-
-	dev_notice(led_cdev->dev, "%s: id[%d], state %d\n", __func__, id, state);
-	if (!(state ^ test_bit(id, &mli->fl_strobe_flags))) {
-		regmap_update_bits(mli->regmap,
-				   MT6360_FLED_CHG_VINOVP, 0x08, 0xff);
+	dev_dbg(led_cdev->dev, "%s: id[%d], state %d\n", __func__, id, state);
+	if (!(state ^ test_bit(id, &prev))) {
 		dev_dbg(led_cdev->dev,
-			"no change for strobe [%lu]\n", mli->fl_strobe_flags);
+			"no change for strobe [%lu]\n", prev);
 		return 0;
 	}
 	if (mt6360_fled_check_flags_if_any(&mli->fl_torch_flags)) {
@@ -484,6 +483,11 @@ static int mt6360_fled_strobe_set(
 	}
 #endif
 
+	if (state)
+		set_bit(id, &curr);
+	else
+		clear_bit(id, &curr);
+
 	ret = regmap_update_bits(mli->regmap, mtfled_cdev->cs_enable_reg,
 				 mtfled_cdev->cs_enable_mask, state ? 0xff : 0);
 	if (ret < 0) {
@@ -491,23 +495,25 @@ static int mt6360_fled_strobe_set(
 		goto out_strobe_set;
 	}
 	ret = regmap_update_bits(mli->regmap, mtfled_cdev->strobe_enable_reg,
-			     mtfled_cdev->strobe_enable_mask, state ? 0xff : 0);
+			     mtfled_cdev->strobe_enable_mask, curr ? 0xff : 0);
 	if (ret < 0) {
 		dev_err(led_cdev->dev, "Fail to set strb enable [%d]\n", state);
 		goto out_strobe_set;
 	}
-	if (state) {
-		if (!mt6360_fled_check_flags_if_any(&mli->fl_strobe_flags))
-			usleep_range(5000, 6000);
-		set_bit(id, &mli->fl_strobe_flags);
-		mtfled_cdev->faults = 0;
-	} else {
-		clear_bit(id, &mli->fl_strobe_flags);
-		if (!mt6360_fled_check_flags_if_any(&mli->fl_strobe_flags))
-			usleep_range(400, 500);
+
+	ret = __mt6360_fled_strobe_brightness_set(fled_cdev, state ? fs->val : fs->min);
+	if (ret) {
+		dev_notice(led_cdev->dev, "Fail to set strb brightness, ret:%d\n", ret);
+		return ret;
 	}
-	regmap_update_bits(mli->regmap,
-			   MT6360_FLED_CHG_VINOVP, 0x08, 0xff);
+
+	if (!prev && curr) {
+		mtfled_cdev->faults = 0;
+		usleep_range(5000, 6000);
+	} else if (prev && !curr)
+		usleep_range(400, 500);
+
+	mli->fl_strobe_flags = curr;
 out_strobe_set:
 	return ret;
 }
@@ -558,7 +564,6 @@ static int mt6360_fled_strobe_fault_get(
 
 static const struct led_flash_ops mt6360_fled_ops = {
 	.flash_brightness_set = mt6360_fled_strobe_brightness_set,
-	.flash_brightness_get = mt6360_fled_strobe_brightness_get,
 	.strobe_set = mt6360_fled_strobe_set,
 	.strobe_get = mt6360_fled_strobe_get,
 	.timeout_set = mt6360_fled_strobe_timeout_set,
@@ -581,6 +586,9 @@ static int mt6360_fled_brightness_set(struct led_classdev *led_cdev,
 		return -EINVAL;
 	}
 	if (brightness == LED_OFF) {
+#ifdef CONFIG_MTK_FLASHLIGHT_DLPT
+		flashlight_kicker_pbm(0);
+#endif
 		clear_bit(id, &mli->fl_torch_flags);
 		keep = mt6360_fled_check_flags_if_any(&mli->fl_torch_flags);
 		ret = regmap_update_bits(mli->regmap,
@@ -981,11 +989,6 @@ static ssize_t mt6360_strobe_store(struct flashlight_arg arg)
 	struct led_classdev_flash *flcdev;
 	struct led_classdev *lcdev;
 
-	if (arg.channel < 0 || arg.channel >= MT6360_FLED_MAX) {
-		pr_info("%s: fail, error channel %d\n", __func__, arg.channel);
-		return -EINVAL;
-	}
-
 	flcdev = mt6360_flash_class[arg.channel];
 	lcdev = &flcdev->led_cdev;
 	mt6360_fled_brightness_set(lcdev, 1);
@@ -1113,7 +1116,7 @@ static int mt6360_fled_parse_dt(struct device *dev,
 		of_property_read_u32(child, "ct", &mtfled_cdev->dev_id.ct);
 		of_property_read_u32(child, "part", &mtfled_cdev->dev_id.part);
 		snprintf(mtfled_cdev->dev_id.name, FLASHLIGHT_NAME_SIZE,
-				mtfled_cdev->fl_cdev.led_cdev.name);
+				"%s", mtfled_cdev->fl_cdev.led_cdev.name);
 		mtfled_cdev->dev_id.channel = reg;
 		mt6360_flash_class[reg] = &mtfled_cdev->fl_cdev;
 		mtfled_cdev->dev_id.decouple = 0;
@@ -1180,7 +1183,7 @@ static int mt6360_led_probe(struct platform_device *pdev)
 	struct v4l2_flash_config v4l2_config;
 	int i, ret;
 
-	dev_dbg(&pdev->dev, "%s\n", __func__);
+	dev_info(&pdev->dev, "%s\n", __func__);
 	mli = devm_kzalloc(&pdev->dev, sizeof(*mli), GFP_KERNEL);
 	if (!mli)
 		return -ENOMEM;
@@ -1202,19 +1205,18 @@ static int mt6360_led_probe(struct platform_device *pdev)
 	mli->pdata = pdata;
 	platform_set_drvdata(pdev, mli);
 
-	/* get parent regmap */
 	mli->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!mli->regmap) {
 		dev_err(&pdev->dev, "Failed to get parent regmap\n");
 		return -ENODEV;
 	}
-	/* apply platform data */
+
 	ret = mt6360_led_apply_pdata(mli, pdata);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "apply pdata fail\n");
 		return ret;
 	}
-	/* iled register */
+
 	memcpy(mli->mtled_cdev, def_led_classdev, sizeof(def_led_classdev));
 	ret = mt6360_iled_parse_dt(&pdev->dev, mli);
 	if (ret < 0) {
@@ -1231,7 +1233,7 @@ static int mt6360_led_probe(struct platform_device *pdev)
 		}
 		mtled_cdev->cdev.dev->of_node = mtled_cdev->np;
 	}
-	/* fled register */
+
 	memcpy(mli->mtfled_cdev, def_fled_classdev, sizeof(def_fled_classdev));
 	ret = mt6360_fled_parse_dt(&pdev->dev, mli);
 	if (ret < 0) {
@@ -1262,13 +1264,7 @@ static int mt6360_led_probe(struct platform_device *pdev)
 		}
 	}
 
-	/* Default mask fled_chg_vinovp*/
-	ret = regmap_update_bits(mli->regmap,
-			   MT6360_FLED_CHG_VINOVP, 0x08, 0xff);
-	if (ret < 0)
-		dev_err(&pdev->dev, "Fail to set fled_chg_vinovp, %d\n", ret);
 #if IS_ENABLED(CONFIG_MTK_FLASHLIGHT)
-	/* clear attributes */
 	fd_use_count = 0;
 	is_decrease_voltage = 0;
 #endif
@@ -1294,7 +1290,7 @@ out_fled_cdev:
 	return ret;
 }
 
-static int mt6360_led_remove(struct platform_device *pdev)
+static void mt6360_led_remove(struct platform_device *pdev)
 {
 	struct mt6360_led_info *mli = platform_get_drvdata(pdev);
 	struct mt6360_fled_classdev *mtfled_cdev;
@@ -1308,24 +1304,23 @@ static int mt6360_led_remove(struct platform_device *pdev)
 		v4l2_flash_release(mtfled_cdev->v4l2_flash);
 		led_classdev_flash_unregister(&mtfled_cdev->fl_cdev);
 	}
-	return 0;
 }
 
 static const struct of_device_id __maybe_unused mt6360_led_of_id[] = {
-	{ .compatible = "mediatek,mt6360_led", },
+	{ .compatible = "mediatek,mt6360-led", },
 	{},
 };
 MODULE_DEVICE_TABLE(of, mt6360_led_of_id);
 
 static const struct platform_device_id mt6360_led_id[] = {
-	{ "mt6360_led", 0 },
+	{ "mt6360-led", 0 },
 	{},
 };
 MODULE_DEVICE_TABLE(platform, mt6360_led_id);
 
 static struct platform_driver mt6360_led_driver = {
 	.driver = {
-		.name = "mt6360_led",
+		.name = "mt6360-led",
 		.owner = THIS_MODULE,
 		.of_match_table = of_match_ptr(mt6360_led_of_id),
 	},

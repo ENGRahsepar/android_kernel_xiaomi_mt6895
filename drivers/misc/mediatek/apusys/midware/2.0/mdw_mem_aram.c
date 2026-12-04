@@ -16,7 +16,7 @@
 
 struct mdw_mem_aram {
 	dma_addr_t dma_addr;
-	uint32_t dma_size;
+	uint64_t dma_size;
 	uint64_t addr;
 	uint32_t sid;
 	struct mdw_mem *m;
@@ -60,11 +60,17 @@ static int mdw_mem_aram_attach(struct dma_buf *dbuf,
 		goto free_attach;
 
 	/* map vlm */
-	ret = mdw_rvs_mem_map((uint64_t)m->mpriv, am->sid, &am->dma_addr);
-	if (ret) {
-		mdw_drv_err("apumem(0x%llx/%u) map fail\n",
-			(uint64_t)m->mpriv, am->sid);
-		goto free_table;
+	if (m->type == MDW_MEM_TYPE_SYSTEM_ISP) {
+		mdw_mem_debug("s(0x%llx) bypass vlm map\n",
+			(uint64_t)m->mpriv);
+		am->dma_addr = am->addr;
+	} else {
+		ret = mdw_apu_mem_map((uint64_t)m->mpriv, am->sid, &am->dma_addr);
+		if (ret) {
+			mdw_drv_err("apumem(0x%llx/%u) map fail\n",
+				(uint64_t)m->mpriv, am->sid);
+			goto free_table;
+		}
 	}
 
 	sg_dma_address(am_attach->sgt.sgl) = am->dma_addr;
@@ -105,11 +111,17 @@ static void mdw_mem_aram_detach(struct dma_buf *dbuf,
 	list_del(&am_attach->node);
 	mutex_unlock(&am->mtx);
 
-	ret = mdw_rvs_mem_unmap((uint64_t)m->mpriv, am->sid);
-	if (ret) {
-		mdw_drv_warn("s(0x%llx) unmap sid(%u) fail\n",
-			(uint64_t)m->mpriv, am->sid);
+	if (m->type == MDW_MEM_TYPE_SYSTEM_ISP) {
+		mdw_mem_debug("s(0x%llx) bypass vlm unmap\n",
+			(uint64_t)m->mpriv);
+	} else {
+		ret = mdw_apu_mem_unmap((uint64_t)m->mpriv, am->sid);
+		if (ret) {
+			mdw_drv_warn("s(0x%llx) unmap sid(%u) fail\n",
+				(uint64_t)m->mpriv, am->sid);
+		}
 	}
+
 	sg_free_table(&am_attach->sgt);
 	kfree(am_attach);
 	mdw_mem_debug("\n");
@@ -132,7 +144,7 @@ static void mdw_mem_aram_unmap_dma(struct dma_buf_attachment *attach,
 
 static void mdw_mem_aram_unprepare(struct mdw_mem_aram *am)
 {
-	mdw_mem_debug("type(%u)sid(%u)m(0x%llx/0x%x)\n",
+	mdw_mem_debug("type(%u)sid(%u)m(0x%llx/0x%llx)\n",
 		am->m->type, am->sid, am->dma_addr, am->dma_size);
 
 	switch (am->m->type) {
@@ -141,8 +153,8 @@ static void mdw_mem_aram_unprepare(struct mdw_mem_aram *am)
 	case MDW_MEM_TYPE_SYSTEM:
 	case MDW_MEM_TYPE_SYSTEM_ISP:
 	case MDW_MEM_TYPE_SYSTEM_APU:
-		if (mdw_rvs_mem_free(am->sid))
-			mdw_mem_debug("free apumem type(%u)sid(%u)m(0x%llx/0x%x) fail\n",
+		if (mdw_apu_mem_free(am->sid))
+			mdw_mem_debug("free apumem type(%u)sid(%u)m(0x%llx/0x%llx) fail\n",
 				am->m->type, am->sid,
 				am->dma_addr, am->dma_size);
 		break;
@@ -178,17 +190,17 @@ static int mdw_mem_aram_prepare(struct mdw_fpriv *mpriv,
 {
 	int ret = 0;
 
-	mdw_mem_debug("type(%u)size(0x%x)\n", am->m->type, am->m->size);
+	mdw_mem_debug("type(%u)size(0x%llx)\n", am->m->type, am->m->size);
 	switch (am->m->type) {
 	case MDW_MEM_TYPE_VLM:
 	case MDW_MEM_TYPE_LOCAL:
 	case MDW_MEM_TYPE_SYSTEM:
 	case MDW_MEM_TYPE_SYSTEM_ISP:
 	case MDW_MEM_TYPE_SYSTEM_APU:
-		ret = mdw_rvs_mem_alloc(am->m->type,
-			am->m->size, &am->addr, &am->sid);
+		ret = mdw_apu_mem_alloc(am->m->type,
+			(uint32_t)am->m->size, &am->addr, &am->sid);
 		if (ret) {
-			mdw_drv_err("alloc apuram(%u/%u) fail(%d)\n",
+			mdw_drv_err("alloc apuram(%u/%llu) fail(%d)\n",
 				am->m->type, am->m->size, ret);
 		} else {
 			am->dma_size = am->m->size;
@@ -211,11 +223,17 @@ static int mdw_mem_aram_bind(void *session, struct mdw_mem *m)
 	mdw_mem_debug("s(0x%llx) m(0x%llx/%u/%u)\n",
 		(uint64_t)session, (uint64_t)m, m->type, am->sid);
 	if (m->mpriv == session) {
-		mdw_mem_debug("s(0x%llx) don't need bind\n");
+		mdw_mem_debug("s(0x%llx) don't need bind\n", (uint64_t)session);
 		return 0;
 	}
 
-	return mdw_rvs_mem_import((uint64_t)session, am->sid);
+	if (m->type == MDW_MEM_TYPE_SYSTEM_ISP) {
+		mdw_mem_debug("s(0x%llx) bypass vlm bind\n",
+			(uint64_t)m->mpriv);
+		return 0;
+	}
+
+	return mdw_apu_mem_import((uint64_t)session, am->sid);
 }
 
 static void mdw_mem_aram_unbind(void *session, struct mdw_mem *m)
@@ -225,11 +243,17 @@ static void mdw_mem_aram_unbind(void *session, struct mdw_mem *m)
 	mdw_mem_debug("s(0x%llx) m(0x%llx/%u/%u)\n",
 		(uint64_t)session, (uint64_t)m, m->type, am->sid);
 	if (m->mpriv == session) {
-		mdw_mem_debug("s(0x%llx) don't need unbind\n");
+		mdw_mem_debug("s(0x%llx) don't need unbind\n", (uint64_t)session);
 		return;
 	}
 
-	mdw_rvs_mem_unimport((uint64_t)session, am->sid);
+	if (m->type == MDW_MEM_TYPE_SYSTEM_ISP) {
+		mdw_mem_debug("s(0x%llx) bypass vlm unbind\n",
+			(uint64_t)m->mpriv);
+		return;
+	}
+
+	mdw_apu_mem_unimport((uint64_t)session, am->sid);
 }
 
 int mdw_mem_aram_alloc(struct mdw_mem *m)
@@ -277,3 +301,4 @@ free_aram:
 out:
 	return ret;
 }
+MODULE_IMPORT_NS(DMA_BUF);

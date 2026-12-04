@@ -127,7 +127,7 @@ static unsigned int mtk_get_src_freq_mode(struct mtk_base_afe *afe, int rate)
 	case 192000:
 		return 0x00780000;
 	default:
-		dev_warn(afe->dev, "%s(), rate %d invalid!!!\n",
+		dev_info(afe->dev, "%s(), rate %d invalid!!!\n",
 			 __func__, rate);
 		AUDIO_AEE("rate invalid");
 		return 0;
@@ -471,7 +471,7 @@ static const struct snd_kcontrol_new mtk_hw_src_2_in_ch1_mix[] = {
 				    I_DL2_CH1, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH1", AFE_CONN42,
 				    I_DL3_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL4_CH1", AFE_CONN42,
+	SOC_DAPM_SINGLE_AUTODISABLE("DL4_CH1", AFE_CONN42_1,
 				    I_DL4_CH1, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("DL5_CH1", AFE_CONN42_1,
 				    I_DL5_CH1, 1, 0),
@@ -488,7 +488,7 @@ static const struct snd_kcontrol_new mtk_hw_src_2_in_ch2_mix[] = {
 				    I_DL2_CH2, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH2", AFE_CONN43,
 				    I_DL3_CH2, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL4_CH2", AFE_CONN43,
+	SOC_DAPM_SINGLE_AUTODISABLE("DL4_CH2", AFE_CONN43_1,
 				    I_DL4_CH2, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("DL5_CH2", AFE_CONN43_1,
 				    I_DL5_CH2, 1, 0),
@@ -729,7 +729,7 @@ int mt6895_dai_src_register(struct mtk_base_afe *afe)
 	struct mtk_base_afe_dai *dai;
 	int ret;
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info(afe->dev, "%s() successfully start\n", __func__);
 
 	dai = devm_kzalloc(afe->dev, sizeof(*dai), GFP_KERNEL);
 	if (!dai)

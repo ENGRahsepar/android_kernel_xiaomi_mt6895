@@ -24,6 +24,8 @@
 #define FACE_REGISTRATION_FLAGS 0x02u
 #define FACE_PAYMENT_FLAGS 0x04u
 #define FACE_UNLOCK_FLAGS 0x08u
+#define FACE_APMD_SHM_FLAGS 0x10u
+#define FACE_APSCP_SHM_FLAGS 0x20u
 #define TUI_FLAGS 0x10u
 
 #define SSMR_INVALID_FEATURE(f) (f >= __MAX_NR_SSMR_FEATURES)
@@ -43,7 +45,8 @@
  *  enable :           show feature status
  */
 struct SSMR_Feature {
-	bool must_2MB_alignment;
+	bool is_reserved_mem;
+	bool is_dma_alloc;
 	bool is_page_based;
 	bool is_unmapping;
 	bool use_cache_memory;
@@ -63,6 +66,7 @@ struct SSMR_Feature {
 	unsigned long count;
 	u64 req_size;
 	void *virt_addr;
+	struct page *cma_page;
 };
 
 enum ssmr_state {
@@ -138,7 +142,8 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.cmd_offline = "svp_region=off",
 #if IS_ENABLED(CONFIG_MTK_SEC_VIDEO_PATH_SUPPORT) || \
 	IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT) || \
-	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT)
+	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT) || \
+	IS_ENABLED(CONFIG_MITEE_SUPPORT)
 		.enable = "on",
 #else
 		.enable = "off",
@@ -146,7 +151,8 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.scheme_flag = SVP_FLAGS,
 		.req_size = 0,
 		.is_page_based = false,
-		.must_2MB_alignment = true
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_PROT_REGION] = {
 		.dt_prop_name = "prot-region-based-size",
@@ -162,7 +168,8 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 				FACE_UNLOCK_FLAGS | SVP_FLAGS,
 		.req_size = 0,
 		.is_page_based = false,
-		.must_2MB_alignment = true
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_WFD_REGION] = {
 		.dt_prop_name = "wfd-region-based-size",
@@ -171,14 +178,16 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.cmd_offline = "wfd_region=off",
 #if IS_ENABLED(CONFIG_MTK_SEC_VIDEO_PATH_SUPPORT) || \
 	IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT) || \
-	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT)
+	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT) || \
+	IS_ENABLED(CONFIG_MITEE_SUPPORT)
 		.enable = "on",
 #else
 		.enable = "off",
 #endif
 		.scheme_flag = SVP_FLAGS,
 		.is_page_based = false,
-		.must_2MB_alignment = true
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_TA_ELF] = {
 		.dt_prop_name = "ta-elf-size",
@@ -193,7 +202,9 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.scheme_flag = FACE_REGISTRATION_FLAGS | FACE_PAYMENT_FLAGS |
 				FACE_UNLOCK_FLAGS,
 		.req_size = 0,
-		.is_page_based = false
+		.is_page_based = false,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_TA_STACK_HEAP] = {
 		.dt_prop_name = "ta-stack-heap-size",
@@ -207,7 +218,9 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 #endif
 		.scheme_flag = FACE_REGISTRATION_FLAGS | FACE_PAYMENT_FLAGS |
 				FACE_UNLOCK_FLAGS,
-		.is_page_based = false
+		.is_page_based = false,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_SDSP_TEE_SHAREDMEM] = {
 		.dt_prop_name = "sdsp-tee-sharedmem-size",
@@ -222,7 +235,9 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.scheme_flag = FACE_REGISTRATION_FLAGS | FACE_PAYMENT_FLAGS |
 				FACE_UNLOCK_FLAGS,
 		.req_size = 0,
-		.is_page_based = false
+		.is_page_based = false,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_SDSP_FIRMWARE] = {
 		.dt_prop_name = "sdsp-firmware-size",
@@ -236,7 +251,9 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 #endif
 		.scheme_flag = FACE_UNLOCK_FLAGS,
 		.req_size = 0,
-		.is_page_based = false
+		.is_page_based = false,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_2D_FR] = {
 		.dt_prop_name = "2d_fr-size",
@@ -247,7 +264,9 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.scheme_flag = FACE_REGISTRATION_FLAGS | FACE_PAYMENT_FLAGS |
 				FACE_UNLOCK_FLAGS,
 		.req_size = 0,
-		.is_page_based = false
+		.is_page_based = false,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_TUI] = {
 		.dt_prop_name = "tui-size",
@@ -263,7 +282,8 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.scheme_flag = TUI_FLAGS,
 		.req_size = 0,
 		.is_page_based = false,
-		.must_2MB_alignment = false
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_SVP_PAGE] = {
 		.dt_prop_name = "svp-page-based-size",
@@ -272,14 +292,17 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.cmd_offline = "svp_page=off",
 #if IS_ENABLED(CONFIG_MTK_SEC_VIDEO_PATH_SUPPORT) || \
 	IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT) || \
-	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT)
+	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT) || \
+	IS_ENABLED(CONFIG_MITEE_SUPPORT)
 		.enable = "on",
 #else
 		.enable = "off",
 #endif
 		.scheme_flag = SVP_FLAGS,
 		.req_size = 0,
-		.is_page_based = true
+		.is_page_based = true,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_PROT_PAGE] = {
 		.dt_prop_name = "prot-page-based-size",
@@ -294,7 +317,9 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.scheme_flag = FACE_REGISTRATION_FLAGS | FACE_PAYMENT_FLAGS |
 				FACE_UNLOCK_FLAGS | SVP_FLAGS,
 		.req_size = 0,
-		.is_page_based = true
+		.is_page_based = true,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_WFD_PAGE] = {
 		.dt_prop_name = "wfd-page-based-size",
@@ -303,14 +328,17 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 		.cmd_offline = "wfd_page=off",
 #if IS_ENABLED(CONFIG_MTK_SEC_VIDEO_PATH_SUPPORT) || \
 	IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT) || \
-	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT)
+	IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT) || \
+	IS_ENABLED(CONFIG_MITEE_SUPPORT)
 		.enable = "on",
 #else
 		.enable = "off",
 #endif
 		.scheme_flag = SVP_FLAGS,
 		.req_size = 0,
-		.is_page_based = true
+		.is_page_based = true,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_SAPU_DATA_SHM] = {
 		.dt_prop_name = "sapu-data-shm-size",
@@ -322,7 +350,8 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 				FACE_UNLOCK_FLAGS,
 		.req_size = 0,
 		.is_page_based = false,
-		.must_2MB_alignment = true
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
 	},
 	[SSMR_FEAT_SAPU_ENGINE_SHM] = {
 		.dt_prop_name = "sapu-engine-shm-size",
@@ -334,12 +363,48 @@ static struct SSMR_Feature _ssmr_feats[__MAX_NR_SSMR_FEATURES] = {
 				FACE_UNLOCK_FLAGS,
 		.req_size = 0,
 		.is_page_based = false,
-		.must_2MB_alignment = true
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
+	},
+	[SSMR_FEAT_SAPU_PAGE] = {
+		.dt_prop_name = "sapu-page-based-size",
+		.feat_name = "sapu_page_based",
+		.cmd_online = "sapu_page=on",
+		.cmd_offline = "sapu_page=off",
+		.enable = "on",
+		.scheme_flag = FACE_REGISTRATION_FLAGS | FACE_PAYMENT_FLAGS |
+				FACE_UNLOCK_FLAGS,
+		.req_size = 0,
+		.is_page_based = true,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
+	},
+	[SSMR_FEAT_AP_MD_SHM] = {
+		.dt_prop_name = "ap-md-shm-size",
+		.feat_name = "ap-md-shm",
+		.cmd_online = "ap_md_shm=on",
+		.cmd_offline = "ap_md_shm=off",
+		.enable = "on",
+		.scheme_flag = FACE_APMD_SHM_FLAGS,
+		.req_size = 0,
+		.is_page_based = false,
+		.is_dma_alloc = false,
+		.is_reserved_mem = false
+	},
+	[SSMR_FEAT_AP_SCP_SHM] = {
+		.dt_prop_name = "ap-scp-shm-size",
+		.feat_name = "ap-scp-shm",
+		.cmd_online = "ap_scp_shm=on",
+		.cmd_offline = "ap_scp_shm=off",
+		.enable = "on",
+		.scheme_flag = FACE_APSCP_SHM_FLAGS,
+		.req_size = 0,
+		.is_page_based = false,
+		.is_dma_alloc = false,
+		.is_reserved_mem = true
 	},
 };
 /* clang-format on */
-
-extern void show_pte(struct mm_struct *mm, unsigned long addr);
 
 struct SSMR_HEAP_INFO {
 	unsigned int heap_id;

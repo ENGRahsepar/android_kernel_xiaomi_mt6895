@@ -143,6 +143,15 @@ static int hal_dma_receive_data(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 /***********************************Function***********************************/
 #endif
 
+void hal_dma_dump_clk_reg(void)
+{
+	if (!g_btif[0].dma_clk_addr) {
+		BTIF_INFO_FUNC("g_btif[0].dma_clk_addr is NULL");
+		return;
+	}
+	BTIF_INFO_FUNC("clk reg = 0x%x\n", BTIF_READ32(g_btif[0].dma_clk_addr));
+}
+
 #ifdef CONFIG_OF
 static void hal_dma_set_default_setting(enum _ENUM_DMA_DIR_ dma_dir)
 {
@@ -154,25 +163,40 @@ static void hal_dma_set_default_setting(enum _ENUM_DMA_DIR_ dma_dir)
 		return;
 	}
 
-	if (dma_dir == DMA_DIR_RX) {
-		node = ((struct device *)(g_btif[0].private_data))->of_node;
-		if (node) {
-			mtk_btif_rx_dma.p_irq->irq_id =
-					irq_of_parse_and_map(node, 2);
-			/*fixme, be compitable arch 64bits*/
-			mtk_btif_rx_dma.base = (unsigned long)of_iomap(node, 2);
-			BTIF_INFO_FUNC("rx_dma irq(%d),register base(0x%lx)\n",
-					mtk_btif_rx_dma.p_irq->irq_id,
-					mtk_btif_rx_dma.base);
+	node = ((struct device *)(g_btif[0].private_data))->of_node;
+	if (!node) {
+		BTIF_ERR_FUNC("get device node fail\n");
+		return;
+	}
 
-			/* get the IRQ flags */
-			mtk_btif_rx_dma.p_irq->irq_flags =
-					irq_get_trigger_type(mtk_btif_rx_dma.p_irq->irq_id);
-			BTIF_INFO_FUNC("get interrupt flag(0x%x)\n",
-				mtk_btif_rx_dma.p_irq->irq_flags);
-		} else {
-			BTIF_ERR_FUNC("get rx_dma device node fail\n");
+	if (!g_btif[0].dma_clk_addr) {
+		g_btif[0].dma_clk_addr = of_iomap(node, 3);
+		BTIF_INFO_FUNC("dma clock reg (0x%p)\n", g_btif[0].dma_clk_addr);
+	}
+
+	if (!g_btif[0].dma_idle_en_addr) {
+		g_btif[0].dma_idle_en_addr = of_iomap(node, 4);
+		if (g_btif[0].dma_idle_en_addr != NULL) {
+			BTIF_SET_BIT(g_btif[0].dma_idle_en_addr, 0x1);
+			BTIF_INFO_FUNC("set idle en (0x%p)\n", g_btif[0].dma_idle_en_addr);
 		}
+	}
+
+	if (dma_dir == DMA_DIR_RX) {
+		mtk_btif_rx_dma.p_irq->irq_id =
+				irq_of_parse_and_map(node, 2);
+		/*fixme, be compitable arch 64bits*/
+		mtk_btif_rx_dma.base = (unsigned long)of_iomap(node, 2);
+		BTIF_INFO_FUNC("rx_dma irq(%d),register base(0x%lx)\n",
+				mtk_btif_rx_dma.p_irq->irq_id,
+				mtk_btif_rx_dma.base);
+
+		/* get the IRQ flags */
+		mtk_btif_rx_dma.p_irq->irq_flags =
+				irq_get_trigger_type(mtk_btif_rx_dma.p_irq->irq_id);
+		BTIF_INFO_FUNC("get interrupt flag(0x%x)\n",
+			mtk_btif_rx_dma.p_irq->irq_flags);
+
 		if (of_property_read_u32_index(node, "reg", 9, &phy_base)) {
 			BTIF_ERR_FUNC("get phy base fail,dma_dir(%d)\n",
 					dma_dir);
@@ -181,24 +205,19 @@ static void hal_dma_set_default_setting(enum _ENUM_DMA_DIR_ dma_dir)
 					dma_dir, (unsigned int)phy_base);
 		}
 	} else if (dma_dir == DMA_DIR_TX) {
-		node = ((struct device *)(g_btif[0].private_data))->of_node;
-		if (node) {
-			mtk_btif_tx_dma.p_irq->irq_id =
-					irq_of_parse_and_map(node, 1);
-			/*fixme, be compitable arch 64bits*/
-			mtk_btif_tx_dma.base = (unsigned long)of_iomap(node, 1);
-			BTIF_INFO_FUNC("tx_dma irq(%d),register base(0x%lx)\n",
-					mtk_btif_tx_dma.p_irq->irq_id,
-					mtk_btif_tx_dma.base);
+		mtk_btif_tx_dma.p_irq->irq_id =
+				irq_of_parse_and_map(node, 1);
+		/*fixme, be compitable arch 64bits*/
+		mtk_btif_tx_dma.base = (unsigned long)of_iomap(node, 1);
+		BTIF_INFO_FUNC("tx_dma irq(%d),register base(0x%lx)\n",
+				mtk_btif_tx_dma.p_irq->irq_id,
+				mtk_btif_tx_dma.base);
 
-			/* get the IRQ flags */
-			mtk_btif_tx_dma.p_irq->irq_flags =
-					irq_get_trigger_type(mtk_btif_tx_dma.p_irq->irq_id);
-			BTIF_INFO_FUNC("get interrupt flag(0x%x)\n",
-				mtk_btif_tx_dma.p_irq->irq_flags);
-		} else {
-			BTIF_ERR_FUNC("get tx_dma device node fail\n");
-		}
+		/* get the IRQ flags */
+		mtk_btif_tx_dma.p_irq->irq_flags =
+				irq_get_trigger_type(mtk_btif_tx_dma.p_irq->irq_id);
+		BTIF_INFO_FUNC("get interrupt flag(0x%x)\n",
+			mtk_btif_tx_dma.p_irq->irq_flags);
 
 		if (of_property_read_u32_index(node, "reg", 5, &phy_base)) {
 			BTIF_ERR_FUNC("get phy base fail,dma_dir(%d)\n",
@@ -415,12 +434,10 @@ int hal_btif_dma_hw_init(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 			count++;
 		} while (count < 10);
 
-		/* If soft reset is failed, do hard reset. */
-		if (count >= 10) {
-			BTIF_SET_BIT(RX_DMA_RST(base), DMA_HARD_RST);
-			BTIF_CLR_BIT(RX_DMA_RST(base), DMA_HARD_RST);
-			BTIF_INFO_FUNC("RX dma hard reset\n");
-		}
+		/* do hard reset in case some registers not reset. */
+		BTIF_SET_BIT(RX_DMA_RST(base), DMA_HARD_RST);
+		BTIF_CLR_BIT(RX_DMA_RST(base), DMA_HARD_RST);
+		BTIF_INFO_FUNC("RX dma hard reset\n");
 
 		/*write vfifo base address to VFF_ADDR*/
 		btif_reg_sync_writel(p_vfifo->phy_addr, RX_DMA_VFF_ADDR(base));
@@ -457,12 +474,10 @@ int hal_btif_dma_hw_init(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 			count++;
 		} while (count < 10);
 
-		/* If soft reset is failed, do hard reset. */
-		if (count >= 10) {
-			BTIF_SET_BIT(TX_DMA_RST(base), DMA_HARD_RST);
-			BTIF_CLR_BIT(TX_DMA_RST(base), DMA_HARD_RST);
-			BTIF_INFO_FUNC("TX dma hard reset\n");
-		}
+		/* do hard reset in case some registers not reset. */
+		BTIF_SET_BIT(TX_DMA_RST(base), DMA_HARD_RST);
+		BTIF_CLR_BIT(TX_DMA_RST(base), DMA_HARD_RST);
+		BTIF_INFO_FUNC("TX dma hard reset\n");
 
 /*write vfifo base address to VFF_ADDR*/
 		btif_reg_sync_writel(p_vfifo->phy_addr, TX_DMA_VFF_ADDR(base));
@@ -764,32 +779,9 @@ int hal_tx_dma_irq_handler(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 	left_len = BTIF_READ32(TX_DMA_VFF_LEFT_SIZE(base));
 	if (flush_irq_counter == 0)
 		btif_do_gettimeofday(&start_timer);
+	flush_irq_counter++;
 	if ((valid_size > 0) && (valid_size < 8)) {
 		i_ret = _tx_dma_flush(p_dma_info);
-		flush_irq_counter++;
-		if (flush_irq_counter >= MAX_CONTINUOUS_TIMES) {
-			btif_do_gettimeofday(&end_timer);
-/*
- * when btif tx fifo cannot accept any data and counts of bytes left
- * in tx vfifo < 8 for a while
- * we assume that btif cannot send data for a long time
- * in order not to generate interrupt continuously,
- * which may effect system's performance.
- * we clear tx flag and disable btif tx interrupt
- */
-/*clear interrupt flag*/
-			BTIF_CLR_BIT(TX_DMA_INT_FLAG(base),
-				     TX_DMA_INT_FLAG_MASK);
-/*vFIFO data has been read by DMA controller, just disable tx dma's irq*/
-			i_ret = hal_btif_dma_ier_ctrl(p_dma_info, false);
-			BTIF_ERR_FUNC
-			    ("*************ERROR, ERROR, ERROR************\n");
-			BTIF_ERR_FUNC(
-			     "Tx happened %d times, between %ld.%ld and %ld.%ld\n",
-			     MAX_CONTINUOUS_TIMES, start_timer.tv_sec,
-			     start_timer.tv_nsec, end_timer.tv_sec,
-			     end_timer.tv_nsec);
-		}
 	} else if (vff_len == left_len) {
 		flush_irq_counter = 0;
 /*clear interrupt flag*/
@@ -797,11 +789,33 @@ int hal_tx_dma_irq_handler(struct _MTK_DMA_INFO_STR_ *p_dma_info)
 /*vFIFO data has been read by DMA controller, just disable tx dma's irq*/
 		i_ret = hal_btif_dma_ier_ctrl(p_dma_info, false);
 	} else {
-		BTIF_DBG_FUNC
+		BTIF_INFO_FUNC
 		    ("superious IRQ:vff_len(%d),valid_size(%d),left_len(%d)\n",
 		     vff_len, valid_size, left_len);
 	}
 
+	if (flush_irq_counter >= MAX_CONTINUOUS_TIMES) {
+		btif_do_gettimeofday(&end_timer);
+/*
+ * when btif tx fifo cannot accept any data and counts for a while
+ * we assume that btif cannot send data for a long time
+ * in order not to generate interrupt continuously,
+ * which may effect system's performance.
+ * we clear tx flag and disable btif tx interrupt
+ */
+/*clear interrupt flag*/
+		BTIF_CLR_BIT(TX_DMA_INT_FLAG(base),
+			     TX_DMA_INT_FLAG_MASK);
+/*vFIFO data has been read by DMA controller, just disable tx dma's irq*/
+		i_ret = hal_btif_dma_ier_ctrl(p_dma_info, false);
+		BTIF_ERR_FUNC
+		    ("*************ERROR, ERROR, ERROR************\n");
+		BTIF_ERR_FUNC(
+		     "Tx happened %d times, between %ld.%ld and %ld.%ld\n",
+		     MAX_CONTINUOUS_TIMES, start_timer.tv_sec,
+		     start_timer.tv_nsec, end_timer.tv_sec,
+		     end_timer.tv_nsec);
+	}
 	spin_unlock_irqrestore(&(g_clk_cg_spinlock), flag);
 
 	return i_ret;
@@ -1373,44 +1387,7 @@ int hal_dma_pm_ops(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 	case BTIF_PM_RESUME:
 		i_ret = 0;
 		break;
-	case BTIF_PM_RESTORE_NOIRQ:{
-			unsigned int flag = 0;
-			struct _MTK_BTIF_IRQ_STR_ *p_irq = p_dma_info->p_irq;
-
-#ifdef CONFIG_OF
-			flag = p_irq->irq_flags;
-#else
-			switch (p_irq->sens_type) {
-			case IRQ_SENS_EDGE:
-				if (p_irq->edge_type == IRQ_EDGE_FALL)
-					flag = IRQF_TRIGGER_FALLING;
-				else if (p_irq->edge_type == IRQ_EDGE_RAISE)
-					flag = IRQF_TRIGGER_RISING;
-				else if (p_irq->edge_type == IRQ_EDGE_BOTH)
-					flag = IRQF_TRIGGER_RISING |
-					    IRQF_TRIGGER_FALLING;
-				else
-					flag = IRQF_TRIGGER_FALLING;
-					/*make this as default type */
-				break;
-			case IRQ_SENS_LVL:
-				if (p_irq->lvl_type == IRQ_LVL_LOW)
-					flag = IRQF_TRIGGER_LOW;
-				else if (p_irq->lvl_type == IRQ_LVL_HIGH)
-					flag = IRQF_TRIGGER_HIGH;
-				else
-					flag = IRQF_TRIGGER_LOW;
-					/*make this as default type */
-				break;
-			default:
-				flag = IRQF_TRIGGER_LOW;
-				/*make this as default type */
-				break;
-			}
-#endif
-/* irq_set_irq_type(p_irq->irq_id, flag); */
-			i_ret = 0;
-		}
+	case BTIF_PM_RESTORE_NOIRQ:
 		i_ret = 0;
 		break;
 	default:

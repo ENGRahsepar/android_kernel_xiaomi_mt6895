@@ -133,6 +133,20 @@ int mddp_f_dev_to_netif_id(struct net_device *netdev)
 	return -1;
 }
 
+int mddp_f_get_valid_netif_id(void)
+{
+	int i;
+
+	for (i = 0; (i < MDDP_MAX_WAN_DEV_NUM) && (mddp_f_wan_dev_cnt_g > 0); i++) {
+		if (mddp_f_wan_dev[i].is_valid == true) {
+			/* Matched! */
+			return mddp_f_wan_dev[i].netif_id;
+		}
+	}
+
+	return -1;
+}
+
 int mddp_f_data_usage_wan_dev_name_to_id(char *dev_name)
 {
 	int i;
@@ -145,6 +159,17 @@ int mddp_f_data_usage_wan_dev_name_to_id(char *dev_name)
 	}
 
 	return -1;
+}
+
+int mddp_f_dev_get_valid_netif_id(void)
+{
+	int i;
+
+	for (i = 0; i < MDDP_MAX_LAN_DEV_NUM; i++) {
+		if (mddp_f_wan_dev[i].is_valid == false)
+			return mddp_f_wan_dev[i].netif_id;
+	}
+	return -ENODEV;
 }
 
 bool mddp_f_dev_add_lan_dev(char *dev_name, int netif_id)
@@ -169,7 +194,7 @@ bool mddp_f_dev_add_lan_dev(char *dev_name, int netif_id)
 		return false;
 
 	/* Set LAN device entry */
-	strlcpy(mddp_f_lan_dev[i].dev_name, dev_name, IFNAMSIZ);
+	strscpy(mddp_f_lan_dev[i].dev_name, dev_name, IFNAMSIZ);
 	mddp_f_lan_dev[i].netdev = dev;
 	mddp_f_lan_dev[i].ifindex = dev->ifindex;
 	mddp_f_lan_dev[i].netif_id = netif_id;
@@ -208,7 +233,7 @@ bool mddp_f_dev_add_wan_dev(char *dev_name)
 	mddp_f_wan_netdev_set(dev);
 
 	/* Set WAN device entry */
-	strlcpy(mddp_f_wan_dev[i].dev_name, dev_name, IFNAMSIZ);
+	strscpy(mddp_f_wan_dev[i].dev_name, dev_name, IFNAMSIZ);
 	mddp_f_wan_dev[i].netdev = dev;
 	mddp_f_wan_dev[i].ifindex = dev->ifindex;
 	mddp_f_wan_dev[i].netif_id = mddp_f_dev_get_netif_id(dev_name);
@@ -231,9 +256,13 @@ bool mddp_f_dev_add_wan_dev(char *dev_name)
 void mddp_f_dev_del_lan_dev(char *dev_name)
 {
 	int i;
-	int active_dev_cnt = mddp_f_lan_dev_cnt_g;
 
-	for (i = 0; (i < MDDP_MAX_LAN_DEV_NUM) && (active_dev_cnt > 0); i++) {
+	if (!mddp_f_lan_dev_cnt_g) {
+		MDDP_F_LOG(MDDP_LL_NOTICE, "%s: lan dev cnt = 0\n", __func__);
+		return;
+	}
+
+	for (i = 0; i < MDDP_MAX_LAN_DEV_NUM; i++) {
 		if (strcmp(mddp_f_lan_dev[i].dev_name, dev_name) == 0)
 			break;
 	}
@@ -261,9 +290,13 @@ void mddp_f_dev_del_lan_dev(char *dev_name)
 void mddp_f_dev_del_wan_dev(char *dev_name)
 {
 	int i;
-	int active_dev_cnt = mddp_f_wan_dev_cnt_g;
 
-	for (i = 0; (i < MDDP_MAX_WAN_DEV_NUM) && (active_dev_cnt > 0); i++) {
+	if (!mddp_f_wan_dev_cnt_g) {
+		MDDP_F_LOG(MDDP_LL_NOTICE, "%s: wan dev cnt = 0\n", __func__);
+		return;
+	}
+
+	for (i = 0; i < MDDP_MAX_WAN_DEV_NUM; i++) {
 		if (strcmp(mddp_f_wan_dev[i].dev_name, dev_name) == 0)
 			break;
 	}
@@ -286,4 +319,26 @@ void mddp_f_dev_del_wan_dev(char *dev_name)
 			"%s: Delete WAN device[%s], wan_dev_id[%d], remaining_device_num[%d].\n",
 			__func__, dev_name, i,
 			mddp_f_wan_dev_cnt_g);
+}
+
+bool mddp_f_dev_is_wan_lan_dev(void)
+{
+	bool exist = false;
+	int i;
+
+	for (i = 0; i < MDDP_MAX_WAN_DEV_NUM; i++) {
+		if (mddp_f_wan_dev[i].is_valid == true) {
+			exist = true;
+			return exist;
+		}
+	}
+
+	for (i = 0; i < MDDP_MAX_LAN_DEV_NUM; i++) {
+		if (mddp_f_lan_dev[i].is_valid == true) {
+			exist = true;
+			return exist;
+		}
+	}
+
+	return exist;
 }

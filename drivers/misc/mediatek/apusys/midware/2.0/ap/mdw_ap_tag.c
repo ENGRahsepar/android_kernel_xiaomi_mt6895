@@ -45,7 +45,7 @@ probe_ap_mdw_cmd(void *data, uint32_t done, pid_t pid, pid_t tgid,
 	t.d.cmd.tgid = tgid;
 	t.d.cmd.cmd_id = cmd_id;
 	t.d.cmd.sc_info = sc_info;
-	strncpy(t.d.cmd.dev_name, dev_name, (MDW_DEV_NAME_SIZE - 1));
+	strscpy(t.d.cmd.dev_name, dev_name, MDW_DEV_NAME_SIZE);
 	t.d.cmd.multi_info = multi_info;
 	t.d.cmd.exec_info = exec_info;
 	t.d.cmd.tcm_info = tcm_info;
@@ -111,7 +111,7 @@ int mdw_ap_tag_init(void)
 {
 	int ret;
 
-	mdw_ap_tags = apu_tags_alloc("mdw", sizeof(struct mdw_ap_tag),
+	mdw_ap_tags = apu_tags_alloc("mdw", NULL, sizeof(struct mdw_ap_tag),
 		MDW_TAGS_CNT, mdw_ap_tag_seq, mdw_ap_tag_seq_info, NULL);
 
 	if (!mdw_ap_tags)

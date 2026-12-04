@@ -1,6 +1,6 @@
-/*
+/* 
  * Copyright (C) 2014-2020 NXP Semiconductors, All Rights Reserved.
- * Copyright 2020 GOODIX
+ * Copyright 2021 GOODIX 
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -10,7 +10,7 @@
 
 
 /** Filename: tfa9874_tfaFieldnames_last.h
- *  This file was generated automatically on 09/28/18 at 11:20:52.
+ *  This file was generated automatically on 09/28/18 at 11:20:52. 
  *  Source file: TFA9874N1C0_DefaultI2CSettings.xlsx
  */
 

@@ -17,7 +17,7 @@
 #include "gate_i2c.h"
 
 #if IS_ENABLED(CONFIG_LEDS_MTK)
-#define CONFIG_LEDS_BRIGHTNESS_CHANGED
+#define LEDS_BRIGHTNESS_CHANGED
 #include <linux/leds-mtk.h>
 #endif
 
@@ -103,7 +103,7 @@ static void _gate_ic_backlight_enable(void)
 	_gate_ic_i2c_write_bytes(BACKLIGHT_SMOOTH, 0x03);
 }
 
-#ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+#ifdef LEDS_BRIGHTNESS_CHANGED
 int _backlight_changed_event(struct notifier_block *nb, unsigned long event,
 	void *v)
 {
@@ -218,7 +218,7 @@ void _gate_ic_Power_on(void)
 		gate_client->pinctrl = devm_gpiod_get(gate_client->dev, "gate-power",
 				   GPIOD_OUT_HIGH);
 		if (IS_ERR(gate_client->pinctrl)) {
-			pr_info("ERROR!! Failed to get gpio: %d\n",
+			pr_info("ERROR!! Failed to get gpio: %ld\n",
 				PTR_ERR(gate_client->pinctrl));
 			return;
 		}
@@ -246,7 +246,7 @@ void _gate_ic_Power_off(void)
 		gate_client->pinctrl = devm_gpiod_get(gate_client->dev, "gate-power",
 				   GPIOD_OUT_HIGH);
 		if (IS_ERR(gate_client->pinctrl)) {
-			pr_info("ERROR!! Failed to get gpio: %d\n",
+			pr_info("ERROR!! Failed to get gpio: %ld\n",
 				PTR_ERR(gate_client->pinctrl));
 			return;
 		}
@@ -284,8 +284,7 @@ EXPORT_SYMBOL_GPL(_gate_ic_i2c_panel_bias_enable);
  * Function
  *****************************************************************************/
 
-static int _gate_ic_i2c_probe(struct i2c_client *client,
-	const struct i2c_device_id *id)
+static int _gate_ic_i2c_probe(struct i2c_client *client)
 {
 	struct gate_ic_client *gate_client;
 	struct device *dev = &client->dev;
@@ -322,7 +321,7 @@ static int _gate_ic_i2c_probe(struct i2c_client *client,
 	} else {
 		gate_client->pwm_enable = pwm_enable;
 	}
-#ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+#ifdef LEDS_BRIGHTNESS_CHANGED
 	mtk_leds_register_notifier(&leds_init_notifier);
 #endif
 
@@ -331,7 +330,7 @@ static int _gate_ic_i2c_probe(struct i2c_client *client,
 	return 0;
 }
 
-static int _gate_ic_i2c_remove(struct i2c_client *client)
+static void _gate_ic_i2c_remove(struct i2c_client *client)
 {
 	struct gate_ic_client *gate_client;
 
@@ -345,10 +344,9 @@ static int _gate_ic_i2c_remove(struct i2c_client *client)
 	gate_client = NULL;
 	_gate_ic_i2c_client = NULL;
 	i2c_unregister_device(client);
-#ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+#ifdef LEDS_BRIGHTNESS_CHANGED
 	mtk_leds_unregister_notifier(&leds_init_notifier);
 #endif
-	return 0;
 }
 
 /*****************************************************************************

@@ -17,6 +17,7 @@
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
 #include <linux/pm_runtime.h>
+#include <linux/pm_qos.h>
 
 #include "rt5512.h"
 
@@ -71,6 +72,10 @@
 #define RT5512_REG_ANA_TOP_CTRL0	(0xB5)
 #define RT5512_REG_ANA_TOP_CTRL1	(0xB6)
 
+#define RT5512_UVSTAT_MASK	        BIT(4)
+#define RT5512_ERROR_UNDER_VOLTAGE	BIT(4)
+#define RT5512_POLLING_TIME	        60000
+
 #if GENERIC_DEBUGFS
 struct dbg_internal {
 	struct dentry *rt_root;
@@ -81,6 +86,7 @@ struct dbg_internal {
 	u16 size;
 	u16 data_buffer_size;
 	void *data_buffer;
+	bool access_lock;
 };
 
 struct dbg_info {
@@ -112,6 +118,8 @@ struct rt5512_chip {
 	u16 chip_rev;
 	u8 bst_mode;
 	u8 dev_cnt;
+	struct pm_qos_request rt5512_qos_request;
+	struct delayed_work polling_error;
 };
 
 #if GENERIC_DEBUGFS
@@ -147,18 +155,11 @@ static int data_debug_show(struct seq_file *s, void *data)
 {
 	struct dbg_info *di = s->private;
 	struct dbg_internal *d = &di->internal;
-	void *buffer;
 	u8 *pdata;
 	int i, ret;
 
-	if (d->data_buffer_size < d->size) {
-		buffer = kzalloc(d->size, GFP_KERNEL);
-		if (!buffer)
-			return -ENOMEM;
-		kfree(d->data_buffer);
-		d->data_buffer = buffer;
-		d->data_buffer_size = d->size;
-	}
+	if (d->data_buffer_size < d->size)
+		return -EINVAL;
 	/* read transfer */
 	if (!di->io_read)
 		return -EPERM;
@@ -186,7 +187,6 @@ static ssize_t data_debug_write(struct file *file,
 {
 	struct dbg_info *di = file->private_data;
 	struct dbg_internal *d = &di->internal;
-	void *buffer;
 	u8 *pdata;
 	char buf[PREALLOC_WBUFFER_SIZE + 1], *token, *cur;
 	int val_cnt = 0, ret;
@@ -197,14 +197,8 @@ static ssize_t data_debug_write(struct file *file,
 		return -EFAULT;
 	buf[cnt] = 0;
 	/* buffer size check */
-	if (d->data_buffer_size < d->size) {
-		buffer = kzalloc(d->size, GFP_KERNEL);
-		if (!buffer)
-			return -ENOMEM;
-		kfree(d->data_buffer);
-		d->data_buffer = buffer;
-		d->data_buffer_size = d->size;
-	}
+	if (d->data_buffer_size < d->size)
+		return -EINVAL;
 	/* data parsing */
 	cur = buf;
 	pdata = d->data_buffer;
@@ -266,8 +260,16 @@ static ssize_t lock_debug_read(struct file *file,
 	struct dbg_info *di = file->private_data;
 	struct dbg_internal *d = &di->internal;
 	char buf[10];
+	bool lock;
+	int ret = 0;
 
-	snprintf(buf, sizeof(buf), "%d\n", mutex_is_locked(&d->io_lock));
+	mutex_lock(&d->io_lock);
+	lock = d->access_lock;
+	mutex_unlock(&d->io_lock);
+
+	ret = snprintf(buf, sizeof(buf), "%d\n", lock);
+	if (ret < 0)
+		pr_debug("%s, ret = %d\n", __func__, ret);
 	return simple_read_from_buffer(user_buf, cnt, loff, buf, strlen(buf));
 }
 
@@ -283,8 +285,12 @@ static ssize_t lock_debug_write(struct file *file,
 	ret = kstrtou32_from_user(user_buf, cnt, 0, &lock);
 	if (ret < 0)
 		return ret;
-	lock ? mutex_lock(&d->io_lock) : mutex_unlock(&d->io_lock);
-	return cnt;
+	mutex_lock(&d->io_lock);
+	if (!!lock == d->access_lock)
+		ret = -EFAULT;
+	d->access_lock = !!lock;
+	mutex_unlock(&d->io_lock);
+	return (ret < 0) ? ret : cnt;
 }
 
 static const struct file_operations lock_debug_fops = {
@@ -312,6 +318,7 @@ static int generic_debugfs_init(struct dbg_info *di)
 			return -ENODEV;
 		d->rt_dir_create = true;
 	}
+	mutex_init(&d->io_lock);
 	d->ic_root = debugfs_create_dir(di->dirname, d->rt_root);
 	if (!d->ic_root)
 		goto err_cleanup_rt;
@@ -326,11 +333,11 @@ static int generic_debugfs_init(struct dbg_info *di)
 	if (!debugfs_create_file("lock", 0644,
 				 d->ic_root, di, &lock_debug_fops))
 		goto err_cleanup_ic;
-	mutex_init(&d->io_lock);
 	return 0;
 err_cleanup_ic:
 	debugfs_remove_recursive(d->ic_root);
 err_cleanup_rt:
+	mutex_destroy(&d->io_lock);
 	if (d->rt_dir_create)
 		debugfs_remove_recursive(d->rt_root);
 	kfree(d->data_buffer);
@@ -341,8 +348,8 @@ static void generic_debugfs_exit(struct dbg_info *di)
 {
 	struct dbg_internal *d = &di->internal;
 
-	mutex_destroy(&d->io_lock);
 	debugfs_remove_recursive(d->ic_root);
+	mutex_destroy(&d->io_lock);
 	if (d->rt_dir_create)
 		debugfs_remove_recursive(d->rt_root);
 	kfree(d->data_buffer);
@@ -357,19 +364,61 @@ static inline void generic_debugfs_exit(struct dbg_info *di) {}
 #endif /* CONFIG_DEBUG_FS */
 #endif /* GENERIC_DEBUGFS */
 
+static int rt5512_get_error_flags(struct device *dev)
+{
+	struct rt5512_chip *chip = dev_get_drvdata(dev);
+	struct device *snd_soc = chip->component->dev;
+	unsigned int val = 0;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(snd_soc);
+	if (ret) {
+		dev_info(dev, "%s: Failed to resume %s: %d\n",
+			 __func__, dev_name(snd_soc), ret);
+		return ret;
+	}
+
+	/* check UVP flag */
+	ret = regmap_read(chip->regmap, RT5512_REG_IRQ_STATUS1, &val);
+
+	if (val & RT5512_UVSTAT_MASK)
+		dev_info(dev, "Under-voltage occurred, status = 0x%04x\n", val);
+
+	/* Since this worker is called periodically, immediately decrement the
+	 * device's usage counter to prevent unnecessary occupation
+	 */
+	pm_runtime_put_sync(snd_soc);
+
+	return 0;
+}
+
+static void rt5512_polling_error_func(struct work_struct *work)
+{
+	struct rt5512_chip *chip = container_of(work, struct rt5512_chip, polling_error.work);
+	int ret = 0;
+
+	schedule_delayed_work(&chip->polling_error, msecs_to_jiffies(RT5512_POLLING_TIME));
+
+	ret = rt5512_get_error_flags(chip->dev);
+}
+
 static int rt5512_codec_dac_event(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
 	struct snd_soc_component *component =
 		snd_soc_dapm_to_component(w->dapm);
 	int ret = 0;
+	struct rt5512_chip *chip = snd_soc_component_get_drvdata(component);
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+		cpu_latency_qos_update_request(&chip->rt5512_qos_request, 150);
 		/* un-mute */
 		ret = snd_soc_component_update_bits(component, 0x03, 0x0002, 0);
 		break;
 	case SND_SOC_DAPM_POST_PMU:
+		cpu_latency_qos_update_request(&chip->rt5512_qos_request,
+						     PM_QOS_DEFAULT_VALUE);
 		break;
 	}
 	return ret;
@@ -382,29 +431,31 @@ static int rt5512_codec_classd_event(struct snd_soc_dapm_widget *w,
 		snd_soc_dapm_to_component(w->dapm);
 	struct rt5512_chip *chip = snd_soc_component_get_drvdata(component);
 	int ret = 0;
+	unsigned int val = 0;
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
-		mdelay(11);
+		cpu_latency_qos_update_request(&chip->rt5512_qos_request, 150);
 		/*  charge pump disable & disable UVP */
 		ret |= snd_soc_component_update_bits(component, 0xb5, 0xf9fc,
 						     0xf9fc);
-		mdelay(2);
+		mdelay(11);
+
 		dev_info(component->dev, "%s rt5512 update bst mode %d\n",
 			 __func__, chip->bst_mode);
 		/* boost config to adaptive mode */
 		ret = snd_soc_component_update_bits(component, 0x40, 0x0003,
 						    chip->bst_mode);
+		mdelay(2);
 
 		ret |= snd_soc_component_update_bits(component, 0x98, 0x0700,
 						     0x0100);
-		mdelay(2);
 		/* charge pump enable */
 		ret |= snd_soc_component_update_bits(component, 0xb5, 0x0001,
 						     0x0001);
 		break;
 	case SND_SOC_DAPM_POST_PMU:
-		mdelay(15);
+		mdelay(2);
 		ret |= snd_soc_component_update_bits(component, 0x98, 0x0200,
 						     0x0200);
 		/* UV enable */
@@ -412,18 +463,29 @@ static int rt5512_codec_classd_event(struct snd_soc_dapm_widget *w,
 		ret |= snd_soc_component_update_bits(component, 0xb5, 0x0600,
 						     0x0600);
 		*/
+		cpu_latency_qos_update_request(&chip->rt5512_qos_request,
+						     PM_QOS_DEFAULT_VALUE);
+
+		/* start check event flag */
+		schedule_delayed_work(&chip->polling_error, msecs_to_jiffies(RT5512_POLLING_TIME));
+
 		dev_info(component->dev, "Amp on\n");
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 		dev_info(component->dev, "Amp off\n");
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-		ret = richtek_spm_classdev_trigger_ampoff(&chip->spm);
-		if (ret < 0)
-			dev_err(component->dev, "spm ampoff failed\n");
-#endif
 
+		/* stop check event flag */
+		cancel_delayed_work_sync(&chip->polling_error);
+
+		/* check UVP flag */
+		ret |= regmap_read(chip->regmap, RT5512_REG_IRQ_STATUS1, &val);
+
+		if (val & RT5512_UVSTAT_MASK)
+			dev_info(component->dev, "Under-voltage occurred, status = 0x%04x\n", val);
+
+		cpu_latency_qos_update_request(&chip->rt5512_qos_request, 150);
 		/* enable mute */
-		ret = snd_soc_component_update_bits(component, 0x03, 0x0002,
+		ret |= snd_soc_component_update_bits(component, 0x03, 0x0002,
 						    0x0002);
 		/* Headroom 1.1V */
 		ret |= snd_soc_component_update_bits(component, 0x41, 0x00ff,
@@ -448,6 +510,8 @@ static int rt5512_codec_classd_event(struct snd_soc_dapm_widget *w,
 		/* D_VBG, Bias current disable */
 		ret |= snd_soc_component_update_bits(component, 0xb5, 0xfffe,
 						     0x0000);
+		cpu_latency_qos_update_request(&chip->rt5512_qos_request,
+						     PM_QOS_DEFAULT_VALUE);
 		break;
 	default:
 		break;
@@ -464,7 +528,7 @@ static const struct snd_kcontrol_new rt5512_i2smux_ctrl =
 static const struct snd_soc_dapm_widget rt5512_component_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("I2S Mux", SND_SOC_NOPM, 0, 0, &rt5512_i2smux_ctrl),
 	SND_SOC_DAPM_DAC_E("DAC", NULL, RT5512_REG_PLL_CFG1,
-		0, 1, rt5512_codec_dac_event, SND_SOC_DAPM_POST_PMU),
+		0, 1, rt5512_codec_dac_event, SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU),
 	SND_SOC_DAPM_ADC("VI ADC", NULL, SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_PGA("PGA", SND_SOC_NOPM, 0, 0, NULL, 0),
 	SND_SOC_DAPM_OUT_DRV_E("ClassD", RT5512_REG_SYSTEM_CTRL, 2, 0,
@@ -596,6 +660,14 @@ static int rt5512_codec_put_volsw(struct snd_kcontrol *kcontrol,
 		snd_soc_kcontrol_component(kcontrol);
 	int  put_ret = 0;
 
+#if IS_ENABLED(CONFIG_MTK_BATTERY_PERCENT_THROTTLING) && !defined(SKIP_SB)
+	if (strstr(kcontrol->id.name, "Volume_Ctrl") != NULL) {
+		int diff = mtk_spk_vol_thl_get();
+
+		if (diff)
+			ucontrol->value.integer.value[0] -= diff;
+	}
+#endif
 	pm_runtime_get_sync(component->dev);
 	put_ret = snd_soc_put_volsw(kcontrol, ucontrol);
 	if (put_ret < 0)
@@ -647,7 +719,7 @@ static int rt5512_component_setting(struct snd_soc_component *component)
 		ret |= snd_soc_component_update_bits(component, 0xA1, 0xff18,
 						     0x5b18);
 		ret |= snd_soc_component_write(component, 0x69, 0x0002);
-		ret |= snd_soc_component_write(component, 0x68, 0x000D);
+		ret |= snd_soc_component_write(component, 0x68, 0x000C);
 		ret |= snd_soc_component_write(component, 0x6C, 0x0010);
 		ret |= snd_soc_component_write(component, 0x6D, 0x0008);
 		ret |= snd_soc_component_write(component, 0x30, 0x0002);
@@ -698,7 +770,7 @@ static int rt5512_component_setting(struct snd_soc_component *component)
 		/* RT5512B_RU012D_algorithm_20201110.lua */
 		ret |= snd_soc_component_update_bits(component, 0xA1, 0xff18, 0x5b18);
 		ret |= snd_soc_component_write(component, 0x69, 0x0002);
-		ret |= snd_soc_component_write(component, 0x68, 0x000D);
+		ret |= snd_soc_component_write(component, 0x68, 0x000C);
 		ret |= snd_soc_component_write(component, 0x6C, 0x0010);
 		ret |= snd_soc_component_write(component, 0x6D, 0x0008);
 		ret |= snd_soc_component_write(component, 0x30, 0x0002);
@@ -867,12 +939,13 @@ static int rt5512_component_aif_hw_params(struct snd_pcm_substream *substream,
 	int aud_bit = params_width(hw_params);
 	u16 reg_data = 0;
 	int ret = 0;
-	char tmp[32];
+	char *tmp = "SPK";
 
 	dev_dbg(dai->dev, "%s: ++\n", __func__);
-	dev_info(dai->dev, "format: 0x%08x, rate: 0x%08x, word_len: %d, aud_bit: %d\n",
-		 params_format(hw_params), params_rate(hw_params), word_len,
-		 aud_bit);
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		dev_info(dai->dev, "format: 0x%08x, rate: 0x%08x, word_len: %d, aud_bit: %d\n",
+			 params_format(hw_params), params_rate(hw_params), word_len,
+			 aud_bit);
 	if (word_len > 32 || word_len < 16) {
 		dev_err(dai->dev, "not supported word length\n");
 		return -ENOTSUPP;
@@ -908,7 +981,6 @@ static int rt5512_component_aif_hw_params(struct snd_pcm_substream *substream,
 		return ret;
 	}
 	dev_dbg(dai->dev, "%s: --\n", __func__);
-	snprintf(tmp, 32, "%s SPK", dai->component->name_prefix);
 	return snd_soc_dapm_enable_pin(dapm, tmp);
 }
 
@@ -918,10 +990,12 @@ static int rt5512_component_aif_hw_free(struct snd_pcm_substream *substream,
 	struct snd_soc_dapm_context *dapm =
 				snd_soc_component_get_dapm(dai->component);
 	int ret = 0;
-	char tmp[32];
+	char *tmp = "SPK";
 
-	dev_info(dai->dev, "%s\n", __func__);
-	snprintf(tmp, 32, "%s SPK", dai->component->name_prefix);
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		return 0;
+	dev_info(dai->dev, "%s successfully start\n", __func__);
+
 	ret = snd_soc_dapm_disable_pin(dapm, tmp);
 	if (ret < 0)
 		return ret;
@@ -959,9 +1033,9 @@ static struct snd_soc_dai_driver rt5512_codec_dai[] = {
 			.formats = STUB_FORMATS,
 		},
 		/* dai properties */
-		.symmetric_rates = 1,
+		.symmetric_rate = 1,
 		.symmetric_channels = 1,
-		.symmetric_samplebits = 1,
+		.symmetric_sample_bits = 1,
 		/* dai operations */
 		.ops = &rt5512_component_aif_ops,
 	},
@@ -1039,6 +1113,8 @@ static inline int rt5512_chip_id_check(struct rt5512_chip *chip)
 					     2, data);
 	if (ret < 0)
 		return ret;
+	ret = i2c_smbus_read_i2c_block_data(chip->i2c, 0x05, 2, id);
+	dev_info(chip->dev, "%s ret = %d, reg0x5 = %x %x\n", __func__, ret, id[0], id[1]);
 	ret = i2c_smbus_read_i2c_block_data(chip->i2c, RT5512_REG_DEVID, 2, id);
 	if (ret < 0)
 		return ret;
@@ -1076,8 +1152,7 @@ static inline int rt5512_component_register(struct rt5512_chip *chip)
 					       ARRAY_SIZE(rt5512_codec_dai));
 }
 
-int rt5512_i2c_probe(struct i2c_client *client,
-			    const struct i2c_device_id *id)
+int rt5512_i2c_probe(struct i2c_client *client)
 {
 	struct rt5512_chip *chip = NULL;
 	int ret = 0;
@@ -1137,17 +1212,21 @@ int rt5512_i2c_probe(struct i2c_client *client,
 #endif /* GENERIC_DEBUGFS */
 
 	pm_runtime_set_active(chip->dev);
-	pm_runtime_use_autosuspend(chip->dev);
-	pm_runtime_set_autosuspend_delay(chip->dev, 50);
 	pm_runtime_enable(chip->dev);
 
 	dev_set_name(chip->dev, "RT5512_MT_%d", chip->dev_cnt);
+	/* register qos to prevent deep idle during transfer */
+	cpu_latency_qos_add_request(&chip->rt5512_qos_request,
+				    PM_QOS_DEFAULT_VALUE);
 	ret = rt5512_component_register(chip);
 	dev_info(chip->dev, "%s end, ret = %d\n", __func__, ret);
 	if (ret == 0) {
 		dev_cnt++;
 		mtk_spk_set_type(MTK_SPK_MEDIATEK_RT5512);
 	}
+
+	INIT_DELAYED_WORK(&chip->polling_error, rt5512_polling_error_func);
+
 	return ret;
 probe_fail:
 	_rt5512_chip_power_on(chip, 0);
@@ -1156,7 +1235,7 @@ probe_fail:
 }
 EXPORT_SYMBOL(rt5512_i2c_probe);
 
-int rt5512_i2c_remove(struct i2c_client *client)
+void rt5512_i2c_remove(struct i2c_client *client)
 {
 	struct rt5512_chip *chip = i2c_get_clientdata(client);
 
@@ -1166,7 +1245,6 @@ int rt5512_i2c_remove(struct i2c_client *client)
 	generic_debugfs_exit(&chip->dbg_info);
 #endif /* GENERIC_DEBUGFS */
 	mutex_destroy(&chip->var_lock);
-	return 0;
 }
 EXPORT_SYMBOL(rt5512_i2c_remove);
 
@@ -1175,9 +1253,12 @@ static int __maybe_unused rt5512_i2c_runtime_suspend(struct device *dev)
 	struct rt5512_chip *chip = dev_get_drvdata(dev);
 	int ret = 0;
 
-	dev_info(dev, "enter low power mode\n");
+	cpu_latency_qos_update_request(&chip->rt5512_qos_request, 150);
+	dev_dbg(dev, "enter low power mode\n");
 	ret = regmap_write_bits(chip->regmap, RT5512_REG_SYSTEM_CTRL,
 				0xffff, 0x0001);
+	cpu_latency_qos_update_request(&chip->rt5512_qos_request,
+				       PM_QOS_DEFAULT_VALUE);
 	if (ret < 0)
 		dev_err(dev, "%s ret = %d\n", __func__, ret);
 	return 0;
@@ -1188,9 +1269,13 @@ static int __maybe_unused rt5512_i2c_runtime_resume(struct device *dev)
 	struct rt5512_chip *chip = dev_get_drvdata(dev);
 	int ret = 0;
 
-	dev_info(dev, "exit low power mode\n");
+	/* update qos to prevent deep idle during transfer */
+	cpu_latency_qos_update_request(&chip->rt5512_qos_request, 150);
+	dev_dbg(dev, "exit low power mode\n");
 	ret = regmap_write_bits(chip->regmap,
 		RT5512_REG_SYSTEM_CTRL, 0xffff, 0x0000);
+	cpu_latency_qos_update_request(&chip->rt5512_qos_request,
+				       PM_QOS_DEFAULT_VALUE);
 	if (ret < 0)
 		dev_err(dev, "%s ret = %d\n", __func__, ret);
 	usleep_range(2000, 2100);
@@ -1229,4 +1314,4 @@ module_i2c_driver(rt5512_i2c_driver);
 MODULE_AUTHOR("Jeff Chang <jeff_chang@richtek.com>");
 MODULE_DESCRIPTION("RT5512 SPKAMP Driver");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("2.0.4_M");
+MODULE_VERSION("2.0.5_M");

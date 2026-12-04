@@ -27,13 +27,12 @@
 
 #define CONFIG_MTK_PANEL_EXT
 #if defined(CONFIG_MTK_PANEL_EXT)
-#include "../mediatek/mediatek_v2/mtk_panel_ext.h"
-#include "../mediatek/mediatek_v2/mtk_log.h"
-#include "../mediatek/mediatek_v2/mtk_drm_graphics_base.h"
+#include "mtk_panel_ext.h"
+#include "mtk_drm_graphics_base.h"
 #endif
 
 #ifdef CONFIG_MTK_ROUND_CORNER_SUPPORT
-#include "../mediatek/mtk_corner_pattern/mtk_data_hw_roundedpattern.h"
+#include "mtk_data_hw_roundedpattern.h"
 #endif
 
 #define HSA 14
@@ -422,14 +421,14 @@ static int panel_ata_check(struct drm_panel *panel)
 	if (ret < 0)
 		pr_info("%s error\n", __func__);
 
-	DDPINFO("ATA read data %x %x %x\n", data[0], data[1], data[2]);
+	pr_info("ATA read data %x %x %x\n", data[0], data[1], data[2]);
 
 	if (data[0] == id[0] &&
 			data[1] == id[1] &&
 			data[2] == id[2])
 		return 1;
 
-	DDPINFO("ATA expect read data is %x %x %x\n",
+	pr_info("ATA expect read data is %x %x %x\n",
 			id[0], id[1], id[2]);
 
 	return 0;
@@ -521,12 +520,12 @@ static unsigned long panel_doze_get_mode_flags(struct drm_panel *panel,
 
 	if (doze_en) {
 		mode_flags = MIPI_DSI_MODE_LPM
-		       | MIPI_DSI_MODE_EOT_PACKET
+		       | MIPI_DSI_MODE_NO_EOT_PACKET
 		       | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 	} else {
 		mode_flags = MIPI_DSI_MODE_VIDEO
 		       | MIPI_DSI_MODE_VIDEO_SYNC_PULSE
-		       | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+		       | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 		       | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 	}
 
@@ -873,10 +872,10 @@ static ssize_t aod_area_store(struct device *dev,
 	struct device_attribute *attr, const char *buf, size_t count)
 {
 	//struct lcm *ctx = mipi_dsi_get_drvdata(dev);
-	int i, ret;
+	int i, ret = 1;
 
 	for (i = 0; i < count; i++) {
-		ret = sscanf(&buf[i], "%c", &doze_area_cmd[i]);
+		doze_area_cmd[i] = buf[i];
 		pr_info("%s ret = %d, buf[%d]=%d", __func__, ret, i, buf[i]);
 	}
 
@@ -929,7 +928,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE
-			 | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+			 | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 			 | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
@@ -985,7 +984,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -999,7 +998,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id lcm_of_match[] = {

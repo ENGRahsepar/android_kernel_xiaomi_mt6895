@@ -89,6 +89,7 @@ const char *gt9896s_firmware_buf;
 const char *gt9896s_config_buf;
 const char *gt9896s_lcm_buf;
 int gt9896s_find_touch_node;
+int gt9896s_cfg_flag;
 char panel_firmware_buf[128];
 char panel_config_buf[128];
 
@@ -111,6 +112,7 @@ static int gt9896s_parse_dt_display(struct gt9896s_ts_board_data *board_data)
 			return 0;
 		}
 		ts_info("find touch panel node!");
+		gt9896s_cfg_flag = 0;
 		r = of_property_read_u32(node, "lcm-width",
 				 &board_data->panel_max_x);
 		if (r)
@@ -133,9 +135,8 @@ static int gt9896s_parse_dt_display(struct gt9896s_ts_board_data *board_data)
 
 		r = of_property_read_string(node, "lcm-name",
 				&gt9896s_lcm_buf);
-		if (r < 0) {
+		if (r < 0)
 			ts_info("read lcm-name failed!");
-		}
 		//check if the lcm-name is supported
 		if ((strcmp("nt36672e_fhdp_dphy_vdo_jdi_120hz",
 			gt9896s_lcm_buf) != 0) &&
@@ -170,32 +171,39 @@ static int gt9896s_parse_dt_display(struct gt9896s_ts_board_data *board_data)
 static int gt9896s_parse_dt_resolution(struct device_node *node,
 		struct gt9896s_ts_board_data *board_data)
 {
-	int r, err;
+	int r;
 
 	if (gt9896s_find_touch_node != 1) {
 		r = of_property_read_u32(node, "goodix,panel-max-x",
 					 &board_data->panel_max_x);
-		if (r)
-			err = -ENOENT;
+		if (r) {
+			ts_err("failed get panel-max-x");
+			return -ENOENT;
+		}
+
 		r = of_property_read_u32(node, "goodix,panel-max-y",
 					 &board_data->panel_max_y);
-		if (r)
-			err = -ENOENT;
+		if (r) {
+			ts_err("failed get panel-max-y");
+			return -ENOENT;
+		}
+
 		/* For unreal lcm test */
 		r = of_property_read_u32(node, "goodix,input-max-x",
 					 &board_data->input_max_x);
 		if (r)
-			err = -ENOENT;
+			ts_err("failed get input-max-x");
+
 		r = of_property_read_u32(node, "goodix,input-max-y",
 					&board_data->input_max_y);
 		if (r)
-			err = -ENOENT;
+			ts_err("failed get input-max-y");
 	}
 
 	r = of_property_read_u32(node, "goodix,panel-max-w",
 				 &board_data->panel_max_w);
 	if (r)
-		err = -ENOENT;
+		ts_err("failed get panel-max-w");
 
 	board_data->swap_axis = of_property_read_bool(node,
 			"goodix,swap-axis");
@@ -221,6 +229,9 @@ static int gt9896s_parse_dt(struct device_node *node,
 	struct property *prop;
 	const char *name_tmp;
 	int r;
+#ifdef GT9896S_TZ
+	struct gt9896s_ts_bdata_tz *ts_tz = &board_data->ts_bdata_tz;
+#endif
 
 	if (!board_data) {
 		ts_err("invalid board data");
@@ -271,12 +282,18 @@ static int gt9896s_parse_dt(struct device_node *node,
 	if (!r) {
 		ts_info("avdd name form dt: %s", name_tmp);
 		if (strlen(name_tmp) < sizeof(board_data->avdd_name))
-			strlcpy(board_data->avdd_name,
+			strscpy(board_data->avdd_name,
 				name_tmp, sizeof(board_data->avdd_name));
 		else
 			ts_info("invalied avdd name length: %ld > %ld",
 				strlen(name_tmp),
 				sizeof(board_data->avdd_name));
+	}
+	r = of_property_read_u32(node, "gt9896s,power-voltage",
+		&board_data->power_voltage);
+	if (r) {
+		ts_err("invalid power-voltage using default voltage");
+		board_data->power_voltage = 3000000;
 	}
 
 	r = of_property_read_u32(node, "goodix,power-on-delay-us",
@@ -339,6 +356,47 @@ static int gt9896s_parse_dt(struct device_node *node,
 	ts_debug("[DT]x:%d, y:%d, w:%d, p:%d", board_data->panel_max_x,
 		 board_data->panel_max_y, board_data->panel_max_w,
 		 board_data->panel_max_p);
+
+#ifdef GT9896S_TZ
+	ts_tz->tz_enable = of_property_read_bool(node, "goodix,tz-enable");
+	if (ts_tz->tz_enable) {
+		ts_info("tz enabled");
+		ts_tz->tz_dev = NULL;
+
+		r = of_property_read_string(node, "goodix,tz-name", &name_tmp);
+		if (!r && (strlen(name_tmp) < sizeof(ts_tz->tz_name))) {
+			strscpy(ts_tz->tz_name, name_tmp, sizeof(ts_tz->tz_name));
+			ts_info("thermal zone name from dt: %s", ts_tz->tz_name);
+		} else{
+			strscpy(ts_tz->tz_name, TS_DEFAULT_THERMAL_ZONE, sizeof(ts_tz->tz_name));
+			ts_info("can't find thermal zone name, use default: %s", ts_tz->tz_name);
+		}
+
+		r = of_property_read_u32(node, "goodix,temperature-difference",
+				&ts_tz->temperature_difference);
+		if (r) {
+			ts_tz->temperature_difference = GOODIX_DEFAULT_TEMPERATURE_DIFFERENCE;
+			ts_info("can't find temperature-difference value, use default: %d",
+				ts_tz->temperature_difference);
+		} else {
+			ts_info("temperature-difference value from dt: %d",
+				ts_tz->temperature_difference);
+		}
+
+		r = of_property_read_u32(node, "goodix,temperature-threshold",
+				&ts_tz->temperature_threshold);
+		if (r) {
+			ts_tz->temperature_threshold = GOODIX_DEFAULT_TEMPERATURE_THRESHOLD;
+			ts_info("can't find temperature-threshold value, use default: %d",
+				ts_tz->temperature_threshold);
+		} else {
+			ts_info("temperature-threshold value from dt: %d",
+				ts_tz->temperature_threshold);
+		}
+	} else {
+		ts_info("tz not enabled");
+	}
+#endif
 
 	return 0;
 }
@@ -601,7 +659,7 @@ static int gt9896s_read_version(struct gt9896s_ts_device *dev,
 	}
 
 	/*check checksum*/
-	if (dev->reg.version_base && dev->reg.version_len < sizeof(temp_buf)) {
+	if (dev->reg.version_base) {
 		r = gt9896s_spi_read(dev, dev->reg.version_base,
 				temp_buf, dev->reg.version_len);
 		if (r < 0) {
@@ -1359,17 +1417,15 @@ static void gt9896s_pdev_release(struct device *dev)
 #define BOOT_UPDATE_FIRMWARE_NAME novatek_firmware
 char novatek_firmware[25];
 
-static int gt9896s_spi_remove(struct spi_device *spi)
+static void gt9896s_spi_remove(struct spi_device *spi)
 {
 	if (gt9896s_pdev) {
 		platform_device_unregister(gt9896s_pdev);
-		kfree(gt9896s_pdev);
 		gt9896s_pdev = NULL;
 	ts_info("GT9896S SPI remove");
 	}
 
 	ts_info("GT9896S SPI");
-	return 0;
 }
 
 
@@ -1402,7 +1458,6 @@ void gt9896s_ts_dev_release(void)
 {
 	if (gt9896s_pdev) {
 		platform_device_unregister(gt9896s_pdev);
-		kfree(gt9896s_pdev);
 		gt9896s_pdev = NULL;
 	}
 	spi_unregister_driver(&gt9896s_spi_driver);
@@ -1419,6 +1474,12 @@ static int gt9896s_spi_probe(struct spi_device *spi)
 	spi->mode            = SPI_MODE_0;
 	spi->bits_per_word   = 8;
 	spi->max_speed_hz    = 6 * 1000 * 1000;
+	spi->cs_setup.value = 1;
+	spi->cs_setup.unit = 0;
+	spi->cs_hold.value = 1;
+	spi->cs_hold.unit = 0;
+	spi->cs_inactive.value = 1;
+	spi->cs_inactive.unit = 0;
 
 	/* init ts device data */
 	ts_device = devm_kzalloc(&spi->dev,
@@ -1457,15 +1518,15 @@ static int gt9896s_spi_probe(struct spi_device *spi)
 			if (strcmp("ft8756_fhdp_dphy_vdo_truly", gt9896s_lcm_buf) == 0) {
 				if (ts_device->board_data.panel_max_x == 1080
 					&& ts_device->board_data.panel_max_y == 2300) {
-					strlcpy(panel_config_buf,
+					strscpy(panel_config_buf,
 						"gt9896s_cfg_6893v02", 20);
-					strlcpy(panel_firmware_buf,
+					strscpy(panel_firmware_buf,
 						"gt9896s_firmware_6893v02", 25);
 				} else if (ts_device->board_data.panel_max_x == 1080
 					&& ts_device->board_data.panel_max_y == 2280) {
-					strlcpy(panel_config_buf,
+					strscpy(panel_config_buf,
 						"gt9896s_cfg_6893v01", 20);
-					strlcpy(panel_firmware_buf,
+					strscpy(panel_firmware_buf,
 						"gt9896s_firmware_6893v01", 25);
 				} else {
 					ts_info("%s, fault firmware!", gt9896s_lcm_buf);
@@ -1476,15 +1537,15 @@ static int gt9896s_spi_probe(struct spi_device *spi)
 					gt9896s_lcm_buf) == 0)) {
 				if (ts_device->board_data.panel_max_x == 1080
 					&& ts_device->board_data.panel_max_y == 2280) {
-					strlcpy(panel_config_buf,
+					strscpy(panel_config_buf,
 						"gt9896s_cfg_6893v05", 20);
-					strlcpy(panel_firmware_buf,
+					strscpy(panel_firmware_buf,
 						"gt9896s_firmware_6893v05", 25);
 				} else if (ts_device->board_data.panel_max_x == 1080
 					&& ts_device->board_data.panel_max_y == 2300) {
-					strlcpy(panel_config_buf,
+					strscpy(panel_config_buf,
 						"gt9896s_cfg_6893v02", 20);
-					strlcpy(panel_firmware_buf,
+					strscpy(panel_firmware_buf,
 						"gt9896s_firmware_6893v02", 25);
 				} else {
 					ts_info("%s, fault firmware!", gt9896s_lcm_buf);
@@ -1499,9 +1560,9 @@ static int gt9896s_spi_probe(struct spi_device *spi)
 					gt9896s_lcm_buf) == 0)) {
 				if (ts_device->board_data.panel_max_x == 1080
 					&& ts_device->board_data.panel_max_y == 2400) {
-					strlcpy(panel_config_buf,
+					strscpy(panel_config_buf,
 						"gt9896s_cfg_6893v04", 20);
-					strlcpy(panel_firmware_buf,
+					strscpy(panel_firmware_buf,
 						"gt9896s_firmware_6893v04", 25);
 				} else {
 					ts_info("%s, fault firmware!", gt9896s_lcm_buf);

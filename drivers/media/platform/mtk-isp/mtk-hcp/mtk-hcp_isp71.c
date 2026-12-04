@@ -4,10 +4,28 @@
  */
 #include <linux/slab.h>
 #include <linux/kref.h>
-#include "mtk_heap.h"
+#include <mtk_heap.h>
 #include "mtk-hcp_isp71.h"
 
 static struct mtk_hcp_reserve_mblock *mb;
+
+enum isp71_rsv_mem_id_t {
+	DIP_MEM_FOR_HW_ID,
+	IMG_MEM_FOR_HW_ID = DIP_MEM_FOR_HW_ID, /*shared buffer for ipi_param*/
+	/*need replace DIP_MEM_FOR_HW_ID & DIP_MEM_FOR_SW_ID*/
+	WPE_MEM_C_ID,	/*module cq buffer*/
+	WPE_MEM_T_ID,	/*module tdr buffer*/
+	TRAW_MEM_C_ID,	/*module cq buffer*/
+	TRAW_MEM_T_ID,	/*module tdr buffer*/
+	DIP_MEM_C_ID,	/*module cq buffer*/
+	DIP_MEM_T_ID,	/*module tdr buffer*/
+	PQDIP_MEM_C_ID,	/*module cq buffer*/
+	PQDIP_MEM_T_ID,	/*module tdr buffer*/
+	ADL_MEM_C_ID,	/*module cq buffer*/
+	ADL_MEM_T_ID,	/*module tdr buffer*/
+	IMG_MEM_G_ID,	/*gce cmd buffer*/
+	NUMS_MEM_ID,
+};
 
 static struct mtk_hcp_reserve_mblock isp71_smvr_mblock[] = {
 	{
@@ -189,7 +207,7 @@ static struct mtk_hcp_reserve_mblock isp71_smvr_mblock[] = {
 		.start_phys = 0x0,
 		.start_virt = 0x0,
 		.start_dma  = 0x0,
-		.size = 0x22D0000,
+		.size = 0x3200000,
 		.is_dma_buf = true,
 		.mmap_cnt = 0,
 		.mem_priv = NULL,
@@ -274,7 +292,7 @@ struct mtk_hcp_reserve_mblock isp71_reserve_mblock[] = {
 		.start_phys = 0x0,
 		.start_virt = 0x0,
 		.start_dma  = 0x0,
-		.size = 0x1AC8000,   /*26MB + 800KB*/
+		.size = 0x1CC8000,   /*28MB + 800KB*/
 		.is_dma_buf = true,
 		.mmap_cnt = 0,
 		.mem_priv = NULL,
@@ -322,7 +340,7 @@ struct mtk_hcp_reserve_mblock isp71_reserve_mblock[] = {
 		.start_phys = 0x0,
 		.start_virt = 0x0,
 		.start_dma  = 0x0,
-		.size = 0x130000,   /*1MB + 245KB*/
+		.size = 0x100000,   /*1MB*/
 		.is_dma_buf = true,
 		.mmap_cnt = 0,
 		.mem_priv = NULL,
@@ -338,7 +356,7 @@ struct mtk_hcp_reserve_mblock isp71_reserve_mblock[] = {
 		.start_phys = 0x0,
 		.start_virt = 0x0,
 		.start_dma  = 0x0,
-		.size = 0x1F0000,   /*2MB + 31KB*/
+		.size = 0x170000,   /*1MB + 500KB*/
 		.is_dma_buf = true,
 		.mmap_cnt = 0,
 		.mem_priv = NULL,
@@ -382,7 +400,7 @@ struct mtk_hcp_reserve_mblock isp71_reserve_mblock[] = {
 		.start_phys = 0x0,
 		.start_virt = 0x0,
 		.start_dma  = 0x0,
-		.size = 0x1610000,
+		.size = 0x2000000,
 		.is_dma_buf = true,
 		.mmap_cnt = 0,
 		.mem_priv = NULL,
@@ -396,8 +414,8 @@ struct mtk_hcp_reserve_mblock isp71_reserve_mblock[] = {
 
 phys_addr_t isp71_get_reserve_mem_phys(unsigned int id)
 {
-	if ((id < 0) || (id >= NUMS_MEM_ID)) {
-		pr_info("[HCP] no reserve memory for %d", id);
+	if (id >= NUMS_MEM_ID) {
+		pr_info("[HCP] no reserve memory for %u", id);
 		return 0;
 	} else {
 		return mb[id].start_phys;
@@ -407,8 +425,8 @@ EXPORT_SYMBOL(isp71_get_reserve_mem_phys);
 
 void *isp71_get_reserve_mem_virt(unsigned int id)
 {
-	if ((id < 0) || (id >= NUMS_MEM_ID)) {
-		pr_info("[HCP] no reserve memory for %d", id);
+	if (id >= NUMS_MEM_ID) {
+		pr_info("[HCP] no reserve memory for %u", id);
 		return 0;
 	} else
 		return mb[id].start_virt;
@@ -417,8 +435,8 @@ EXPORT_SYMBOL(isp71_get_reserve_mem_virt);
 
 phys_addr_t isp71_get_reserve_mem_dma(unsigned int id)
 {
-	if ((id < 0) || (id >= NUMS_MEM_ID)) {
-		pr_info("[HCP] no reserve memory for %d", id);
+	if (id >= NUMS_MEM_ID) {
+		pr_info("[HCP] no reserve memory for %u", id);
 		return 0;
 	} else {
 		return mb[id].start_dma;
@@ -428,8 +446,8 @@ EXPORT_SYMBOL(isp71_get_reserve_mem_dma);
 
 phys_addr_t isp71_get_reserve_mem_size(unsigned int id)
 {
-	if ((id < 0) || (id >= NUMS_MEM_ID)) {
-		pr_info("[HCP] no reserve memory for %d", id);
+	if (id >= NUMS_MEM_ID) {
+		pr_info("[HCP] no reserve memory for %u", id);
 		return 0;
 	} else {
 		return mb[id].size;
@@ -439,8 +457,8 @@ EXPORT_SYMBOL(isp71_get_reserve_mem_size);
 
 uint32_t isp71_get_reserve_mem_fd(unsigned int id)
 {
-	if ((id < 0) || (id >= NUMS_MEM_ID)) {
-		pr_info("[HCP] no reserve memory for %d", id);
+	if (id >= NUMS_MEM_ID) {
+		pr_info("[HCP] no reserve memory for %u", id);
 		return 0;
 	} else
 		return mb[id].fd;
@@ -462,13 +480,14 @@ EXPORT_SYMBOL(isp71_get_hwid_virt);
 
 int isp71_allocate_working_buffer(struct mtk_hcp *hcp_dev, unsigned int mode)
 {
-	enum isp71_rsv_mem_id_t id;
-	struct mtk_hcp_reserve_mblock *mblock;
-	unsigned int block_num;
-	struct sg_table *sgt;
-	struct dma_buf_attachment *attach;
-	struct dma_heap *pdma_heap;
-	void *buf_ptr;
+	enum isp71_rsv_mem_id_t id = 0;
+	struct mtk_hcp_reserve_mblock *mblock = NULL;
+	unsigned int block_num = 0;
+	struct sg_table *sgt = NULL;
+	struct dma_buf_attachment *attach = NULL;
+	struct dma_heap *pdma_heap = NULL;
+	struct iosys_map map = {0};
+	int ret = 0;
 
 	if (mode)
 		mblock = hcp_dev->data->smblock;
@@ -493,51 +512,50 @@ int isp71_allocate_working_buffer(struct mtk_hcp *hcp_dev, unsigned int mode)
 				}
 				mblock[id].d_buf = dma_heap_buffer_alloc(
 					pdma_heap,
-					mblock[id].size, O_RDWR | O_CLOEXEC,
+					mblock[id].size,
+					O_RDWR | O_CLOEXEC,
 					DMA_HEAP_VALID_HEAP_FLAGS);
 				if (IS_ERR(mblock[id].d_buf)) {
-					pr_info("dma_heap_buffer_alloc fail :%lld\n",
+					pr_info("dma_heap_buffer_alloc fail :%ld\n",
 					PTR_ERR(mblock[id].d_buf));
 					return -1;
 				}
-
 				mtk_dma_buf_set_name(mblock[id].d_buf, mblock[id].name);
-
-				mblock[id].attach = dma_buf_attach(
-				mblock[id].d_buf, hcp_dev->dev);
+				mblock[id].attach =
+					dma_buf_attach(mblock[id].d_buf, hcp_dev->dev);
 				attach = mblock[id].attach;
 				if (IS_ERR(attach)) {
-					pr_info("dma_buf_attach fail :%lld\n",
+					pr_info("dma_buf_attach fail :%ld\n",
 					PTR_ERR(attach));
 					return -1;
 				}
 
-				mblock[id].sgt = dma_buf_map_attachment(attach,
-				DMA_BIDIRECTIONAL);
+				mblock[id].sgt =
+					dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
 				sgt = mblock[id].sgt;
 				if (IS_ERR(sgt)) {
 					dma_buf_detach(mblock[id].d_buf, attach);
-					pr_info("dma_buf_map_attachment fail sgt:%lld\n",
+					pr_info("dma_buf_map_attachment fail sgt:%ld\n",
 					PTR_ERR(sgt));
 					return -1;
 				}
 				mblock[id].start_phys = sg_dma_address(sgt->sgl);
-				mblock[id].start_dma =
-				mblock[id].start_phys;
-				buf_ptr = dma_buf_vmap(mblock[id].d_buf);
-				if (!buf_ptr) {
+				mblock[id].start_dma = mblock[id].start_phys;
+				ret = dma_buf_vmap(mblock[id].d_buf, &map);
+				if (ret) {
 					pr_info("sg_dma_address fail\n");
-					return -1;
+					return ret;
 				}
-				mblock[id].start_virt = buf_ptr;
+				mblock[id].start_virt = (void *)map.vaddr;
+				mblock[id].map = map;
+				get_dma_buf(mblock[id].d_buf);
 				mblock[id].fd =
-				dma_buf_fd(mblock[id].d_buf,
-				O_RDWR | O_CLOEXEC);
-				dma_buf_get(mblock[id].fd);
+					dma_buf_fd(mblock[id].d_buf, O_RDWR | O_CLOEXEC);
 				dma_buf_begin_cpu_access(mblock[id].d_buf, DMA_BIDIRECTIONAL);
 				kref_init(&mblock[id].kref);
-				pr_info("%s:[HCP][%s] phys:0x%llx, virt:0x%llx, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d, d_buf:0x%llx\n",
-					__func__, mblock[id].name, isp71_get_reserve_mem_phys(id),
+				pr_info("%s:[HCP][%s] phys:0x%llx, virt:0x%p, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d, d_buf:0x%p\n",
+					__func__, mblock[id].name,
+					isp71_get_reserve_mem_phys(id),
 					isp71_get_reserve_mem_virt(id),
 					isp71_get_reserve_mem_dma(id),
 					isp71_get_reserve_mem_size(id),
@@ -556,61 +574,56 @@ int isp71_allocate_working_buffer(struct mtk_hcp *hcp_dev, unsigned int mode)
 				}
 				mblock[id].d_buf = dma_heap_buffer_alloc(
 					pdma_heap,
-					mblock[id].size, O_RDWR | O_CLOEXEC,
+					mblock[id].size,
+					O_RDWR | O_CLOEXEC,
 					DMA_HEAP_VALID_HEAP_FLAGS);
 				if (IS_ERR(mblock[id].d_buf)) {
-					pr_info("dma_heap_buffer_alloc fail :%lld\n",
+					pr_info("dma_heap_buffer_alloc fail :%ld\n",
 					PTR_ERR(mblock[id].d_buf));
 					return -1;
 				}
-
 				mtk_dma_buf_set_name(mblock[id].d_buf, mblock[id].name);
-
-				mblock[id].attach = dma_buf_attach(
-				mblock[id].d_buf, hcp_dev->dev);
+				mblock[id].attach =
+					dma_buf_attach(mblock[id].d_buf, hcp_dev->dev);
 				attach = mblock[id].attach;
 				if (IS_ERR(attach)) {
-					pr_info("dma_buf_attach fail :%lld\n",
+					pr_info("dma_buf_attach fail :%ld\n",
 					PTR_ERR(attach));
 					return -1;
 				}
 
-				mblock[id].sgt = dma_buf_map_attachment(attach,
-				DMA_TO_DEVICE);
+				mblock[id].sgt = dma_buf_map_attachment(attach, DMA_TO_DEVICE);
 				sgt = mblock[id].sgt;
 				if (IS_ERR(sgt)) {
 					dma_buf_detach(mblock[id].d_buf, attach);
-					pr_info("dma_buf_map_attachment fail sgt:%lld\n",
+					pr_info("dma_buf_map_attachment fail sgt:%ld\n",
 					PTR_ERR(sgt));
 					return -1;
 				}
 				mblock[id].start_phys = sg_dma_address(sgt->sgl);
-				mblock[id].start_dma =
-				mblock[id].start_phys;
-				buf_ptr = dma_buf_vmap(mblock[id].d_buf);
-				if (!buf_ptr) {
+				mblock[id].start_dma = mblock[id].start_phys;
+				ret = dma_buf_vmap(mblock[id].d_buf, &map);
+				if (ret) {
 					pr_info("sg_dma_address fail\n");
-					return -1;
+					return ret;
 				}
-				mblock[id].start_virt = buf_ptr;
+				mblock[id].start_virt = (void *)map.vaddr;
+				mblock[id].map = map;
+
+				get_dma_buf(mblock[id].d_buf);
 				mblock[id].fd =
-				dma_buf_fd(mblock[id].d_buf,
-				O_RDWR | O_CLOEXEC);
-				dma_buf_get(mblock[id].fd);
+					dma_buf_fd(mblock[id].d_buf, O_RDWR | O_CLOEXEC);
 				break;
 			}
 		} else {
-			mblock[id].start_virt =
-				kzalloc(mblock[id].size,
-					GFP_KERNEL);
-			mblock[id].start_phys =
-				virt_to_phys(
-					mblock[id].start_virt);
+			mblock[id].start_virt = kzalloc(mblock[id].size, GFP_KERNEL);
+			mblock[id].start_phys = virt_to_phys(mblock[id].start_virt);
 			mblock[id].start_dma = 0;
 		}
 		pr_debug(
-			"%s: [HCP][mem_reserve-%d] phys:0x%llx, virt:0x%llx, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d, d_buf:0x%llx\n",
-			__func__, id, isp71_get_reserve_mem_phys(id),
+			"%s: [HCP][mem_reserve-%d] phys:0x%llx, virt:0x%p, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d, d_buf:0x%p\n",
+			__func__, id,
+			isp71_get_reserve_mem_phys(id),
 			isp71_get_reserve_mem_virt(id),
 			isp71_get_reserve_mem_dma(id),
 			isp71_get_reserve_mem_size(id),
@@ -628,14 +641,15 @@ static void gce_release(struct kref *ref)
 	struct mtk_hcp_reserve_mblock *mblock =
 		container_of(ref, struct mtk_hcp_reserve_mblock, kref);
 
-	dma_buf_vunmap(mblock->d_buf, mblock->start_virt);
+	dma_buf_vunmap(mblock->d_buf, &mblock->map);
 	/* free iova */
 	dma_buf_unmap_attachment(mblock->attach, mblock->sgt, DMA_BIDIRECTIONAL);
 	dma_buf_detach(mblock->d_buf, mblock->attach);
 	dma_buf_end_cpu_access(mblock->d_buf, DMA_BIDIRECTIONAL);
 	dma_buf_put(mblock->d_buf);
-	pr_info("%s:[HCP][%s] phys:0x%llx, virt:0x%llx, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d, d_buf:0x%llx\n",
-		__func__, mblock->name, isp71_get_reserve_mem_phys(IMG_MEM_G_ID),
+	pr_info("%s:[HCP][%s] phys:0x%llx, virt:0x%p, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d, d_buf:0x%p\n",
+		__func__, mblock->name,
+		isp71_get_reserve_mem_phys(IMG_MEM_G_ID),
 		isp71_get_reserve_mem_virt(IMG_MEM_G_ID),
 		isp71_get_reserve_mem_dma(IMG_MEM_G_ID),
 		isp71_get_reserve_mem_size(IMG_MEM_G_ID),
@@ -656,7 +670,6 @@ static void gce_release(struct kref *ref)
 	mblock->pIonHandle = NULL;
 	mblock->attach = NULL;
 	mblock->sgt = NULL;
-	pr_info("%s", __func__);
 }
 
 
@@ -681,8 +694,7 @@ int isp71_release_working_buffer(struct mtk_hcp *hcp_dev)
 				break;
 			default:
 				/* free va */
-				dma_buf_vunmap(mblock[id].d_buf,
-				mblock[id].start_virt);
+				dma_buf_vunmap(mblock[id].d_buf, &mblock[id].map);
 				/* free iova */
 				dma_buf_unmap_attachment(mblock[id].attach,
 				mblock[id].sgt, DMA_TO_DEVICE);
@@ -713,8 +725,9 @@ int isp71_release_working_buffer(struct mtk_hcp *hcp_dev)
 			mblock[id].mmap_cnt = 0;
 		}
 		pr_debug(
-			"%s: [HCP][mem_reserve-%d] phys:0x%llx, virt:0x%llx, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d\n",
-			__func__, id, isp71_get_reserve_mem_phys(id),
+			"%s: [HCP][mem_reserve-%d] phys:0x%llx, virt:0x%p, dma:0x%llx, size:0x%llx, is_dma_buf:%d, fd:%d\n",
+			__func__, id,
+			isp71_get_reserve_mem_phys(id),
 			isp71_get_reserve_mem_virt(id),
 			isp71_get_reserve_mem_dma(id),
 			isp71_get_reserve_mem_size(id),
@@ -847,6 +860,78 @@ static int isp71_get_gce(void)
 	return 0;
 }
 
+void *isp71_get_wpe_virt(void)
+{
+	return mb[WPE_MEM_C_ID].start_virt;
+}
+EXPORT_SYMBOL(isp71_get_wpe_virt);
+
+int isp71_get_wpe_cq_fd(void)
+{
+	return mb[WPE_MEM_C_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_wpe_cq_fd);
+
+int isp71_get_wpe_tdr_fd(void)
+{
+	return mb[WPE_MEM_T_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_wpe_tdr_fd);
+
+void *isp71_get_dip_virt(void)
+{
+	return mb[DIP_MEM_C_ID].start_virt;
+}
+EXPORT_SYMBOL(isp71_get_dip_virt);
+
+int isp71_get_dip_cq_fd(void)
+{
+	return mb[DIP_MEM_C_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_dip_cq_fd);
+
+int isp71_get_dip_tdr_fd(void)
+{
+	return mb[DIP_MEM_T_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_dip_tdr_fd);
+
+void *isp71_get_traw_virt(void)
+{
+	return mb[TRAW_MEM_C_ID].start_virt;
+}
+EXPORT_SYMBOL(isp71_get_traw_virt);
+
+int isp71_get_traw_cq_fd(void)
+{
+	return mb[TRAW_MEM_C_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_traw_cq_fd);
+
+int isp71_get_traw_tdr_fd(void)
+{
+	return mb[TRAW_MEM_T_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_traw_tdr_fd);
+
+void *isp71_get_pqdip_virt(void)
+{
+	return mb[PQDIP_MEM_C_ID].start_virt;
+}
+EXPORT_SYMBOL(isp71_get_pqdip_virt);
+
+int isp71_get_pqdip_cq_fd(void)
+{
+	return mb[PQDIP_MEM_C_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_pqdip_cq_fd);
+
+int isp71_get_pqdip_tdr_fd(void)
+{
+	return mb[PQDIP_MEM_T_ID].fd;
+}
+EXPORT_SYMBOL(isp71_get_pqdip_tdr_fd);
+
 struct mtk_hcp_data isp71_hcp_data = {
 	.mblock = isp71_reserve_mblock,
 	.block_num = ARRAY_SIZE(isp71_reserve_mblock),
@@ -858,4 +943,17 @@ struct mtk_hcp_data isp71_hcp_data = {
 	.get_gce = isp71_get_gce,
 	.put_gce = isp71_put_gce,
 	.get_hwid_virt = isp71_get_hwid_virt,
+	.get_wpe_virt = isp71_get_wpe_virt,
+	.get_wpe_cq_fd = isp71_get_wpe_cq_fd,
+	.get_wpe_tdr_fd = isp71_get_wpe_tdr_fd,
+	.get_dip_virt = isp71_get_dip_virt,
+	.get_dip_cq_fd = isp71_get_dip_cq_fd,
+	.get_dip_tdr_fd = isp71_get_dip_tdr_fd,
+	.get_traw_virt = isp71_get_traw_virt,
+	.get_traw_cq_fd = isp71_get_traw_cq_fd,
+	.get_traw_tdr_fd = isp71_get_traw_tdr_fd,
+	.get_pqdip_virt = isp71_get_pqdip_virt,
+	.get_pqdip_cq_fd = isp71_get_pqdip_cq_fd,
+	.get_pqdip_tdr_fd = isp71_get_pqdip_tdr_fd,
+	.partial_flush = NULL,
 };

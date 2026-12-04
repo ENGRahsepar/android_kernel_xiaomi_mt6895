@@ -10,6 +10,193 @@
 #include <linux/slab.h>
 #include <linux/sched/clock.h>
 #include <linux/soc/mediatek/mtk-mbox.h>
+#include <linux/of.h>
+#include <linux/errno.h>
+#include <linux/sched.h>
+#include <linux/wait.h>
+
+#define CREATE_TRACE_POINTS
+#include <trace/events/mbox.h>
+
+/* Registration mutations serialize independently of firmware/mailbox locks.
+ * Readers only hold the spinlock while taking/returning a stack-owned lease;
+ * buffer copies and even sleeping process callbacks run outside the lock.
+ */
+static DEFINE_MUTEX(mbox_registration_lock);
+static DEFINE_SPINLOCK(mbox_reader_lock);
+static LIST_HEAD(mbox_readers);
+static DECLARE_WAIT_QUEUE_HEAD(mbox_reader_wait);
+
+int mtk_mbox_pin_mutation_check(void)
+{
+	struct mtk_mbox_pin_snapshot *view;
+	unsigned long flags;
+	int ret = 0;
+
+	if (in_interrupt() || irqs_disabled() || in_atomic())
+		return -EWOULDBLOCK;
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	list_for_each_entry(view, &mbox_readers, node) {
+		if (view->task == current) {
+			ret = -EDEADLK;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_pin_mutation_check);
+
+bool mtk_mbox_pin_get(struct mtk_mbox_pin_recv *pin,
+		struct mtk_mbox_pin_snapshot *view)
+{
+	unsigned long flags;
+	bool found = false;
+
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	if (pin && pin->pin_buf) {
+		view->task = current;
+		view->pin = pin;
+		view->buf = pin->pin_buf;
+		view->prdata = pin->prdata;
+		view->callback = pin->mbox_pin_cb;
+		view->generation = pin->registration_generation;
+		list_add_tail(&view->node, &mbox_readers);
+		found = true;
+	}
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	return found;
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_pin_get);
+
+void mtk_mbox_pin_put(struct mtk_mbox_pin_snapshot *view)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	list_del(&view->node);
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	wake_up_all(&mbox_reader_wait);
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_pin_put);
+
+bool mtk_mbox_pin_is_current(struct mtk_mbox_pin_snapshot *view)
+{
+	unsigned long flags;
+	bool current_registration;
+
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	current_registration = view->pin->pin_buf == view->buf &&
+		view->pin->registration_generation == view->generation;
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	return current_registration;
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_pin_is_current);
+
+static bool mtk_mbox_pin_idle(struct mtk_mbox_pin_recv *pin)
+{
+	struct mtk_mbox_pin_snapshot *view;
+	unsigned long flags;
+	bool idle = true;
+
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	list_for_each_entry(view, &mbox_readers, node) {
+		if (view->pin == pin) {
+			idle = false;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	return idle;
+}
+
+/* Caller holds mbox_registration_lock; no future reader can acquire this pin. */
+static void mtk_mbox_pin_close(struct mtk_mbox_pin_recv *pin)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	pin->pin_buf = NULL;
+	pin->registration_generation++;
+	pin->received_valid = false;
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	/* Receive/send-completion waiters own leases too. Wake them to retire. */
+	complete_all(&pin->notify);
+	wait_event(mbox_reader_wait, mtk_mbox_pin_idle(pin));
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	pin->mbox_pin_cb = NULL;
+	pin->prdata = NULL;
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+}
+
+int mtk_mbox_pin_register(struct mtk_mbox_pin_recv *pin, mbox_pin_cb_t callback,
+		void *prdata, void *buf)
+{
+	unsigned long flags;
+	int ret = mtk_mbox_pin_mutation_check();
+
+	if (ret)
+		return ret;
+	if (!pin || !buf)
+		return -EINVAL;
+	mutex_lock(&mbox_registration_lock);
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	if (pin->pin_buf)
+		ret = -EBUSY;
+	else {
+		reinit_completion(&pin->notify);
+		pin->mbox_pin_cb = callback;
+		pin->prdata = prdata;
+		pin->registration_generation++;
+		pin->received_valid = false;
+		pin->pin_buf = buf;
+	}
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	mutex_unlock(&mbox_registration_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_pin_register);
+
+int mtk_mbox_pin_unregister(struct mtk_mbox_pin_recv *pin)
+{
+	int ret = mtk_mbox_pin_mutation_check();
+
+	if (ret)
+		return ret;
+	if (!pin)
+		return -EINVAL;
+	mutex_lock(&mbox_registration_lock);
+	mtk_mbox_pin_close(pin);
+	mutex_unlock(&mbox_registration_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_pin_unregister);
+
+static void mtk_mbox_pin_received(struct mtk_mbox_pin_snapshot *view, bool success)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	if (view->pin->registration_generation == view->generation &&
+	    view->pin->pin_buf == view->buf) {
+		view->pin->received_generation = view->generation;
+		view->pin->received_valid = success;
+	}
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+}
+
+static bool mtk_mbox_pin_has_received(struct mtk_mbox_pin_snapshot *view)
+{
+	unsigned long flags;
+	bool received;
+
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	received = view->pin->received_valid &&
+		view->pin->received_generation == view->generation &&
+		view->pin->registration_generation == view->generation;
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	return received;
+}
 
 /*
  * memory copy to tiny
@@ -17,7 +204,7 @@
  * @param src: src address
  * @param size: memory size
  */
-void mtk_memcpy_to_tinysys(void __iomem *dest, const void *src, int size)
+void mtk_memcpy_to_tinysys(void __iomem *dest, const void *src, uint32_t size)
 {
 	int i;
 	u32 __iomem *t = dest;
@@ -33,7 +220,7 @@ void mtk_memcpy_to_tinysys(void __iomem *dest, const void *src, int size)
  * @param src: src address
  * @param size: memory size
  */
-void mtk_memcpy_from_tinysys(void *dest, const void __iomem *src, int size)
+void mtk_memcpy_from_tinysys(void *dest, const void __iomem *src, uint32_t size)
 {
 	int i;
 	u32 *t = dest;
@@ -54,7 +241,7 @@ int mtk_mbox_write_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
 	struct mtk_mbox_info *minfo;
 	struct mtk_ipi_msg *ipimsg;
 	void __iomem *base;
-	int len;
+	uint32_t len;
 	unsigned long flags;
 
 	if (!mbdev) {
@@ -74,7 +261,8 @@ int mtk_mbox_write_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
 	ipimsg = (struct mtk_ipi_msg *)msg;
 	len = ipimsg->ipihd.len;
 
-	if (len > size * MBOX_SLOT_SIZE)
+	if ((slot_ofs + sizeof(struct mtk_ipi_msg_hd) + len)
+		> size * MBOX_SLOT_SIZE)
 		return MBOX_WRITE_SZ_ERR;
 
 	spin_lock_irqsave(&mbdev->info_table[mbox].mbox_lock, flags);
@@ -129,7 +317,8 @@ int mtk_mbox_read_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
 	size = minfo->slot;
 	ipihd = (struct mtk_ipi_msg_hd *)(base + slot_ofs);
 
-	if (ipihd->len > size * MBOX_SLOT_SIZE)
+	if ((slot_ofs + sizeof(struct mtk_ipi_msg_hd) + ipihd->len)
+		> size * MBOX_SLOT_SIZE)
 		return MBOX_READ_SZ_ERR;
 
 	spin_lock_irqsave(&mbdev->info_table[mbox].mbox_lock, flags);
@@ -359,6 +548,8 @@ int mtk_mbox_set_base_reg(struct mtk_mbox_device *mbdev, unsigned int mbox,
 		return MBOX_PARA_ERR;
 
 	minfo = &(mbdev->info_table[mbox]);
+	if (!minfo->init_base_reg)
+		return MBOX_PARA_ERR;
 	writel(addr, minfo->init_base_reg);
 
 
@@ -407,15 +598,29 @@ EXPORT_SYMBOL_GPL(mtk_mbox_set_base_addr);
 int mtk_mbox_cb_register(struct mtk_mbox_device *mbdev, unsigned int pin_offset,
 		mbox_pin_cb_t mbox_pin_cb, void *prdata)
 {
-	struct mtk_mbox_pin_recv *pin_recv;
+	struct mtk_mbox_pin_recv *pin;
+	unsigned long flags;
+	void *buf;
+	int ret = mtk_mbox_pin_mutation_check();
 
-	if (!mbdev)
+	if (ret)
+		return ret;
+	if (!mbdev || pin_offset >= mbdev->recv_count)
 		return MBOX_PLT_ERR;
-
-	pin_recv = &(mbdev->pin_recv_table[pin_offset]);
-	pin_recv->mbox_pin_cb = mbox_pin_cb;
-	pin_recv->prdata = prdata;
-
+	pin = &mbdev->pin_recv_table[pin_offset];
+	mutex_lock(&mbox_registration_lock);
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	buf = pin->pin_buf;
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	mtk_mbox_pin_close(pin);
+	spin_lock_irqsave(&mbox_reader_lock, flags);
+	reinit_completion(&pin->notify);
+	pin->mbox_pin_cb = mbox_pin_cb;
+	pin->prdata = prdata;
+	pin->registration_generation++;
+	pin->pin_buf = buf;
+	spin_unlock_irqrestore(&mbox_reader_lock, flags);
+	mutex_unlock(&mbox_registration_lock);
 	return MBOX_DONE;
 }
 EXPORT_SYMBOL_GPL(mtk_mbox_cb_register);
@@ -443,7 +648,7 @@ int mtk_mbox_polling(struct mtk_mbox_device *mbdev, unsigned int mbox,
 
 	spin_lock_irqsave(&mbdev->info_table[mbox].mbox_lock, flags);
 	/*check lock for */
-	if (pin_recv->lock == MBOX_PIN_BUSY) {
+	if (atomic_read(&pin_recv->polling_lock) == MBOX_PIN_BUSY) {
 		spin_unlock_irqrestore(
 			&mbdev->info_table[mbox].mbox_lock, flags);
 		minfo->record.busy_count++;
@@ -454,6 +659,7 @@ int mtk_mbox_polling(struct mtk_mbox_device *mbdev, unsigned int mbox,
 	irq_state = (reg & (0x1 << recv_pin_index));
 
 	if (irq_state > 0) {
+		trace_mtk_mbox_polling(mbdev->name, reg, recv_pin_index);
 		/*clear bit*/
 		ret = mtk_mbox_clr_irq(mbdev, mbox, irq_state);
 	} else {
@@ -494,7 +700,7 @@ static void mtk_mbox_set_lock(struct mtk_mbox_device *mbdev, unsigned int mbox,
 		pin_recv = &(mbdev->pin_recv_table[i]);
 		if (pin_recv->mbox != mbox)
 			continue;
-		pin_recv->lock = lock;
+		atomic_set(&pin_recv->polling_lock, lock);
 	}
 }
 
@@ -505,16 +711,17 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 {
 	unsigned int mbox, irq_status, irq_temp;
 	struct mtk_mbox_pin_recv *pin_recv;
+	struct mtk_mbox_pin_snapshot view;
 	struct mtk_mbox_info *minfo = (struct mtk_mbox_info *)dev_id;
 	struct mtk_mbox_device *mbdev = minfo->mbdev;
 	struct mtk_ipi_msg_hd *ipihead;
 	unsigned long flags;
-	const uint64_t timeout_time = 1 * 1000 * 1000; /* 1ms */
-	uint64_t start_time, end_time, cbtimediff;
+	const uint64_t timeout_time = 5 * 1000 * 1000;
+	uint64_t start_time = 0, end_time = 0, pre_cb_time = 0, post_cb_time = 0, cbtimediff = 0;
+	uint64_t post_mbox_op_time = 0,  post_mbox_dump_time= 0;
 	uint32_t execute_count = 0;
 	//void *user_data;
-	int ret;
-	int i;
+	int ret, i;
 
 	start_time = cpu_clock(0);
 	mbox = minfo->id;
@@ -525,13 +732,19 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 	mtk_mbox_set_lock(mbdev, mbox, MBOX_PIN_BUSY);
 	/*get irq status*/
 	irq_status = mtk_mbox_read_recv_irq(mbdev, mbox);
+	if (!minfo->record.irq_record)
+		minfo->record.irq_record = (uint32_t)irq_status;
 	irq_temp = 0;
 	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
+
+	trace_mtk_mbox_isr_entry(mbdev->name, irq_status);
 
 	if (mbdev->pre_cb && mbdev->pre_cb(mbdev->prdata)) {
 		ret = MBOX_PRE_CB_ERR;
 		goto skip;
 	}
+
+	pre_cb_time = cpu_clock(0);
 
 	/*execute all receive pin handler*/
 	for (i = 0; i < mbdev->recv_count; i++) {
@@ -542,29 +755,26 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 		if (((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
 			pin_recv->recv_record.recv_irq_count++;
 			irq_temp = irq_temp | (0x1 << pin_recv->pin_index);
-			/*check user buf*/
-			if (!pin_recv->pin_buf) {
-				pr_err("[MBOX Error]null ptr dev=%s ipi_id=%d",
-					mbdev->name, pin_recv->chan_id);
-				BUG_ON(1);
-			}
+			/* A late IRQ after close is acknowledged below without dereference. */
+			if (!mtk_mbox_pin_get(pin_recv, &view))
+				continue;
 			if (minfo->opt == MBOX_OPT_QUEUE_DIR ||
 			 minfo->opt == MBOX_OPT_QUEUE_SMEM) {
 				/*queue mode*/
 				ipihead = (struct mtk_ipi_msg_hd *)(minfo->base
 					+ (pin_recv->offset * MBOX_SLOT_SIZE));
 				ret = mtk_mbox_read_hd(mbdev, mbox,
-					pin_recv->offset, pin_recv->pin_buf);
+					pin_recv->offset, view.buf);
 
 				if (pin_recv->recv_opt == MBOX_RECV_MESSAGE
 					&& pin_recv->cb_ctx_opt
 						== MBOX_CB_IN_ISR
-					&& pin_recv->mbox_pin_cb
+					&& view.callback
 					&& ret == MBOX_DONE) {
 					pin_recv->recv_record.pre_timestamp
 						= cpu_clock(0);
-					pin_recv->mbox_pin_cb(ipihead->id,
-					pin_recv->prdata, pin_recv->pin_buf,
+					view.callback(ipihead->id,
+					view.prdata, view.buf,
 					(unsigned int)ipihead->len);
 					pin_recv->recv_record.post_timestamp
 						= cpu_clock(0);
@@ -573,26 +783,27 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 					cbtimediff = pin_recv->recv_record.post_timestamp
 						- pin_recv->recv_record.pre_timestamp;
 					if (cbtimediff > timeout_time) {
-						pr_notice("[MBOX Error]dev=%s ipi_id=%d, timeout=%llu\n",
-							mbdev->name, pin_recv->chan_id, cbtimediff);
+						pr_notice("[MBOX Error]dev=%s ipi_id=%d, timeout=%llu\n"
+								, mbdev->name
+								, pin_recv->chan_id
+								, cbtimediff);
 					}
-
 				}
 			} else {
 				/*direct mode*/
 				ret = mtk_mbox_read(mbdev, mbox,
-					pin_recv->offset, pin_recv->pin_buf,
+					pin_recv->offset, view.buf,
 					pin_recv->msg_size * MBOX_SLOT_SIZE);
 
 				if (pin_recv->recv_opt == MBOX_RECV_MESSAGE
 					&& pin_recv->cb_ctx_opt
 						== MBOX_CB_IN_ISR
-					&& pin_recv->mbox_pin_cb
+					&& view.callback
 					&& ret == MBOX_DONE) {
 					pin_recv->recv_record.pre_timestamp
 						= cpu_clock(0);
-					pin_recv->mbox_pin_cb(pin_recv->chan_id,
-					pin_recv->prdata, pin_recv->pin_buf,
+					view.callback(pin_recv->chan_id,
+					view.prdata, view.buf,
 					pin_recv->msg_size * MBOX_SLOT_SIZE);
 					pin_recv->recv_record.post_timestamp
 						= cpu_clock(0);
@@ -601,8 +812,10 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 					cbtimediff = pin_recv->recv_record.post_timestamp
 						- pin_recv->recv_record.pre_timestamp;
 					if (cbtimediff > timeout_time) {
-						pr_notice("[MBOX Error]dev=%s ipi_id=%d, timeout=%llu\n",
-							mbdev->name, pin_recv->chan_id, cbtimediff);
+						pr_notice("[MBOX Error]dev=%s ipi_id=%d, timeout=%llu\n"
+								, mbdev->name
+								, pin_recv->chan_id
+								, cbtimediff);
 					}
 				}
 			}
@@ -610,6 +823,9 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 			if (ret != MBOX_DONE)
 				pr_err("[MBOX ISR]cp to buf fail,dev=%s chan=%d ret=%d",
 				mbdev->name, pin_recv->chan_id, ret);
+
+			mtk_mbox_pin_received(&view, ret == MBOX_DONE);
+			mtk_mbox_pin_put(&view);
 
 			/*dump recv info*/
 			if (mbdev->log_enable)
@@ -619,7 +835,11 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 
 	if (mbdev->post_cb && mbdev->post_cb(mbdev->prdata))
 		ret = MBOX_POST_CB_ERR;
+
+	post_cb_time = cpu_clock(0);
 skip:
+	trace_mtk_mbox_isr_exit(mbdev->name, irq_status);
+
 	if (ret == MBOX_PRE_CB_ERR)
 		pr_notice("[MBOX ISR] pre_cb error, skip cb handle, dev=%s ret=%d",
 			mbdev->name, ret);
@@ -634,6 +854,8 @@ skip:
 	mtk_mbox_set_lock(mbdev, mbox, MBOX_DONE);
 	spin_unlock_irqrestore(&minfo->mbox_lock, flags);
 
+	post_mbox_op_time = cpu_clock(0);
+
 	if (irq_temp == 0 && irq_status != 0) {
 		pr_err("[MBOX ISR]dev=%s pin table err, status=%x",
 			mbdev->name, irq_status);
@@ -643,26 +865,48 @@ skip:
 		}
 	}
 
+	post_mbox_dump_time = cpu_clock(0);
+
 	/*notify all receive pin handler*/
 	for (i = 0; i < mbdev->recv_count; i++) {
 		pin_recv = &(mbdev->pin_recv_table[i]);
 		if (pin_recv->mbox != mbox)
 			continue;
 		/*recv irq trigger*/
-		if (((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
+		if (ret != MBOX_PRE_CB_ERR &&
+		    ((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
 			/*notify task*/
-			if (mbdev->ipi_cb) {
-				mbdev->ipi_cb(pin_recv, mbdev->ipi_priv);
-				pin_recv->recv_record.notify_count++;
+			if (mtk_mbox_pin_get(pin_recv, &view)) {
+				if (mtk_mbox_pin_has_received(&view) && mbdev->ipi_cb) {
+					mbdev->ipi_cb(pin_recv, mbdev->ipi_priv);
+					pin_recv->recv_record.notify_count++;
+				}
+				mtk_mbox_pin_put(&view);
 			}
 		}
 	}
 	end_time = cpu_clock(0);
 	if (end_time - start_time > timeout_time) {
-		pr_notice("[MBOX Error]start=%llu, end=%llu diff=%llu, count=%u\n",
-			start_time, end_time, end_time - start_time, execute_count);
-	}
+		pr_notice("[MBOX Error]dev=%s mbox=%u, start=%llu, pre_cb_time=%llu, cb_pre_time=%llu\n",
+		mbdev->name, mbox, start_time, pre_cb_time, pin_recv->recv_record.pre_timestamp);
+		pr_notice("[MBOX Error]cb_post_time=%llu, post_cb_time=%llu, post_mbox_op_time=%llu,post_mbox_dump_time =%llu,end=%llu\n",
+		pin_recv->recv_record.post_timestamp, post_cb_time, post_mbox_op_time, post_mbox_dump_time, end_time);
+		pr_notice("[MBOX Error]diff=%llu, count=%u\n", end_time - start_time, execute_count);
 
+		/* debug: end_time - post_mbox_dump_time(ipi_cb) */
+		for (i = 0; i < mbdev->recv_count; i++) {
+			pin_recv = &(mbdev->pin_recv_table[i]);
+			if (pin_recv->mbox != mbox)
+				continue;
+			if (((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
+				if (mbdev->ipi_timeout_cb)
+					mbdev->ipi_timeout_cb(pin_recv, mbdev->ipi_priv);
+
+				pr_notice("[MBOX Error] ipi_id=%d, noitfy_count=%d\n",
+					pin_recv->chan_id, pin_recv->recv_record.notify_count);
+			}
+		}
+	}
 	return IRQ_HANDLED;
 }
 
@@ -700,7 +944,7 @@ int mtk_smem_init(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
 	}
 
 	ret = request_irq(minfo->irq_num, mtk_mbox_isr,	IRQF_TRIGGER_NONE,
-		"MBOX_ISR", (void *) minfo);
+		mbdev->name, (void *) minfo);
 	if (ret) {
 		pr_err("MBOX %d request irq Failed\n", mbox);
 		goto smem_fail;
@@ -717,92 +961,104 @@ EXPORT_SYMBOL_GPL(mtk_smem_init);
  * mtk_mbox_probe , porbe and initial mbox
  *
  */
+static void __iomem *mtk_mbox_map_resource(struct platform_device *pdev,
+		const char *name, bool optional)
+{
+	struct resource *res;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
+	if (!res)
+		return optional ? NULL : ERR_PTR(-ENODEV);
+	return devm_ioremap_resource(&pdev->dev, res);
+}
+
 int mtk_mbox_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
 		unsigned int mbox)
 {
 	struct mtk_mbox_info *minfo;
-	char name[32];
-	int ret;
-	struct device *dev = &pdev->dev;
 	struct resource *res;
+	char name[32];
+	unsigned int m_attri;
+	unsigned long mbox_flag = IRQF_NO_SUSPEND | IRQF_TRIGGER_NONE;
+	int ret;
 
-	minfo = &(mbdev->info_table[mbox]);
+	if (!pdev || !mbdev || mbox >= mbdev->count)
+		return -EINVAL;
+	minfo = &mbdev->info_table[mbox];
+	if (READ_ONCE(minfo->enable))
+		return -EBUSY;
 
-	if (pdev) {
-		snprintf(name, sizeof(name), "mbox%d_base", mbox);
-		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->base = devm_ioremap_resource(dev, res);
+	snprintf(name, sizeof(name), "mbox%u_base", mbox);
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
+	if (!res)
+		return -ENODEV;
+	if (resource_size(res) < MBOX_SLOT_SIZE ||
+	    resource_size(res) % MBOX_SLOT_SIZE ||
+	    resource_size(res) / MBOX_SLOT_SIZE > UINT_MAX)
+		return -EINVAL;
+	minfo->base = devm_ioremap_resource(&pdev->dev, res);
+	if (IS_ERR(minfo->base))
+		return PTR_ERR(minfo->base);
+	minfo->slot = resource_size(res) / MBOX_SLOT_SIZE;
 
-		if (IS_ERR((void const *) minfo->base))
-			pr_err("MBOX %d can't remap base\n", mbox);
+#define MAP_MBOX_REGISTER(suffix, field, optional) do { \
+	snprintf(name, sizeof(name), "mbox%u_" suffix, mbox); \
+	minfo->field = mtk_mbox_map_resource(pdev, name, optional); \
+	if (IS_ERR(minfo->field)) \
+		return PTR_ERR(minfo->field); \
+} while (0)
+	MAP_MBOX_REGISTER("init", init_base_reg, true);
+	MAP_MBOX_REGISTER("set", set_irq_reg, false);
+	MAP_MBOX_REGISTER("clr", clr_irq_reg, false);
+	MAP_MBOX_REGISTER("send", send_status_reg, true);
+	MAP_MBOX_REGISTER("recv", recv_status_reg, true);
+#undef MAP_MBOX_REGISTER
 
-		minfo->slot = (unsigned int)resource_size(res)/MBOX_SLOT_SIZE;
-
-		/*init reg*/
-		snprintf(name, sizeof(name), "mbox%d_init", mbox);
-		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->init_base_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->init_base_reg))
-			pr_err("MBOX %d can't find init reg\n", mbox);
-		/*set irq reg*/
-		snprintf(name, sizeof(name), "mbox%d_set", mbox);
-		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->set_irq_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->set_irq_reg)) {
-			pr_err("MBOX %d can't find set reg\n", mbox);
-			goto mtk_mbox_probe_fail;
-		}
-		/*clear reg*/
-		snprintf(name, sizeof(name), "mbox%d_clr", mbox);
-		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->clr_irq_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->clr_irq_reg)) {
-			pr_err("MBOX %d can't find clr reg\n", mbox);
-			goto mtk_mbox_probe_fail;
-		}
-		/*send status reg*/
-		snprintf(name, sizeof(name), "mbox%d_send", mbox);
-		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->send_status_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->send_status_reg)) {
-			pr_notice("MBOX %d can't find send status reg\n", mbox);
-			minfo->send_status_reg = NULL;
-		}
-		/*recv status reg*/
-		snprintf(name, sizeof(name), "mbox%d_recv", mbox);
-		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->recv_status_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->recv_status_reg)) {
-			pr_notice("MBOX %d can't find recv status reg\n", mbox);
-			minfo->recv_status_reg = NULL;
-		}
-
-		snprintf(name, sizeof(name), "mbox%d", mbox);
-		minfo->irq_num = platform_get_irq_byname(pdev, name);
-		if (minfo->irq_num < 0) {
-			pr_err("MBOX %d can't find IRQ\n", mbox);
-			goto mtk_mbox_probe_fail;
-		}
-
-		minfo->enable = true;
-		minfo->id = mbox;
-		minfo->mbdev = mbdev;
-		spin_lock_init(&minfo->mbox_lock);
-
-		ret = request_irq(minfo->irq_num, mtk_mbox_isr,
-				IRQF_TRIGGER_NONE, "MBOX_ISR", (void *) minfo);
-		if (ret) {
-			pr_err("MBOX %d request irq Failed\n", mbox);
-			goto mtk_mbox_probe_fail;
-		}
-	}
-
+	snprintf(name, sizeof(name), "mbox%u", mbox);
+	ret = platform_get_irq_byname(pdev, name);
+	if (ret < 0)
+		return ret;
+	minfo->irq_num = ret;
+	if (!of_property_read_u32_index(pdev->dev.of_node, "mbox-attr", mbox, &m_attri))
+		mbox_flag = m_attri;
+	minfo->id = mbox;
+	minfo->mbdev = mbdev;
+	spin_lock_init(&minfo->mbox_lock);
+	ret = request_irq(minfo->irq_num, mtk_mbox_isr, mbox_flag, mbdev->name, minfo);
+	if (ret)
+		return ret;
+	WRITE_ONCE(minfo->enable, true);
 	return MBOX_DONE;
-
-mtk_mbox_probe_fail:
-	return MBOX_CONFIG_ERR;
 }
 EXPORT_SYMBOL_GPL(mtk_mbox_probe);
+
+void mtk_mbox_clr_index_record(struct mtk_mbox_device *mbdev, unsigned int mbox)
+{
+	struct mtk_mbox_info *minfo;
+
+	if (!mbdev)
+		return;
+	if (mbox >= mbdev->count)
+		return;
+
+	minfo = &(mbdev->info_table[mbox]);
+	minfo->record.irq_record = 0;
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_clr_index_record);
+
+unsigned int mtk_mbox_get_index_record(struct mtk_mbox_device *mbdev, unsigned int mbox)
+{
+	struct mtk_mbox_info *minfo;
+
+	if (!mbdev)
+		return 0;
+	if (mbox >= mbdev->count)
+		return 0;
+
+	minfo = &(mbdev->info_table[mbox]);
+	return minfo->record.irq_record;
+}
+EXPORT_SYMBOL_GPL(mtk_mbox_get_index_record);
 
 /*
  *mbox print receive pin function

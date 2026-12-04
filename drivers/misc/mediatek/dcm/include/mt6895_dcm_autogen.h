@@ -94,25 +94,47 @@ extern unsigned long dcm_ddrphy1_ao_base;
 #define VDNR_DCM_TOP_VLP_PAR_BUS_u_VLP_PAR_BUS_CTRL_0 \
 		(VLP_AO_BCRM_BASE + 0x98)
 
+bool dcm_infracfg_ao_aximem_bus_dcm_is_on(void);
 void dcm_infracfg_ao_aximem_bus_dcm(int on);
+bool dcm_infracfg_ao_infra_bus_dcm_is_on(void);
 void dcm_infracfg_ao_infra_bus_dcm(int on);
+bool dcm_infracfg_ao_infra_rx_p2p_dcm_is_on(void);
 void dcm_infracfg_ao_infra_rx_p2p_dcm(int on);
+bool dcm_infracfg_ao_mts_bus_dcm_is_on(void);
 void dcm_infracfg_ao_mts_bus_dcm(int on);
+bool dcm_infra_ao_bcrm_infra_bus_dcm_is_on(void);
 void dcm_infra_ao_bcrm_infra_bus_dcm(int on);
+bool dcm_infra_ao_bcrm_infra_bus_fmem_sub_dcm_is_on(void);
 void dcm_infra_ao_bcrm_infra_bus_fmem_sub_dcm(int on);
+bool dcm_peri_ao_bcrm_peri_bus_dcm_is_on(void);
 void dcm_peri_ao_bcrm_peri_bus_dcm(int on);
+bool dcm_vlp_ao_bcrm_vlp_bus_dcm_is_on(void);
 void dcm_vlp_ao_bcrm_vlp_bus_dcm(int on);
+bool dcm_mp_cpusys_top_adb_dcm_is_on(void);
 void dcm_mp_cpusys_top_adb_dcm(int on);
+bool dcm_mp_cpusys_top_apb_dcm_is_on(void);
 void dcm_mp_cpusys_top_apb_dcm(int on);
+bool dcm_mp_cpusys_top_bus_pll_div_dcm_is_on(void);
 void dcm_mp_cpusys_top_bus_pll_div_dcm(int on);
+bool dcm_mp_cpusys_top_core_stall_dcm_is_on(void);
 void dcm_mp_cpusys_top_core_stall_dcm(int on);
+bool dcm_mp_cpusys_top_cpubiu_dcm_is_on(void);
 void dcm_mp_cpusys_top_cpubiu_dcm(int on);
+bool dcm_mp_cpusys_top_cpu_pll_div_0_dcm_is_on(void);
 void dcm_mp_cpusys_top_cpu_pll_div_0_dcm(int on);
+bool dcm_mp_cpusys_top_cpu_pll_div_1_dcm_is_on(void);
 void dcm_mp_cpusys_top_cpu_pll_div_1_dcm(int on);
+bool dcm_mp_cpusys_top_cpu_pll_div_2_dcm_is_on(void);
 void dcm_mp_cpusys_top_cpu_pll_div_2_dcm(int on);
+bool dcm_mp_cpusys_top_fcm_stall_dcm_is_on(void);
 void dcm_mp_cpusys_top_fcm_stall_dcm(int on);
+bool dcm_mp_cpusys_top_last_cor_idle_dcm_is_on(void);
 void dcm_mp_cpusys_top_last_cor_idle_dcm(int on);
+bool dcm_mp_cpusys_top_misc_dcm_is_on(void);
 void dcm_mp_cpusys_top_misc_dcm(int on);
+bool dcm_mp_cpusys_top_mp0_qdcm_is_on(void);
 void dcm_mp_cpusys_top_mp0_qdcm(int on);
+bool dcm_cpccfg_reg_emi_wfifo_is_on(void);
 void dcm_cpccfg_reg_emi_wfifo(int on);
+
 #endif /* __MTK_DCM_AUTOGEN_H__ */

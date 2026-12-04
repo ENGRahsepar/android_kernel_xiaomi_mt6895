@@ -12,9 +12,8 @@
 #include <linux/of.h>
 #include <linux/poll.h>
 
-
-#include "mcupm_driver.h"
 #include "mcupm_ipi_id.h"
+#include "include/mcupm_internal_driver.h"
 
 extern int mcupm_plt_ackdata;
 
@@ -53,6 +52,9 @@ static unsigned int mcupm_log_if_poll(struct file *file, poll_table *wait)
 	unsigned int ret = 0;
 
 	/* pr_debug("[MCUPM] mcupm_log_if_poll\n"); */
+
+	if (!mcupm_logger_inited)
+		return 0;
 
 	if (!(file->f_mode & FMODE_READ))
 		return ret;

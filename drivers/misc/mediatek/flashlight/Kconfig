@@ -14,6 +14,9 @@ config MTK_FLASHLIGHT
 
 config MTK_V4L2_FLASHLIGHT
 	tristate "Mediatek V4L2 flashlight driver"
+	depends on VIDEO_DEV && MEDIA_CONTROLLER
+	depends on MEDIA_CAMERA_SUPPORT
+	select V4L2_FWNODE
 	help
 	  Say Y to enable V4L2 flashlight device
 	  This Framework is good for
@@ -191,4 +194,33 @@ config MTK_FLASHLIGHT_DLPT
 	  Dynamic low power throttling is a mechanism to monitor
 	  the current of battary dynamicly. It will start by request
 	  and notice user by kernel notifier.
+config MTK_FLASHLIGHT_OCP81375
+	tristate "Mediatek flashlight with driver IC (OCS OCP81375)"
+	depends on MTK_FLASHLIGHT
+	help
+	  This is for the flashlight driver IC (OCS OCP81375).
 
+	  Say Y here if you want a flashlight driver IC OCP81375.
+	  Select this only if your board has this IC.
+
+	  Say M here if you want to compile this driver as a module.
+
+config MTK_FLASHLIGHT_PPB
+	bool "Mediatek flashlight config for controlling the ppb API switch"
+	depends on MTK_FLASHLIGHT_DLPT
+	help
+	  This is a config for controlling the ppb API switch.
+
+	  PPB is used to collect the power consumption of the flashlight,
+	  some platforms do not support it,for those unsupported platforms,
+	  please set its config to not set.
+
+config MTK_FLASHLIGHT_THERMAL
+	bool "Mediatek flashlight config for controlling the cooling device API switch"
+	depends on MTK_FLASHLIGHT
+	help
+	  This is a config for controlling the cooling device API switch.
+
+	  THERMAL can reduce the flashlight current to achieve a cooling effect,
+	  when the device overheats,some platforms do not support it,
+	  for those unsupported platforms,please set its config to not set.

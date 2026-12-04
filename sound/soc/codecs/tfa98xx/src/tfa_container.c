@@ -1,6 +1,6 @@
-/*
+/* 
  * Copyright (C) 2014-2020 NXP Semiconductors, All Rights Reserved.
- * Copyright 2020 GOODIX
+ * Copyright 2020 GOODIX 
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -35,7 +35,6 @@ static int float_to_int(uint32_t x)
 enum tfa_error tfa_load_cnt(void *cnt, int length)
 {
 	TfaContainer_t  *cntbuf = (TfaContainer_t  *)cnt;
-
 
 	if (length > TFA_MAX_CNT_LENGTH) {
 		pr_err("incorrect length\n");
@@ -512,7 +511,7 @@ static enum Tfa98xx_Error tfaContWriteVstepMax2_One(struct tfa_device *tfa, stru
 	}
 
 	if (use_partial_coeff) {
-		err = dsp_partial_coefficients(tfa, old_msg->ParameterData, new_msg->ParameterData);
+		err = tfa_dsp_partial_coefficients(tfa, old_msg->ParameterData, new_msg->ParameterData);
 	}
 	else if (len) {
 		uint8_t *buffer;
@@ -527,7 +526,7 @@ static enum Tfa98xx_Error tfaContWriteVstepMax2_One(struct tfa_device *tfa, stru
 		else {
 			memcpy(&buffer[0], cmdid, 3);
 			memcpy(&buffer[3], buf, len);
-			err = dsp_msg(tfa, 3 + len, (char *)buffer);
+			err = tfa_dsp_msg(tfa, 3 + len, (char *)buffer);
 			kmem_cache_free(tfa->cachep, buffer);
 		}
 	}
@@ -645,7 +644,7 @@ enum Tfa98xx_Error tfaContWriteDrcFile(struct tfa_device *tfa, int size, uint8_t
 	}
 
 	/* Send cmdId + payload to dsp */
-	err = dsp_msg(tfa, size, (const char *)msg);
+	err = tfa_dsp_msg(tfa, size, (const char *)msg);
 
 	kmem_cache_free(tfa->cachep, msg);
 
@@ -682,49 +681,41 @@ enum Tfa98xx_Error tfaContWriteFile(struct tfa_device *tfa, TfaFileDsc_t *file, 
         if ((subversion > 0) &&
             (((hdr->customer[0]) == 'A') && ((hdr->customer[1]) == 'P') &&
              ((hdr->customer[2]) == 'I') && ((hdr->customer[3]) == 'V')))
-		{
-			if (tfa->is_probus_device)
-			{
+		{			
                 /* Temporary workaround (example: For climax --calibrate scenario for probus devices) */
                 err = tfaGetFwApiVersion(tfa, (unsigned char *)&tfa->fw_itf_ver[0]);
                 if (err) {
                     pr_debug("[%s] cannot get FWAPI error = %d \n", __FUNCTION__, err);
                     return err;
                 }
-				for (i = 0; i<3; i++)
+				for (i = 0; i<4; i++)
 				{
+					if (tfa->fw_itf_ver[1] >= 34)    // HSS-2353 : SB5.0 and greater 
+						if (i == 2)					  // ITF version check skipped in the 3rd field, update field 
+							continue;
+
 					if (tfa->fw_itf_ver[i] != hdr->customer[i + 4]) //+4 to skip "?PIV" string part in the .msg file.
 					{
-						ERRORMSG("Error: tfaContWriteFile: Expected FW API version = %d.%d.%d, Msg File version: %d.%d.%d \n",
+						ERRORMSG("Error: tfaContWriteFile: Expected FW API version = %d.%d.%d.%d, Msg File version: %d.%d.%d.%d \n",
 							tfa->fw_itf_ver[0],
 							tfa->fw_itf_ver[1],
 							tfa->fw_itf_ver[2],
+							tfa->fw_itf_ver[3],
 							hdr->customer[4],
 							hdr->customer[5],
-							hdr->customer[6]);
+							hdr->customer[6],
+							hdr->customer[7]);
 						return Tfa98xx_Error_Bad_Parameter;
 					}
 				}
-			}
-			else if ((tfa->fw_itf_ver[2] != hdr->customer[4]) || (tfa->fw_itf_ver[1] != hdr->customer[5]) || ((tfa->fw_itf_ver[0] >> 6) & 0x03) != hdr->customer[6])
-			{
 
-				ERRORMSG("Error: tfaContWriteFile: Expected FW API version = %d.%d.%d, Msg File version: %d.%d.%d \n",
-					(tfa->fw_itf_ver[2]) & 0xff,
-					(tfa->fw_itf_ver[1]) & 0xff,
-					(tfa->fw_itf_ver[0] >> 6) & 0x03,
-					hdr->customer[4],
-					hdr->customer[5],
-					hdr->customer[6]);
-				return Tfa98xx_Error_Bad_Parameter;
-			}
 		}
 	}
 
 	switch (type) {
 	case msgHdr: /* generic DSP message */
 		size = hdr->size - sizeof(TfaMsgFile_t);
-		err = dsp_msg(tfa, size, (const char *)((TfaMsgFile_t *)hdr)->data);
+		err = tfa_dsp_msg(tfa, size, (const char *)((TfaMsgFile_t *)hdr)->data);
 		break;
 	case volstepHdr:
 		if (tfa->tfa_family == 2) {
@@ -739,7 +730,7 @@ enum Tfa98xx_Error tfaContWriteFile(struct tfa_device *tfa, TfaFileDsc_t *file, 
 			/* Remove header and xml_id */
 			size = hdr->size - sizeof(struct TfaSpkHeader) - sizeof(struct TfaFWVer);
 
-			err = dsp_msg(tfa, size,
+			err = tfa_dsp_msg(tfa, size,
 				(const char *)(((TfaSpeakerFile_t *)hdr)->data + (sizeof(struct TfaFWVer))));
 		}
 		else {
@@ -829,10 +820,19 @@ static TfaDescPtr_t *tfa_cnt_get_dsc(TfaContainer_t *cnt, TfaDescriptorType_t ty
 int tfa_cnt_get_devid(TfaContainer_t *cnt, int dev_idx)
 {
 	TfaPatch_t *patchfile;
-	TfaDescPtr_t *patchdsc;
+	TfaDescPtr_t *patchdsc, *reviddsc;
 	uint8_t *patchheader;
-	unsigned short devid, checkaddress;
-	int checkvalue;
+	unsigned short checkaddress;
+	int checkvalue, devid;
+
+	reviddsc = tfa_cnt_get_dsc(cnt, dscRevid, dev_idx);
+	if ( reviddsc) /* get the revid from cnt */
+	{
+		devid = reviddsc->offset; /* offset already point at payload */
+		return devid;
+	}
+
+	/* fall through to try the patch */
 
 	patchdsc = tfa_cnt_get_dsc(cnt, dscPatch, dev_idx);
 	if (!patchdsc) /* no patch for this device, assume non-i2c */
@@ -953,7 +953,7 @@ enum Tfa98xx_Error tfaRunWriteBitfield(struct tfa_device *tfa, TfaBitfield_t bf)
 		pr_debug("bitfield: %s=0x%x (0x%x[%d..%d]=0x%x)\n", tfaContBfName(bfUni.field, tfa->rev), value,
 			bfUni.Enum.address, bfUni.Enum.pos, bfUni.Enum.pos + bfUni.Enum.len, value);
 #endif
-	error = tfa_set_bf(tfa, bfUni.field, value);
+	error = tfa->dev_ops.tfa_set_bitfield(tfa, bfUni.field, value);
 
 	return error;
 }
@@ -972,7 +972,7 @@ enum Tfa98xx_Error tfaRunReadBitfield(struct tfa_device *tfa, TfaBitfield_t *bf)
 
 	bfUni.field = bf->field;
 
-	error = reg_read(tfa, (unsigned char)(bfUni.Enum.address), &regvalue);
+	error = tfa_reg_read(tfa, (unsigned char)(bfUni.Enum.address), &regvalue);
 	if (error) return error;
 
 	msk = ((1 << (bfUni.Enum.len + 1)) - 1) << bfUni.Enum.pos;
@@ -995,7 +995,7 @@ static enum Tfa98xx_Error tfaRunWriteDspMem(struct tfa_device *tfa, TfaDspMem_t 
 		if (tfa->verbose)
 			pr_debug("dsp mem (%d): 0x%02x=0x%04x\n", cfmem->type, cfmem->address, cfmem->words[i]);
 
-		error = mem_write(tfa, cfmem->address++, cfmem->words[i], cfmem->type);
+		error = tfa_mem_write(tfa, cfmem->address++, cfmem->words[i], cfmem->type);
 		if (error) return error;
 	}
 
@@ -1107,14 +1107,14 @@ static enum Tfa98xx_Error tfaRunWriteRegister(struct tfa_device *tfa, TfaRegpatc
 	if (tfa->verbose)
 		pr_debug("register: 0x%02x=0x%04x (msk=0x%04x)\n", reg->address, reg->value, reg->mask);
 
-	error = reg_read(tfa, reg->address, &value);
+	error = tfa_reg_read(tfa, reg->address, &value);
 	if (error) return error;
 
 	value &= ~reg->mask;
 	newvalue = reg->value & reg->mask;
 
 	value |= newvalue;
-	error = reg_write(tfa, reg->address, value);
+	error = tfa_reg_write(tfa, reg->address, value);
 
 	return error;
 
@@ -1276,13 +1276,13 @@ enum Tfa98xx_Error tfaContWriteFiles(struct tfa_device *tfa)
 					(unsigned char)buffer[0], (unsigned char)buffer[1], (unsigned char)buffer[2]);
 			}
 
-			err = dsp_msg(tfa, size, buffer);
+			err = tfa_dsp_msg(tfa, size, buffer);
 		}
 
 		if (dev->list[i].type == dscCmd) {
 			size = *(uint16_t *)(dev->list[i].offset + (char*)tfa->cnt);
 
-			err = dsp_msg(tfa, size, dev->list[i].offset + 2 + (char*)tfa->cnt);
+			err = tfa_dsp_msg(tfa, size, dev->list[i].offset + 2 + (char*)tfa->cnt);
 			if (tfa->verbose) {
 				const char *cmd_id = dev->list[i].offset + 2 + (char*)tfa->cnt;
 				pr_debug("Writing cmd=0x%02x%02x%02x \n", (uint8_t)cmd_id[0], (uint8_t)cmd_id[1], (uint8_t)cmd_id[2]);
@@ -1356,12 +1356,12 @@ enum Tfa98xx_Error tfaContWriteFilesProf(struct tfa_device *tfa, int prof_idx, i
 					(unsigned char)buffer[0], (unsigned char)buffer[1], (unsigned char)buffer[2]);
 			}
 
-			err = dsp_msg(tfa, size, buffer);
+			err = tfa_dsp_msg(tfa, size, buffer);
 			break;
 		case dscCmd:
 			size = *(uint16_t *)(prof->list[i].offset + (char*)tfa->cnt);
 
-			err = dsp_msg(tfa, size, prof->list[i].offset + 2 + (char*)tfa->cnt);
+			err = tfa_dsp_msg(tfa, size, prof->list[i].offset + 2 + (char*)tfa->cnt);
 			if (tfa->verbose) {
 				const char *cmd_id = prof->list[i].offset + 2 + (char*)tfa->cnt;
 				pr_debug("Writing cmd=0x%02x%02x%02x \n", (uint8_t)cmd_id[0], (uint8_t)cmd_id[1], (uint8_t)cmd_id[2]);
@@ -1447,8 +1447,6 @@ static unsigned int tfa98xx_sr_from_field(unsigned int field)
 		return 44100;
 	case 8:
 		return 48000;
-	case 9:
-		return 96000;
 	default:
 		return 0;
 	}
@@ -1642,7 +1640,6 @@ static enum Tfa98xx_Error get_sample_rate_info(struct tfa_device *tfa, TfaProfil
 
 	return err;
 }
-
 /*
  *  process all items in the profilelist
  *   NOTE an error return during processing will leave the device muted
@@ -1653,10 +1650,10 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 	enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
 	TfaProfileList_t *prof = tfaContGetDevProfList(tfa->cnt, tfa->dev_idx, prof_idx);
 	TfaProfileList_t *previous_prof = tfaContGetDevProfList(tfa->cnt, tfa->dev_idx, tfa_dev_get_swprof(tfa));
-	char buffer[(MEMTRACK_MAX_WORDS * 4) + 4] = { 0 }; //every word requires 3 or 4 bytes, and 3 or 4 is the msg
+	char *buffer = 0;
 	unsigned int i, k = 0, j = 0, tries = 0;
 	TfaFileDsc_t *file;
-	int size = 0, ready, fs_previous_profile = 8; /* default fs is 48kHz*/
+	int manstate, size = 0, ready, fs_previous_profile = 8; /* default fs is 48kHz*/
 
 	if (!prof || !previous_prof) {
 		pr_err("Error trying to get the (previous) swprofile \n");
@@ -1691,13 +1688,37 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 		/* When we switch profile we first power down the subsystem
 		 * This should only be done when we are in operating mode
 		 */
-		if (((tfa->tfa_family == 2) && (TFA_GET_BF(tfa, MANSTATE) >= 6)) || (tfa->tfa_family != 2)) {
+		if (tfa_is_94_N2_device(tfa))
+			manstate = tfa_get_bf(tfa, TFA9894N2_BF_MANSTATE);
+		else if ((tfa->rev & 0xff) == 0x66)
+			manstate = tfa_get_bf(tfa, TFA986X_BF_MANSTATE);
+		else
+			manstate = TFA_GET_BF(tfa, MANSTATE); 
+		if (((tfa->tfa_family == 2) && (manstate >= 6)) || (tfa->tfa_family != 2)) {
 			err = tfa98xx_powerdown(tfa, 1);
 			if (err) return err;
 
 			/* Wait until we are in PLL powerdown */
+			tries = 0;
 			do {
 				err = tfa98xx_dsp_system_stable(tfa, &ready);
+
+				if (tfa_is_94_N2_device(tfa))
+					manstate = tfa_get_bf(tfa, TFA9894N2_BF_MANSTATE);
+				else if ((tfa->rev & 0xff) == 0x66)
+					manstate = tfa_get_bf(tfa, TFA986X_BF_MANSTATE);
+				else
+					manstate = TFA_GET_BF(tfa, MANSTATE); 
+				if (manstate == 6) {
+					TFA_SET_BF_VOLATILE(tfa, SBSL, 1);
+					msleep_interruptible(10); /* wait 10ms to avoid busload */
+					err = tfa98xx_powerdown(tfa, 1);
+					if (err) return err;
+				} else if (manstate == 0) {
+					/* Reset SBSL back after powering down */
+					TFA_SET_BF_VOLATILE(tfa, SBSL, 0);
+				}
+
 				if (!ready)
 					break;
 				else
@@ -1722,7 +1743,7 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 			tfaContGetString(tfa->cnt, &previous_prof->name), tfa_dev_get_swprof(tfa));
 	}
 
-	err = show_current_state(tfa);
+	err = tfa_show_current_state(tfa);
 
 	/* Loop profile length */
 	for (i = 0; i < previous_prof->length; i++) {
@@ -1780,6 +1801,33 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 		}
 	}
 
+	if (strstr(tfaContGetString(tfa->cnt, &prof->name), ".standby") != NULL) {
+		pr_info("Keep power down without writing files, in standby profile!\n");
+
+		err = tfa98xx_powerdown(tfa, 1);
+		if (err) return err;
+
+		/* Wait until we are in PLL powerdown */
+		tries = 0;
+		do {
+			err = tfa98xx_dsp_system_stable(tfa, &ready);
+			if (!ready)
+				break;
+			else
+				msleep_interruptible(10); /* wait 10ms to avoid busload */
+			tries++;
+		} while (tries <= 100);
+
+		if (tries > 100) {
+			pr_debug("Wait for PLL powerdown timed out!\n");
+			return Tfa98xx_Error_StateTimedOut;
+		}
+
+		err = tfa_show_current_state(tfa);
+
+		return err;
+	}
+
 	if (prof->group != previous_prof->group || prof->group == 0) {
 		if (tfa->tfa_family == 2)
 			TFA_SET_BF_VOLATILE(tfa, MANSCONF, 1);
@@ -1788,7 +1836,7 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 		err = tfa_cf_powerup(tfa);
 		if (err) return err;
 
-		err = show_current_state(tfa);
+		err = tfa_show_current_state(tfa);
 
 		if (tfa->tfa_family == 2) {
 			/* Reset SBSL to 0 (workaround of enbl_powerswitch=0) */
@@ -1839,6 +1887,8 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 		}
 	}
 
+	buffer = (char*) kmalloc(((MEMTRACK_MAX_WORDS * 4) + 4) * sizeof(char), GFP_KERNEL); //every word requires 3 or 4 bytes, and 3 or 4 is the msg
+
 	/* write everything until end or the default section starts
 	 * Start where we currenly left */
 	for (i = j; i < prof->length; i++) {
@@ -1872,7 +1922,7 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 			if (tfa->ext_dsp != 0) {
 				create_dsp_buffer_msg(tfa, (TfaMsg_t *)
 					(prof->list[i].offset + (char*)tfa->cnt), buffer, &size);
-				err = dsp_msg(tfa, size, buffer);
+				err = tfa_dsp_msg(tfa, size, buffer);
 
 				if (tfa->verbose) {
 					pr_debug("command: %s=0x%02x%02x%02x \n",
@@ -1885,7 +1935,7 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 			/* For tiberius stereo 1 device does not have a dsp! */
 			if (tfa->ext_dsp != 0) {
 				size = *(uint16_t *)(prof->list[i].offset + (char*)tfa->cnt);
-				err = dsp_msg(tfa, size, prof->list[i].offset + 2 + (char*)tfa->cnt);
+				err = tfa_dsp_msg(tfa, size, prof->list[i].offset + 2 + (char*)tfa->cnt);
 				if (tfa->verbose) {
 					const char *cmd_id = prof->list[i].offset + 2 + (char*)tfa->cnt;
 					pr_debug("Writing cmd=0x%02x%02x%02x \n", (uint8_t)cmd_id[0], (uint8_t)cmd_id[1], (uint8_t)cmd_id[2]);
@@ -1895,26 +1945,31 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 		default:
 			/* This allows us to write bitfield, registers or xmem after files */
 			if (tfaContWriteItem(tfa, &prof->list[i]) != Tfa98xx_Error_Ok) {
-				return Tfa98xx_Error_Bad_Parameter;
+				err = Tfa98xx_Error_Bad_Parameter;
+				goto exit_return;
 			}
 			break;
 		}
 
-		if (err != Tfa98xx_Error_Ok) {
-			return err;
+		if (err != Tfa98xx_Error_Ok) {	
+			goto exit_return;
 		}
 	}
 
 	if ((prof->group != previous_prof->group || prof->group == 0) && (tfa->tfa_family == 2)) {
-		if (tfa->is_probus_device) {
-			TFA_SET_BF_VOLATILE(tfa, AMPE, 1);
-		} else if (TFA_GET_BF(tfa, REFCKSEL) == 0) {
+		if (TFA_GET_BF(tfa, REFCKSEL) == 0) {
 			/* set SBSL to go to operation mode */
-			TFA_SET_BF_VOLATILE(tfa, SBSL, 1);
+			if (!tfa->is_probus_device)
+				TFA_SET_BF_VOLATILE(tfa, SBSL, 1);	/* Coming from state 6 */
+			else
+				TFA_SET_BF_VOLATILE(tfa, AMPE, 1);	/* No SBSL for probus device, we set AMPE to 1  */
 		}
 	}
 
+exit_return:
+	kfree(buffer);
 	return err;
+
 }
 
 /*
@@ -2249,14 +2304,14 @@ static void get_all_features_from_cnt(struct tfa_device *tfa, int *hw_feature_re
 }
 
 /* wrapper function */
-void get_hw_features_from_cnt(struct tfa_device *tfa, int *hw_feature_register)
+void tfa_get_hw_features_from_cnt(struct tfa_device *tfa, int *hw_feature_register)
 {
 	int sw_feature_register[2];
 	get_all_features_from_cnt(tfa, hw_feature_register, sw_feature_register);
 }
 
 /* wrapper function */
-void get_sw_features_from_cnt(struct tfa_device *tfa, int sw_feature_register[2])
+void tfa_get_sw_features_from_cnt(struct tfa_device *tfa, int sw_feature_register[2])
 {
 	int hw_feature_register;
 	get_all_features_from_cnt(tfa, &hw_feature_register, sw_feature_register);
@@ -2266,7 +2321,10 @@ enum Tfa98xx_Error tfa98xx_factory_trimmer(struct tfa_device *tfa)
 {
 	return (tfa->dev_ops.factory_trimmer)(tfa);
 }
-
+enum Tfa98xx_Error tfa98xx_set_phase_shift(struct tfa_device *tfa)
+{
+	return (tfa->dev_ops.phase_shift)(tfa);
+}
 enum Tfa98xx_Error tfa_set_filters(struct tfa_device *tfa, int prof_idx)
 {
 	enum Tfa98xx_Error err = Tfa98xx_Error_Ok;

@@ -24,7 +24,7 @@
 #include "mtk_imgsys-dev.h"
 #include "mtk_imgsys-hw.h"
 
-#include "mtk_imgsys_v4l2.h"
+//#include "mtk_imgsys_v4l2.h"
 #include "mtk_header_desc.h"
 #include "mtk_imgsys-vnode_id.h"
 
@@ -303,7 +303,7 @@ static const struct mtk_imgsys_dev_format dip_rec_dpi_fmts[] = {
 };
 
 static const struct mtk_imgsys_dev_format dip_meta_fmts[] = {
-#if 0
+#ifdef DIP_META
 	{
 		.format = V4L2_PIX_FMT_MTISP_SBGGR8,
 		.depth = { 8 },
@@ -586,8 +586,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Main image source",
 	},
 	{
@@ -604,8 +602,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 1,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Vipi image source",
 	},
 	{
@@ -622,8 +618,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 2,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Down Source Image",
 	},
 	{
@@ -640,8 +634,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 3,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Down Processed Image",
 	},
 	{
@@ -658,8 +650,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 5,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Bokehi data",
 	},
 	{
@@ -676,8 +666,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 6,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Dmgi_FM data",
 	},
 	{
@@ -694,8 +682,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 7,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Depi_FM data",
 	},
 	{
@@ -712,8 +698,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 8,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Statistics input",
 	},
 	{
@@ -730,8 +714,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 9,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Weighting input",
 	},
 	{
@@ -748,8 +730,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 10,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Motion Map input",
 	},
 	{
@@ -766,8 +746,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 11,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Confidence Map input",
 	},
 	{
@@ -784,8 +762,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 12,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Low Frequency Diff input",
 	},
 	{
@@ -802,8 +778,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 13,
 		.frmsizeenum = &dip_in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Valid Bit Map input",
 	},
 	/* Output Video Node */
@@ -821,8 +795,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &dip_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Resized output",
 	},
 	{
@@ -839,8 +811,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 1,
 		.frmsizeenum = &dip_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Dip output",
 	},
 	{
@@ -857,8 +827,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 2,
 		.frmsizeenum = &dip_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Nr3d output",
 	},
 	{
@@ -875,8 +843,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 3,
 		.frmsizeenum = &dip_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "FM output",
 	},
 	{
@@ -893,8 +859,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 4,
 		.frmsizeenum = &dip_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "statistics output",
 	},
 	{
@@ -911,8 +875,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 5,
 		.frmsizeenum = &dip_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Weighting output",
 	},
 	{
@@ -929,8 +891,6 @@ static const struct mtk_imgsys_video_device_desc dip_setting[] = {
 		.default_height = MTK_DIP_CAPTURE_MAX_HEIGHT,
 		.dma_port = 6,
 		.frmsizeenum = &dip_out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "Motion Map output",
 	},
 };

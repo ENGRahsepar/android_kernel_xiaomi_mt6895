@@ -16,7 +16,6 @@
 #include <linux/of_platform.h>
 #include <linux/regmap.h>
 #include <linux/atomic.h>
-#include <inc/tcpci_typec.h>
 
 #define MT6375_SLAVEID_TCPC	0x4E
 #define MT6375_SLAVEID_PMU	0x34
@@ -59,7 +58,6 @@ struct mt6375_data {
 	struct irq_domain *domain;
 	struct irq_chip irq_chip;
 	struct mutex irq_lock;
-	struct tcpc_device *tcpc;
 	u8 mask_buf[MT6375_IRQ_REGS];
 	u8 chip_rev;
 	atomic_t in_sleep;
@@ -104,11 +102,9 @@ static int mt6375_regmap_write(void *context, const void *data, size_t count)
 			return ret;
 		return ret != count ? -EIO : 0;
 	}
-	ret = i2c_smbus_write_i2c_block_data(i2c, _data[1],
+	return i2c_smbus_write_i2c_block_data(i2c, _data[1],
 					      count - MT6375_REGADDR_SIZE,
 					      _data + MT6375_REGADDR_SIZE);
-
-	return ret;
 }
 
 static int mt6375_regmap_read(void *context, const void *reg_buf,
@@ -153,13 +149,14 @@ static int mt6375_regmap_read(void *context, const void *reg_buf,
 	}
 	if (ret < 0)
 		return ret;
-
 	return ret != len ? -EIO : 0;
 }
 
 static const struct regmap_bus mt6375_regmap_bus = {
 	.write = mt6375_regmap_write,
 	.read = mt6375_regmap_read,
+	.max_raw_read = 16,
+	.max_raw_write = 15,
 };
 
 static bool mt6375_is_accessible_reg(struct device *dev, unsigned int reg)
@@ -189,13 +186,14 @@ static void mt6375_irq_lock(struct irq_data *data)
 static void mt6375_irq_sync_unlock(struct irq_data *data)
 {
 	struct mt6375_data *ddata = irq_data_get_irq_chip_data(data);
-	int idx = data->hwirq / 8, ret;
+	int ret = 0;
+	unsigned long idx = data->hwirq / 8;
 
 	ret = regmap_write(ddata->rmap, MT6375_REG_CHG_MSK0 + idx,
 			   ddata->mask_buf[idx]);
 	if (ret)
-		dev_err(ddata->dev, "failed to mask/unmask irq %d\n",
-			data->hwirq);
+		dev_err(ddata->dev, "failed to mask/unmask irq %lu\n",
+			    data->hwirq);
 	mutex_unlock(&ddata->irq_lock);
 }
 
@@ -250,8 +248,9 @@ static irqreturn_t mt6375_irq_thread(int irq, void *data)
 {
 	struct mt6375_data *ddata = data;
 	u8 evt[MT6375_IRQ_REGS];
-	bool handled = false;
-	int i, j, ret;
+	unsigned long evt_bitmap = 0;
+	int i, j, ret, start, end;
+	size_t evt_count;
 
 	ret = regmap_bulk_read(ddata->rmap, MT6375_REG_CHG_IRQ0, evt,
 			       MT6375_IRQ_REGS);
@@ -261,15 +260,29 @@ static irqreturn_t mt6375_irq_thread(int irq, void *data)
 	}
 
 	/* ignore masked irq and ack */
-	for (i = 0; i < MT6375_IRQ_REGS; i++)
+	for (i = 0; i < MT6375_IRQ_REGS; i++) {
 		evt[i] &= ~ddata->mask_buf[i];
-	ret = regmap_bulk_write(ddata->rmap, MT6375_REG_CHG_IRQ0, evt,
-				MT6375_IRQ_REGS);
+		if (evt[i])
+			set_bit(i, &evt_bitmap);
+	}
+	if (!evt_bitmap)
+		return IRQ_HANDLED;
+	start = ffs(evt_bitmap) - 1;
+	end = fls(evt_bitmap) - 1;
+	evt_count = end - start + 1;
+	if (start + evt_count > MT6375_IRQ_REGS)
+		evt_count = MT6375_IRQ_REGS - start;
+	ret = regmap_bulk_write(ddata->rmap, MT6375_REG_CHG_IRQ0 + start, evt + start,
+				evt_count);
 	if (ret < 0)
 		dev_err(ddata->dev, "failed to ack irq status\n");
-
-	/* handle irq */
-	for (i = 0; i < MT6375_IRQ_REGS; i++) {
+	/* for Coverity defects */
+	if (end >= MT6375_IRQ_REGS)
+		end = MT6375_IRQ_REGS - 1;
+	if (start < 0)
+		start = 0;
+	/* handle irq, PD_EVT first */
+	for (i = end; i >= start; i--) {
 		if (!evt[i] || i == (MT6375_GM30_EVT / 8))
 			continue;
 		for (j = 0; j < 8; j++) {
@@ -277,11 +290,10 @@ static irqreturn_t mt6375_irq_thread(int irq, void *data)
 				continue;
 			handle_nested_irq(irq_find_mapping(ddata->domain,
 							   i * 8 + j));
-			handled = true;
 		}
 	}
 
-	return handled ? IRQ_HANDLED : IRQ_NONE;
+	return IRQ_HANDLED;
 }
 
 static int mt6375_add_irq_chip(struct mt6375_data *ddata)
@@ -309,6 +321,7 @@ static int mt6375_add_irq_chip(struct mt6375_data *ddata)
 	ddata->irq_chip.irq_bus_sync_unlock = mt6375_irq_sync_unlock;
 	ddata->irq_chip.irq_disable = mt6375_irq_disable;
 	ddata->irq_chip.irq_enable = mt6375_irq_enable;
+	ddata->irq_chip.flags = IRQCHIP_SKIP_SET_WAKE;
 
 	ddata->domain = irq_domain_add_linear(ddata->dev->of_node,
 					      MT6375_IRQ_REGS * 8,
@@ -364,25 +377,11 @@ static int mt6375_check_devid(struct mt6375_data *ddata)
 	return 0;
 }
 
-static bool mt6375_set_tcpc_device(struct mt6375_data *data)
-{
-	if (data->tcpc)
-		goto out;
-	data->tcpc = tcpc_dev_get_by_name("type_c_port0");
-	if (!data->tcpc) {
-		dev_info(data->dev, "%s get tcpc dev fail\n", __func__);
-		return false;
-	}
-out:
-	return true;
-}
-
 static int mt6375_probe(struct i2c_client *client)
 {
 	int i, ret;
 	struct mt6375_data *ddata;
 
-	dev_info(&client->dev, "%s\n", __func__);
 	ddata = devm_kzalloc(&client->dev, sizeof(*ddata), GFP_KERNEL);
 	if (!ddata)
 		return -ENOMEM;
@@ -433,13 +432,12 @@ err:
 	return ret;
 }
 
-static int mt6375_remove(struct i2c_client *client)
+static void mt6375_remove(struct i2c_client *client)
 {
 	struct mt6375_data *ddata = i2c_get_clientdata(client);
 
 	mt6375_del_irq_chip(ddata);
 	mutex_destroy(&ddata->irq_lock);
-	return 0;
 }
 
 static int __maybe_unused mt6375_suspend(struct device *dev)
@@ -480,31 +478,7 @@ static int mt6375_resume_noirq(struct device *dev)
 	return 0;
 }
 
-static int mt6375_prepare(struct device *dev)
-{
-	bool ret;
-	atomic_t suspend_pending, pending_event;
-	struct i2c_client *i2c = to_i2c_client(dev);
-	struct mt6375_data *data = i2c_get_clientdata(i2c);
-
-	dev_info(dev, "%s\n", __func__);
-	ret = mt6375_set_tcpc_device(data);
-	if (!ret)
-		return 0;
-	suspend_pending = tcpm_inquire_suspend_pending(data->tcpc);
-	pending_event = tcpm_inquire_pending_event(data->tcpc);
-	dev_info(dev, "%s: suspend_pending %d, pending_event %d\n",
-		 __func__, atomic_read(&suspend_pending),
-		 atomic_read(&pending_event));
-	suspend_pending = tcpm_inquire_suspend_pending(data->tcpc);
-	pending_event = tcpm_inquire_pending_event(data->tcpc);
-	if (atomic_read(&suspend_pending) > 0 || atomic_read(&pending_event) > 0)
-		return -EBUSY;
-	return 0;
-}
-
 static const struct dev_pm_ops mt6375_pm_ops = {
-	.prepare = mt6375_prepare,
 	SET_SYSTEM_SLEEP_PM_OPS(mt6375_suspend, mt6375_resume)
 		SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(mt6375_suspend_noirq,
 					      mt6375_resume_noirq)
@@ -517,7 +491,7 @@ static const struct of_device_id __maybe_unused mt6375_of_match[] = {
 MODULE_DEVICE_TABLE(of, mt6375_of_match);
 
 static struct i2c_driver mt6375_driver = {
-	.probe_new = mt6375_probe,
+	.probe = mt6375_probe,
 	.remove = mt6375_remove,
 	.driver = {
 		.name = "mt6375",

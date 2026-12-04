@@ -15,15 +15,17 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/pm_runtime.h>
+#include <linux/arm-smccc.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h> /* for SMC ID table */
 
 #include "scpsys.h"
 #include "mtk-scpsys.h"
+#include "clkchk.h"
 
 #include <dt-bindings/power/mt2701-power.h>
 #include <dt-bindings/power/mt2712-power.h>
 #include <dt-bindings/power/mt6797-power.h>
-#include <dt-bindings/power/mt6853-power.h>
-#include <dt-bindings/power/mt6873-power.h>
 #include <dt-bindings/power/mt7622-power.h>
 #include <dt-bindings/power/mt7623a-power.h>
 #include <dt-bindings/power/mt8173-power.h>
@@ -31,12 +33,14 @@
 
 #define MTK_POLL_DELAY_US		10
 #define MTK_POLL_TIMEOUT		USEC_PER_SEC
+#define MTK_POLL_DELAY_US		10
+#define MTK_POLL_300MS_TIMEOUT		(300 * USEC_PER_MSEC)
+#define MTK_POLL_1S_TIMEOUT		USEC_PER_SEC
 #define MTK_POLL_IRQ_DELAY_US		3
 #define MTK_POLL_IRQ_TIMEOUT		USEC_PER_SEC
-#define MTK_POLL_HWV_PREPARE_CNT	100
+#define MTK_POLL_HWV_PREPARE_CNT	2500
 #define MTK_POLL_HWV_PREPARE_US		2
-
-#define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data->caps & (_x))
+#define MTK_PROFILE_TIMEOUT		10
 
 #define SPM_VDE_PWR_CON			0x0210
 #define SPM_MFG_PWR_CON			0x0214
@@ -69,6 +73,22 @@
 #define PWR_CLK_DIS_BIT			BIT(4)
 #define PWR_SRAM_CLKISO_BIT		BIT(5)
 #define PWR_SRAM_ISOINT_B_BIT		BIT(6)
+#define SSYS_SEL_SPM_OR_SUB_PM		BIT(16)
+#define SSYS_PWR_ON_OFF			BIT(17)
+#define SSYS_RTFF_GRP_EN_0		BIT(18)
+#define SSYS_RTFF_GRP_EN_1		BIT(19)
+#define SSYS_SRAM_DORMANT_PD_0		BIT(20)
+#define SSYS_SRAM_DORMANT_PD_1		BIT(21)
+#define SSYS_SRAM_DORMANT_PD_2		BIT(22)
+#define SSYS_SRAM_DORMANT_PD_3		BIT(23)
+#define PWR_RTFF_SAVE			BIT(24)
+#define PWR_RTFF_NRESTORE		BIT(25)
+#define PWR_RTFF_CLK_DIS		BIT(26)
+#define PWR_RTFF_SAVE_FLAG		BIT(27)
+#define PWR_RTFF_UFS_CLK_DIS		BIT(28)
+#define SYSS_PWR_ACK			BIT(29)
+#define PWR_ACK				BIT(30)
+#define PWR_ACK_2ND			BIT(31)
 
 #define PWR_STATUS_CONN			BIT(1)
 #define PWR_STATUS_DISP			BIT(3)
@@ -91,8 +111,36 @@
 #define PWR_STATUS_HIF1			BIT(26)	/* MT7622 */
 #define PWR_STATUS_WB			BIT(27)	/* MT7622 */
 
-static bool scpsys_init_flag;
+#define SSYSPM_MTCMOS_DEFAULT_ON	BIT(0)
+#define MTCMOS_SSYS_PWR_ON_OFF		BIT(4)
+#define SSYS_RTFF_GRP_EN		(BIT(8) | BIT(9) | BIT(10) | BIT(11))
+#define SSYS_PWR_ACK			BIT(31)
+
+enum regmap_type {
+	INVALID_TYPE = 0,
+	IFR_TYPE,
+	VLP_TYPE,
+	BUS_TYPE_NUM,
+};
+
+static const char *bus_list[BUS_TYPE_NUM] = {
+	[INVALID_TYPE] = "invalid",
+	[IFR_TYPE] = "infracfg",
+	[VLP_TYPE] = "vlpcfg",
+};
+
+static bool bypass_first_cg_off;
 static BLOCKING_NOTIFIER_HEAD(scpsys_notifier_list);
+
+static const struct scpsys_plat_ops *scpsys_ops;
+
+static void turn_onoff_infra(enum infra_onoff_enum on);
+static bool mtk_check_vcp_is_ready(struct scp_domain *scpd);
+static DEFINE_SPINLOCK(hwv_infra_lock);
+#define hwccf_lock(flags)   spin_lock_irqsave(&hwv_infra_lock, flags)
+#define hwccf_unlock(flags) spin_unlock_irqrestore(&hwv_infra_lock, flags)
+
+static bool mmproc_sspm_vote_sync_bits_support;
 
 int register_scpsys_notifier(struct notifier_block *nb)
 {
@@ -114,40 +162,16 @@ void register_apu_callback(struct apu_callbacks *apucb)
 }
 EXPORT_SYMBOL_GPL(register_apu_callback);
 
-static int scpsys_domain_is_on(struct scp_domain *scpd)
+static int __scpsys_domain_is_on(void __iomem *addr, u32 sta_mask)
 {
-	struct scp *scp = scpd->scp;
-
-	u32 status = readl(scp->base + scp->ctrl_reg.pwr_sta_offs) &
-						scpd->data->sta_mask;
-	u32 status2 = readl(scp->base + scp->ctrl_reg.pwr_sta2nd_offs) &
-						scpd->data->sta_mask;
+	u32 status = readl(addr) & sta_mask;
 
 	/*
 	 * A domain is on when both status bits are set. If only one is set
 	 * return an error. This happens while powering up a domain
 	 */
 
-	if (status && status2)
-		return true;
-	if (!status && !status2)
-		return false;
-
-	return -EINVAL;
-}
-
-static int scpsys_pwr_con_is_on(struct scp_domain *scpd)
-{
-	struct scp *scp = scpd->scp;
-	void __iomem *ctl_addr = scp->base + scpd->data->ctl_offs;
-	u32 status = readl(ctl_addr) & scpd->data->sta_mask;
-
-	/*
-	 * A power domain is on when status mask are all set. If only one is set
-	 * return an error. This happens while powering up a domain
-	 */
-
-	if (status == scpd->data->sta_mask)
+	if (status == sta_mask)
 		return true;
 	if (!status)
 		return false;
@@ -155,18 +179,44 @@ static int scpsys_pwr_con_is_on(struct scp_domain *scpd)
 	return -EINVAL;
 }
 
-static int scpsys_md_domain_is_on(struct scp_domain *scpd)
+static int scpsys_sta_is_on(struct scp_domain *scpd)
 {
 	struct scp *scp = scpd->scp;
 
-	u32 status = readl(scp->base + scp->ctrl_reg.pwr_sta_offs) &
-						scpd->data->sta_mask;
-	/*
-	 * A domain is on when the status bit is set.
-	 */
-	if (status)
-		return true;
-	return false;
+	return __scpsys_domain_is_on(scp->base + scp->ctrl_reg.pwr_sta_offs,
+			scpd->data->sta_mask);
+}
+
+static int scpsys_sta_2nd_is_on(struct scp_domain *scpd)
+{
+	struct scp *scp = scpd->scp;
+
+	return __scpsys_domain_is_on(scp->base + scp->ctrl_reg.pwr_sta2nd_offs,
+			scpd->data->sta_mask);
+}
+
+static int scpsys_pwr_ack_is_on(struct scp_domain *scpd)
+{
+	struct scp *scp = scpd->scp;
+
+	return __scpsys_domain_is_on(scp->base + scpd->data->ctl_offs,
+			PWR_ACK);
+}
+
+static int scpsys_pwr_ack_2nd_is_on(struct scp_domain *scpd)
+{
+	struct scp *scp = scpd->scp;
+
+	return __scpsys_domain_is_on(scp->base + scpd->data->ctl_offs,
+			PWR_ACK_2ND);
+}
+
+static int scpsys_pbus_pwr_ack_is_on(struct scp_domain *scpd)
+{
+	struct scp *scp = scpd->scp;
+
+	return __scpsys_domain_is_on(scp->base + scpd->data->ctl_offs,
+			SSYS_PWR_ACK);
 }
 
 static int scpsys_regulator_is_enabled(struct scp_domain *scpd)
@@ -376,36 +426,49 @@ static int scpsys_sram_table_disable(struct scp_domain *scpd)
 
 static int set_bus_protection(struct regmap *map, struct bus_prot *bp)
 {
-	u32 val;
+	u32 val = 0;
 	u32 set_ofs = bp->set_ofs;
 	u32 en_ofs = bp->en_ofs;
 	u32 sta_ofs = bp->sta_ofs;
 	u32 mask = bp->mask;
+	u32 ack_mask = bp->ack_mask;
+	int retry = 0;
 	int ret = 0;
 
-	if (set_ofs)
-		regmap_write(map, set_ofs, mask);
-	else
-		regmap_update_bits(map, en_ofs, mask, mask);
+	while (retry <= 10) {
+		if (set_ofs)
+			regmap_write(map, set_ofs, mask);
+		else
+			regmap_update_bits(map, en_ofs, mask, mask);
+
+		/* check bus protect enable setting */
+		regmap_read(map, en_ofs, &val);
+		if ((val & mask) == mask)
+			break;
+
+		retry++;
+	}
 
 	ret = regmap_read_poll_timeout_atomic(map, sta_ofs,
-			val, (val & mask) == mask,
+			val, (val & ack_mask) == ack_mask,
 			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 
 	if (ret < 0) {
 		pr_err("%s val=0x%x, mask=0x%x, (val & mask)=0x%x\n",
-			__func__, val, mask, (val & mask));
+			__func__, val, ack_mask, (val & ack_mask));
 	}
+
 	return ret;
 }
 
 static int clear_bus_protection(struct regmap *map, struct bus_prot *bp)
 {
-	u32 val;
+	u32 val = 0;
 	u32 clr_ofs = bp->clr_ofs;
 	u32 en_ofs = bp->en_ofs;
 	u32 sta_ofs = bp->sta_ofs;
 	u32 mask = bp->mask;
+	u32 ack_mask = bp->ack_mask;
 	bool ignore_ack = bp->ignore_clr_ack;
 	int ret = 0;
 
@@ -418,12 +481,12 @@ static int clear_bus_protection(struct regmap *map, struct bus_prot *bp)
 		return 0;
 
 	ret = regmap_read_poll_timeout_atomic(map, sta_ofs,
-			val, !(val & mask),
+			val, !(val & ack_mask),
 			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 
 	if (ret < 0) {
 		pr_err("%s val=0x%x, mask=0x%x, (val & mask)=0x%x\n",
-			__func__, val, mask, (val & mask));
+			__func__, val, ack_mask, (val & ack_mask));
 	}
 	return ret;
 }
@@ -432,41 +495,32 @@ static int scpsys_bus_protect_disable(struct scp_domain *scpd, unsigned int inde
 {
 	struct scp *scp = scpd->scp;
 	const struct bus_prot *bp_table = scpd->data->bp_table;
-	struct regmap *infracfg = scp->infracfg;
-	struct regmap *smi_common = scp->smi_common;
-	struct regmap *vlpcfg = scp->vlpcfg;
-	struct regmap *mfgrpc = scp->mfgrpc;
-	struct regmap *nemi = scp->nemi;
-	struct regmap *semi = scp->semi;
+	unsigned long flags = 0;
+	int ret = 0;
 	int i;
 
+	if (scpd->data->lock)
+		spin_lock_irqsave(scpd->data->lock, flags);
+
 	for (i = index; i >= 0; i--) {
-		struct regmap *map = NULL;
-		int ret;
+		struct regmap *map;
 		struct bus_prot bp = bp_table[i];
 
-		if (bp.type == IFR_TYPE)
-			map = infracfg;
-		else if (bp.type == SMI_TYPE)
-			map = smi_common;
-		else if (bp.type == VLP_TYPE)
-			map = vlpcfg;
-		else if (bp.type == MFGRPC_TYPE)
-			map = mfgrpc;
-		else if (bp.type == NEMI_TYPE)
-			map = nemi;
-		else if (bp.type == SEMI_TYPE)
-			map = semi;
+		if (bp.type > INVALID_TYPE && bp.type < scp->num_bus_type)
+			map = scp->bus_regmap[bp.type];
 		else
 			continue;
 
+		if (!map)
+			continue;
+
 		if (index != (MAX_STEPS - 1)) {
-			unsigned int val, val2;
+			unsigned int val = 0, val2 = 0;
 
 			/* reserve bus register status */
 			regmap_read(map, bp.en_ofs, &val);
 			regmap_read(map, bp.sta_ofs, &val2);
-			pr_notice("[%d] bus en: 0x08%x, sta: 0x08%x before restore\n",
+			pr_notice("[%d] bus en: 0x%08x, sta: 0x%08x before restore\n",
 					i, val, val2);
 			/* restore bus protect setting */
 			clear_bus_protection(map, &bp);
@@ -474,54 +528,53 @@ static int scpsys_bus_protect_disable(struct scp_domain *scpd, unsigned int inde
 			ret = clear_bus_protection(map, &bp);
 
 			if (ret)
-				return ret;
+				goto ERR;
 		}
 	}
 
-	return 0;
+ERR:
+	if (scpd->data->lock)
+		spin_unlock_irqrestore(scpd->data->lock, flags);
+
+	return ret;
 }
 
 static int scpsys_bus_protect_enable(struct scp_domain *scpd)
 {
 	struct scp *scp = scpd->scp;
 	const struct bus_prot *bp_table = scpd->data->bp_table;
-	struct regmap *infracfg = scp->infracfg;
-	struct regmap *smi_common = scp->smi_common;
-	struct regmap *vlpcfg = scp->vlpcfg;
-	struct regmap *mfgrpc = scp->mfgrpc;
-	struct regmap *nemi = scp->nemi;
-	struct regmap *semi = scp->semi;
+	unsigned long flags = 0;
+	int ret = 0;
 	int i;
 
+	if (scpd->data->lock)
+		spin_lock_irqsave(scpd->data->lock, flags);
+
 	for (i = 0; i < MAX_STEPS; i++) {
-		struct regmap *map = NULL;
-		int ret;
+		struct regmap *map;
 		struct bus_prot bp = bp_table[i];
 
-		if (bp.type == IFR_TYPE)
-			map = infracfg;
-		else if (bp.type == SMI_TYPE)
-			map = smi_common;
-		else if (bp.type == VLP_TYPE)
-			map = vlpcfg;
-		else if (bp.type == MFGRPC_TYPE)
-			map = mfgrpc;
-		else if (bp.type == NEMI_TYPE)
-			map = nemi;
-		else if (bp.type == SEMI_TYPE)
-			map = semi;
+		if (bp.type > INVALID_TYPE && bp.type < scp->num_bus_type)
+			map = scp->bus_regmap[bp.type];
 		else
-			break;
+			continue;
+		if (!map)
+			continue;
 
 		ret = set_bus_protection(map, &bp);
 
 		if (ret) {
+			if (scpd->data->lock)
+				spin_unlock_irqrestore(scpd->data->lock, flags);
 			scpsys_bus_protect_disable(scpd, i);
 			return ret;
 		}
 	}
 
-	return 0;
+	if (scpd->data->lock)
+		spin_unlock_irqrestore(scpd->data->lock, flags);
+
+	return ret;
 }
 
 static void scpsys_extb_iso_down(struct scp_domain *scpd)
@@ -561,6 +614,18 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	void __iomem *ctl_addr = scp->base + scpd->data->ctl_offs;
 	u32 val;
 	int ret, tmp;
+	unsigned int pd_start_time, pd_end_time;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE))
+		pd_start_time = jiffies_to_msecs(jiffies);
+
+	/* wait until vcp is ready, for HFRP base MTCMOS */
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_WAIT_VCP)) {
+		ret = readx_poll_timeout_atomic(mtk_check_vcp_is_ready, scpd, tmp, tmp > 0,
+				MTK_POLL_DELAY_US, MTK_POLL_1S_TIMEOUT);
+		if (ret < 0)
+			goto err_vcp_ready;
+	}
 
 	ret = scpsys_regulator_enable(scpd);
 	if (ret < 0)
@@ -578,30 +643,98 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	val = readl(ctl_addr);
 	val |= PWR_ON_BIT;
 	writel(val, ctl_addr);
-	val |= PWR_ON_2ND_BIT;
-	writel(val, ctl_addr);
-
 	/* wait until PWR_ACK = 1 */
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_IS_PWR_CON_ON))
-		ret = readx_poll_timeout_atomic(scpsys_pwr_con_is_on, scpd, tmp, tmp > 0,
+		ret = readx_poll_timeout_atomic(scpsys_pwr_ack_is_on, scpd, tmp, tmp > 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 	else
-		ret = readx_poll_timeout_atomic(scpsys_domain_is_on, scpd, tmp, tmp > 0,
+		ret = readx_poll_timeout_atomic(scpsys_sta_is_on, scpd, tmp, tmp > 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 	if (ret < 0)
 		goto err_pwr_ack;
 
-	udelay(100);
+	udelay(50);
+
+	/* subsys 2nd power on */
+	val |= PWR_ON_2ND_BIT;
+	writel(val, ctl_addr);
+	/* wait until PWR_ACK = 1 */
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_IS_PWR_CON_ON))
+		ret = readx_poll_timeout_atomic(scpsys_pwr_ack_2nd_is_on, scpd, tmp, tmp > 0,
+				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	else
+		ret = readx_poll_timeout_atomic(scpsys_sta_2nd_is_on, scpd, tmp, tmp > 0,
+				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	if (ret < 0)
+		goto err_pwr_ack;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PEXTP_PHY_RTFF) && scpd->rtff_flag) {
+		val |= PWR_RTFF_CLK_DIS;
+		writel(val, ctl_addr);
+	}
+
 	val &= ~PWR_CLK_DIS_BIT;
 	writel(val, ctl_addr);
 
 	val &= ~PWR_ISO_BIT;
 	writel(val, ctl_addr);
 
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_RTFF_DELAY) && scpd->rtff_flag)
+		udelay(10);
+
 	val |= PWR_RST_B_BIT;
 	writel(val, ctl_addr);
 
-	if (!MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_CLK) || scpsys_init_flag) {
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_NON_CPU_RTFF)) {
+		val = readl(ctl_addr);
+		if (val & PWR_RTFF_SAVE_FLAG) {
+			val &= ~PWR_RTFF_SAVE_FLAG;
+			writel(val, ctl_addr);
+
+			val |= PWR_RTFF_CLK_DIS;
+			writel(val, ctl_addr);
+
+			val &= ~PWR_RTFF_NRESTORE;
+			writel(val, ctl_addr);
+
+			val |= PWR_RTFF_NRESTORE;
+			writel(val, ctl_addr);
+
+			val &= ~PWR_RTFF_CLK_DIS;
+			writel(val, ctl_addr);
+		}
+	} else if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PEXTP_PHY_RTFF)) {
+		val = readl(ctl_addr);
+		if (val & PWR_RTFF_SAVE_FLAG) {
+			val &= ~PWR_RTFF_SAVE_FLAG;
+			writel(val, ctl_addr);
+
+			val &= ~PWR_RTFF_NRESTORE;
+			writel(val, ctl_addr);
+
+			val |= PWR_RTFF_NRESTORE;
+			writel(val, ctl_addr);
+
+			val &= ~PWR_RTFF_CLK_DIS;
+			writel(val, ctl_addr);
+		}
+	} else if (MTK_SCPD_CAPS(scpd, MTK_SCPD_UFS_RTFF) && scpd->rtff_flag) {
+		val |= PWR_RTFF_UFS_CLK_DIS;
+		writel(val, ctl_addr);
+
+		val &= ~PWR_RTFF_NRESTORE;
+		writel(val, ctl_addr);
+
+		val |= PWR_RTFF_NRESTORE;
+		writel(val, ctl_addr);
+
+		val &= ~PWR_RTFF_UFS_CLK_DIS;
+		writel(val, ctl_addr);
+
+		scpd->rtff_flag = false;
+	}
+
+	if (!MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_CLK)) {
 		ret = scpsys_clk_enable(scpd->subsys_clk, MAX_SUBSYS_CLKS);
 		if (ret < 0)
 			goto err_pwr_ack;
@@ -625,9 +758,17 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	if (ret < 0)
 		goto err_sram;
 
-	scpsys_clk_disable(scpd->subsys_lp_clk, MAX_SUBSYS_CLKS);
+	if (!bypass_first_cg_off)
+		scpsys_clk_disable(scpd->subsys_lp_clk, MAX_SUBSYS_CLKS);
 
 	scpsys_clk_disable(scpd->lp_clk, MAX_CLKS);
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE)) {
+		pd_end_time = jiffies_to_msecs(jiffies);
+		if ((pd_end_time - pd_start_time) > MTK_PROFILE_TIMEOUT)
+			dev_err(scp->dev, "%s profile time(%u)\n",
+				genpd->name, (pd_end_time - pd_start_time));
+	}
 
 	return 0;
 
@@ -637,6 +778,8 @@ err_pwr_ack:
 	dev_err(scp->dev, "Failed to power on mtcmos %s(%d)\n", genpd->name, ret);
 err_lp_clk:
 	dev_err(scp->dev, "Failed to enable lp_clk %s(%d)\n", genpd->name, ret);
+err_vcp_ready:
+	dev_notice(scp->dev, "Failed to vcp ready timeout %s\n", genpd->name);
 err_clk:
 	val = scpsys_regulator_is_enabled(scpd);
 	dev_err(scp->dev, "Failed to enable clk %s(%d %d)\n", genpd->name, ret, val);
@@ -653,6 +796,23 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	void __iomem *ctl_addr = scp->base + scpd->data->ctl_offs;
 	u32 val;
 	int ret, tmp;
+	unsigned int pd_start_time, pd_end_time;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE))
+		pd_start_time = jiffies_to_msecs(jiffies);
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_OFF)) {
+		dev_err(scp->dev, "bypass power off %s for bringup\n", genpd->name);
+		return 0;
+	}
+
+	/* wait until vcp is ready, for HFRP base MTCMOS */
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_WAIT_VCP)) {
+		ret = readx_poll_timeout_atomic(mtk_check_vcp_is_ready, scpd, tmp, tmp > 0,
+				MTK_POLL_DELAY_US, MTK_POLL_1S_TIMEOUT);
+		if (ret < 0)
+			goto err_vcp_ready;
+	}
 
 	ret = scpsys_clk_enable(scpd->lp_clk, MAX_CLKS);
 	if (ret)
@@ -681,10 +841,46 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 		scpsys_clk_disable(scpd->subsys_lp_clk, MAX_SUBSYS_CLKS);
 	}
 
-	/* subsys power off */
 	val = readl(ctl_addr);
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_NON_CPU_RTFF) ||
+			MTK_SCPD_CAPS(scpd, MTK_SCPD_PEXTP_PHY_RTFF)) {
+		val |= PWR_RTFF_CLK_DIS;
+		writel(val, ctl_addr);
+
+		val |= PWR_RTFF_SAVE;
+		writel(val, ctl_addr);
+
+		val &= ~PWR_RTFF_SAVE;
+		writel(val, ctl_addr);
+
+		val &= ~PWR_RTFF_CLK_DIS;
+		writel(val, ctl_addr);
+
+		val |= PWR_RTFF_SAVE_FLAG;
+		writel(val, ctl_addr);
+	} else if (MTK_SCPD_CAPS(scpd, MTK_SCPD_UFS_RTFF)) {
+		val |= PWR_RTFF_UFS_CLK_DIS;
+		writel(val, ctl_addr);
+
+		val |= PWR_RTFF_SAVE;
+		writel(val, ctl_addr);
+
+		val &= ~PWR_RTFF_SAVE;
+		writel(val, ctl_addr);
+
+		val &= ~PWR_RTFF_UFS_CLK_DIS;
+		writel(val, ctl_addr);
+		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_UFS_RTFF))
+			scpd->rtff_flag = true;
+	}
+
+	/* subsys power off */
 	val |= PWR_ISO_BIT;
 	writel(val, ctl_addr);
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_RTFF_DELAY) && scpd->rtff_flag)
+		udelay(1);
 
 	val &= ~PWR_RST_B_BIT;
 	writel(val, ctl_addr);
@@ -692,18 +888,29 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	val |= PWR_CLK_DIS_BIT;
 	writel(val, ctl_addr);
 
+	/* subsys power off */
 	val &= ~PWR_ON_BIT;
 	writel(val, ctl_addr);
+	/* wait until PWR_ACK = 1 */
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_IS_PWR_CON_ON))
+		ret = readx_poll_timeout_atomic(scpsys_pwr_ack_is_on, scpd, tmp, tmp == 0,
+				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	else
+		ret = readx_poll_timeout_atomic(scpsys_sta_is_on, scpd, tmp, tmp == 0,
+				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	if (ret < 0)
+		goto out;
 
+	/* subsys 2nd power off */
 	val &= ~PWR_ON_2ND_BIT;
 	writel(val, ctl_addr);
 
 	/* wait until PWR_ACK = 0 */
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_IS_PWR_CON_ON))
-		ret = readx_poll_timeout_atomic(scpsys_pwr_con_is_on, scpd, tmp, tmp == 0,
+		ret = readx_poll_timeout_atomic(scpsys_pwr_ack_2nd_is_on, scpd, tmp, tmp == 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 	else
-		ret = readx_poll_timeout_atomic(scpsys_domain_is_on, scpd, tmp, tmp == 0,
+		ret = readx_poll_timeout_atomic(scpsys_sta_2nd_is_on, scpd, tmp, tmp == 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 	if (ret < 0)
 		goto out;
@@ -716,12 +923,21 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	if (ret < 0)
 		goto out;
 
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE)) {
+		pd_end_time = jiffies_to_msecs(jiffies);
+		if ((pd_end_time - pd_start_time) > MTK_PROFILE_TIMEOUT)
+			dev_err(scp->dev, "%s profile time(%u)\n",
+				genpd->name, (pd_end_time - pd_start_time));
+	}
+
 	return 0;
 
 err_subsys_lp_clk:
 	scpsys_clk_disable(scpd->subsys_lp_clk, MAX_SUBSYS_CLKS);
 err_lp_clk:
 	scpsys_clk_disable(scpd->lp_clk, MAX_CLKS);
+err_vcp_ready:
+	dev_notice(scp->dev, "Failed to vcp ready timeout %s\n", genpd->name);
 out:
 	val = scpsys_regulator_is_enabled(scpd);
 	dev_err(scp->dev, "Failed to power off domain %s(%d %d)\n", genpd->name, ret, val);
@@ -747,17 +963,24 @@ static int scpsys_md_power_on(struct generic_pm_domain *genpd)
 	if (ret)
 		goto err_clk;
 
-	/* for md subsys, reset_b is prior to power_on bit */
 	val = readl(ctl_addr);
-	val |= PWR_RST_B_BIT;
-	writel(val, ctl_addr);
+
+	/* for md subsys, reset_b is prior to power_on bit */
+	if (!MTK_SCPD_CAPS(scpd, MTK_SCPD_REMOVE_MD_RSTB)) {
+		val |= PWR_RST_B_BIT;
+		writel(val, ctl_addr);
+	}
 
 	/* subsys power on */
 	val |= PWR_ON_BIT;
 	writel(val, ctl_addr);
 
 	/* wait until PWR_ACK = 1 */
-	ret = readx_poll_timeout_atomic(scpsys_md_domain_is_on, scpd, tmp, tmp > 0,
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_IS_PWR_CON_ON))
+		ret = readx_poll_timeout_atomic(scpsys_pwr_ack_is_on, scpd, tmp, tmp > 0,
+				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	else
+		ret = readx_poll_timeout_atomic(scpsys_sta_is_on, scpd, tmp, tmp > 0,
 				 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 	if (ret < 0)
 		goto err_pwr_ack;
@@ -812,16 +1035,21 @@ static int scpsys_md_power_off(struct generic_pm_domain *genpd)
 	writel(val, ctl_addr);
 
 	/* wait until PWR_ACK = 0 */
-	ret = readx_poll_timeout_atomic(scpsys_md_domain_is_on, scpd, tmp, tmp == 0,
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_IS_PWR_CON_ON))
+		ret = readx_poll_timeout_atomic(scpsys_pwr_ack_is_on, scpd, tmp, tmp == 0,
+				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	else
+		ret = readx_poll_timeout_atomic(scpsys_sta_is_on, scpd, tmp, tmp == 0,
 				 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 	if (ret < 0)
 		goto out;
 
 	/* for md subsys, the isolation is prior to RST_B operation */
 	scpsys_extb_iso_up(scpd);
-
-	val &= ~PWR_RST_B_BIT;
-	writel(val, ctl_addr);
+	if (!MTK_SCPD_CAPS(scpd, MTK_SCPD_REMOVE_MD_RSTB)) {
+		val &= ~PWR_RST_B_BIT;
+		writel(val, ctl_addr);
+	}
 
 	scpsys_clk_disable(scpd->clk, MAX_CLKS);
 
@@ -872,21 +1100,41 @@ static int scpsys_apu_power_off(struct generic_pm_domain *genpd)
 static int mtk_hwv_is_done(struct scp_domain *scpd)
 {
 	struct scp *scp = scpd->scp;
-	u32 val = 0;
+	struct regmap *hwv_regmap;
+	u32 val = 0, mask = 0;
 
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_done_ofs, &val);
+	if (scpd->hwv_regmap)
+		hwv_regmap = scpd->hwv_regmap;
+	else if (scp->hwv_regmap)
+		hwv_regmap = scp->hwv_regmap;
+	else
+		return 0;
 
-	return (val & BIT(scpd->data->hwv_shift));
+	regmap_read(hwv_regmap , scpd->data->hwv_done_ofs, &val);
+
+	mask = BIT(scpd->data->hwv_shift);
+	if ((val & mask) == mask)
+		return 1;
+
+	return 0;
 }
 
 static int mtk_hwv_is_enable_done(struct scp_domain *scpd)
 {
 	struct scp *scp = scpd->scp;
+	struct regmap *hwv_regmap;
 	u32 val = 0, val2 = 0, val3 = 0;
 
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_done_ofs, &val);
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_en_ofs, &val2);
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_set_sta_ofs, &val3);
+	if (scpd->hwv_regmap)
+		hwv_regmap = scpd->hwv_regmap;
+	else if (scp->hwv_regmap)
+		hwv_regmap = scp->hwv_regmap;
+	else
+		return 0;
+
+	regmap_read(hwv_regmap, scpd->data->hwv_done_ofs, &val);
+	regmap_read(hwv_regmap, scpd->data->hwv_en_ofs, &val2);
+	regmap_read(hwv_regmap, scpd->data->hwv_set_sta_ofs, &val3);
 
 	if ((val & BIT(scpd->data->hwv_shift)) && (val2 & BIT(scpd->data->hwv_shift))
 			&& ((val3 & BIT(scpd->data->hwv_shift)) == 0x0))
@@ -898,10 +1146,18 @@ static int mtk_hwv_is_enable_done(struct scp_domain *scpd)
 static int mtk_hwv_is_disable_done(struct scp_domain *scpd)
 {
 	struct scp *scp = scpd->scp;
+	struct regmap *hwv_regmap;
 	u32 val = 0, val2 = 0;
 
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_done_ofs, &val);
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_clr_sta_ofs, &val2);
+	if (scpd->hwv_regmap)
+		hwv_regmap = scpd->hwv_regmap;
+	else if (scp->hwv_regmap)
+		hwv_regmap = scp->hwv_regmap;
+	else
+		return 0;
+
+	regmap_read(hwv_regmap, scpd->data->hwv_done_ofs, &val);
+	regmap_read(hwv_regmap, scpd->data->hwv_clr_sta_ofs, &val2);
 
 	if ((val & BIT(scpd->data->hwv_shift)) && ((val2 & BIT(scpd->data->hwv_shift)) == 0x0))
 		return 1;
@@ -909,14 +1165,51 @@ static int mtk_hwv_is_disable_done(struct scp_domain *scpd)
 	return 0;
 }
 
+static bool mtk_check_vcp_is_ready(struct scp_domain *scpd)
+{
+	if (scpsys_ops == NULL || scpsys_ops->is_vcp_ready == NULL)
+		return true;
+
+	return scpsys_ops->is_vcp_ready(scpd);
+}
+
+static bool mtk_hwv_is_bus_busy(struct scp_domain *scpd)
+{
+	if (scpsys_ops == NULL || scpsys_ops->is_bus_busy == NULL)
+		return false;
+
+	return scpsys_ops->is_bus_busy(scpd);
+}
+
 static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
 {
 	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
 	struct scp *scp = scpd->scp;
+	struct regmap *hwv_regmap;
 	u32 val = 0;
 	int ret = 0;
 	int tmp;
 	int i = 0;
+
+	if (scpd->hwv_regmap)
+		hwv_regmap = scpd->hwv_regmap;
+	else
+		hwv_regmap = scp->hwv_regmap;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_INFRA_REQ_OPT))
+		turn_onoff_infra(INFRA_ON);
+
+	/* check if bus busy */
+	if (mtk_hwv_is_bus_busy(scpd))
+		goto err_busy_busy;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_WAIT_VCP)) {
+		/* wait until vcp is ready, check 0x1c00091c[1] = 1 */
+		ret = readx_poll_timeout_atomic(mtk_check_vcp_is_ready, scpd,
+				tmp, tmp > 0, MTK_POLL_DELAY_US, MTK_POLL_1S_TIMEOUT);
+		if (ret < 0)
+			goto err_vcp_ready;
+	}
 
 	ret = scpsys_regulator_enable(scpd);
 	if (ret < 0)
@@ -937,9 +1230,9 @@ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
 		goto err_hwv_prepare;
 
 	val = BIT(scpd->data->hwv_shift);
-	regmap_write(scp->hwv_regmap, scpd->data->hwv_set_ofs, val);
+	regmap_write(hwv_regmap, scpd->data->hwv_set_ofs, val);
 	do {
-		regmap_read(scp->hwv_regmap, scpd->data->hwv_set_ofs, &val);
+		regmap_read(hwv_regmap, scpd->data->hwv_set_ofs, &val);
 		if ((val & BIT(scpd->data->hwv_shift)) != 0)
 			break;
 
@@ -950,28 +1243,44 @@ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
 		i++;
 	} while (1);
 
+	/* add debounce time */
+	udelay(1);
+
+	if (scpd->data->hwv_debug_history_ofs) {
+		regmap_read(hwv_regmap, scpd->data->hwv_debug_history_ofs, &val);
+		regmap_write(hwv_regmap, scpd->data->hwv_debug_history_ofs, val + 1);
+	}
+
 	/* wait until VOTER_ACK = 1 */
 	ret = readx_poll_timeout_atomic(mtk_hwv_is_enable_done, scpd, tmp, tmp > 0,
-			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+			MTK_POLL_DELAY_US, MTK_POLL_300MS_TIMEOUT);
 	if (ret < 0)
 		goto err_hwv_done;
 
 	scpsys_clk_disable(scpd->lp_clk, MAX_CLKS);
 
+	scpd->is_on = true;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_INFRA_REQ_OPT))
+		turn_onoff_infra(INFRA_OFF);
+
 	return 0;
 
+err_busy_busy:
+	dev_notice(scp->dev, "Failed to keep bus idle %s(%d)\n", genpd->name, ret);
+err_vcp_ready:
+	dev_notice(scp->dev, "Failed to vcp ready timeout %s\n", genpd->name);
 err_hwv_done:
 	dev_err(scp->dev, "Failed to hwv done timeout %s(%d)\n", genpd->name, ret);
 err_hwv_vote:
 	dev_err(scp->dev, "Failed to hwv vote timeout %s(%d %x)\n", genpd->name, ret, val);
 err_hwv_prepare:
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_done_ofs, &val);
+	regmap_read(hwv_regmap, scpd->data->hwv_done_ofs, &val);
 	dev_err(scp->dev, "Failed to hwv prepare timeout %s(%d %x)\n", genpd->name, ret, val);
 err_lp_clk:
 	dev_err(scp->dev, "Failed to enable lp clk %s(%d)\n", genpd->name, ret);
 err_clk:
-	val = scpsys_regulator_is_enabled(scpd);
-	dev_err(scp->dev, "Failed to enable clk %s(%d %d)\n", genpd->name, ret, val);
+	dev_err(scp->dev, "Failed to enable clk %s(%d)\n", genpd->name, ret);
 err_regulator:
 	dev_err(scp->dev, "Failed to power on domain %s(%d)\n", genpd->name, ret);
 
@@ -982,14 +1291,46 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 {
 	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
 	struct scp *scp = scpd->scp;
+	struct regmap *hwv_regmap;
+	struct regmap *cksys2_regmap = NULL;
 	u32 val = 0;
 	int ret = 0;
 	int tmp;
 	int i = 0;
 
+	if (scpd->hwv_regmap)
+		hwv_regmap = scpd->hwv_regmap;
+	else
+		hwv_regmap = scp->hwv_regmap;
+
+	if (scpd->cksys2_regmap)
+		cksys2_regmap = scpd->cksys2_regmap;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_INFRA_REQ_OPT))
+		turn_onoff_infra(INFRA_ON);
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_WAIT_VCP)) {
+		/* wait until vcp is ready, check 0x1c00091c[1] = 1 */
+		ret = readx_poll_timeout_atomic(mtk_check_vcp_is_ready, scpd,
+				tmp, tmp > 0, MTK_POLL_DELAY_US, MTK_POLL_1S_TIMEOUT);
+		if (ret < 0)
+			goto err_vcp_ready;
+	}
+
 	ret = scpsys_clk_enable(scpd->lp_clk, MAX_CLKS);
 	if (ret)
 		goto err_lp_clk;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_HWV_CHK_MUX_OPT)) {
+		if (cksys2_regmap) {
+			/* chk mux is on */
+			regmap_read(cksys2_regmap, scpd->data->chk_data.hwv_debug_mux_ofs_opt, &val);
+			if ((val & scpd->data->chk_data.hwv_debug_mux_shift_opt) == 0) {
+				ret = -EINVAL;
+				goto err_mux_off;
+			}
+		}
+	}
 
 	/* wait for irq status idle */
 	ret = readx_poll_timeout_atomic(mtk_hwv_is_done, scpd, tmp, tmp > 0,
@@ -998,14 +1339,16 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 		goto err_hwv_prepare;
 
 	val = BIT(scpd->data->hwv_shift);
-	regmap_write(scp->hwv_regmap, scpd->data->hwv_clr_ofs, val);
+	regmap_write(hwv_regmap, scpd->data->hwv_clr_ofs, val);
 	do {
-		regmap_read(scp->hwv_regmap, scpd->data->hwv_clr_ofs, &val);
+		regmap_read(hwv_regmap, scpd->data->hwv_clr_ofs, &val);
 		if ((val & BIT(scpd->data->hwv_shift)) == 0)
 			break;
 
-		if (i > MTK_POLL_HWV_PREPARE_CNT)
+		if (i > MTK_POLL_HWV_PREPARE_CNT) {
+			ret = -ETIMEDOUT;
 			goto err_hwv_vote;
+		}
 		i++;
 		udelay(MTK_POLL_HWV_PREPARE_US);
 	} while (1);
@@ -1013,9 +1356,14 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 	/* delay 100us for stable status */
 	udelay(100);
 
+	if (scpd->data->hwv_debug_history_ofs) {
+		regmap_read(hwv_regmap, scpd->data->hwv_debug_history_ofs, &val);
+		regmap_write(hwv_regmap, scpd->data->hwv_debug_history_ofs, val + 1);
+	}
+
 	/* wait until VOTER_ACK = 0 */
 	ret = readx_poll_timeout_atomic(mtk_hwv_is_disable_done, scpd, tmp, tmp > 0,
-			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+			MTK_POLL_DELAY_US, MTK_POLL_300MS_TIMEOUT);
 	if (ret < 0)
 		goto err_hwv_done;
 
@@ -1027,8 +1375,18 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 	if (ret < 0)
 		goto err_regulator;
 
+	scpd->is_on = false;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_INFRA_REQ_OPT))
+		turn_onoff_infra(INFRA_OFF);
+
 	return 0;
 
+err_mux_off:
+	regmap_read(cksys2_regmap, scpd->data->chk_data.hwv_debug_mux_ofs_opt, &val);
+	dev_err(scp->dev, "Mux is off %s(%x)\n", genpd->name, val);
+err_vcp_ready:
+	dev_notice(scp->dev, "Failed to vcp ready timeout %s\n", genpd->name);
 err_regulator:
 	dev_err(scp->dev, "Failed to regulator disable %s(%d)\n", genpd->name, ret);
 err_hwv_done:
@@ -1036,13 +1394,217 @@ err_hwv_done:
 err_hwv_vote:
 	dev_err(scp->dev, "Failed to hwv vote timeout %s(%d %x)\n", genpd->name, ret, val);
 err_hwv_prepare:
-	regmap_read(scp->hwv_regmap, scpd->data->hwv_done_ofs, &val);
+	regmap_read(hwv_regmap, scpd->data->hwv_done_ofs, &val);
 	dev_err(scp->dev, "Failed to hwv prepare timeout %s(%d %x)\n", genpd->name, ret, val);
 	scpsys_clk_disable(scpd->lp_clk, MAX_CLKS);
 err_lp_clk:
 	dev_err(scp->dev, "Failed to power off domain %s(%d)\n", genpd->name, ret);
 
 	return ret;
+}
+
+static int scpsys_pbus_power_on(struct generic_pm_domain *genpd)
+{
+	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
+	struct scp *scp = scpd->scp;
+	void __iomem *ctl_addr = scp->base + scpd->data->ctl_offs;
+	u32 val;
+	int ret, tmp;
+	unsigned int pd_start_time, pd_end_time;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE))
+		pd_start_time = jiffies_to_msecs(jiffies);
+
+	/* Turn on MTCMOS */
+	val = readl(ctl_addr);
+	val |= MTCMOS_SSYS_PWR_ON_OFF;
+	writel(val, ctl_addr);
+
+	/* wait until PWR_ACK == 1 */
+	ret = readx_poll_timeout_atomic(scpsys_pbus_pwr_ack_is_on, scpd, tmp, tmp > 0,
+			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+
+	if (ret < 0)
+		goto err_pwr_ack;
+
+	/* P-Bus Mode MTCMOS Tie On */
+	val = readl(ctl_addr);
+	val |= SSYSPM_MTCMOS_DEFAULT_ON;
+	writel(val, ctl_addr);
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE)) {
+		pd_end_time = jiffies_to_msecs(jiffies);
+		if ((pd_end_time - pd_start_time) > MTK_PROFILE_TIMEOUT)
+			dev_err(scp->dev, "%s profile time(%u)\n",
+				genpd->name, (pd_end_time - pd_start_time));
+	}
+
+	return 0;
+
+err_pwr_ack:
+	dev_err(scp->dev, "Failed to power on(pbus mode) mtcmos %s(%d)\n", genpd->name, ret);
+	return ret;
+}
+
+static int scpsys_pbus_power_off(struct generic_pm_domain *genpd)
+{
+	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
+	struct scp *scp = scpd->scp;
+	void __iomem *ctl_addr = scp->base + scpd->data->ctl_offs;
+	u32 val;
+	int ret, tmp;
+	unsigned int pd_start_time, pd_end_time;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE))
+		pd_start_time = jiffies_to_msecs(jiffies);
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_OFF)) {
+		dev_err(scp->dev, "bypass power off %s for bringup\n", genpd->name);
+		return 0;
+	}
+
+	/* Disable P-Bus Mode Tie Value */
+	val = readl(ctl_addr);
+	val &= ~SSYSPM_MTCMOS_DEFAULT_ON;
+	writel(val, ctl_addr);
+
+	/* Turn off MTCMOS */
+	val = readl(ctl_addr);
+	val &= ~MTCMOS_SSYS_PWR_ON_OFF;
+	writel(val, ctl_addr);
+
+	/* wait until PWR_ACK == 0 */
+	ret = readx_poll_timeout_atomic(scpsys_pbus_pwr_ack_is_on, scpd, tmp, tmp == 0,
+			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+
+	if (ret < 0)
+		goto err_pwr_ack;
+
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE)) {
+		pd_end_time = jiffies_to_msecs(jiffies);
+		if ((pd_end_time - pd_start_time) > MTK_PROFILE_TIMEOUT)
+			dev_err(scp->dev, "%s profile time(%u)\n",
+				genpd->name, (pd_end_time - pd_start_time));
+	}
+
+	return 0;
+
+err_pwr_ack:
+	dev_err(scp->dev, "Failed to power off(pbus mode) mtcmos %s(%d)\n", genpd->name, ret);
+	return ret;
+}
+
+static int scpsys_dummy_power_on(struct generic_pm_domain *genpd)
+{
+	return 0;
+}
+
+static int scpsys_dummy_power_off(struct generic_pm_domain *genpd)
+{
+	return 0;
+}
+
+static int mtk_mminfra_hwv_is_enable_done(struct scp_domain *scpd)
+{
+	u32 val = 0;
+
+	regmap_read(scpd->hwv_regmap, scpd->data->hwv_done_ofs, &val);
+
+	if (val == scpd->data->sta_mask)
+		return 1;
+
+	return 0;
+}
+
+int __mminfra_hwv_power_ctrl(struct scp_domain *scpd, struct regmap *regmap,
+			 struct device *dev, const char *name, bool onoff)
+{
+	u32 vote_ofs;
+	u32 vote_sta;
+	u32 vote_msk;
+	u32 vote_ack;
+	u32 val = 0, val2 = 0;
+	int ret = 0;
+	int tmp = 0;
+	int i = 0;
+
+	/* wait until vcp is ready, check 0x1c00091c[1] = 1 */
+	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_WAIT_VCP)) {
+		ret = readx_poll_timeout_atomic(mtk_check_vcp_is_ready, scpd, tmp, tmp > 0,
+				MTK_POLL_DELAY_US, MTK_POLL_1S_TIMEOUT);
+		if (ret < 0)
+			goto err_vcp_ready;
+	}
+
+	val = BIT(scpd->data->hwv_shift);
+	vote_msk = BIT(scpd->data->hwv_shift);
+	vote_sta = scpd->data->hwv_ofs;
+	if (onoff) {
+		vote_ofs = scpd->data->hwv_set_ofs;
+		vote_ack = BIT(scpd->data->hwv_shift);
+	} else {
+		vote_ofs = scpd->data->hwv_clr_ofs;
+		vote_ack = 0x0;
+	}
+
+	/* write twice to prevent clk idle */
+	regmap_write(regmap, vote_ofs, val);
+
+	do {
+		regmap_write(regmap, vote_ofs, val);
+		regmap_read(regmap, vote_sta, &val);
+		if ((val & vote_msk) == vote_ack)
+			break;
+
+		if (i > MTK_POLL_HWV_PREPARE_CNT)
+			goto err_hwv_vote;
+
+		udelay(MTK_POLL_HWV_PREPARE_US);
+		i++;
+	} while (1);
+
+	udelay(10);
+
+	if (onoff) {
+		tmp = 0;
+		/* wait until VOTER_ACK = 1 */
+		ret = readx_poll_timeout_atomic(mtk_mminfra_hwv_is_enable_done, scpd, tmp, tmp > 0,
+				MTK_POLL_DELAY_US, MTK_POLL_300MS_TIMEOUT);
+		if (ret < 0)
+			goto err_hwv_done;
+	}
+
+	return 0;
+
+err_vcp_ready:
+	regmap_read(regmap, scpd->data->hwv_done_ofs, &val2);
+	dev_err(dev, "Failed to vcp ready timeout %s(%d)\n", name, val2);
+err_hwv_done:
+	regmap_read(regmap, scpd->data->hwv_done_ofs, &val2);
+	dev_err(dev, "Failed to hwv done timeout %s(%d)\n", name, val2);
+err_hwv_vote:
+	dev_err(dev, "Failed to hwv vote timeout %s(%d %x)\n", name, ret, val);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(__mminfra_hwv_power_ctrl);
+
+static int scpsys_mminfra_hwv_power_on(struct generic_pm_domain *genpd)
+{
+	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
+	struct scp *scp = scpd->scp;
+
+	return __mminfra_hwv_power_ctrl(scpd, scpd->hwv_regmap,
+			scp->dev, genpd->name, true);
+}
+
+static int scpsys_mminfra_hwv_power_off(struct generic_pm_domain *genpd)
+{
+	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
+	struct scp *scp = scpd->scp;
+
+	return __mminfra_hwv_power_ctrl(scpd, scpd->hwv_regmap,
+			 scp->dev, genpd->name, false);
 }
 
 static int init_subsys_clks(struct platform_device *pdev,
@@ -1106,49 +1668,107 @@ static int init_basic_clks(struct platform_device *pdev, struct clk **clk,
 	return 0;
 }
 
-static int mtk_pd_set_performance(struct generic_pm_domain *genpd,
-				  unsigned int state)
+static int mtk_pd_get_regmap(struct platform_device *pdev, struct regmap **regmap,
+			const char *name)
 {
-	int i;
-	struct scp_domain *scpd =
-		container_of(genpd, struct scp_domain, genpd);
-	struct scp_event_data scpe;
-	struct scp *scp = scpd->scp;
-	struct genpd_onecell_data *pd_data = &scp->pd_data;
+	if (!strcmp("smi_comm", name)) {
+		struct device_node *smi_node;
 
-	for (i = 0; i < pd_data->num_domains; i++) {
-		if (genpd == pd_data->domains[i]) {
-			dev_dbg(scp->dev, "%d. %s = %d\n",
-				i, genpd->name, state);
-			break;
-		}
+		smi_node = of_parse_phandle(pdev->dev.of_node, name, 0);
+		if (smi_node)
+			*regmap = device_node_to_regmap(smi_node);
+		else
+			*regmap = ERR_PTR(-ENODEV);
+	} else {
+		*regmap = syscon_regmap_lookup_by_phandle(pdev->dev.of_node, name);
 	}
 
-	if (i == pd_data->num_domains)
-		return 0;
+	if (PTR_ERR(*regmap) == -ENODEV) {
+		dev_notice(&pdev->dev, "%s regmap is null(%ld)\n",
+				name, PTR_ERR(*regmap));
 
-	scpe.event_type = MTK_SCPSYS_PSTATE;
-	scpe.genpd = genpd;
-	scpe.domain_id = i;
-	blocking_notifier_call_chain(&scpsys_notifier_list, state, &scpe);
+		*regmap = NULL;
+	} else if (IS_ERR(*regmap)) {
+		dev_notice(&pdev->dev, "Cannot find %s controller: %ld\n",
+				name, PTR_ERR(*regmap));
+
+		return PTR_ERR(*regmap);
+	}
 
 	return 0;
 }
 
-static unsigned int mtk_pd_get_performance(struct generic_pm_domain *genpd,
-					   struct dev_pm_opp *opp)
+static int smc_turn_on_infra(void)
 {
-	return dev_pm_opp_get_level(opp);
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_HWCCF_CONTROL, INFRA_TURN_ON,
+		0, 0, 0, 0, 0, 0, &res);
+	return res.a0;
 }
+
+static int smc_turn_off_infra(void)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_HWCCF_CONTROL, INFRA_TURN_OFF,
+		0, 0, 0, 0, 0, 0, &res);
+	return res.a0;
+}
+
+static void turn_onoff_infra(enum infra_onoff_enum on)
+{
+	static int ref_cnt;
+	unsigned long flags;
+
+	hwccf_lock(flags);
+	if (on) {
+		ref_cnt++;
+		if (ref_cnt == 1)
+			smc_turn_on_infra();
+	} else {
+		ref_cnt--;
+		if (ref_cnt == 0)
+			smc_turn_off_infra();
+		else if (ref_cnt < 0)
+			pr_err("infra ref_cnt < 0: %d\n", ref_cnt);
+	}
+	hwccf_unlock(flags);
+
+}
+
+void set_scpsys_ops(const struct scpsys_plat_ops *ops)
+{
+	scpsys_ops = ops;
+}
+EXPORT_SYMBOL(set_scpsys_ops);
 
 struct scp *init_scp(struct platform_device *pdev,
 			const struct scp_domain_data *scp_domain_data, int num,
-			const struct scp_ctrl_reg *scp_ctrl_reg)
+			const struct scp_ctrl_reg *scp_ctrl_reg,
+			const char *bus_list[],
+			unsigned int type_num)
 {
 	struct genpd_onecell_data *pd_data;
 	struct resource *res;
 	int i, ret;
 	struct scp *scp;
+	struct device_node *vcp_node;
+	int support = 0;
+
+	vcp_node = of_find_node_by_name(NULL, "vcp");
+	if (vcp_node == NULL)
+		pr_info("failed to find vcp_node @ %s\n", __func__);
+	else {
+		ret = of_property_read_u32(vcp_node, "warmboot-support", &support);
+
+		if (ret || support == 0) {
+			pr_info("%s mmproc_sspm_vote_sync_bits_support is disabled: %d\n",
+				__func__, ret);
+			mmproc_sspm_vote_sync_bits_support = false;
+		} else
+			mmproc_sspm_vote_sync_bits_support = true;
+	}
 
 	scp = devm_kzalloc(&pdev->dev, sizeof(*scp), GFP_KERNEL);
 	if (!scp)
@@ -1161,8 +1781,12 @@ struct scp *init_scp(struct platform_device *pdev,
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	scp->base = devm_ioremap_resource(&pdev->dev, res);
-	if (IS_ERR(scp->base))
-		return ERR_CAST(scp->base);
+	if (IS_ERR(scp->base)) {
+		if (scp->base == IOMEM_ERR_PTR(-EBUSY))
+			scp->base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+		else
+			return ERR_CAST(scp->base);
+	}
 
 	scp->domains = devm_kcalloc(&pdev->dev,
 				num, sizeof(*scp->domains), GFP_KERNEL);
@@ -1176,73 +1800,34 @@ struct scp *init_scp(struct platform_device *pdev,
 	if (!pd_data->domains)
 		return ERR_PTR(-ENOMEM);
 
-	scp->infracfg = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-			"infracfg");
-	if (IS_ERR(scp->infracfg)) {
-		dev_err(&pdev->dev, "Cannot find infracfg controller: %ld\n",
-				PTR_ERR(scp->infracfg));
-		return ERR_CAST(scp->infracfg);
+	scp->num_bus_type = type_num;
+	scp->bus_regmap = devm_kcalloc(&pdev->dev,
+			type_num, sizeof(*scp->bus_regmap), GFP_KERNEL);
+	if (!scp->bus_regmap)
+		return ERR_PTR(-ENOMEM);
+
+	/* get bus prot regmap from dts node, 0 means invalid bus type */
+	for (i = 1; i < type_num; i++) {
+		ret = mtk_pd_get_regmap(pdev, &scp->bus_regmap[i], bus_list[i]);
+		if (ret)
+			return ERR_PTR(ret);
 	}
 
-	scp->smi_common = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-			"smi_comm");
+	/* get hw voter regmap from dts node */
+	ret = mtk_pd_get_regmap(pdev, &scp->hwv_regmap, "hw-voter-regmap");
+	if (ret)
+		return ERR_PTR(ret);
 
-	if (scp->smi_common == ERR_PTR(-ENODEV)) {
-		scp->smi_common = NULL;
-	} else if (IS_ERR(scp->smi_common)) {
-		dev_notice(&pdev->dev, "Cannot find smi_common controller: %ld\n",
-				PTR_ERR(scp->smi_common));
-		return ERR_CAST(scp->smi_common);
-	}
+	for (i = 0; i < num; i++) {
+		struct scp_domain *scpd = &scp->domains[i];
+		const struct scp_domain_data *data = &scp_domain_data[i];
 
-	scp->vlpcfg = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-			"vlpcfg");
-	if (scp->vlpcfg == ERR_PTR(-ENODEV)) {
-		scp->vlpcfg = NULL;
-	} else if (IS_ERR(scp->vlpcfg)) {
-		dev_err(&pdev->dev, "Cannot find infracfg controller: %ld\n",
-				PTR_ERR(scp->vlpcfg));
-		return ERR_CAST(scp->vlpcfg);
-	}
+		if (!data->hwv_comp)
+			continue;
 
-	scp->mfgrpc = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-			"mfgrpc");
-	if (scp->mfgrpc == ERR_PTR(-ENODEV)) {
-		scp->mfgrpc = NULL;
-	} else if (IS_ERR(scp->mfgrpc)) {
-		dev_notice(&pdev->dev, "Cannot find mfgrpc controller: %ld\n",
-				PTR_ERR(scp->mfgrpc));
-		return ERR_CAST(scp->mfgrpc);
-	}
-
-	scp->nemi = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-			"nemi_bus");
-	if (scp->nemi == ERR_PTR(-ENODEV)) {
-		scp->nemi = NULL;
-	} else if (IS_ERR(scp->nemi)) {
-		dev_notice(&pdev->dev, "Cannot find nemi controller: %ld\n",
-				PTR_ERR(scp->nemi));
-		return ERR_CAST(scp->nemi);
-	}
-
-	scp->semi = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-			"semi_bus");
-	if (scp->semi == ERR_PTR(-ENODEV)) {
-		scp->semi = NULL;
-	} else if (IS_ERR(scp->semi)) {
-		dev_notice(&pdev->dev, "Cannot find semi controller: %ld\n",
-				PTR_ERR(scp->semi));
-		return ERR_CAST(scp->semi);
-	}
-
-	scp->hwv_regmap = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,
-			"hw-voter-regmap");
-	if (scp->hwv_regmap == ERR_PTR(-ENODEV)) {
-		scp->hwv_regmap = NULL;
-	} else if (IS_ERR(scp->hwv_regmap)) {
-		dev_notice(&pdev->dev, "Cannot find hw voter controller: %ld\n",
-				PTR_ERR(scp->hwv_regmap));
-		return ERR_CAST(scp->hwv_regmap);
+		ret = mtk_pd_get_regmap(pdev, &scpd->hwv_regmap, data->hwv_comp);
+		if (ret)
+			return ERR_PTR(ret);
 	}
 
 	for (i = 0; i < num; i++) {
@@ -1269,6 +1854,11 @@ struct scp *init_scp(struct platform_device *pdev,
 		scpd->scp = scp;
 
 		scpd->data = data;
+
+		/* get cksys2 regmap from dts node */
+		ret = mtk_pd_get_regmap(pdev, &scpd->cksys2_regmap, "cksys2-regmap");
+		if (ret)
+			return ERR_PTR(ret);
 
 		ret = init_basic_clks(pdev, scpd->clk, data->basic_clk_name);
 		if (ret)
@@ -1311,6 +1901,15 @@ struct scp *init_scp(struct platform_device *pdev,
 		} else if (MTK_SCPD_CAPS(scpd, MTK_SCPD_HWV_OPS)) {
 			genpd->power_on = scpsys_hwv_power_on;
 			genpd->power_off = scpsys_hwv_power_off;
+		} else if (MTK_SCPD_CAPS(scpd, MTK_SCPD_MMINFRA_HWV_OPS)) {
+			genpd->power_on = scpsys_mminfra_hwv_power_on;
+			genpd->power_off = scpsys_mminfra_hwv_power_off;
+		} else if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PBUS_OPS)) {
+			genpd->power_on = scpsys_pbus_power_on;
+			genpd->power_off = scpsys_pbus_power_off;
+		} else if (MTK_SCPD_CAPS(scpd, MTK_SCPD_DUMMY_OPS)) {
+			genpd->power_on = scpsys_dummy_power_on;
+			genpd->power_off = scpsys_dummy_power_off;
 		} else {
 			genpd->power_off = scpsys_power_off;
 			genpd->power_on = scpsys_power_on;
@@ -1320,31 +1919,27 @@ struct scp *init_scp(struct platform_device *pdev,
 			genpd->flags |= GENPD_FLAG_ACTIVE_WAKEUP;
 		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_ALWAYS_ON))
 			genpd->flags |= GENPD_FLAG_ALWAYS_ON;
-
-		/* Add opp table check first to avoid OF runtime parse failed */
-		if (of_count_phandle_with_args(pdev->dev.of_node,
-		    "operating-points-v2", NULL) > 0) {
-			genpd->set_performance_state = mtk_pd_set_performance;
-			genpd->opp_to_performance_state =
-				mtk_pd_get_performance;
-		}
+		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_IRQ_SAVE))
+			genpd->flags |= GENPD_FLAG_IRQ_SAFE;
 	}
 
 	return scp;
 }
-EXPORT_SYMBOL(init_scp);
+EXPORT_SYMBOL_GPL(init_scp);
 
 int mtk_register_power_domains(struct platform_device *pdev,
 				struct scp *scp, int num)
 {
 	struct genpd_onecell_data *pd_data;
-	int i, ret;
+	int i, ret = 0;
 
-	scpsys_init_flag = true;
 	for (i = 0; i < num; i++) {
 		struct scp_domain *scpd = &scp->domains[i];
 		struct generic_pm_domain *genpd = &scpd->genpd;
 		bool on;
+
+		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_CLK))
+			bypass_first_cg_off = true;
 
 		/*
 		 * Initially turn on all domains to make the domains usable
@@ -1354,13 +1949,16 @@ int mtk_register_power_domains(struct platform_device *pdev,
 		 */
 		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_INIT_ON))
 			on = false;
-		else
-			on = !WARN_ON(genpd->power_on(genpd) < 0);
+		else {
+			ret = genpd->power_on(genpd);
+			on = !WARN_ON(ret < 0);
+			if (ret)
+				clkchk_external_dump();
+		}
 
 		pm_genpd_init(genpd, NULL, !on);
+		bypass_first_cg_off = false;
 	}
-
-	scpsys_init_flag = false;
 
 	/*
 	 * We are not allowed to fail here since there is no way to unregister
@@ -1650,258 +2248,6 @@ static const struct scp_subdomain scp_subdomain_mt6797[] = {
 	{MT6797_POWER_DOMAIN_MM, MT6797_POWER_DOMAIN_ISP},
 	{MT6797_POWER_DOMAIN_MM, MT6797_POWER_DOMAIN_VENC},
 	{MT6797_POWER_DOMAIN_MM, MT6797_POWER_DOMAIN_MJC},
-};
-
-/*
- * MT6853 power domain support
- */
-
-static const struct scp_domain_data scp_domain_data_mt6853[] = {
-	[MT6853_POWER_DOMAIN_MD] = {
-		.name = "md",
-		.sta_mask = BIT(0),
-		.ctl_offs = 0x300,
-		.caps = MTK_SCPD_MD_OPS,
-		.extb_iso_offs = 0x398,
-		.extb_iso_bits = 0x3,
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x02A0, 0x02A4, 0x0220, 0x0228,
-				MT6853_TOP_AXI_PROT_EN_MD),
-			BUS_PROT_IGN(IFR_TYPE, 0x0B84, 0x0B88, 0x0B80, 0x0B90,
-				MT6853_TOP_AXI_PROT_EN_VDNR_MD),
-		},
-	},
-	[MT6853_POWER_DOMAIN_CONN] = {
-		.name = "conn",
-		.sta_mask = BIT(1),
-		.ctl_offs = 0x304,
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x02A0, 0x02A4, 0x0220, 0x0228,
-				MT6853_TOP_AXI_PROT_EN_CONN),
-			BUS_PROT_IGN(IFR_TYPE, 0x02A0, 0x02A4, 0x0220, 0x0228,
-				MT6853_TOP_AXI_PROT_EN_CONN_2ND),
-			BUS_PROT_IGN(IFR_TYPE, 0x02A8, 0x02AC, 0x0250, 0x0258,
-				MT6853_TOP_AXI_PROT_EN_1_CONN),
-		},
-	},
-	[MT6853_POWER_DOMAIN_MFG0] = {
-		.name = "mfg0",
-		.sta_mask = BIT(2),
-		.ctl_offs = 0x308,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"mfg"},
-	},
-	[MT6853_POWER_DOMAIN_MFG1] = {
-		.name = "mfg1",
-		.sta_mask = BIT(3),
-		.ctl_offs = 0x30C,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x02A8, 0x02AC, 0x0250, 0x0258,
-				MT6853_TOP_AXI_PROT_EN_1_MFG1),
-			BUS_PROT_IGN(IFR_TYPE, 0x0714, 0x0718, 0x0710, 0x0724,
-				MT6853_TOP_AXI_PROT_EN_2_MFG1),
-			BUS_PROT_IGN(IFR_TYPE, 0x02A0, 0x02A4, 0x0220, 0x0228,
-				MT6853_TOP_AXI_PROT_EN_MFG1),
-			BUS_PROT_IGN(IFR_TYPE, 0x0714, 0x0718, 0x0710, 0x0724,
-				MT6853_TOP_AXI_PROT_EN_2_MFG1_2ND),
-		},
-	},
-	[MT6853_POWER_DOMAIN_MFG2] = {
-		.name = "mfg2",
-		.sta_mask = BIT(4),
-		.ctl_offs = 0x310,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-	},
-	[MT6853_POWER_DOMAIN_MFG3] = {
-		.name = "mfg3",
-		.sta_mask = BIT(5),
-		.ctl_offs = 0x314,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-	},
-	[MT6853_POWER_DOMAIN_MFG5] = {
-		.name = "mfg5",
-		.sta_mask = BIT(7),
-		.ctl_offs = 0x31C,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-	},
-	[MT6853_POWER_DOMAIN_ISP] = {
-		.name = "isp",
-		.sta_mask = BIT(12),
-		.ctl_offs = 0x330,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"isp"},
-		.subsys_clk_prefix = "isp",
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x0DCC, 0x0DD0, 0x0DC8, 0x0DD8,
-				MT6853_TOP_AXI_PROT_EN_MM_2_ISP),
-			BUS_PROT_IGN(IFR_TYPE, 0x0DCC, 0x0DD0, 0x0DC8, 0x0DD8,
-				MT6853_TOP_AXI_PROT_EN_MM_2_ISP_2ND),
-		},
-	},
-	[MT6853_POWER_DOMAIN_ISP2] = {
-		.name = "isp2",
-		.sta_mask = BIT(13),
-		.ctl_offs = 0x334,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"isp2"},
-		.subsys_clk_prefix = "isp2",
-	},
-	[MT6853_POWER_DOMAIN_IPE] = {
-		.name = "ipe",
-		.sta_mask = BIT(14),
-		.ctl_offs = 0x338,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"ipe"},
-		.subsys_clk_prefix = "ipe",
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_IPE),
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_IPE_2ND),
-		},
-	},
-	[MT6853_POWER_DOMAIN_VDEC] = {
-		.name = "vdec",
-		.sta_mask = BIT(15),
-		.ctl_offs = 0x33C,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"vdec"},
-		.subsys_clk_prefix = "vdec",
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_VDEC),
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_VDEC_2ND),
-		},
-	},
-	[MT6853_POWER_DOMAIN_VENC] = {
-		.name = "venc",
-		.sta_mask = BIT(17),
-		.ctl_offs = 0x344,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"venc"},
-		.subsys_clk_prefix = "venc",
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_VENC),
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_VENC_2ND),
-		},
-	},
-	[MT6853_POWER_DOMAIN_DISP] = {
-		.name = "disp",
-		.sta_mask = BIT(20),
-		.ctl_offs = 0x350,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"disp", "mdp"},
-		.subsys_clk_prefix = "disp",
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_DISP),
-			BUS_PROT_IGN(IFR_TYPE, 0x0DCC, 0x0DD0, 0x0DC8, 0x0DD8,
-				MT6853_TOP_AXI_PROT_EN_MM_2_DISP),
-			BUS_PROT_IGN(IFR_TYPE, 0x02A0, 0x02A4, 0x0220, 0x0228,
-				MT6853_TOP_AXI_PROT_EN_DISP),
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_DISP_2ND),
-			BUS_PROT_IGN(IFR_TYPE, 0x0DCC, 0x0DD0, 0x0DC8, 0x0DD8,
-				MT6853_TOP_AXI_PROT_EN_MM_2_DISP_2ND),
-		},
-	},
-	[MT6853_POWER_DOMAIN_AUDIO] = {
-		.name = "audio",
-		.sta_mask = BIT(21),
-		.ctl_offs = 0x354,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"audio"},
-		.subsys_clk_prefix = "audio",
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x0714, 0x0718, 0x0710, 0x0724,
-				MT6853_TOP_AXI_PROT_EN_2_AUDIO),
-		},
-	},
-	[MT6853_POWER_DOMAIN_ADSP_DORMANT] = {
-		.name = "adsp_dormant",
-		.sta_mask = BIT(22),
-		.ctl_offs = 0x358,
-		.sram_slp_bits = GENMASK(9, 9),
-		.sram_slp_ack_bits = GENMASK(13, 13),
-		.basic_clk_name = {"adsp"},
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x0714, 0x0718, 0x0710, 0x0724,
-				MT6853_TOP_AXI_PROT_EN_2_ADSP_DORMANT),
-		},
-		.caps = MTK_SCPD_SRAM_ISO | MTK_SCPD_SRAM_SLP,
-	},
-	[MT6853_POWER_DOMAIN_CAM] = {
-		.name = "cam",
-		.sta_mask = BIT(23),
-		.ctl_offs = 0x35C,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.basic_clk_name = {"cam"},
-		.subsys_clk_prefix = "cam",
-		.bp_table = {
-			BUS_PROT_IGN(IFR_TYPE, 0x0714, 0x0718, 0x0710, 0x0724,
-				MT6853_TOP_AXI_PROT_EN_2_CAM),
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_CAM),
-			BUS_PROT_IGN(IFR_TYPE, 0x02A8, 0x02AC, 0x0250, 0x0258,
-				MT6853_TOP_AXI_PROT_EN_1_CAM),
-			BUS_PROT_IGN(IFR_TYPE, 0x02D4, 0x02D8, 0x02D0, 0x02EC,
-				MT6853_TOP_AXI_PROT_EN_MM_CAM_2ND),
-			BUS_PROT_IGN(IFR_TYPE, 0x0B84, 0x0B88, 0x0B80, 0x0B90,
-				MT6853_TOP_AXI_PROT_EN_VDNR_CAM),
-		},
-	},
-	[MT6853_POWER_DOMAIN_CAM_RAWA] = {
-		.name = "cam_rawa",
-		.sta_mask = BIT(24),
-		.ctl_offs = 0x360,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.subsys_clk_prefix = "cam_rawa",
-	},
-	[MT6853_POWER_DOMAIN_CAM_RAWB] = {
-		.name = "cam_rawb",
-		.sta_mask = BIT(25),
-		.ctl_offs = 0x0364,
-		.sram_pdn_bits = GENMASK(8, 8),
-		.sram_pdn_ack_bits = GENMASK(12, 12),
-		.subsys_clk_prefix = "cam_rawb",
-	},
-	[MT6853_POWER_DOMAIN_APU] = {
-		.name = "apu",
-		.caps = MTK_SCPD_APU_OPS,
-	},
-};
-
-static const struct scp_subdomain scp_subdomain_mt6853[] = {
-	{MT6853_POWER_DOMAIN_MFG0, MT6853_POWER_DOMAIN_MFG1},
-	{MT6853_POWER_DOMAIN_MFG1, MT6853_POWER_DOMAIN_MFG2},
-	{MT6853_POWER_DOMAIN_MFG1, MT6853_POWER_DOMAIN_MFG3},
-	{MT6853_POWER_DOMAIN_MFG1, MT6853_POWER_DOMAIN_MFG5},
-	{MT6853_POWER_DOMAIN_DISP, MT6853_POWER_DOMAIN_ISP},
-	{MT6853_POWER_DOMAIN_DISP, MT6853_POWER_DOMAIN_ISP2},
-	{MT6853_POWER_DOMAIN_DISP, MT6853_POWER_DOMAIN_IPE},
-	{MT6853_POWER_DOMAIN_DISP, MT6853_POWER_DOMAIN_VDEC},
-	{MT6853_POWER_DOMAIN_DISP, MT6853_POWER_DOMAIN_VENC},
-	{MT6853_POWER_DOMAIN_DISP, MT6853_POWER_DOMAIN_CAM},
-	{MT6853_POWER_DOMAIN_CAM, MT6853_POWER_DOMAIN_CAM_RAWA},
-	{MT6853_POWER_DOMAIN_CAM, MT6853_POWER_DOMAIN_CAM_RAWB},
 };
 
 /*
@@ -2315,19 +2661,6 @@ static const struct scp_domain_data scp_domain_data_mt8192[] = {
 				MT8192_TOP_AXI_PROT_EN_2_AUDIO),
 		},
 	},
-	[MT8192_POWER_DOMAIN_ADSP] = {
-		.name = "adsp",
-		.sta_mask = BIT(22),
-		.ctl_offs = 0x0358,
-		.sram_slp_bits = GENMASK(9, 9),
-		.sram_slp_ack_bits = GENMASK(13, 13),
-		.basic_clk_name = {"adsp"},
-		.bp_table = {
-			BUS_PROT(IFR_TYPE, 0x714, 0x718, 0x710, 0x724,
-				MT8192_TOP_AXI_PROT_EN_2_ADSP),
-		},
-		.caps = MTK_SCPD_SRAM_ISO | MTK_SCPD_SRAM_SLP,
-	},
 	[MT8192_POWER_DOMAIN_CAM] = {
 		.name = "cam",
 		.sta_mask = BIT(23),
@@ -2372,28 +2705,6 @@ static const struct scp_domain_data scp_domain_data_mt8192[] = {
 		.sram_pdn_bits = GENMASK(8, 8),
 		.sram_pdn_ack_bits = GENMASK(12, 12),
 		.subsys_clk_prefix = "cam_rawc",
-	},
-	/*
-	 * MT6873 shares most of MT8192's HW IP except modem.
-	 * So 6873 modem append to 8192's power domains.
-	 */
-	[MT6873_POWER_DOMAIN_MD] = {
-		.name = "md",
-		.sta_mask = BIT(0),
-		.ctl_offs = 0x0300,
-		.caps = MTK_SCPD_MD_OPS,
-		.extb_iso_offs = 0x398,
-		.extb_iso_bits = BIT(0) | BIT(1),
-		.bp_table = {
-			BUS_PROT(IFR_TYPE, 0x2a0, 0x2a4, 0x220, 0x228,
-				MT6873_TOP_AXI_PROT_EN_MD),
-			BUS_PROT(IFR_TYPE, 0xb84, 0xb88, 0xb80, 0xb90,
-				MT6873_TOP_AXI_PROT_EN_VDNR_MD),
-		},
-	},
-	[MT6873_POWER_DOMAIN_APU] = {
-		.name = "apu",
-		.caps = MTK_SCPD_APU_OPS,
 	},
 };
 
@@ -2446,28 +2757,6 @@ static const struct scp_soc_data mt6797_data = {
 		.pwr_sta_offs = SPM_PWR_STATUS_MT6797,
 		.pwr_sta2nd_offs = SPM_PWR_STATUS_2ND_MT6797
 	},
-};
-
-static const struct scp_soc_data mt6873_data = {
-	.domains = scp_domain_data_mt8192,
-	.num_domains = MT6873_POWER_DOMAIN_NR,
-	.subdomains = scp_subdomain_mt8192,
-	.num_subdomains = ARRAY_SIZE(scp_subdomain_mt8192),
-	.regs = {
-		.pwr_sta_offs = 0x016c,
-		.pwr_sta2nd_offs = 0x0170
-	}
-};
-
-static const struct scp_soc_data mt6853_data = {
-	.domains = scp_domain_data_mt6853,
-	.num_domains = MT6853_POWER_DOMAIN_NR,
-	.subdomains = scp_subdomain_mt6853,
-	.num_subdomains = ARRAY_SIZE(scp_subdomain_mt6853),
-	.regs = {
-		.pwr_sta_offs = 0x16C,
-		.pwr_sta2nd_offs = 0x170
-	}
 };
 
 static const struct scp_soc_data mt7622_data = {
@@ -2525,12 +2814,6 @@ static const struct of_device_id of_scpsys_match_tbl[] = {
 		.compatible = "mediatek,mt6797-scpsys",
 		.data = &mt6797_data,
 	}, {
-		.compatible = "mediatek,mt6853-scpsys",
-		.data = &mt6853_data,
-	}, {
-		.compatible = "mediatek,mt6873-scpsys",
-		.data = &mt6873_data,
-	}, {
 		.compatible = "mediatek,mt7622-scpsys",
 		.data = &mt7622_data,
 	}, {
@@ -2556,12 +2839,16 @@ static int scpsys_probe(struct platform_device *pdev)
 	int i, ret;
 
 	soc = of_device_get_match_data(&pdev->dev);
+	if (!soc)
+		return -EINVAL;
 
-	scp = init_scp(pdev, soc->domains, soc->num_domains, &soc->regs);
+	scp = init_scp(pdev, soc->domains, soc->num_domains, &soc->regs, bus_list, BUS_TYPE_NUM);
 	if (IS_ERR(scp))
 		return PTR_ERR(scp);
 
-	mtk_register_power_domains(pdev, scp, soc->num_domains);
+	ret = mtk_register_power_domains(pdev, scp, soc->num_domains);
+	if (ret)
+		return ret;
 
 	pd_data = &scp->pd_data;
 

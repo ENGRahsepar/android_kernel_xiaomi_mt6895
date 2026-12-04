@@ -74,7 +74,7 @@ static int devfreq_target(struct device *dev, unsigned long *rate,
 	apupw_dbg_pwr_tag_update(ad, *rate, volt);
 
 	if (regul_ops)
-		advfs_info(dev, "[%s] rate %luMhz volt %dmV\n",
+		advfs_info(dev, "[%s] rate %luMhz volt %lumV\n",
 				__func__, TOMHZ(*rate), TOMV(volt));
 	else
 		advfs_info(dev, "[%s] rate %luMhz\n", __func__, TOMHZ(*rate));
@@ -97,7 +97,7 @@ static int devfreq_curFreq(struct device *dev, unsigned long *freq)
 	}
 
 	if (!*freq)
-		advfs_err(dev, "[%s] fail, return %luMHz", TOMHZ(*freq));
+		advfs_warn(dev, "[%s] fail, return %luMHz", __func__, TOMHZ(*freq));
 	return 0;
 }
 
@@ -258,7 +258,7 @@ out:
 
 
 
-static int mdla_devfreq_remove(struct platform_device *pdev)
+static void mdla_devfreq_remove(struct platform_device *pdev)
 {
 	struct apu_dev *ad = platform_get_drvdata(pdev);
 
@@ -272,7 +272,6 @@ static int mdla_devfreq_remove(struct platform_device *pdev)
 	/* remove apu_device from list */
 	apu_del_devfreq(ad);
 	ad->plat_ops->uninit_devfreq(ad);
-	return 0;
 }
 
 static const struct apu_plat_data mt6873_mdla_data = {
@@ -286,6 +285,19 @@ static const struct apu_plat_data mt6873_mdla0_data = {
 	.user = MDLA0,
 	.bypass_target = 1,
 	.clkgp_name = "mt6873_mdla0",
+	.plat_ops_name = "mt68xx_platops",
+};
+
+static const struct apu_plat_data mt6877_mdla_data = {
+	.user = MDLA,
+	.clkgp_name = "mt6877_mdla",
+	.plat_ops_name = "mt68xx_platops",
+};
+
+static const struct apu_plat_data mt6877_mdla0_data = {
+	.user = MDLA0,
+	.bypass_target = 1,
+	.clkgp_name = "mt6877_mdla0",
 	.plat_ops_name = "mt68xx_platops",
 };
 
@@ -316,6 +328,8 @@ static const struct of_device_id mdla_devfreq_of_match[] = {
 	{ .compatible = "mtk688x,apumdla", .data = &mt688x_mdla_data },
 	{ .compatible = "mtk688x,apumdla0", .data = &mt688x_mdla0_data },
 	{ .compatible = "mtk688x,apumdla1", .data = &mt688x_mdla1_data },
+	{ .compatible = "mtk6877,apumdla", .data = &mt6877_mdla_data },
+	{ .compatible = "mtk6877,apumdla0", .data = &mt6877_mdla0_data },
 	{ },
 };
 

@@ -58,6 +58,9 @@
 #define R_CORE1_WDT_CFG		(scpreg.cfg_core1 + 0x0034)
 	#define V_INSTANT_WDT	0x80000000
 
+#define R_CORE0_WDT_CUR_VAL	(scpreg.cfg_core0 + 0x003c)
+#define R_CORE1_WDT_CUR_VAL	(scpreg.cfg_core1 + 0x003c)
+
 #define R_CORE0_STATUS			(scpreg.cfg_core0 + 0x0070)
 	#define B_CORE_GATED		(1 << 0)
 	#define B_CORE_HALT		(1 << 1)
@@ -205,6 +208,18 @@
 #define SCP_BUS_DBG_AW_TRACK30_L	(scpreg.bus_tracker + 0x3f0)
 #define SCP_BUS_DBG_AW_TRACK31_L	(scpreg.bus_tracker + 0x3f8)
 
+/* Bus treacker v2 */
+#define SCP_BUS_DBG_AR_TRACK_LOG	(scpreg.bus_tracker + 0x200)
+#define SCP_BUS_DBG_AR_TRACK_ID		(scpreg.bus_tracker + 0x300)
+#define SCP_BUS_DBG_AR_TRACK_L		(scpreg.bus_tracker + 0x400)
+#define SCP_BUS_DBG_AR_TRACK_H		(scpreg.bus_tracker + 0x600)
+#define SCP_BUS_DBG_AW_TRACK_LOG	(scpreg.bus_tracker + 0x800)
+#define SCP_BUS_DBG_AW_TRACK_ID		(scpreg.bus_tracker + 0x900)
+#define SCP_BUS_DBG_AW_TRACK_L		(scpreg.bus_tracker + 0xa00)
+#define SCP_BUS_DBG_AW_TRACK_H		(scpreg.bus_tracker + 0xc00)
+#define IRQ_STA_AR_1ST_TIMEOUT		(1 << 8)
+#define IRQ_STA_AW_1ST_TIMEOUT		(1 << 9)
+
 /* clk reg*/
 #define SCP_A_SLEEP_DEBUG_REG		(scpreg.clkctrl + 0x0028)
 #define SCP_CLK_CTRL_L1_SRAM_PD		(scpreg.clkctrl + 0x002C)
@@ -246,17 +261,17 @@
 #define R_CORE0_CACHE_RAM		(scpreg.l1cctrl + 0x00000)
 #define R_CORE1_CACHE_RAM		(scpreg.l1cctrl + 0x20000)
 
-/* scp region info */
-#define SCP_DRAM_RESV_EMBED		(0x7)
-#define SCP_DRAM_RESV_NO_EMBED(val)	(val & ~(SCP_DRAM_RESV_EMBED))
-
 /* INFRA_IRQ (always on register) */
+#define INFRA_IRQ_STA			(scpreg.scpsys + 0x0B10)
+	#define INFRA_IRQ_STA_OFS	(0x0B10)
 #define INFRA_IRQ_SET			(scpreg.scpsys + 0x0B14)
+	#define INFRA_IRQ_SET_OFS	(0x0B14)
 	#define AP_AWAKE_LOCK		(0)
 	#define AP_AWAKE_UNLOCK		(1)
 	#define CONNSYS_AWAKE_LOCK	(2)
 	#define CONNSYS_AWAKE_UNLOCK	(3)
 #define INFRA_IRQ_CLEAR			(scpreg.scpsys + 0x0B18)
+	#define INFRA_IRQ_CLEAR_OFS	(0x0B18)
 #define SCP_SYS_INFRA_MON		(scpreg.scpsys + 0x0D50)
 
 #endif

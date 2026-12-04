@@ -154,6 +154,7 @@ MINT32 _seninf_irq(MINT32 Irq, void *DeviceId, struct SENINF *pseninf)
 	unsigned int i = 0;
 	int ret = 0;
 	char str_prop_name[LENGTH_FOR_SNPRINTF];
+
 	seninf_max_num = pseninf->g_seninf_max_num_id;
 
 	memset(str_prop_name, 0, sizeof(str_prop_name));
@@ -166,7 +167,7 @@ MINT32 _seninf_irq(MINT32 Irq, void *DeviceId, struct SENINF *pseninf)
 
 	for (i = 0; i < seninf_max_num; i++) {
 		ret = snprintf(str_prop_name + strlen(str_prop_name),
-			LENGTH_FOR_SNPRINTF - strlen(str_prop_name), 
+			LENGTH_FOR_SNPRINTF - strlen(str_prop_name),
 			"0x%08x ",
 			SENINF_RD32(pseninf->pseninf_base[i] + 0x0Ac8));
 

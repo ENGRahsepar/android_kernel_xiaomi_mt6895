@@ -37,6 +37,7 @@
 #include <media/v4l2-device.h>
 #include <media/videobuf2-v4l2.h>
 #include <media/v4l2-ioctl.h>
+#include <linux/completion.h>
 #define KERNEL_DMA_BUFFER
 #ifdef KERNEL_DMA_BUFFER
 #include <media/videobuf2-memops.h>
@@ -249,6 +250,8 @@ const struct ISR_TABLE DPE_IRQ_CB_TBL[DPE_IRQ_TYPE_AMOUNT] = {
  *
  */
 /*  */
+struct completion DPEinit_done;
+
 typedef void (*tasklet_cb)(unsigned long);
 struct Tasklet_table {
 	tasklet_cb tkt_cb;
@@ -268,6 +271,7 @@ struct wakeup_source DPE_wake_lock;
 #endif
 static DEFINE_MUTEX(gDpeMutex);
 static DEFINE_MUTEX(gDpeDequeMutex);
+static DEFINE_MUTEX(MutexDPERef);
 #if IS_ENABLED(CONFIG_OF)
 struct DPE_device {
 	void __iomem *regs;
@@ -1199,13 +1203,17 @@ signed int dpe_enque_cb(struct frame *frames, void *req)
 	unsigned int Dpe_OutBuf_CONF = 0;
 	/*TODO: define engine request struct */
 	struct DPE_Request *_req;
-	struct DPE_Config *pDpeConfig;
+	struct DPE_Config *pDpeConfig __maybe_unused;
 	_req = (struct DPE_Request *) req;
 	if (frames == NULL || _req == NULL)
 		return -1;
 	/*TODO: m_ReqNum is FrmNum; FIFO only thus f starts from 0 */
 	ucnt = 0;
 	fcnt = _req->m_ReqNum;
+	if (fcnt > MAX_REQUEST_SIZE_PER_ENGINE) {
+		LOG_ERR("fcnt(%d) bigger than max req size(%d)", fcnt, MAX_REQUEST_SIZE_PER_ENGINE);
+		return -1;
+	}
 	for (f = 0; f < fcnt; f++) {
 		if (_req->m_pDpeConfig[ucnt].Dpe_DVSSettings.is_pd_mode) {
 			pd_frame_num =
@@ -1290,14 +1298,25 @@ signed int dpe_enque_cb(struct frame *frames, void *req)
 					_req->m_pDpeConfig[
 					ucnt].Dpe_DVSSettings.engHeight);
 				}
-				memcpy(frames[f+t].data,
-				&_req->m_pDpeConfig[ucnt],
-				sizeof(struct DPE_Config));
+				if ((frames[f+t].data != NULL) && (&_req->m_pDpeConfig[ucnt] != NULL)
+					&& (f+t) < MAX_FRAMES_PER_REQUEST) {
+					memcpy(frames[f+t].data,
+					&_req->m_pDpeConfig[ucnt],
+					sizeof(struct DPE_Config));
+				} else {
+					LOG_ERR("[enque cb] null frame pt\n");
+					return -1;
+				}
 			}
 			f += (t-1);
 		} else {
-			memcpy(frames[f].data, &_req->m_pDpeConfig[ucnt],
+			if ((frames[f].data != NULL) && (&_req->m_pDpeConfig[ucnt] != NULL)) {
+				memcpy(frames[f].data, &_req->m_pDpeConfig[ucnt],
 						sizeof(struct DPE_Config));
+			} else {
+				LOG_ERR("[enque cb] null frame pt\n");
+				return -1;
+			}
 		}
 		pDpeConfig = &_req->m_pDpeConfig[ucnt];
 		ucnt++;
@@ -1349,7 +1368,7 @@ signed int dpe_deque_cb(struct frame *frames, void *req)
 	_req->m_ReqNum = ucnt;
 	return 0;
 }
-void DPE_Config_DVS(struct DPE_Config *pDpeConfig,
+int DPE_Config_DVS(struct DPE_Config *pDpeConfig,
 	struct DPE_Kernel_Config *pConfigToKernel)
 {
 	unsigned int frmWidth = pDpeConfig->Dpe_DVSSettings.frmWidth;
@@ -1379,15 +1398,26 @@ void DPE_Config_DVS(struct DPE_Config *pDpeConfig,
 	pDpeConfig->Dpe_InBuf_SrcImg_Y_L, pDpeConfig->Dpe_InBuf_SrcImg_Y_R,
 	pDpeConfig->Dpe_InBuf_ValidMap_L, pDpeConfig->Dpe_InBuf_ValidMap_R,
 	pDpeConfig->Dpe_OutBuf_CONF, pDpeConfig->Dpe_OutBuf_OCC);
-	if ((frmWidth % 16 != 0))
+	if ((frmWidth == 0) || (frmHeight == 0)) {
+		LOG_ERR("frame width or height is zero w(%d)/h(%d)\n", frmWidth, frmHeight);
+		return -1;
+	}
+	if ((frmWidth % 16 != 0)) {
 		LOG_ERR("frame width is not 16 byte align w(%d)\n", frmWidth);
-	if ((frmHeight % 2 != 0))
+		return -1;
+	}
+	if ((frmHeight % 2 != 0)) {
 		LOG_ERR("frame height is not 2 byte align h(%d)\n", frmHeight);
-	if ((occWidth % 16 != 0))
+		return -1;
+	}
+	if ((occWidth % 16 != 0)) {
 		LOG_ERR("occ width is not 16 byte align w(%d)\n", occWidth);
+		return -1;
+	}
 	if (L_engStartX < R_engStartX) {
 		LOG_ERR("L_engStartX(%d) < R_engStartX(%d)\n",
 		L_engStartX, R_engStartX);
+		return -1;
 	}
 if (pDpeConfig->Dpe_engineSelect == MODE_DVS_DVP_BOTH) {
 	pConfigToKernel->DVS_CTRL00 =
@@ -1468,23 +1498,31 @@ if (pDpeConfig->Dpe_engineSelect == MODE_DVS_DVP_BOTH) {
 	if (pDpeConfig->Dpe_InBuf_SrcImg_Y_L != 0x0) {
 		pConfigToKernel->DVS_SRC_05_L_FRM0 =
 		pDpeConfig->Dpe_InBuf_SrcImg_Y_L;
-	} else
+	} else {
 		LOG_ERR("No Left Src Image Y!\n");
+		return -1;
+	}
 	if (pDpeConfig->Dpe_InBuf_SrcImg_Y_R != 0x0) {
 		pConfigToKernel->DVS_SRC_09_R_FRM0 =
 		pDpeConfig->Dpe_InBuf_SrcImg_Y_R;
-	} else
+	} else {
 		LOG_ERR("No Right Src Image Y!\n");
+		return -1;
+	}
 	if (pDpeConfig->Dpe_InBuf_ValidMap_L != 0x0) {
 		pConfigToKernel->DVS_SRC_13_L_VMAP0 =
 		pDpeConfig->Dpe_InBuf_ValidMap_L;
-	} else
+	} else {
 		LOG_ERR("No Left Valid Map!\n");
+		return -1;
+	}
 	if (pDpeConfig->Dpe_InBuf_ValidMap_R != 0x0) {
 		pConfigToKernel->DVS_SRC_17_R_VMAP0 =
 		pDpeConfig->Dpe_InBuf_ValidMap_R;
-	} else
+	} else {
 		LOG_ERR("No Right Valid Map!\n");
+		return -1;
+	}
 #ifdef KERNEL_DMA_BUFFER
 pConfigToKernel->DVS_SRC_21_INTER_MEDV =
 ((uintptr_t)g_dpewb_dvme_int_Buffer_pa & 0xffffffff);
@@ -1492,19 +1530,25 @@ pConfigToKernel->DVS_SRC_21_INTER_MEDV =
 	if (pDpeConfig->DVS_SRC_21_INTER_MEDV != 0x0) {
 		pConfigToKernel->DVS_SRC_21_INTER_MEDV =
 		pDpeConfig->DVS_SRC_21_INTER_MEDV;
-	} else
+	} else {
 		LOG_ERR("No DVS DVS_SRC_21_INTER_MEDV Buffer!\n");
+		return -1;
+	}
 #endif
 	if (pDpeConfig->Dpe_OutBuf_OCC != 0x0) {
 		pConfigToKernel->DVS_SRC_26_OCCDV0 =
 		pDpeConfig->Dpe_OutBuf_OCC;
-	} else
+	} else {
 		LOG_ERR("No DVS OCC Output Buffer!\n");
+		return -1;
+	}
 	if (pDpeConfig->Dpe_OutBuf_CONF != 0x0) {
 		pConfigToKernel->DVS_SRC_30_DCV_CONF0 =
 		pDpeConfig->Dpe_OutBuf_CONF;
-	} else
+	} else {
 		LOG_ERR("No DVS CONF Output Buffer!\n");
+		return -1;
+	}
 #ifdef KERNEL_DMA_BUFFER
 pConfigToKernel->DVS_SRC_34_DCV_L_FRM0 =
 ((uintptr_t)g_dpewb_cost_int_Buffer_pa & 0xffffffff);
@@ -1512,15 +1556,19 @@ pConfigToKernel->DVS_SRC_34_DCV_L_FRM0 =
 	if (pDpeConfig->DVS_SRC_34_DCV_L_FRM0 != 0x0) {
 		pConfigToKernel->DVS_SRC_34_DCV_L_FRM0 =
 		pDpeConfig->DVS_SRC_34_DCV_L_FRM0;
-	} else
+	} else {
 		LOG_ERR("No DVS DVS_SRC_34_DCV_L_FRM0 Buffer!\n");
+		return -1;
+	}
 #endif
 	if (pDpeConfig->Dpe_is16BitMode != 0) {
 		if (pDpeConfig->Dpe_OutBuf_OCC_Ext != 0x0) {
 			pConfigToKernel->DVS_SRC_42_OCCDV_EXT0 =
 			pDpeConfig->Dpe_OutBuf_OCC_Ext;
-		} else
+		} else {
 			LOG_ERR("No DVS Ext Output Buffer!\n");
+			return -1;
+		}
 	}
 	if (pDpeConfig->Dpe_DVSSettings.is_pd_mode) {
 		pConfigToKernel->DVS_PD_SRC_00_L_FRM0 =
@@ -1537,19 +1585,20 @@ pConfigToKernel->DVS_SRC_34_DCV_L_FRM0 =
 		}
 	} else
 		pConfigToKernel->DVS_PD_SRC_00_L_FRM0 = 0x0;
-	memcpy(&pConfigToKernel->DVS_ME_00,
+	memcpy(&pConfigToKernel->TuningBuf_ME,
 	&pDpeConfig->Dpe_DVSSettings.TuningBuf_ME,
 	sizeof(pDpeConfig->Dpe_DVSSettings.TuningBuf_ME));
-	memcpy(&pConfigToKernel->DVS_OCC_PQ_0,
+	memcpy(&pConfigToKernel->TuningBuf_OCC,
 	&pDpeConfig->Dpe_DVSSettings.TuningBuf_OCC,
 	sizeof(pDpeConfig->Dpe_DVSSettings.TuningBuf_OCC));
+	return 0;
 }
-void DPE_Config_DVP(struct DPE_Config *pDpeConfig,
+int DPE_Config_DVP(struct DPE_Config *pDpeConfig,
 	struct DPE_Kernel_Config *pConfigToKernel)
 {
 	unsigned int frmWidth, frmHeight, engWidth, engHeight;
 	unsigned int occWidth, occHeight;
-	unsigned int engStartX, engStartY, occStartX, occStartY, pitch;
+	unsigned int engStartX, engStartY, occStartX, occStartY __maybe_unused, pitch;
 	unsigned int engStart_offset_Y, engStart_offset_C;
 	engStartX = pDpeConfig->Dpe_DVPSettings.engStart_x;
 	engStartY = pDpeConfig->Dpe_DVPSettings.engStart_y;
@@ -1565,11 +1614,15 @@ void DPE_Config_DVP(struct DPE_Config *pDpeConfig,
 	pitch = ALIGN16(pDpeConfig->Dpe_DVPSettings.frmWidth) >> 4;
 	engStart_offset_Y = engStartY * (pitch << 4);
 	engStart_offset_C = engStart_offset_Y >> 1;
-	if ((occWidth % 16 != 0))
+	if ((occWidth % 16 != 0)) {
 		LOG_ERR("occ width is not 16 byte align w (%d)\n", occWidth);
+		return -1;
+	}
 	if (pDpeConfig->Dpe_is16BitMode &&
-	pDpeConfig->Dpe_DVPSettings.SubModule_EN.wmf_hf_en)
+	pDpeConfig->Dpe_DVPSettings.SubModule_EN.wmf_hf_en) {
 		LOG_ERR("WMF should not enable in 16 bit mode\n");
+		return -1;
+	}
 // If hf rounds is odd, nb_rounds can't use.
 if (pDpeConfig->Dpe_DVPSettings.SubModule_EN.asf_hf_rounds % 2)
 	pDpeConfig->Dpe_DVPSettings.SubModule_EN.asf_nb_rounds = 0;
@@ -1607,32 +1660,42 @@ pConfigToKernel->DVP_CTRL04 =
 			pConfigToKernel->DVP_SRC_05_Y_FRM0 =
 			(unsigned int)pDpeConfig->Dpe_InBuf_SrcImg_Y +
 			(engStart_offset_Y);
-		} else
+		} else {
 			LOG_ERR("No DVP Right Src Image Y!\n");
+			return -1;
+		}
 	} else if (pDpeConfig->Dpe_DVPSettings.mainEyeSel == LEFT) {
 		if (pDpeConfig->Dpe_InBuf_SrcImg_Y != 0x0) {
 			pConfigToKernel->DVP_SRC_05_Y_FRM0 =
 			(unsigned int)pDpeConfig->Dpe_InBuf_SrcImg_Y +
 			(engStart_offset_Y);
-		} else
+		} else {
 			LOG_ERR("No DVP Left Src Image Y!\n");
+			return -1;
+		}
 	}
 	if (pDpeConfig->Dpe_InBuf_SrcImg_C != 0x0) {
 		pConfigToKernel->DVP_SRC_09_C_FRM0 =
 		(unsigned int)pDpeConfig->Dpe_InBuf_SrcImg_C +
 		(engStart_offset_C);
-	} else
+	} else {
 		LOG_ERR("No Src Image C!\n");
+		return -1;
+	}
 	if (pDpeConfig->Dpe_InBuf_OCC != 0x0) {
 		pConfigToKernel->DVP_SRC_13_OCCDV0 =
 		(unsigned int)pDpeConfig->Dpe_InBuf_OCC;
-	} else
+	} else {
 		LOG_ERR("No DVP OCC In!\n");
+		return -1;
+	}
 	if (pDpeConfig->Dpe_OutBuf_CRM != 0x0) {
 		pConfigToKernel->DVP_SRC_17_CRM =
 		(unsigned int)pDpeConfig->Dpe_OutBuf_CRM;
-	} else
+	} else {
 		LOG_ERR("No CRM Output Buffer!\n");
+		return -1;
+	}
 #ifdef KERNEL_DMA_BUFFER
 pConfigToKernel->DVP_SRC_18_ASF_RMDV =
 ((uintptr_t)g_dpewb_asfrm_Buffer_pa & 0xffffffff);
@@ -1640,19 +1703,25 @@ pConfigToKernel->DVP_SRC_18_ASF_RMDV =
 	if (pDpeConfig->DVP_SRC_18_ASF_RMDV != 0x0) {
 		pConfigToKernel->DVP_SRC_18_ASF_RMDV =
 		pDpeConfig->DVP_SRC_18_ASF_RMDV;
-	} else
+	} else {
 		LOG_ERR("No DVS DVP_SRC_18_ASF_RMDV Buffer!\n");
+		return -1;
+	}
 #endif
 	if (pDpeConfig->Dpe_OutBuf_ASF_RD != 0x0) {
 		pConfigToKernel->DVP_SRC_19_ASF_RDDV =
 		(unsigned int)pDpeConfig->Dpe_OutBuf_ASF_RD;
-	} else
+	} else {
 		LOG_ERR("No ASF_RD Output Buffer!\n");
+		return -1;
+	}
 	if (pDpeConfig->Dpe_OutBuf_ASF_HF != 0x0) {
 		pConfigToKernel->DVP_SRC_20_ASF_DV0 =
 		(unsigned int)pDpeConfig->Dpe_OutBuf_ASF_HF;
-	} else
+	} else {
 		LOG_ERR("No ASF Output Buffer!\n");
+		return -1;
+	}
 if (pDpeConfig->Dpe_is16BitMode == 0) {
 	#ifdef KERNEL_DMA_BUFFER
 	pConfigToKernel->DVP_SRC_24_WMF_HFDV =
@@ -1661,22 +1730,27 @@ if (pDpeConfig->Dpe_is16BitMode == 0) {
 	if (pDpeConfig->DVP_SRC_24_WMF_HFDV != 0x0) {
 		pConfigToKernel->DVP_SRC_24_WMF_HFDV =
 		pDpeConfig->DVP_SRC_24_WMF_HFDV;
-	} else
+	} else {
 		LOG_ERR("No DVS DVP_SRC_24_WMF_HFDV Buffer!\n");
+		return -1;
+	}
 	#endif
 	if (pDpeConfig->Dpe_OutBuf_WMF_FILT != 0x0) {
 		pConfigToKernel->DVP_SRC_25_WMF_DV0 =
 		(unsigned int)pDpeConfig->Dpe_OutBuf_WMF_FILT;
 	} else {
 		LOG_ERR("No WMF Output Buffer!\n");
+		return -1;
 	}
 }
 	if (pDpeConfig->Dpe_is16BitMode != 0) {
 		if (pDpeConfig->Dpe_InBuf_OCC_Ext != 0x0) {
 			pConfigToKernel->DVP_EXT_SRC_13_OCCDV0 =
 			(unsigned int)pDpeConfig->Dpe_InBuf_OCC_Ext;
-		} else
+		} else {
 			LOG_ERR("No DVP Ext OCC Input Buffer!\n");
+			return -1;
+		}
 #ifdef KERNEL_DMA_BUFFER
 pConfigToKernel->DVP_EXT_SRC_18_ASF_RMDV =
 ((uintptr_t)g_dpewb_asfrmext_Buffer_pa & 0xffffffff);
@@ -1684,23 +1758,30 @@ pConfigToKernel->DVP_EXT_SRC_18_ASF_RMDV =
 		if (pDpeConfig->DVP_EXT_SRC_18_ASF_RMDV != 0x0) {
 			pConfigToKernel->DVP_EXT_SRC_18_ASF_RMDV =
 			pDpeConfig->DVP_EXT_SRC_18_ASF_RMDV;
-		} else
+		} else {
 			LOG_ERR("No DVS DVP_EXT_SRC_18_ASF_RMDV Buffer!\n");
+			return -1;
+		}
 #endif
 		if (pDpeConfig->Dpe_OutBuf_ASF_RD_Ext != 0x0) {
 			pConfigToKernel->DVP_EXT_SRC_19_ASF_RDDV =
 			(unsigned int)pDpeConfig->Dpe_OutBuf_ASF_RD_Ext;
-		} else
+		} else {
 			LOG_ERR("No ASF_RD_EXT Output Buffer!\n");
+			return -1;
+		}
 		if (pDpeConfig->Dpe_OutBuf_ASF_HF_Ext != 0x0) {
 			pConfigToKernel->DVP_EXT_SRC_20_ASF_DV0 =
 			(unsigned int)pDpeConfig->Dpe_OutBuf_ASF_HF_Ext;
-		} else
+		} else {
 			LOG_ERR("No DVP Ext ASF Output Buffer!\n");
+			return -1;
+		}
 	}
-	memcpy(&pConfigToKernel->DVP_CORE_00,
+	memcpy(&pConfigToKernel->TuningBuf_CORE,
 	&pDpeConfig->Dpe_DVPSettings.TuningBuf_CORE,
 	sizeof(pDpeConfig->Dpe_DVPSettings.TuningBuf_CORE));
+	return 0;
 }
 void DPE_DumpUserSpaceReg(struct DPE_Kernel_Config *pDpeConfig)
 {
@@ -1791,37 +1872,37 @@ void DPE_DumpUserSpaceReg(struct DPE_Kernel_Config *pDpeConfig)
 	pDpeConfig->DVS_PD_SRC_18_DCV_CONF2);
 	LOG_INF("DVS_PD_SRC_19 = 0x%08X\n",
 	pDpeConfig->DVS_PD_SRC_19_DCV_CONF3);
-	LOG_INF("DVS_ME_00 = 0x%08X\n", pDpeConfig->DVS_ME_00);
-	LOG_INF("DVS_ME_01 = 0x%08X\n", pDpeConfig->DVS_ME_01);
-	LOG_INF("DVS_ME_02 = 0x%08X\n", pDpeConfig->DVS_ME_02);
-	LOG_INF("DVS_ME_03 = 0x%08X\n", pDpeConfig->DVS_ME_03);
-	LOG_INF("DVS_ME_04 = 0x%08X\n", pDpeConfig->DVS_ME_04);
-	LOG_INF("DVS_ME_05 = 0x%08X\n", pDpeConfig->DVS_ME_05);
-	LOG_INF("DVS_ME_06 = 0x%08X\n", pDpeConfig->DVS_ME_06);
-	LOG_INF("DVS_ME_07 = 0x%08X\n", pDpeConfig->DVS_ME_07);
-	LOG_INF("DVS_ME_08 = 0x%08X\n", pDpeConfig->DVS_ME_08);
-	LOG_INF("DVS_ME_09 = 0x%08X\n", pDpeConfig->DVS_ME_09);
-	LOG_INF("DVS_ME_10 = 0x%08X\n", pDpeConfig->DVS_ME_10);
-	LOG_INF("DVS_ME_11 = 0x%08X\n", pDpeConfig->DVS_ME_11);
-	LOG_INF("DVS_ME_12 = 0x%08X\n", pDpeConfig->DVS_ME_12);
-	LOG_INF("DVS_ME_13 = 0x%08X\n", pDpeConfig->DVS_ME_13);
-	LOG_INF("DVS_ME_14 = 0x%08X\n", pDpeConfig->DVS_ME_14);
-	LOG_INF("DVS_ME_15 = 0x%08X\n", pDpeConfig->DVS_ME_15);
-	LOG_INF("DVS_ME_16 = 0x%08X\n", pDpeConfig->DVS_ME_16);
-	LOG_INF("DVS_ME_17 = 0x%08X\n", pDpeConfig->DVS_ME_17);
-	LOG_INF("DVS_ME_18 = 0x%08X\n", pDpeConfig->DVS_ME_18);
-	LOG_INF("DVS_ME_19 = 0x%08X\n", pDpeConfig->DVS_ME_19);
-	LOG_INF("DVS_ME_20 = 0x%08X\n", pDpeConfig->DVS_ME_20);
-	LOG_INF("DVS_ME_21 = 0x%08X\n", pDpeConfig->DVS_ME_21);
-	LOG_INF("DVS_ME_22 = 0x%08X\n", pDpeConfig->DVS_ME_22);
-	LOG_INF("DVS_ME_23 = 0x%08X\n", pDpeConfig->DVS_ME_23);
-	LOG_INF("DVS_ME_24 = 0x%08X\n", pDpeConfig->DVS_ME_24);
-	LOG_INF("DVS_OCC_PQ_0 = 0x%08X\n", pDpeConfig->DVS_OCC_PQ_0);
-	LOG_INF("DVS_OCC_PQ_1 = 0x%08X\n", pDpeConfig->DVS_OCC_PQ_1);
-	LOG_INF("DVS_OCC_PQ_2 = 0x%08X\n", pDpeConfig->DVS_OCC_PQ_2);
-	LOG_INF("DVS_OCC_PQ_3 = 0x%08X\n", pDpeConfig->DVS_OCC_PQ_3);
-	LOG_INF("DVS_OCC_PQ_4 = 0x%08X\n", pDpeConfig->DVS_OCC_PQ_4);
-	LOG_INF("DVS_OCC_PQ_5 = 0x%08X\n", pDpeConfig->DVS_OCC_PQ_5);
+	LOG_INF("DVS_ME_00 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_00);
+	LOG_INF("DVS_ME_01 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_01);
+	LOG_INF("DVS_ME_02 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_02);
+	LOG_INF("DVS_ME_03 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_03);
+	LOG_INF("DVS_ME_04 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_04);
+	LOG_INF("DVS_ME_05 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_05);
+	LOG_INF("DVS_ME_06 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_06);
+	LOG_INF("DVS_ME_07 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_07);
+	LOG_INF("DVS_ME_08 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_08);
+	LOG_INF("DVS_ME_09 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_09);
+	LOG_INF("DVS_ME_10 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_10);
+	LOG_INF("DVS_ME_11 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_11);
+	LOG_INF("DVS_ME_12 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_12);
+	LOG_INF("DVS_ME_13 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_13);
+	LOG_INF("DVS_ME_14 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_14);
+	LOG_INF("DVS_ME_15 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_15);
+	LOG_INF("DVS_ME_16 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_16);
+	LOG_INF("DVS_ME_17 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_17);
+	LOG_INF("DVS_ME_18 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_18);
+	LOG_INF("DVS_ME_19 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_19);
+	LOG_INF("DVS_ME_20 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_20);
+	LOG_INF("DVS_ME_21 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_21);
+	LOG_INF("DVS_ME_22 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_22);
+	LOG_INF("DVS_ME_23 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_23);
+	LOG_INF("DVS_ME_24 = 0x%08X\n", pDpeConfig->TuningBuf_ME.DVS_ME_24);
+	LOG_INF("DVS_OCC_PQ_0 = 0x%08X\n", pDpeConfig->TuningBuf_OCC.DVS_OCC_PQ_0);
+	LOG_INF("DVS_OCC_PQ_1 = 0x%08X\n", pDpeConfig->TuningBuf_OCC.DVS_OCC_PQ_1);
+	LOG_INF("DVS_OCC_PQ_2 = 0x%08X\n", pDpeConfig->TuningBuf_OCC.DVS_OCC_PQ_2);
+	LOG_INF("DVS_OCC_PQ_3 = 0x%08X\n", pDpeConfig->TuningBuf_OCC.DVS_OCC_PQ_3);
+	LOG_INF("DVS_OCC_PQ_4 = 0x%08X\n", pDpeConfig->TuningBuf_OCC.DVS_OCC_PQ_4);
+	LOG_INF("DVS_OCC_PQ_5 = 0x%08X\n", pDpeConfig->TuningBuf_OCC.DVS_OCC_PQ_5);
 	LOG_INF("DVP_CTRL00 = 0x%08X\n", pDpeConfig->DVP_CTRL00);
 	LOG_INF("DVP_CTRL01 = 0x%08X\n", pDpeConfig->DVP_CTRL01);
 	LOG_INF("DVP_CTRL02 = 0x%08X\n", pDpeConfig->DVP_CTRL02);
@@ -1858,22 +1939,22 @@ void DPE_DumpUserSpaceReg(struct DPE_Kernel_Config *pDpeConfig)
 	LOG_INF("DVP_SRC_26 = 0x%08X\n", pDpeConfig->DVP_SRC_26_WMF_DV1);
 	LOG_INF("DVP_SRC_27 = 0x%08X\n", pDpeConfig->DVP_SRC_27_WMF_DV2);
 	LOG_INF("DVP_SRC_28 = 0x%08X\n", pDpeConfig->DVP_SRC_28_WMF_DV3);
-	LOG_INF("DVP_CORE_00 = 0x%08X\n", pDpeConfig->DVP_CORE_00);
-	LOG_INF("DVP_CORE_01 = 0x%08X\n", pDpeConfig->DVP_CORE_01);
-	LOG_INF("DVP_CORE_02 = 0x%08X\n", pDpeConfig->DVP_CORE_02);
-	LOG_INF("DVP_CORE_03 = 0x%08X\n", pDpeConfig->DVP_CORE_03);
-	LOG_INF("DVP_CORE_04 = 0x%08X\n", pDpeConfig->DVP_CORE_04);
-	LOG_INF("DVP_CORE_05 = 0x%08X\n", pDpeConfig->DVP_CORE_05);
-	LOG_INF("DVP_CORE_06 = 0x%08X\n", pDpeConfig->DVP_CORE_06);
-	LOG_INF("DVP_CORE_07 = 0x%08X\n", pDpeConfig->DVP_CORE_07);
-	LOG_INF("DVP_CORE_08 = 0x%08X\n", pDpeConfig->DVP_CORE_08);
-	LOG_INF("DVP_CORE_09 = 0x%08X\n", pDpeConfig->DVP_CORE_09);
-	LOG_INF("DVP_CORE_10 = 0x%08X\n", pDpeConfig->DVP_CORE_10);
-	LOG_INF("DVP_CORE_11 = 0x%08X\n", pDpeConfig->DVP_CORE_11);
-	LOG_INF("DVP_CORE_12 = 0x%08X\n", pDpeConfig->DVP_CORE_12);
-	LOG_INF("DVP_CORE_13 = 0x%08X\n", pDpeConfig->DVP_CORE_13);
-	LOG_INF("DVP_CORE_14 = 0x%08X\n", pDpeConfig->DVP_CORE_14);
-	LOG_INF("DVP_CORE_15 = 0x%08X\n", pDpeConfig->DVP_CORE_15);
+	LOG_INF("DVP_CORE_00 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_00);
+	LOG_INF("DVP_CORE_01 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_01);
+	LOG_INF("DVP_CORE_02 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_02);
+	LOG_INF("DVP_CORE_03 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_03);
+	LOG_INF("DVP_CORE_04 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_04);
+	LOG_INF("DVP_CORE_05 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_05);
+	LOG_INF("DVP_CORE_06 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_06);
+	LOG_INF("DVP_CORE_07 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_07);
+	LOG_INF("DVP_CORE_08 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_08);
+	LOG_INF("DVP_CORE_09 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_09);
+	LOG_INF("DVP_CORE_10 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_10);
+	LOG_INF("DVP_CORE_11 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_11);
+	LOG_INF("DVP_CORE_12 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_12);
+	LOG_INF("DVP_CORE_13 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_13);
+	LOG_INF("DVP_CORE_14 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_14);
+	LOG_INF("DVP_CORE_15 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_15);
 	LOG_INF("DVP_SRC_CTRL = 0x%08X\n", pDpeConfig->DVP_SRC_CTRL);
 	LOG_INF("DVP_CRC_CTRL = 0x%08X\n", pDpeConfig->DVP_CRC_CTRL);
 	LOG_INF("DVP_DRAM_ULT = 0x%08X\n", pDpeConfig->DVP_DRAM_ULT);
@@ -1898,27 +1979,27 @@ void DPE_DumpUserSpaceReg(struct DPE_Kernel_Config *pDpeConfig)
 		pDpeConfig->DVP_EXT_SRC_22_ASF_DV2);
 	LOG_INF("DVP_EXT_SRC_23_ASF_DV3 = 0x%08X\n",
 		pDpeConfig->DVP_EXT_SRC_23_ASF_DV3);
-	LOG_INF("DVP_CORE_00 = 0x%08X\n", pDpeConfig->DVP_CORE_00);
-	LOG_INF("DVP_CORE_01 = 0x%08X\n", pDpeConfig->DVP_CORE_01);
-	LOG_INF("DVP_CORE_02 = 0x%08X\n", pDpeConfig->DVP_CORE_02);
-	LOG_INF("DVP_CORE_03 = 0x%08X\n", pDpeConfig->DVP_CORE_03);
-	LOG_INF("DVP_CORE_04 = 0x%08X\n", pDpeConfig->DVP_CORE_04);
-	LOG_INF("DVP_CORE_05 = 0x%08X\n", pDpeConfig->DVP_CORE_05);
-	LOG_INF("DVP_CORE_06 = 0x%08X\n", pDpeConfig->DVP_CORE_06);
-	LOG_INF("DVP_CORE_07 = 0x%08X\n", pDpeConfig->DVP_CORE_07);
-	LOG_INF("DVP_CORE_08 = 0x%08X\n", pDpeConfig->DVP_CORE_08);
-	LOG_INF("DVP_CORE_09 = 0x%08X\n", pDpeConfig->DVP_CORE_09);
-	LOG_INF("DVP_CORE_10 = 0x%08X\n", pDpeConfig->DVP_CORE_10);
-	LOG_INF("DVP_CORE_11 = 0x%08X\n", pDpeConfig->DVP_CORE_11);
-	LOG_INF("DVP_CORE_12 = 0x%08X\n", pDpeConfig->DVP_CORE_12);
-	LOG_INF("DVP_CORE_13 = 0x%08X\n", pDpeConfig->DVP_CORE_13);
-	LOG_INF("DVP_CORE_14 = 0x%08X\n", pDpeConfig->DVP_CORE_14);
-	LOG_INF("DVP_CORE_15 = 0x%08X\n", pDpeConfig->DVP_CORE_15);
+	LOG_INF("DVP_CORE_00 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_00);
+	LOG_INF("DVP_CORE_01 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_01);
+	LOG_INF("DVP_CORE_02 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_02);
+	LOG_INF("DVP_CORE_03 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_03);
+	LOG_INF("DVP_CORE_04 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_04);
+	LOG_INF("DVP_CORE_05 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_05);
+	LOG_INF("DVP_CORE_06 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_06);
+	LOG_INF("DVP_CORE_07 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_07);
+	LOG_INF("DVP_CORE_08 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_08);
+	LOG_INF("DVP_CORE_09 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_09);
+	LOG_INF("DVP_CORE_10 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_10);
+	LOG_INF("DVP_CORE_11 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_11);
+	LOG_INF("DVP_CORE_12 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_12);
+	LOG_INF("DVP_CORE_13 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_13);
+	LOG_INF("DVP_CORE_14 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_14);
+	LOG_INF("DVP_CORE_15 = 0x%08X\n", pDpeConfig->TuningBuf_CORE.DVP_CORE_15);
 }
 static void mmu_release(struct tee_mmu *mmu)
 {
 	if (mmu->dma_buf)	{
-		dma_buf_unmap_attachment(mmu->attach, mmu->sgt,
+		dma_buf_unmap_attachment_unlocked(mmu->attach, mmu->sgt,
 		DMA_BIDIRECTIONAL);
 		dma_buf_detach(mmu->dma_buf, mmu->attach);
 		dma_buf_put(mmu->dma_buf);
@@ -1934,19 +2015,7 @@ void cmdq_cb_destroy(struct cmdq_cb_data data)
 		kfree((struct tee_mmu *)data.data);
 	}
 }
-struct sg_table *dpe_dma_buf_map_attachment(struct dma_buf_attachment *attach,
-					enum dma_data_direction direction)
-{
-	struct sg_table *sg_table;
 
-	might_sleep();
-	if (WARN_ON(!attach || !attach->dmabuf))
-		return ERR_PTR(-EINVAL);
-	sg_table = attach->dmabuf->ops->map_dma_buf(attach, direction);
-	if (!sg_table)
-		sg_table = ERR_PTR(-ENOMEM);
-	return sg_table;
-}
 static bool dpe_get_dma_buffer(struct tee_mmu *mmu, int fd)
 {
 	struct dma_buf *buf;
@@ -1960,7 +2029,7 @@ static bool dpe_get_dma_buffer(struct tee_mmu *mmu, int fd)
 	mmu->attach = dma_buf_attach(mmu->dma_buf, gdev);
 	if (IS_ERR(mmu->attach))
 		goto err_attach;
-	mmu->sgt = dma_buf_map_attachment(mmu->attach,
+	mmu->sgt = dma_buf_map_attachment_unlocked(mmu->attach,
 	DMA_BIDIRECTIONAL);
 	if (IS_ERR(mmu->sgt))
 		goto err_map;
@@ -1976,6 +2045,7 @@ signed int CmdqDPEHW(struct frame *frame)
 	struct DPE_Kernel_Config *pDpeConfig;
 	struct DPE_Kernel_Config DpeConfig;
 	struct DPE_Config *pDpeUserConfig;
+	int result = 0;
 	struct tee_mmu mmu;
 	struct tee_mmu *records = NULL;
 	unsigned int success = 0;
@@ -2006,6 +2076,10 @@ signed int CmdqDPEHW(struct frame *frame)
 /************** Pass User info to DPE_Kernel_Config **************/
 	if (pDpeUserConfig->use_fd == 1) {
 		records = kzalloc(sizeof(struct tee_mmu)*NUM_BASEADDR, GFP_KERNEL);
+		if (!records) {
+			LOG_ERR("kzalloc fail\n");
+			return -ENOMEM;
+		}
 		success = dpe_get_dma_buffer(&mmu,
 		pDpeUserConfig->DPE_DMapSettings.Dpe_InBuf_SrcImg_YL_fd);
 		if (success) {
@@ -2178,16 +2252,37 @@ signed int CmdqDPEHW(struct frame *frame)
 	}
 
 	if (pDpeUserConfig->Dpe_engineSelect == MODE_DVS_DVP_BOTH) {
-		DPE_Config_DVS(pDpeUserConfig, pDpeConfig);
-		DPE_Config_DVP(pDpeUserConfig, pDpeConfig);
+		result = DPE_Config_DVS(pDpeUserConfig, pDpeConfig);
+		if (result != 0) {
+			kfree(records);
+			return -1;
+		}
+		result = DPE_Config_DVP(pDpeUserConfig, pDpeConfig);
+		if (result != 0) {
+			kfree(records);
+			return -1;
+		}
 		pDpeConfig->DPE_MODE = 0;
 	} else if (pDpeUserConfig->Dpe_engineSelect == MODE_DVS_ONLY) {
-		DPE_Config_DVS(pDpeUserConfig, pDpeConfig);
+		result = DPE_Config_DVS(pDpeUserConfig, pDpeConfig);
+		if (result != 0) {
+			kfree(records);
+			return -1;
+		}
 		pDpeConfig->DPE_MODE = 1;
 	} else if (pDpeUserConfig->Dpe_engineSelect == MODE_DVP_ONLY) {
-		DPE_Config_DVP(pDpeUserConfig, pDpeConfig);
+		result = DPE_Config_DVP(pDpeUserConfig, pDpeConfig);
+		if (result != 0) {
+			kfree(records);
+			return -1;
+		}
 		pDpeConfig->DPE_MODE = 2;
+	} else {
+		LOG_ERR("Dpe_engineSelect fail(%d)\n", pDpeUserConfig->Dpe_engineSelect);
+		kfree(records);
+		return -1;
 	}
+
 	if (g_isDPELogEnable)
 		DPE_DumpUserSpaceReg(pDpeConfig);
 	//cmdqRecCreate(CMDQ_SCENARIO_ISP_DPE, &handle);
@@ -2202,6 +2297,16 @@ signed int CmdqDPEHW(struct frame *frame)
 #define CMDQWR_DPE_DRAM_ADDR(REG) \
 	cmdq_pkt_write(handle, dpe_clt_base, \
 	REG ##_HW, (pDpeConfig->REG)>>4, CMDQ_REG_MASK)
+#define CMDQWR_ME(REG) \
+	cmdq_pkt_write(handle, dpe_clt_base, \
+	REG ##_HW, pDpeConfig->TuningBuf_ME.REG, CMDQ_REG_MASK)
+#define CMDQWR_OCC(REG) \
+	cmdq_pkt_write(handle, dpe_clt_base, \
+	REG ##_HW, pDpeConfig->TuningBuf_OCC.REG, CMDQ_REG_MASK)
+#define CMDQWR_DVP_CORE(REG) \
+	cmdq_pkt_write(handle, dpe_clt_base, \
+	REG ##_HW, pDpeConfig->TuningBuf_CORE.REG, CMDQ_REG_MASK)
+
 if (pDpeConfig->DPE_MODE != 2) {
 	if (pDpeConfig->DPE_MODE == 1) {
 		/* DVS Only Mode*/
@@ -2279,37 +2384,37 @@ if (pDpeConfig->DPE_MODE != 2) {
 		if (pDpeUserConfig->Dpe_is16BitMode != 0)
 			CMDQWR_DPE_DRAM_ADDR(DVS_PD_SRC_12_OCCDV_EXT0);
 	}
-	CMDQWR(DVS_ME_00);
-	CMDQWR(DVS_ME_01);
-	CMDQWR(DVS_ME_02);
-	CMDQWR(DVS_ME_03);
-	CMDQWR(DVS_ME_04);
-	CMDQWR(DVS_ME_05);
-	CMDQWR(DVS_ME_06);
-	CMDQWR(DVS_ME_07);
-	CMDQWR(DVS_ME_08);
-	CMDQWR(DVS_ME_09);
-	CMDQWR(DVS_ME_10);
-	CMDQWR(DVS_ME_11);
-	CMDQWR(DVS_ME_12);
-	CMDQWR(DVS_ME_13);
-	CMDQWR(DVS_ME_14);
-	CMDQWR(DVS_ME_15);
-	CMDQWR(DVS_ME_16);
-	CMDQWR(DVS_ME_17);
-	CMDQWR(DVS_ME_18);
-	CMDQWR(DVS_ME_19);
-	CMDQWR(DVS_ME_20);
-	CMDQWR(DVS_ME_21);
-	CMDQWR(DVS_ME_22);
-	CMDQWR(DVS_ME_23);
-	CMDQWR(DVS_ME_24);
-	CMDQWR(DVS_OCC_PQ_0);
-	CMDQWR(DVS_OCC_PQ_1);
-	CMDQWR(DVS_OCC_PQ_2);
-	CMDQWR(DVS_OCC_PQ_3);
-	CMDQWR(DVS_OCC_PQ_4);
-	CMDQWR(DVS_OCC_PQ_5);
+	CMDQWR_ME(DVS_ME_00);
+	CMDQWR_ME(DVS_ME_01);
+	CMDQWR_ME(DVS_ME_02);
+	CMDQWR_ME(DVS_ME_03);
+	CMDQWR_ME(DVS_ME_04);
+	CMDQWR_ME(DVS_ME_05);
+	CMDQWR_ME(DVS_ME_06);
+	CMDQWR_ME(DVS_ME_07);
+	CMDQWR_ME(DVS_ME_08);
+	CMDQWR_ME(DVS_ME_09);
+	CMDQWR_ME(DVS_ME_10);
+	CMDQWR_ME(DVS_ME_11);
+	CMDQWR_ME(DVS_ME_12);
+	CMDQWR_ME(DVS_ME_13);
+	CMDQWR_ME(DVS_ME_14);
+	CMDQWR_ME(DVS_ME_15);
+	CMDQWR_ME(DVS_ME_16);
+	CMDQWR_ME(DVS_ME_17);
+	CMDQWR_ME(DVS_ME_18);
+	CMDQWR_ME(DVS_ME_19);
+	CMDQWR_ME(DVS_ME_20);
+	CMDQWR_ME(DVS_ME_21);
+	CMDQWR_ME(DVS_ME_22);
+	CMDQWR_ME(DVS_ME_23);
+	CMDQWR_ME(DVS_ME_24);
+	CMDQWR_OCC(DVS_OCC_PQ_0);
+	CMDQWR_OCC(DVS_OCC_PQ_1);
+	CMDQWR_OCC(DVS_OCC_PQ_2);
+	CMDQWR_OCC(DVS_OCC_PQ_3);
+	CMDQWR_OCC(DVS_OCC_PQ_4);
+	CMDQWR_OCC(DVS_OCC_PQ_5);
 #endif
 /* CRC EN, CRC SEL =0x0 */
 /* cmdq_pkt_write(handle, dpe_clt_base, */
@@ -2385,22 +2490,22 @@ if (pDpeConfig->DPE_MODE != 1) {
 	CMDQWR_DPE_DRAM_ADDR(DVP_EXT_SRC_21_ASF_DV1);
 	CMDQWR_DPE_DRAM_ADDR(DVP_EXT_SRC_22_ASF_DV2);
 	CMDQWR_DPE_DRAM_ADDR(DVP_EXT_SRC_23_ASF_DV3);
-	CMDQWR(DVP_CORE_00);
-	CMDQWR(DVP_CORE_01);
-	CMDQWR(DVP_CORE_02);
-	CMDQWR(DVP_CORE_03);
-	CMDQWR(DVP_CORE_04);
-	CMDQWR(DVP_CORE_05);
-	CMDQWR(DVP_CORE_06);
-	CMDQWR(DVP_CORE_07);
-	CMDQWR(DVP_CORE_08);
-	CMDQWR(DVP_CORE_09);
-	CMDQWR(DVP_CORE_10);
-	CMDQWR(DVP_CORE_11);
-	CMDQWR(DVP_CORE_12);
-	CMDQWR(DVP_CORE_13);
-	CMDQWR(DVP_CORE_14);
-	CMDQWR(DVP_CORE_15);
+	CMDQWR_DVP_CORE(DVP_CORE_00);
+	CMDQWR_DVP_CORE(DVP_CORE_01);
+	CMDQWR_DVP_CORE(DVP_CORE_02);
+	CMDQWR_DVP_CORE(DVP_CORE_03);
+	CMDQWR_DVP_CORE(DVP_CORE_04);
+	CMDQWR_DVP_CORE(DVP_CORE_05);
+	CMDQWR_DVP_CORE(DVP_CORE_06);
+	CMDQWR_DVP_CORE(DVP_CORE_07);
+	CMDQWR_DVP_CORE(DVP_CORE_08);
+	CMDQWR_DVP_CORE(DVP_CORE_09);
+	CMDQWR_DVP_CORE(DVP_CORE_10);
+	CMDQWR_DVP_CORE(DVP_CORE_11);
+	CMDQWR_DVP_CORE(DVP_CORE_12);
+	CMDQWR_DVP_CORE(DVP_CORE_13);
+	CMDQWR_DVP_CORE(DVP_CORE_14);
+	CMDQWR_DVP_CORE(DVP_CORE_15);
 #endif
 /*CRC EN, CRC SEL = 0x1000*/
 /* cmdq_pkt_write(handle, dpe_clt_base, */
@@ -2453,7 +2558,7 @@ cmdq_pkt_write(handle, dpe_clt_base, DVS_CTRL00_HW, 0x00000000, 0x20000000);
 }
 signed int dpe_feedback(struct frame *frame)
 {
-	struct DPE_Config *pDpeConfig;
+	struct DPE_Config *pDpeConfig __maybe_unused;
 	pDpeConfig = (struct DPE_Config *) frame->data;
 	/* TODO: read statistics and write to the frame data */
 	// pDpeConfig->DVS_IRQ_STATUS = DPE_RD32(DVS_IRQ_STATUS_REG);
@@ -2505,7 +2610,7 @@ void Get_Tile_Info(struct DPE_Config *pDpeConfig)
 	unsigned int w_width[TILE_WITH_NUM] = {0};
 	unsigned int tile_num[TILE_WITH_NUM] = {0};
 	unsigned int idx = 0, i = 0;
-	unsigned int max_width = 0, interval = 0, st_x = 0;
+	unsigned int max_width = 0, interval = 0, st_x __maybe_unused = 0;
 	unsigned int engStart_x_L, engStart_x_R, frmHeight;
 	engStart_x_L = pDpeConfig->Dpe_DVSSettings.L_engStart_x;
 	engStart_x_R = pDpeConfig->Dpe_DVSSettings.R_engStart_x;
@@ -2933,21 +3038,25 @@ static inline void DPE_Prepare_Enable_ccf_clock(void)
 	ret = clk_prepare_enable(dpe_clk.CG_TOP_MUX_DPE);
 	if (ret)
 		LOG_ERR("cannot prepare and enable CG_TOP_MUX_DPE clock\n");
+#if CHECK_SERVICE_IF_0
 #ifdef smi_en
 	smi_bus_prepare_enable(SMI_LARB19, DPE_DEV_NAME);
 	smi_bus_prepare_enable(SMI_LARB20, DPE_DEV_NAME);
 #endif
+#endif
 #ifdef SMI_CLK
 	pm_runtime_get_sync(gdev);
-	LOG_INF("ccf_DPE_pdev->dev =%x\n", &DPE_pdev->dev);
-	LOG_INF("ccf_DPE_devs->larb19 =%x\n", DPE_devs->larb19);
-	LOG_INF("ccf_DPE_devs->larb20 =%x\n", DPE_devs->larb20);
+	// LOG_INF("ccf_DPE_pdev->dev =%x\n", &DPE_pdev->dev);
+	// LOG_INF("ccf_DPE_devs->larb19 =%x\n", DPE_devs->larb19);
+	// LOG_INF("ccf_DPE_devs->larb20 =%x\n", DPE_devs->larb20);
+#if CHECK_SERVICE_IF_0
 	ret = mtk_smi_larb_get(DPE_devs->larb19);
 	if (ret)
-		LOG_INF("mtk_smi_larb19_get larbvdec fail %d\n");
+		LOG_INF("mtk_smi_larb19_get larbvdec fail\n");
 	ret = mtk_smi_larb_get(DPE_devs->larb20);
 	if (ret)
-		LOG_INF("mtk_smi_larb20_get larbvdec fail %d\n");
+		LOG_INF("mtk_smi_larb20_get larbvdec fail\n");
+#endif
 #endif
 	ret = clk_prepare_enable(dpe_clk.CG_IPE_SMI_SUBCOM);
 	if (ret)
@@ -2969,14 +3078,20 @@ static inline void DPE_Disable_Unprepare_ccf_clock(void)
 	clk_disable_unprepare(dpe_clk.CG_IPE_LARB19);
 	clk_disable_unprepare(dpe_clk.CG_IPE_LARB20);
 	clk_disable_unprepare(dpe_clk.CG_IPESYS_DPE);
+
+#if CHECK_SERVICE_IF_0
 #ifdef SMI_CLK
 	mtk_smi_larb_put(DPE_devs->larb19);
 	mtk_smi_larb_put(DPE_devs->larb20);
 #endif
+#endif
 	pm_runtime_put_sync(gdev);
+
+#if CHECK_SERVICE_IF_0
 #ifdef smi_en
 	smi_bus_disable_unprepare(SMI_LARB19, DPE_DEV_NAME);
 	smi_bus_disable_unprepare(SMI_LARB20, DPE_DEV_NAME);
+#endif
 #endif
 }
 #endif
@@ -3019,14 +3134,15 @@ static void DPE_EnableClock(bool En)
 			/* enable_clock(MT_CG_IMAGE_FD, "CAMERA"); */
 			enable_clock(MT_CG_IMAGE_LARB2_SMI, "CAMERA");
 #endif	/* #if !defined(CONFIG_MTK_LEGACY) && defined(CONFIG_COMMON_CLK)  */
+			spin_lock(&(DPEInfo.SpinLockDPE));
+			g_u4EnableClockCount++;
+			spin_unlock(&(DPEInfo.SpinLockDPE));
 			break;
 		default:
+			g_u4EnableClockCount++;
 			spin_unlock(&(DPEInfo.SpinLockDPE));
 			break;
 		}
-		spin_lock(&(DPEInfo.SpinLockDPE));
-		g_u4EnableClockCount++;
-		spin_unlock(&(DPEInfo.SpinLockDPE));
 		//dma_set_mask_and_coherent(gdev, DMA_BIT_MASK(34));
 #if IS_ENABLED(CONFIG_MTK_IOMMU_V2)
 		spin_lock(&(DPEInfo.SpinLockDPE));
@@ -3395,7 +3511,7 @@ static long DPE_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 	struct DPE_CLEAR_IRQ_STRUCT ClearIrq;
 	struct DPE_Config dpe_DpeConfig;
 	struct DPE_Request dpe_DpeReq;
-	signed int enqnum;
+	signed int enqnum __maybe_unused;
 	struct DPE_USER_INFO_STRUCT *pUserInfo;
 	int enqueNum;
 	int dequeNum;
@@ -3887,86 +4003,120 @@ EXIT:
  *
  ******************************************************************************/
 static int compat_get_DPE_read_register_data(
-			struct compat_DPE_REG_IO_STRUCT __user *data32,
-					struct DPE_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct DPE_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err;
-	err = get_user(uptr, &data32->pData);
-	err |= put_user(compat_ptr(uptr), &data->pData);
-	err |= get_user(count, &data32->Count);
-	err |= put_user(count, &data->Count);
-	return err;
+	long ret = -1;
+	struct compat_DPE_REG_IO_STRUCT data32 = {0};
+
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_DPE_REG_IO_STRUCT));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->pData = compat_ptr(data32.pData);
+	data->Count = data32.Count;
+
+	return ret;
 }
+
 static int compat_put_DPE_read_register_data(
-			struct compat_DPE_REG_IO_STRUCT __user *data32,
-					struct DPE_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct DPE_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->pData); */
-	/* err |= put_user(uptr, &data32->pData); */
-	err |= get_user(count, &data->Count);
-	err |= put_user(count, &data32->Count);
-	return err;
+	long ret = -1;
+
+	struct compat_DPE_REG_IO_STRUCT data32 = {0};
+	data32.Count = (compat_uint_t)(data->Count);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_DPE_REG_IO_STRUCT)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
+
 static int compat_get_DPE_enque_req_data(
-			struct compat_DPE_Request __user *data32,
-					      struct DPE_Request __user *data)
+	unsigned long arg,
+	struct DPE_Request *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
-	err = get_user(uptr, &data32->m_pDpeConfig);
-	err |= put_user(compat_ptr(uptr), &data->m_pDpeConfig);
-	err |= get_user(count, &data32->m_ReqNum);
-	err |= put_user(count, &data->m_ReqNum);
-	return err;
+
+	long ret = -1;
+	struct compat_DPE_Request data32 = {0};
+
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_DPE_Request));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->m_pDpeConfig = compat_ptr(data32.m_pDpeConfig);
+	data->m_ReqNum = data32.m_ReqNum;
+
+	return ret;
 }
+
 static int compat_put_DPE_enque_req_data(
-			struct compat_DPE_Request __user *data32,
-					      struct DPE_Request __user *data)
-{
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pDpeConfig); */
-	/* err |= put_user(uptr, &data32->m_pDpeConfig); */
-	err |= get_user(count, &data->m_ReqNum);
-	err |= put_user(count, &data32->m_ReqNum);
-	return err;
+	unsigned long arg,
+	struct DPE_Request *data)
+{	
+	long ret = -1;
+
+	struct compat_DPE_Request data32 = {0};
+	data32.m_ReqNum = (compat_uint_t)(data->m_ReqNum);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_DPE_Request)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
+
 static int compat_get_DPE_deque_req_data(
-			struct compat_DPE_Request __user *data32,
-					      struct DPE_Request __user *data)
+	unsigned long arg,
+	struct DPE_Request *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
-	err = get_user(uptr, &data32->m_pDpeConfig);
-	err |= put_user(compat_ptr(uptr), &data->m_pDpeConfig);
-	err |= get_user(count, &data32->m_ReqNum);
-	err |= put_user(count, &data->m_ReqNum);
-	return err;
+	long ret = -1;
+	struct compat_DPE_Request data32 = {0};
+
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_DPE_Request));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->m_pDpeConfig = compat_ptr(data32.m_pDpeConfig);
+	data->m_ReqNum = data32.m_ReqNum;
+
+	return ret;
 }
+
 static int compat_put_DPE_deque_req_data(
-		struct compat_DPE_Request __user *data32,
-					struct DPE_Request __user *data)
-{
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pDpeConfig); */
-	/* err |= put_user(uptr, &data32->m_pDpeConfig); */
-	err |= get_user(count, &data->m_ReqNum);
-	err |= put_user(count, &data32->m_ReqNum);
-	return err;
+	unsigned long arg,
+	struct DPE_Request *data)
+{	
+	long ret = -1;
+
+	struct compat_DPE_Request data32 = {0};
+	data32.m_ReqNum = (compat_uint_t)(data->m_ReqNum);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_DPE_Request)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
+
 static long DPE_ioctl_compat(struct file *filp, unsigned int cmd,
 							unsigned long arg)
 {
@@ -3977,96 +4127,80 @@ static long DPE_ioctl_compat(struct file *filp, unsigned int cmd,
 	}
 	switch (cmd) {
 	case COMPAT_DPE_READ_REGISTER:
-		{
-			struct compat_DPE_REG_IO_STRUCT __user *data32;
-			struct DPE_REG_IO_STRUCT __user *data;
-			int err;
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-			err = compat_get_DPE_read_register_data(data32, data);
-			if (err) {
-				LOG_INF("compat_get_read_register_data err.\n");
-				return err;
-			}
-			ret =
-			    filp->f_op->unlocked_ioctl(filp, DPE_READ_REGISTER,
-						       (unsigned long)data);
-			err = compat_put_DPE_read_register_data(data32, data);
-			if (err) {
-				LOG_INF("compat_put_read_register_data err.\n");
-				return err;
-			}
-			return ret;
+	{
+		struct DPE_REG_IO_STRUCT data;
+		int err;
+
+		err = compat_get_DPE_read_register_data(arg, &data);
+		if (err) {
+			LOG_INF("compat_get_DPE_read_register_data error!!!\n");
+			return err;
 		}
+		ret =
+		    filp->f_op->unlocked_ioctl(filp, DPE_READ_REGISTER,
+					       (unsigned long)&data);
+		err = compat_put_DPE_read_register_data(arg, &data);
+		if (err) {
+			LOG_INF("compat_put_DPE_read_register_data error!!!\n");
+			return err;
+		}
+		return ret;
+	}
 	case COMPAT_DPE_WRITE_REGISTER:
-		{
-			struct compat_DPE_REG_IO_STRUCT __user *data32;
-			struct DPE_REG_IO_STRUCT __user *data;
-			int err;
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-			err = compat_get_DPE_read_register_data(data32, data);
-			if (err) {
-				LOG_INF("COMPAT_DPE_WRITE_REGISTER error!!!\n");
-				return err;
-			}
-			ret =
-			    filp->f_op->unlocked_ioctl(filp, DPE_WRITE_REGISTER,
-						       (unsigned long)data);
-			return ret;
+	{
+		struct DPE_REG_IO_STRUCT data;
+		int err;
+
+		err = compat_get_DPE_read_register_data(arg, &data);
+		if (err) {
+			LOG_INF("COMPAT_DPE_WRITE_REGISTER error!!!\n");
+			return err;
 		}
+		ret =
+		    filp->f_op->unlocked_ioctl(filp, DPE_WRITE_REGISTER,
+					       (unsigned long)&data);
+		return ret;
+	}
 	case COMPAT_DPE_ENQUE_REQ:
-		{
-			struct compat_DPE_Request __user *data32;
-			struct DPE_Request __user *data;
-			int err;
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-			err = compat_get_DPE_enque_req_data(data32, data);
-			if (err) {
-				LOG_INF("COMPAT_DPE_ENQUE_REQ error!!!\n");
-				return err;
-			}
-			ret =
-			    filp->f_op->unlocked_ioctl(filp, DPE_ENQUE_REQ,
-						       (unsigned long)data);
-			err = compat_put_DPE_enque_req_data(data32, data);
-			if (err) {
-				LOG_INF("COMPAT_DPE_ENQUE_REQ error!!!\n");
-				return err;
-			}
-			return ret;
+	{
+		struct DPE_Request data;
+		int err;
+
+		err = compat_get_DPE_enque_req_data(arg, &data);
+		if (err) {
+			LOG_INF("COMPAT_GET_DPE_ENQUE_REQ error!!!\n");
+			return err;
 		}
+		ret =
+		    filp->f_op->unlocked_ioctl(filp, DPE_ENQUE_REQ,
+					       (unsigned long)&data);
+		err = compat_put_DPE_enque_req_data(arg, &data);
+		if (err) {
+			LOG_INF("COMPAT_PUT_DPE_ENQUE_REQ error!!!\n");
+			return err;
+		}
+		return ret;
+	}
 	case COMPAT_DPE_DEQUE_REQ:
-		{
-			struct compat_DPE_Request __user *data32;
-			struct DPE_Request __user *data;
-			int err;
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-			err = compat_get_DPE_deque_req_data(data32, data);
-			if (err) {
-				LOG_INF("COMPAT_DPE_DEQUE_REQ error!!!\n");
-				return err;
-			}
-			ret =
-			    filp->f_op->unlocked_ioctl(filp, DPE_DEQUE_REQ,
-						       (unsigned long)data);
-			err = compat_put_DPE_deque_req_data(data32, data);
-			if (err) {
-				LOG_INF("COMPAT_DPE_DEQUE_REQ error!!!\n");
-				return err;
-			}
-			return ret;
+	{
+		struct DPE_Request data;
+		int err;
+
+		err = compat_get_DPE_deque_req_data(arg, &data);
+		if (err) {
+			LOG_INF("COMPAT_GET_DPE_DEQUE_REQ error!!!\n");
+			return err;
 		}
+		ret =
+		    filp->f_op->unlocked_ioctl(filp, DPE_DEQUE_REQ,
+					       (unsigned long)&data);
+		err = compat_put_DPE_deque_req_data(arg, &data);
+		if (err) {
+			LOG_INF("COMPAT_PUT_DPE_DEQUE_REQ error!!!\n");
+			return err;
+		}
+		return ret;
+	}
 	case DPE_WAIT_IRQ:
 	case DPE_CLEAR_IRQ:	/* structure (no pointer) */
 	case DPE_ENQNUE_NUM:
@@ -4094,7 +4228,8 @@ static signed int DPE_open(struct inode *pInode, struct file *pFile)
 	struct DPE_USER_INFO_STRUCT *pUserInfo;
 	LOG_INF("- E. UserCount: %d.", DPEInfo.UserCount);
 	/*  */
-	spin_lock(&(DPEInfo.SpinLockDPERef));
+	// spin_lock(&(DPEInfo.SpinLockDPERef));
+	mutex_lock(&(MutexDPERef));
 	pFile->private_data = NULL;
 	pFile->private_data = kmalloc(sizeof(struct DPE_USER_INFO_STRUCT),
 								GFP_ATOMIC);
@@ -4103,6 +4238,8 @@ static signed int DPE_open(struct inode *pInode, struct file *pFile)
 								current->comm,
 						current->pid, current->tgid);
 		Ret = -ENOMEM;
+		mutex_unlock(&(MutexDPERef));
+		goto EXIT;
 	} else {
 		pUserInfo = (struct DPE_USER_INFO_STRUCT *) pFile->private_data;
 		pUserInfo->Pid = DPEInfo.UserCount;
@@ -4111,14 +4248,23 @@ static signed int DPE_open(struct inode *pInode, struct file *pFile)
 	/*  */
 	if (DPEInfo.UserCount > 0) {
 		DPEInfo.UserCount++;
-		spin_unlock(&(DPEInfo.SpinLockDPERef));
+		// spin_unlock(&(DPEInfo.SpinLockDPERef));
+		mutex_unlock(&(MutexDPERef));
 		LOG_DBG("Cur Usr(%d), (proc, pid, tgid)=(%s, %d, %d), exist",
 			DPEInfo.UserCount, current->comm, current->pid,
 								current->tgid);
+		spin_lock(&(DPEInfo.SpinLockDPE));
+		if (g_u4EnableClockCount == 0) {
+			LOG_INF("wait for clock/power enable: %d", g_u4EnableClockCount);
+			spin_unlock(&(DPEInfo.SpinLockDPE));
+			wait_for_completion(&DPEinit_done);
+		} else
+			spin_unlock(&(DPEInfo.SpinLockDPE));
+
 		goto EXIT;
 	} else {
 		DPEInfo.UserCount++;
-		spin_unlock(&(DPEInfo.SpinLockDPERef));
+		// spin_unlock(&(DPEInfo.SpinLockDPERef));
 		/* do wait queue head init when re-enter in camera */
 		/*  */
 		for (i = 0; i < _SUPPORT_MAX_DPE_REQUEST_RING_SIZE_; i++) {
@@ -4151,14 +4297,19 @@ static signed int DPE_open(struct inode *pInode, struct file *pFile)
 		/*  */
 		dpe_register_requests_isp6(&dpe_reqs, sizeof(struct DPE_Config));
 		dpe_set_engine_ops_isp6(&dpe_reqs, &dpe_ops);
+		mutex_unlock(&(MutexDPERef));
 		LOG_DBG("Cur Usr(%d), (proc, pid, tgid)=(%s, %d, %d), 1st user",
 			DPEInfo.UserCount, current->comm, current->pid,
 								current->tgid);
 	}
 	/* Enable clock */
 	DPE_EnableClock(MTRUE);
+	cmdq_mbox_enable(dpe_clt->chan);
 	g_SuspendCnt = 0;
+	spin_lock(&(DPEInfo.SpinLockDPE));
 	LOG_INF("DPE open g_u4EnableClockCount: %d", g_u4EnableClockCount);
+	spin_unlock(&(DPEInfo.SpinLockDPE));
+	complete_all(&DPEinit_done);
 	/*  */
 /*#define KERNEL_LOG*/
 #ifdef KERNEL_LOG
@@ -4174,9 +4325,9 @@ EXIT:
  ******************************************************************************/
 static signed int DPE_release(struct inode *pInode, struct file *pFile)
 {
-	struct DPE_USER_INFO_STRUCT *pUserInfo;
+	struct DPE_USER_INFO_STRUCT *pUserInfo __maybe_unused;
 	/*unsigned int Reg;*/
-	LOG_INF("- E. UserCount: %d.", DPEInfo.UserCount);
+	LOG_INF("- E. release UserCount: %d.", DPEInfo.UserCount);
 	/*  */
 	if (pFile->private_data != NULL) {
 		pUserInfo =
@@ -4185,24 +4336,33 @@ static signed int DPE_release(struct inode *pInode, struct file *pFile)
 		pFile->private_data = NULL;
 	}
 	/*  */
-	spin_lock(&(DPEInfo.SpinLockDPERef));
+	// spin_lock(&(DPEInfo.SpinLockDPERef));
+	mutex_lock(&(MutexDPERef));
 	DPEInfo.UserCount--;
 	if (DPEInfo.UserCount > 0) {
-		spin_unlock(&(DPEInfo.SpinLockDPERef));
+		// spin_unlock(&(DPEInfo.SpinLockDPERef));
 		LOG_DBG("Cur UsrCnt(%d), (proc, pid, tgid)=(%s, %d, %d), exist",
 			DPEInfo.UserCount, current->comm, current->pid,
 								current->tgid);
+		mutex_unlock(&(MutexDPERef));
 		goto EXIT;
 	} else {
-		spin_unlock(&(DPEInfo.SpinLockDPERef));
+		// spin_unlock(&(DPEInfo.SpinLockDPERef));
+		reinit_completion(&DPEinit_done);
 		dpe_unregister_requests_isp6(&dpe_reqs);
 	}
 	/*  */
 	LOG_INF("Curr UsrCnt(%d), (process, pid, tgid)=(%s, %d, %d), last user",
 		DPEInfo.UserCount, current->comm, current->pid, current->tgid);
+	mutex_unlock(&(MutexDPERef));
+
+	cmdq_mbox_stop(dpe_clt);
+	cmdq_mbox_disable(dpe_clt->chan);
 	/* Disable clock. */
 	DPE_EnableClock(MFALSE);
+	spin_lock(&(DPEInfo.SpinLockDPE));
 	LOG_DBG("DPE release g_u4EnableClockCount: %d", g_u4EnableClockCount);
+	spin_unlock(&(DPEInfo.SpinLockDPE));
 	/*  */
 EXIT:
 	LOG_INF("- X. UserCount: %d.", DPEInfo.UserCount);
@@ -4424,7 +4584,7 @@ EXIT:
 static int vidioc_dqbuf(struct file *file, void *priv, struct v4l2_buffer *p)
 {
 	/*struct video_device *vdev = video_devdata(file);*/
-	signed int Ret = 0;
+	signed int Ret __maybe_unused = 0;
 	struct DPE_Request ureq;
 	struct DPE_Request kreq;
 	/* size of cfgs = 3 owing to call stact limitation*/
@@ -4473,8 +4633,8 @@ static int vidioc_querycap(struct file *file, void  *priv,
 {
 	struct DPE_device *dev = video_drvdata(file);
 	/*struct video_device *vdev = video_devdata(file);*/
-	strlcpy(cap->driver, "dpe", sizeof(cap->driver));
-	strlcpy(cap->card, "dpe", sizeof(cap->card));
+	strscpy(cap->driver, "dpe", sizeof(cap->driver));
+	strscpy(cap->card, "dpe", sizeof(cap->card));
 	snprintf(cap->bus_info, sizeof(cap->bus_info),
 			"platform:%s", dev->v4l2_dev.name);
 	LOG_ERR("[%s]\n", __func__);
@@ -4517,6 +4677,63 @@ static void dpe_dev_release(struct v4l2_device *v4l2_dev)
 /*******************************************************************************
  *
  ******************************************************************************/
+static void DPE_add_device_link(struct platform_device *pDev)
+{
+	char mtk_larb_str[32];
+	int i = 0, mtk_larb = 0, mtk_larbs = 0, larb_num = 0;
+	unsigned int larb_id = 0;
+	struct device_node *larb_node;
+	struct device_link *link;
+	struct platform_device *larb_pdev;
+
+	mtk_larb = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larb", NULL);
+	mtk_larbs = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larbs", NULL);
+
+	if (mtk_larb > mtk_larbs) {
+		larb_num = mtk_larb;
+		strncpy(mtk_larb_str, "mediatek,larb", 14);
+	} else {
+		larb_num = mtk_larbs;
+		strncpy(mtk_larb_str, "mediatek,larbs", 15);
+	}
+
+	LOG_INF("larb_num: %d; (%d, %d)\n", larb_num, mtk_larb, mtk_larbs);
+
+	if (larb_num <= 0) {
+		LOG_INF("%s: find no larb", pDev->dev.of_node->name);
+		return;
+	}
+
+	for (i = 0; i < larb_num; i++) {
+		larb_node = of_parse_phandle(pDev->dev.of_node, mtk_larb_str, i);
+		if (!larb_node) {
+			LOG_INF("%s: [%d]: failed to get larb from %s\n",
+				pDev->dev.of_node->name, i, mtk_larb_str);
+			continue;
+		}
+		larb_pdev = of_find_device_by_node(larb_node);
+		if (WARN_ON(!larb_pdev)) {
+			of_node_put(larb_node);
+			LOG_INF("%s: failed to get larb pdev\n", pDev->dev.of_node->name);
+			continue;
+		}
+
+		if (of_property_read_u32(larb_node, "mediatek,larb-id", &larb_id))
+			LOG_INF("Error: get larb id from DTS fail!!\n");
+		else
+			LOG_INF("%s gets larb_id=%d\n",
+				pDev->dev.of_node->name, larb_id);
+
+		of_node_put(larb_node);
+
+		link = device_link_add(&pDev->dev, &larb_pdev->dev,
+				DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+		if (!link)
+			LOG_INF("%s: [%d]: unable to link smi larb %d\n",
+				pDev->dev.of_node->name, i, larb_id);
+	}
+}
+
 static signed int DPE_probe(struct platform_device *pDev)
 {
 	signed int Ret = 0;
@@ -4565,6 +4782,9 @@ static signed int DPE_probe(struct platform_device *pDev)
 #endif
 	LOG_INF("nr_DPE_devs=%d, devnode(%s), map_addr=0x%lx\n", nr_DPE_devs,
 		pDev->dev.of_node->name, (unsigned long)DPE_dev->regs);
+
+	DPE_add_device_link(pDev);
+
 	//for cmdq malibox
 	if (nr_DPE_devs == 1) {
 		/* register device by node */
@@ -4584,7 +4804,7 @@ static signed int DPE_probe(struct platform_device *pDev)
 		LOG_INF("[Debug]dvs_event_id %d\n", dvs_event_id);
 	} else if (nr_DPE_devs == 2) {
 /* parse hardware event */
-//dvp_event_id = cmdq_dev_get_event(&pDev->dev, "EVENT_IPE_DVP_DONE");
+//dvp_event_id = cmdq_dev_get_event(&pDev->dev, "event_ipe_dvp_done");
 		of_property_read_u32(pDev->dev.of_node,
 				"EVENT_IPE_DVP_DONE",
 				&dvp_event_id);
@@ -4633,11 +4853,11 @@ if (DPE_dev->irq > 0) {
 		LOG_INF("No ISR:nr_DPE_devs=%d, devnode(%s), irq=%d\n",
 			nr_DPE_devs, pDev->dev.of_node->name,
 							DPE_dev->irq);
-		}
-	} else {
-		LOG_INF("No IRQ!!: nr_DPE_devs=%d, devnode(%s), irq=%d\n",
-			nr_DPE_devs,
-			pDev->dev.of_node->name, DPE_dev->irq);
+	}
+} else {
+	LOG_INF("No IRQ!!: nr_DPE_devs=%d, devnode(%s), irq=%d\n",
+		nr_DPE_devs,
+		pDev->dev.of_node->name, DPE_dev->irq);
 }
 #endif
 
@@ -4645,7 +4865,15 @@ if (DPE_dev->irq > 0) {
 	if (!pm_runtime_enabled(DPE_dev->dev))
 		goto EXIT;
 
-	dma_set_mask_and_coherent(DPE_dev->dev, DMA_BIT_MASK(34));
+#if IS_ENABLED(CONFIG_ARM64)
+	if (dma_set_mask_and_coherent(DPE_dev->dev, DMA_BIT_MASK(34)))
+		dev_info(DPE_dev->dev, "%s: arm64: No suitable DMA available, DMA_BIT_MASK(34)\n",
+			pDev->dev.of_node->name);
+#else
+	if (dma_set_mask_and_coherent(DPE_dev->dev, DMA_BIT_MASK(31)))
+		dev_info(DPE_dev->dev, "%s: arm: No suitable DMA available, DMA_BIT_MASK(31)\n",
+			pDev->dev.of_node->name);
+#endif
 
 	/* Only register char driver in the 1st time */
 	if (nr_DPE_devs == 2) {
@@ -4717,7 +4945,7 @@ if (DPE_dev->irq > 0) {
 #endif
 #endif
 		/* Create class register */
-		pDPEClass = class_create(THIS_MODULE, "DPEdrv");
+		pDPEClass = class_create("DPEdrv");
 		if (IS_ERR(pDPEClass)) {
 			Ret = PTR_ERR(pDPEClass);
 			LOG_ERR("Unable to create class, err = %d", Ret);
@@ -4735,12 +4963,11 @@ if (DPE_dev->irq > 0) {
 	gdev = &pDev->dev;
 	//dma_set_mask_and_coherent(gdev, DMA_BIT_MASK(34));
 	kernel_dpebuf =
-	vb2_dc_alloc(gdev, DMA_ATTR_WRITE_COMBINE, WB_TOTAL_SIZE,
-	DMA_FROM_DEVICE, 0);
-	dbuf = vb2_dc_get_dmabuf(kernel_dpebuf, O_RDWR);
+	vb2_dc_alloc(NULL, gdev, WB_TOTAL_SIZE);
+	dbuf = vb2_dc_get_dmabuf(NULL, kernel_dpebuf, O_RDWR);
 	refcount_dec(&kernel_dpebuf->refcount);
 	dpebuf =
-	vb2_dc_attach_dmabuf(gdev, dbuf, WB_TOTAL_SIZE, DMA_FROM_DEVICE);
+	vb2_dc_attach_dmabuf(NULL, gdev, dbuf, WB_TOTAL_SIZE);
 	if (vb2_dc_map_dmabuf(dpebuf) != 0)
 		LOG_ERR("Allocate Buffer Fail!");
 	g_dpewb_dvme_int_Buffer_pa = (unsigned int *)dpebuf->dma_addr;
@@ -4758,7 +4985,7 @@ if (DPE_dev->irq > 0) {
 		WB_ASFRMExt_SIZE);
 #else
 	gdev = &pDev->dev;
-	LOG_INF("DPE_probe_gdev_addr = %x\n", &gdev);
+	// LOG_INF("DPE_probe_gdev_addr = %x\n", &gdev);
 #endif
 		/* Init spinlocks */
 		spin_lock_init(&(DPEInfo.SpinLockDPERef));
@@ -4766,6 +4993,7 @@ if (DPE_dev->irq > 0) {
 		for (n = 0; n < DPE_IRQ_TYPE_AMOUNT; n++)
 			spin_lock_init(&(DPEInfo.SpinLockIrq[n]));
 		/*  */
+		init_completion(&DPEinit_done);
 		init_waitqueue_head(&DPEInfo.WaitQueueHead);
 		INIT_WORK(&DPEInfo.ScheduleDpeWork, DPE_ScheduleWork);
 		DPEInfo.wkqueue = create_singlethread_workqueue("DPE-CMDQ-WQ");
@@ -4800,7 +5028,7 @@ if (DPE_dev->irq > 0) {
 		mutex_init(&DPE_dev->mutex);
 		vfd = &DPE_dev->vid_dpe_dev;
 		memset(vfd, 0, sizeof(*vfd));
-		strlcpy(vfd->name, "dpe-vid", sizeof(vfd->name));
+		strscpy(vfd->name, "dpe-vid", sizeof(vfd->name));
 		vfd->fops = &vid_fops;
 		vfd->ioctl_ops = &vid_ioctl_ops;
 		vfd->release = video_device_release_empty;
@@ -4833,7 +5061,7 @@ EXIT:
 /*******************************************************************************
  * Called when the device is being detached from the driver
  ******************************************************************************/
-static signed int DPE_remove(struct platform_device *pDev)
+static void DPE_remove(struct platform_device *pDev)
 {
 	/*struct resource *pRes;*/
 	signed int IrqNum;
@@ -4871,7 +5099,6 @@ static signed int DPE_remove(struct platform_device *pDev)
 	pm_qos_remove_request(&dpe_pm_qos_request);
 #endif
 	//video_unregister_device(&DPE_devs[nr_DPE_devs - 1].vid_dpe_dev);
-	return 0;
 }
 /*******************************************************************************
  *
@@ -5110,7 +5337,7 @@ static int proc_dpe_dump_open(struct inode *inode, struct file *file)
 {
 	return single_open(file, dpe_dump_read, NULL);
 }
-static const struct file_operations dpe_dump_proc_fops = {
+static const struct file_operations dpe_dump_proc_fops __maybe_unused = {
 	.owner = THIS_MODULE,
 	.open = proc_dpe_dump_open,
 	.read = seq_read,
@@ -5246,7 +5473,7 @@ static int proc_dpe_reg_open(struct inode *inode, struct file *file)
 {
 	return single_open(file, dpe_reg_read, NULL);
 }
-static const struct file_operations dpe_reg_proc_fops = {
+static const struct file_operations dpe_reg_proc_fops __maybe_unused = {
 	.owner = THIS_MODULE,
 	.open = proc_dpe_reg_open,
 	.read = seq_read,
@@ -5624,4 +5851,5 @@ module_init(DPE_Init);
 module_exit(DPE_Exit);
 MODULE_DESCRIPTION("Camera DPE driver");
 MODULE_AUTHOR("MM3SW2");
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL");

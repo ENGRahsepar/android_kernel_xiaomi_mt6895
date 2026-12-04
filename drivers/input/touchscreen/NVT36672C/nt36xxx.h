@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2010 - 2018 Novatek, Inc.
+ * Copyright (C) 2022 XiaoMi, Inc.
  *
  * $Revision: 32206 $
  * $Date: 2018-08-10 19:23:04 +0800 (週五, 10 八月 2018) $
@@ -15,8 +16,8 @@
  * more details.
  *
  */
-#ifndef 	_LINUX_NVT_TOUCH_H
-#define		_LINUX_NVT_TOUCH_H
+#ifndef _LINUX_NVT_TOUCH_H
+#define	_LINUX_NVT_TOUCH_H
 
 #include <linux/delay.h>
 #include <linux/input.h>
@@ -36,11 +37,11 @@
 
 #include "nt36xxx_mem_map.h"
 
-#if IS_ENABLED(CONFIG_SPI_MT65XX)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SPI_MT65XX)
 #include <linux/platform_data/spi-mt65xx.h>
 #endif
 #define XDATA_SECTOR_SIZE               256
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,6,0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
 #define HAVE_PROC_OPS
 #endif
 extern void tp_enable_doubleclick(bool state);
@@ -52,7 +53,7 @@ extern bool is_tp_doubleclick_enable(void);
 #define PINCTRL_STATE_ACTIVE		"pmx_ts_active"
 #define PINCTRL_STATE_SUSPEND		"pmx_ts_suspend"
 #define PINCTRL_STATE_RELEASE		"pmx_ts_release"
-#define MI_DRM_NOTIFIER
+#define MTK_DRM_NOTIFIER
 #define TOUCH_DISABLE_LPM			1
 #define TOUCH_IRQ_BOOST				2
 
@@ -69,8 +70,8 @@ extern bool is_tp_doubleclick_enable(void);
 
 /* ---SPI driver info.--- */
 #define NVT_SPI_NAME			"NVT-ts-spi"
-#define NVT_LOG(fmt, args...)	pr_debug("[%s] %s %d: " fmt, NVT_SPI_NAME, __func__, __LINE__, ##args)
-#define NVT_ERR(fmt, args...)	pr_debug("[%s] %s %d: " fmt, NVT_SPI_NAME, __func__, __LINE__, ##args)
+#define NVT_LOG(fmt, args...)	pr_info("[%s] %s %d: " fmt, NVT_SPI_NAME, __func__, __LINE__, ##args)
+#define NVT_ERR(fmt, args...)	pr_err("[%s] %s %d: " fmt, NVT_SPI_NAME, __func__, __LINE__, ##args)
 
 /* ---Input device info.--- */
 #define NVT_TS_NAME					"NVTCapacitiveTouchScreen"
@@ -122,7 +123,7 @@ extern bool is_tp_doubleclick_enable(void);
 #define NVT_TOUCH_ESD_DISP_RECOVERY				1
 
 #define EXPERT_ARRAY_SIZE					3
-#define SUPPORT_GAME_VERSION2					1
+#define SUPPORT_GAME_VERSION2							1
 struct nvt_config_info {
 	u8 tp_vendor;
 	u8 tp_color;
@@ -150,7 +151,7 @@ struct nvt_ts_data {
 	uint16_t addr;
 	int8_t phys[32];
 
-#ifdef MI_DRM_NOTIFIER
+#ifdef MTK_DRM_NOTIFIER
 	struct notifier_block drm_notif;
 #else
 	struct notifier_block fb_notif;
@@ -180,7 +181,7 @@ struct nvt_ts_data {
 	uint8_t *xbuf;
 	struct mutex xbuf_lock;
 	bool irq_enabled;
-#if IS_ENABLED(CONFIG_SPI_MT65XX)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SPI_MT65XX)
     struct mtk_chip_config spi_ctrl;
 #endif
 	struct pinctrl *ts_pinctrl;

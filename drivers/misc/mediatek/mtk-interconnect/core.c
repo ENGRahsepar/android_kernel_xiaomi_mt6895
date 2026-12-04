@@ -15,10 +15,12 @@
 #include "mtk-interconnect-provider.h"
 #include <linux/list.h>
 #include <linux/module.h>
-#include <linux/mutex.h>
+#include <linux/rtmutex.h>
 #include <linux/slab.h>
 #include <linux/of.h>
 #include <linux/overflow.h>
+#include <soc/mediatek/mmqos.h>
+
 
 #include "internal.h"
 
@@ -27,8 +29,14 @@
 
 static DEFINE_IDR(icc_idr);
 static LIST_HEAD(icc_providers);
-static DEFINE_MUTEX(icc_lock);
+static struct rt_mutex icc_lock;
 static struct dentry *icc_debugfs_dir;
+static int ftrace_ena;
+
+static u32 log_level;
+enum interconnect_v2_log_level {
+	log_v2_dbg = 0,
+};
 
 static void mtk_icc_summary_show_one(struct seq_file *s, struct icc_node *n)
 {
@@ -46,7 +54,7 @@ static int mtk_icc_summary_show(struct seq_file *s, void *data)
 	seq_puts(s, " node                                   avg         peak\n");
 	seq_puts(s, "--------------------------------------------------------\n");
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	list_for_each_entry(provider, &icc_providers, provider_list) {
 		struct icc_node *n;
@@ -66,7 +74,7 @@ static int mtk_icc_summary_show(struct seq_file *s, void *data)
 		}
 	}
 
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	return 0;
 }
@@ -187,21 +195,102 @@ static int aggregate_requests(struct icc_node *node)
 	node->avg_bw = 0;
 	node->peak_bw = 0;
 
+	MMQOS_ICC_SYSTRACE_BEGIN("%s pre_aggr", __func__);
 	if (p->pre_aggregate)
 		p->pre_aggregate(node);
+	MMQOS_ICC_SYSTRACE_END("%s pre_aggr", __func__);
 
 	for (i = 0; i < node->num_reverse_links; i++) {
 		rl = node->reverse_links[i];
+		MMQOS_ICC_SYSTRACE_BEGIN("%s node:%s r1:%s", __func__, node->name, rl->name);
 		p->aggregate(node, 0, rl->avg_bw, rl->peak_bw,
 			     &node->avg_bw, &node->peak_bw);
+		MMQOS_ICC_SYSTRACE_END("%s node:%s r1:%s", __func__, node->name, rl->name);
 	}
 
+	/* update leave node */
 	hlist_for_each_entry(r, &node->direct_req_list, req_node) {
+		MMQOS_ICC_SYSTRACE_BEGIN("%s node:%s direct_req_list", __func__, node->name);
 		p->aggregate(node, r->tag, r->avg_bw, r->peak_bw,
 			     &node->avg_bw, &node->peak_bw);
+		MMQOS_ICC_SYSTRACE_END("%s node:%s direct_req_list", __func__, node->name);
 	}
 
 	return 0;
+}
+
+#ifdef ENABLE_INTERCONNECT_V2
+static int aggregate_requests_v2(struct icc_path *path, u32 avg_bw, u32 peak_bw)
+{
+	struct icc_provider *p = NULL;
+	struct icc_node *node;
+	size_t i;
+	u32 v2_cal_r_avg, v2_cal_r_peak, v2_cal_w_avg, v2_cal_w_peak, v2_cal_mix, normalize_peak;
+	bool is_write;
+
+	for (i = 0; i < path->num_nodes; i++) {
+		node = path->reqs[i].node;
+		p = node->provider;
+		if (i == 0)
+			is_write = p->path_is_write(node);
+		if (log_level & 1 << log_v2_dbg)
+			pr_notice("[mmqos][aggr] node:%s is_write:%d\n",
+						 node->name, is_write);
+		normalize_peak = peak_bw;
+		if (normalize_peak == MTK_MMQOS_MAX_BW) {
+			node->v2_max_ostd = true;
+			normalize_peak = 1000;
+		}
+		if (is_write) {
+			v2_cal_w_avg = node->v2_avg_w_bw -  path->old_avg_bw + avg_bw;
+			v2_cal_w_peak = node->v2_peak_w_bw -  path->old_peak_bw + normalize_peak;
+			node->v2_avg_w_bw = v2_cal_w_avg;
+			node->v2_peak_w_bw = v2_cal_w_peak;
+		} else {
+			v2_cal_r_avg = node->v2_avg_r_bw -  path->old_avg_bw + avg_bw;
+			v2_cal_r_peak = node->v2_peak_r_bw -  path->old_peak_bw + normalize_peak;
+			node->v2_avg_r_bw = v2_cal_r_avg;
+			node->v2_peak_r_bw = v2_cal_r_peak;
+		}
+
+		node->v2_avg_bw = node->v2_avg_r_bw + node->v2_avg_w_bw;
+		node->v2_peak_bw = node->v2_peak_r_bw + node->v2_peak_w_bw;
+
+		if (node->v2_peak_bw > node->v2_avg_bw)
+			v2_cal_mix = node->v2_peak_bw;
+		else
+			v2_cal_mix = node->v2_avg_bw;
+
+		node->v2_mix_bw = v2_cal_mix;
+	}
+
+
+	path->old_avg_bw = avg_bw;
+	if (peak_bw == MTK_MMQOS_MAX_BW)
+		path->old_peak_bw = 1000;
+	else
+		path->old_peak_bw = peak_bw;
+
+	return 0;
+}
+#endif
+
+static int update_apply_comm_chn_info(struct icc_path *path)
+{
+	struct icc_node *next, *prev = NULL;
+	int ret = -EINVAL;
+
+	if (path->num_nodes >= 3) {
+		//common port
+		next = path->reqs[path->num_nodes - 2].node;
+		//larb
+		prev = path->reqs[path->num_nodes - 3].node;
+		ret = next->provider->comm_chn_info(prev, next);
+		if (ret)
+			goto out;
+	}
+out:
+	return ret;
 }
 
 static int apply_constraints(struct icc_path *path)
@@ -276,14 +365,14 @@ static struct icc_node *of_icc_get_from_provider(struct of_phandle_args *spec)
 	if (!spec || spec->args_count != 1)
 		return ERR_PTR(-EINVAL);
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 	list_for_each_entry(provider, &icc_providers, provider_list) {
 		if (provider->dev->of_node == spec->np)
 			node = provider->xlate(spec, provider->data);
 		if (!IS_ERR(node))
 			break;
 	}
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	return node;
 }
@@ -369,9 +458,9 @@ struct icc_path *of_mtk_icc_get(struct device *dev, const char *name)
 		return ERR_CAST(dst_node);
 	}
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 	path = path_find(dev, src_node, dst_node);
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 	if (IS_ERR(path)) {
 		dev_err(dev, "%s: invalid path=%ld\n", __func__, PTR_ERR(path));
 		return path;
@@ -407,12 +496,12 @@ void mtk_icc_set_tag(struct icc_path *path, u32 tag)
 	if (!path)
 		return;
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	for (i = 0; i < path->num_nodes; i++)
 		path->reqs[i].tag = tag;
 
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 }
 EXPORT_SYMBOL_GPL(mtk_icc_set_tag);
 
@@ -427,7 +516,7 @@ int mtk_icc_set_bw_not_update(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 		return -EINVAL;
 	}
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 	for (i = 0; i < path->num_nodes; i++) {
 		node = path->reqs[i].node;
 
@@ -438,7 +527,7 @@ int mtk_icc_set_bw_not_update(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 		/* aggregate requests for this node */
 		aggregate_requests(node);
 	}
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	return 0;
 }
@@ -462,48 +551,69 @@ EXPORT_SYMBOL_GPL(mtk_icc_set_bw_not_update);
 int mtk_icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 {
 	struct icc_node *node;
-	u32 old_avg, old_peak;
+	u32 restore_avg_bw, restore_peak_bw;
 	size_t i;
 	int ret;
 
-	if (IS_ERR_OR_NULL(path) || !path->num_nodes)
+	MMQOS_ICC_SYSTRACE_BEGIN("%s set bw", __func__);
+	if (IS_ERR_OR_NULL(path) || !path->num_nodes) {
+		MMQOS_ICC_SYSTRACE_END("%s set bw fail", __func__);
 		return 0;
+	}
 
-	mutex_lock(&icc_lock);
+	MMQOS_ICC_SYSTRACE_BEGIN("%s lock", __func__);
+	rt_mutex_lock(&icc_lock);
+	MMQOS_ICC_SYSTRACE_END("%s lock", __func__);
 
-	old_avg = path->reqs[0].avg_bw;
-	old_peak = path->reqs[0].peak_bw;
+	restore_avg_bw = path->reqs[0].avg_bw;
+	restore_peak_bw = path->reqs[0].peak_bw;
+
+#ifdef ENABLE_INTERCONNECT_V2
+	MMQOS_ICC_SYSTRACE_BEGIN("[v2] %s aggregate", __func__);
+	aggregate_requests_v2(path, avg_bw, peak_bw);
+	MMQOS_ICC_SYSTRACE_END("[v2] %s aggregate", __func__); //v2 aggr
+#endif
 
 	for (i = 0; i < path->num_nodes; i++) {
 		node = path->reqs[i].node;
-
 		/* update the consumer request for this path */
 		path->reqs[i].avg_bw = avg_bw;
 		path->reqs[i].peak_bw = peak_bw;
+		if (log_level & 1 << log_v2_dbg)
+			pr_notice("[mmqos][set] node:%s num:%d avg_bw:%d peak_bw:%d\n",
+						node->name, (int)path->num_nodes, avg_bw, peak_bw);
 
-		/* aggregate requests for this node */
-		aggregate_requests(node);
+#ifdef ENABLE_INTERCONNECT_V2
+		node->avg_bw = node->v2_avg_bw;
+		node->peak_bw = node->v2_peak_bw;
+#endif
 
 		trace_mtk_icc_set_bw(path, node, i, avg_bw, peak_bw);
 	}
 
+	update_apply_comm_chn_info(path); //update path comm & channel id
+	MMQOS_ICC_SYSTRACE_BEGIN("%s apply_constraints", __func__);
 	ret = apply_constraints(path);
+	MMQOS_ICC_SYSTRACE_END("%s apply_constraints", __func__); //apply_constraints
+
 	if (ret) {
 		pr_debug("interconnect: error applying constraints (%d)\n",
 			 ret);
 
 		for (i = 0; i < path->num_nodes; i++) {
 			node = path->reqs[i].node;
-			path->reqs[i].avg_bw = old_avg;
-			path->reqs[i].peak_bw = old_peak;
+			path->reqs[i].avg_bw = restore_avg_bw;
+			path->reqs[i].peak_bw = restore_peak_bw;
 			aggregate_requests(node);
 		}
 		apply_constraints(path);
 	}
 
-	mutex_unlock(&icc_lock);
-
+	MMQOS_ICC_SYSTRACE_BEGIN("%s unlock", __func__);
+	rt_mutex_unlock(&icc_lock);
+	MMQOS_ICC_SYSTRACE_END("%s unlock", __func__); //unlock
 	trace_mtk_icc_set_bw_end(path, ret);
+	MMQOS_ICC_SYSTRACE_END("%s set bw", __func__); //full icc set
 
 	return ret;
 }
@@ -530,7 +640,7 @@ struct icc_path *mtk_icc_get(struct device *dev, const int src_id, const int dst
 	struct icc_node *src, *dst;
 	struct icc_path *path = ERR_PTR(-EPROBE_DEFER);
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	src = node_find(src_id);
 	if (!src)
@@ -552,7 +662,7 @@ struct icc_path *mtk_icc_get(struct device *dev, const int src_id, const int dst
 		path = ERR_PTR(-ENOMEM);
 	}
 out:
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 	return path;
 }
 EXPORT_SYMBOL_GPL(mtk_icc_get);
@@ -577,14 +687,14 @@ void mtk_icc_put(struct icc_path *path)
 	if (ret)
 		pr_err("%s: error (%d)\n", __func__, ret);
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 	for (i = 0; i < path->num_nodes; i++) {
 		node = path->reqs[i].node;
 		hlist_del(&path->reqs[i].req_node);
 		if (!WARN_ON(!node->provider->users))
 			node->provider->users--;
 	}
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	kfree_const(path->name);
 	kfree(path);
@@ -626,11 +736,11 @@ struct icc_node *mtk_icc_node_create(int id)
 {
 	struct icc_node *node;
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	node = icc_node_create_nolock(id);
 
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	return node;
 }
@@ -644,7 +754,7 @@ void mtk_icc_node_destroy(int id)
 {
 	struct icc_node *node;
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	node = node_find(id);
 	if (node) {
@@ -653,7 +763,7 @@ void mtk_icc_node_destroy(int id)
 		WARN_ON(!hlist_empty(&node->direct_req_list));
 	}
 
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	kfree(node);
 }
@@ -682,7 +792,7 @@ int mtk_icc_link_create(struct icc_node *node, const int dst_id)
 	if (!node->provider)
 		return -EINVAL;
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	dst = node_find(dst_id);
 	if (!dst) {
@@ -717,7 +827,7 @@ int mtk_icc_link_create(struct icc_node *node, const int dst_id)
 	dst->reverse_links[dst->num_reverse_links++] = node;
 
 out:
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	return ret;
 }
@@ -742,7 +852,7 @@ int mtk_icc_link_destroy(struct icc_node *src, struct icc_node *dst)
 	if (IS_ERR_OR_NULL(dst))
 		return -EINVAL;
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	for (slot = 0; slot < src->num_links; slot++)
 		if (src->links[slot] == dst)
@@ -761,7 +871,7 @@ int mtk_icc_link_destroy(struct icc_node *src, struct icc_node *dst)
 		src->links = new;
 
 out:
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	return ret;
 }
@@ -774,12 +884,21 @@ EXPORT_SYMBOL_GPL(mtk_icc_link_destroy);
  */
 void mtk_icc_node_add(struct icc_node *node, struct icc_provider *provider)
 {
-	mutex_lock(&icc_lock);
+	struct icc_node *n;
+	rt_mutex_lock(&icc_lock);
 
 	node->provider = provider;
+
+	list_for_each_entry(n, &provider->nodes, node_list) {
+		if (node == n) {
+			rt_mutex_unlock(&icc_lock);
+			return;
+		}
+	}
+
 	list_add_tail(&node->node_list, &provider->nodes);
 
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 }
 EXPORT_SYMBOL_GPL(mtk_icc_node_add);
 
@@ -789,11 +908,11 @@ EXPORT_SYMBOL_GPL(mtk_icc_node_add);
  */
 void mtk_icc_node_del(struct icc_node *node)
 {
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	list_del(&node->node_list);
 
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 }
 EXPORT_SYMBOL_GPL(mtk_icc_node_del);
 
@@ -810,12 +929,12 @@ int mtk_icc_provider_add(struct icc_provider *provider)
 	if (WARN_ON(!provider->xlate))
 		return -EINVAL;
 
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 
 	INIT_LIST_HEAD(&provider->nodes);
 	list_add_tail(&provider->provider_list, &icc_providers);
 
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	dev_dbg(provider->dev, "interconnect provider added to topology\n");
 
@@ -831,22 +950,22 @@ EXPORT_SYMBOL_GPL(mtk_icc_provider_add);
  */
 int mtk_icc_provider_del(struct icc_provider *provider)
 {
-	mutex_lock(&icc_lock);
+	rt_mutex_lock(&icc_lock);
 	if (provider->users) {
 		pr_warn("interconnect provider still has %d users\n",
 			provider->users);
-		mutex_unlock(&icc_lock);
+		rt_mutex_unlock(&icc_lock);
 		return -EBUSY;
 	}
 
 	if (!list_empty(&provider->nodes)) {
 		pr_warn("interconnect provider still has nodes\n");
-		mutex_unlock(&icc_lock);
+		rt_mutex_unlock(&icc_lock);
 		return -EBUSY;
 	}
 
 	list_del(&provider->provider_list);
-	mutex_unlock(&icc_lock);
+	rt_mutex_unlock(&icc_lock);
 
 	return 0;
 }
@@ -857,6 +976,8 @@ static int __init mtk_icc_init(void)
 	icc_debugfs_dir = debugfs_create_dir("mtk-interconnect", NULL);
 	debugfs_create_file("interconnect_summary", 0444,
 			    icc_debugfs_dir, NULL, &mtk_icc_summary_fops);
+
+	rt_mutex_init(&icc_lock);
 	return 0;
 }
 
@@ -866,6 +987,44 @@ static void __exit mtk_icc_exit(void)
 }
 module_init(mtk_icc_init);
 module_exit(mtk_icc_exit);
+
+bool mmqos_icc_systrace_enabled(void)
+{
+#if IS_ENABLED(CONFIG_MTK_INTERCONNECT_DEBUG)
+	return true;
+#else
+	return ftrace_ena & (1 << MMQOS_ICC_PROFILE_SYSTRACE);
+#endif
+}
+
+noinline int icc_tracing_mark_write(char *fmt, ...)
+{
+#if IS_ENABLED(CONFIG_MTK_INTERCONNECT_DEBUG)
+#if IS_ENABLED(CONFIG_TRACING)
+	char buf[TRACE_MSG_LEN];
+	va_list args;
+	int len;
+
+	va_start(args, fmt);
+	len = vsnprintf(buf, sizeof(buf), fmt, args);
+	va_end(args);
+
+	if (len >= TRACE_MSG_LEN) {
+		pr_notice("%s trace size %u exceed limit\n", __func__, len);
+		return -1;
+	}
+
+	trace_puts(buf);
+#endif
+#endif
+	return 0;
+}
+
+module_param(log_level, uint, 0644);
+MODULE_PARM_DESC(log_level, "interconnect dbg level");
+
+module_param(ftrace_ena, uint, 0644);
+MODULE_PARM_DESC(ftrace_ena, "ftrace enable");
 
 //MODULE_AUTHOR("Georgi Djakov <georgi.djakov@linaro.org>");
 MODULE_DESCRIPTION("MTK Interconnect Driver Core");

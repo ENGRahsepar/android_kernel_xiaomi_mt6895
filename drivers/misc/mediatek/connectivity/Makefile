@@ -16,25 +16,14 @@
 # kernel build system and can use its language.
 ifneq ($(KERNELRELEASE),)
     subdir-ccflags-y += -I$(srctree)/
-    subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/base/power/include
-    subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/clkbuf/src
-    subdir-ccflags-y += -Werror -I$(srctree)/drivers/misc/mediatek/include/mt-plat
+    subdir-ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/base/power/include
+    subdir-ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/clkbuf/src
+    subdir-ccflags-y += -Werror -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat
     subdir-ccflags-y += -I$(srctree)/drivers/mmc/core
-    subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci/
-    subdir-ccflags-y += -I$(srctree)/drivers/clk/mediatek/
-    subdir-ccflags-y += -I$(srctree)/drivers/pinctrl/mediatek/
-    subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/power_throttling/
-
-    #ifneq ($(CONFIG_MTK_TINYSYS_SCP_SUPPORT),)
-        # SCP
-    #    subdir-ccflags-y += -Werror -I$(srctree)/drivers/misc/mediatek/scp/include
-    #    subdir-ccflags-y += -Werror -I$(srctree)/drivers/misc/mediatek/connectivity/conap_scp
-
-        # Aoltest
-    #    ifeq ($(CONFIG_MTK_AOL_DEBUG),y)
-    #        subdir-ccflags-y += -Werror -I$(srctree)/drivers/misc/mediatek/connectivity/aoltest/
-    #    endif
-    #endif
+    subdir-ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/
+    subdir-ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/clk/mediatek/
+    subdir-ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/pinctrl/mediatek/
+    subdir-ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/power_throttling/
 
     # Do Nothing, move to standalone repo
     MODULE_NAME := connadp
@@ -48,40 +37,10 @@ ifneq ($(KERNELRELEASE),)
         $(MODULE_NAME)-objs += power_throttling/test.o
     endif
 
-    #ifneq ($(CONFIG_MTK_TINYSYS_SCP_SUPPORT),)
-        ###########################################################################
-        # SCP
-    #    $(MODULE_NAME)-objs += conap_scp/msg_thread.o
-    #    $(MODULE_NAME)-objs += conap_scp/ring_buffer.o
-    #    $(MODULE_NAME)-objs += conap_scp/conap_scp_core.o
-    #    $(MODULE_NAME)-objs += conap_scp/conap_scp_ipi.o
-    #    $(MODULE_NAME)-objs += conap_scp/conap_platform_data.o
-        #$(MODULE_NAME)-objs += conap_scp/conap_scp_test.o
-        ###########################################################################
-        # Aoltest
-    #    ifeq ($(CONFIG_MTK_AOL_DEBUG),y)
-    #        ccflags-y += -D AOLTEST_SUPPORT
-    #        $(MODULE_NAME)-objs += aoltest/aoltest_core.o
-    #        $(MODULE_NAME)-objs += aoltest/aoltest_netlink.o
-    #        $(MODULE_NAME)-objs += aoltest/aoltest_ring_buffer.o
-    #    endif
-    #endif
 
     ifeq ($(CONFIG_MTK_COMBO), y)
         ccflags-y += -D CFG_CONNADP_BUILD_IN
     endif
-
-    # for gen4m options
-    export CONFIG_MTK_COMBO_WIFI_HIF=axi
-    export CONNAC_VER=2_0
-    export MTK_COMBO_CHIP=CONNAC2X2_SOC7_0
-    export BT_PLATFORM=6895
-    export WLAN_CHIP_ID=6895
-    export MTK_ANDROID_WMT=y
-    export MTK_ANDROID_EMI=y
-    export WIFI_IP_SET=1
-    export MTK_WLAN_SERVICE=yes
-
     # Do build-in for Makefile checking
     # export CONFIG_WLAN_DRV_BUILD_IN=y
 
@@ -90,9 +49,9 @@ ifneq ($(KERNELRELEASE),)
         PATH_TO_WLAN_CHR_DRV = vendor/mediatek/kernel_modules/connectivity/wlan/adaptor
         PATH_TO_WLAN_DRV     = vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m
 
-        ABS_PATH_TO_WMT_DRV      = $(srctree)/../$(PATH_TO_WMT_DRV)
-        ABS_PATH_TO_WLAN_CHR_DRV = $(srctree)/../$(PATH_TO_WLAN_CHR_DRV)
-        ABS_PATH_TO_WLAN_DRV     = $(srctree)/../$(PATH_TO_WLAN_DRV)
+        ABS_PATH_TO_WMT_DRV      = $(DEVICE_MODULES_PATH)/../$(PATH_TO_WMT_DRV)
+        ABS_PATH_TO_WLAN_CHR_DRV = $(DEVICE_MODULES_PATH)/../$(PATH_TO_WLAN_CHR_DRV)
+        ABS_PATH_TO_WLAN_DRV     = $(DEVICE_MODULES_PATH)/../$(PATH_TO_WLAN_DRV)
 
         # check wlan driver folder
         ifeq (,$(wildcard $(ABS_PATH_TO_WMT_DRV)))
@@ -117,6 +76,12 @@ ifneq ($(KERNELRELEASE),)
         $(shell ln -s $(ABS_PATH_TO_WLAN_CHR_DRV) $(srctree)/$(src)/wmt_chrdev_wifi)
         $(shell ln -s $(ABS_PATH_TO_WLAN_DRV)     $(srctree)/$(src)/wlan_drv_gen4m)
 
+        # for gen4m options
+        export CONFIG_MTK_COMBO_WIFI_HIF=axi
+        export MTK_COMBO_CHIP=CONNAC
+        export WLAN_CHIP_ID=6765
+        export MTK_ANDROID_WMT=y
+
         # Do build-in for xxx.c checking
         subdir-ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE
         subdir-ccflags-y += -D MTK_WCN_BUILT_IN_DRIVER
@@ -124,16 +89,6 @@ ifneq ($(KERNELRELEASE),)
         obj-y += wmt_chrdev_wifi/
         obj-y += wlan_drv_gen4m/
     endif
-
-    obj-$(CONFIG_MTK_COMBO) += conninfra/
-    obj-$(CONFIG_MTK_COMBO_WIFI) += wlan/adaptor/
-    obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6895) += wlan/core/gen4m/
-    obj-$(CONFIG_MTK_BTIF) += bt/mt66xx/btif/
-    obj-$(CONFIG_MTK_COMBO_GPS) += gps/gps_pwr/
-    obj-$(CONFIG_MTK_COMBO_GPS) += gps/gps_scp/
-    obj-$(CONFIG_MTK_COMBO_GPS) += gps/
-    obj-$(CONFIG_MTK_FMRADIO) += fmradio/
-    obj-$(CONFIG_MTK_COMBO) += connfem/
 
 # Otherwise we were called directly from the command line;
 # invoke the kernel build system.

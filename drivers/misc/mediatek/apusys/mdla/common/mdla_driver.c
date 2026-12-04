@@ -72,6 +72,8 @@ static int apusys_mdla_handler(int type, void *hnd, struct apusys_device *dev)
 				.kva,
 			mdla_info, cmd_hnd, MDLA_LOW_PRIORITY);
 		break;
+	case APUSYS_CMD_VALIDATE:
+		break;
 	case APUSYS_CMD_PREEMPT:
 		ret = -EINVAL;
 		break;
@@ -192,7 +194,7 @@ int mdla_drv_create_device_node(struct device *dev)
 		goto out;
 
 	/* 2. Create a class structure. It's used in calls to device_create() */
-	mdlactl_class = class_create(THIS_MODULE, MDLA_CLASS_NAME);
+	mdlactl_class = class_create(MDLA_CLASS_NAME);
 	if (IS_ERR(mdlactl_class)) {
 		dev_info(dev, "Failed to register device class\n");
 		ret = PTR_ERR(mdlactl_class);
@@ -213,7 +215,7 @@ int mdla_drv_create_device_node(struct device *dev)
 
 	/* 5. Set DMA mask */
 	ret = dma_get_mask(mdlactl_device);
-	if (ret < 0 || ret != DMA_BIT_MASK(32)) {
+	if (ret < 0) {
 		ret = dma_set_mask_and_coherent(mdlactl_device,
 						DMA_BIT_MASK(32));
 		if (ret)
@@ -335,12 +337,12 @@ err:
 	return ret;
 }
 
-static int mdla_remove(struct platform_device *pdev)
+static void mdla_remove(struct platform_device *pdev)
 {
 	int i;
 
 	if (mdla_pwr_apusys_disabled())
-		return 0;
+		return;
 
 	dev_info(&pdev->dev, "%s start -\n", __func__);
 
@@ -358,8 +360,6 @@ static int mdla_remove(struct platform_device *pdev)
 	platform_set_drvdata(pdev, NULL);
 
 	dev_info(&pdev->dev, "%s done -\n", __func__);
-
-	return 0;
 }
 
 static int mdla_resume(struct platform_device *pdev)

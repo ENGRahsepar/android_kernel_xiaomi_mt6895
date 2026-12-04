@@ -15,6 +15,7 @@
 #include "mi_disp_input_handler.h"
 #include "mi_disp_print.h"
 #include "mi_dsi_panel.h"
+#include "mtk_dsi.h"
 
 static uint64_t last_input_event_time = 0;
 

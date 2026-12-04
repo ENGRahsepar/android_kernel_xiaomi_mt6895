@@ -32,6 +32,7 @@
 #include "ccci_config.h"
 #include "ccci_debug.h"
 #include "net_pool.h"
+#include "ccci_dpmaif_debug.h"
 
 #define TAG "pool"
 
@@ -39,11 +40,9 @@
 
 
 struct fifo_t {
-	u32 w;
-	u32 r;
+	atomic_t w;
+	atomic_t r;
 	void *buf[DL_POOL_LEN];
-
-	u32 dp_cnt;
 };
 
 static u32 s_q_num;
@@ -53,46 +52,68 @@ static struct fifo_t *s_dl_pools;
 
 static inline u32 fifo_avail(struct fifo_t *fifo)
 {
-	if (fifo->r > fifo->w)
-		return (fifo->r - fifo->w - 1);
+	if (atomic_read(&fifo->r) > atomic_read(&fifo->w))
+		return (atomic_read(&fifo->r) - atomic_read(&fifo->w) - 1);
 	else
-		return (DL_POOL_LEN - fifo->w + fifo->r - 1);
+		return (DL_POOL_LEN - atomic_read(&fifo->w) + atomic_read(&fifo->r) - 1);
 }
 
 static inline void fifo_write(struct fifo_t *fifo, void *skb)
 {
-	fifo->buf[fifo->w] = skb;
+	int w_idx = 0;
 
-	/* wait: fifo->buf[fifo->w] = skb done*/
-	mb();
+	w_idx = atomic_read(&fifo->w);
+	if (w_idx < 0 || w_idx >= DL_POOL_LEN) {
+		CCCI_ERROR_LOG(-1, TAG,
+			"[%s] error\n", __func__);
+		return;
+	}
 
-	if (fifo->w < (DL_POOL_LEN - 1))
-		fifo->w++;
+	/* make sure read correct w_idx */
+	rmb();
+	fifo->buf[w_idx] = skb;
+
+	/* wait: fifo->buf[fifo->w] = skb done */
+	wmb();
+
+	if (w_idx < (DL_POOL_LEN - 1))
+		atomic_inc(&fifo->w);
 	else
-		fifo->w = 0;
+		atomic_set(&fifo->w, 0);
 }
 
 static inline void *fifo_read(struct fifo_t *fifo)
 {
-	void *data = fifo->buf[fifo->r];
+	void *data = NULL;
+	int r_idx = 0;
+
+	r_idx = atomic_read(&fifo->r);
+	if (r_idx < 0 || r_idx >= DL_POOL_LEN) {
+		CCCI_ERROR_LOG(-1, TAG,
+			"[%s] error\n", __func__);
+		return NULL;
+	}
+	/* make sure read correct r_idx */
+	rmb();
+	data = fifo->buf[r_idx];
 
 	/* wait: data = fifo->buf[r] done*/
 	mb();
 
-	if (fifo->r < (DL_POOL_LEN - 1))
-		fifo->r++;
+	if (r_idx < (DL_POOL_LEN - 1))
+		atomic_inc(&fifo->r);
 	else
-		fifo->r = 0;
+		atomic_set(&fifo->r, 0);
 
 	return data;
 }
 
 static inline u32 fifo_len(struct fifo_t *fifo)
 {
-	if (fifo->w >= fifo->r)
-		return (fifo->w - fifo->r);
+	if (atomic_read(&fifo->w) >= atomic_read(&fifo->r))
+		return (atomic_read(&fifo->w) - atomic_read(&fifo->r));
 
-	return (DL_POOL_LEN - fifo->r + fifo->w);
+	return (DL_POOL_LEN - atomic_read(&fifo->r) + atomic_read(&fifo->w));
 }
 
 int ccci_dl_pool_init(u32 q_num)
@@ -124,7 +145,7 @@ int ccci_dl_pool_init(u32 q_num)
 	return 0;
 }
 
-inline void ccci_dl_enqueue(u32 qno, void *skb)
+inline void ccci_dl_enqueue(u32 qno, struct sk_buff *skb)
 {
 	struct fifo_t *fifo = NULL;
 
@@ -141,18 +162,20 @@ inline void ccci_dl_enqueue(u32 qno, void *skb)
 	}
 
 _free_sk:
-	dev_kfree_skb_any(skb);
+	if (g_debug_flags & DEBUG_DROP_SKB) {
+		struct debug_drop_skb_hdr hdr;
 
-	if (!fifo)
-		return;
-
-	fifo->dp_cnt++;
-	if (fifo->dp_cnt > 2000) {
-		CCCI_ERROR_LOG(0, TAG,
-			"[%s] qno: %u; dp_cnt: %u\n",
-			__func__, qno, fifo->dp_cnt);
-		fifo->dp_cnt = 0;
+		hdr.type = TYPE_DROP_SKB_ID;
+		hdr.qidx = qno;
+		hdr.time = (unsigned int)(local_clock() >> 16);
+		hdr.from = DROP_SKB_FROM_RX_ENQUEUE;
+		hdr.bid  = ((struct lhif_header *)skb->data)->pdcp_count;
+		hdr.ipid = ((struct iphdr *)(skb->data + sizeof(struct lhif_header)))->id;
+		hdr.len  = skb->len;
+		ccci_dpmaif_debug_add(&hdr, sizeof(hdr));
 	}
+
+	dev_kfree_skb_any(skb);
 }
 
 inline void *ccci_dl_dequeue(u32 qno)
@@ -172,16 +195,4 @@ inline u32 ccci_dl_queue_len(u32 qno)
 		return 0;
 
 	return fifo_len(&s_dl_pools[qno]);
-}
-
-u32 ccci_get_dl_queue_dp_cnt(u32 qno)
-{
-	struct fifo_t *fifo = NULL;
-
-	if ((!s_dl_pools) || (qno >= s_q_num))
-		return 0;
-
-	fifo = &s_dl_pools[qno];
-
-	return fifo->dp_cnt;
 }

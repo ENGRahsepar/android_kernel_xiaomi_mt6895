@@ -7,7 +7,7 @@
 
 #include <linux/module.h>
 #include "pinctrl-mtk-mt6853.h"
-#include "pinctrl-paris.h"
+#include "pinctrl-paris-mtk.h"
 
 /* MT6853 have multiple bases to program pin configuration listed as the below:
  * gpio:0x10005000,     iocfg_rb:0x11C00000, iocfg_rm:0x11C20000,
@@ -1241,14 +1241,10 @@ static const struct mtk_pin_soc mt6853_data = {
 };
 
 static const struct of_device_id mt6853_pinctrl_of_match[] = {
-	{ .compatible = "mediatek,mt6853-pinctrl", },
+	{ .compatible = "mediatek,mt6853-pinctrl", .data = &mt6853_data },
 	{ }
 };
 
-static int mt6853_pinctrl_probe(struct platform_device *pdev)
-{
-	return mtk_paris_pinctrl_probe(pdev, &mt6853_data);
-}
 
 static struct platform_driver mt6853_pinctrl_driver = {
 	.driver = {
@@ -1256,7 +1252,7 @@ static struct platform_driver mt6853_pinctrl_driver = {
 		.of_match_table = mt6853_pinctrl_of_match,
 		.pm = &mtk_paris_pinctrl_pm_ops,
 	},
-	.probe = mt6853_pinctrl_probe,
+	.probe = mtk_paris_pinctrl_probe,
 };
 
 static int __init mt6853_pinctrl_init(void)
@@ -1265,5 +1261,5 @@ static int __init mt6853_pinctrl_init(void)
 }
 arch_initcall(mt6853_pinctrl_init);
 
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("MediaTek MT6853 Pinctrl Driver");

@@ -14,6 +14,15 @@ config MTK_GPU_VERSION
 	  It has three parts
 	  1.vendor name 2.GPU architecture name 3. driver version
 
+config MTK_GPU_LEGACY
+	bool "Specify Mediatek GPU Legacy Project"
+	default n
+	help
+	  Set Y to select this config for legacy GPU project,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+	  All legacy GPU project should define this.
+
 config MTK_GPU_COMMON_DVFS_SUPPORT
 	bool "Support GPU VSync-Based DVFS Policy"
 	default n
@@ -76,6 +85,69 @@ config MTK_GPUFREQ_V2
 	  CONFIG_MTK_GPUFREQ_V2 defines
 	  if the gpufreq driver should go to version 2
 
+config MTK_GPU_MT6761_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6761"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6761.
+	  Set Y or M to select this feature for specific platform-mt6761,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6765_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6765"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6765.
+	  Set Y or M to select this feature for specific platform-mt6765,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6768_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6768"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6768.
+	  Set Y or M to select this feature for specific platform-mt6768,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6781_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6781"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6781.
+	  Set Y or M to select this feature for specific platform-mt6781,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6789_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6789"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6789.
+	  Set Y or M to select this feature for specific platform-mt6833,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6833_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6833"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6833.
+	  Set Y or M to select this feature for specific platform-mt6833,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6853_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6853"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6853.
+	  Set Y or M to select this feature for specific platform-mt6853,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
 config MTK_GPU_MT6855_SUPPORT
 	tristate "Specify Mediatek GPU Platform is mt6855"
 	depends on MTK_GPU_SUPPORT
@@ -85,12 +157,57 @@ config MTK_GPU_MT6855_SUPPORT
 	  and set N to disable.
 	  It is additional config to separate platforms.
 
+config MTK_GPU_MT6858_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6858"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6858.
+	  Set Y or M to select this feature for specific platform-mt6858,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6877_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6877"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6877.
+	  Set Y or M to select this feature for specific platform-mt6877,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6878_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6878"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6878.
+	  Set Y or M to select this feature for specific platform-mt6878,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
 config MTK_GPU_MT6879_SUPPORT
 	tristate "Specify Mediatek GPU Platform is mt6879"
 	depends on MTK_GPU_SUPPORT
 	help
 	  Select MediaTek GPU Platform is mt6879.
 	  Set Y or M to select this feature for specific platform-mt6879,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6881_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6881"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6881.
+	  Set Y or M to select this feature for specific platform-mt6881,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6886_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6886"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6886.
+	  Set Y or M to select this feature for specific platform-mt6886,
 	  and set N to disable.
 	  It is additional config to separate platforms.
 
@@ -112,6 +229,24 @@ config MTK_GPU_MT6895_SUPPORT
 	  and set N to disable.
 	  It is additional config to separate platforms.
 
+config MTK_GPU_MT6897_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6897"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6897.
+	  Set Y or M to select this feature for specific platform-mt6897,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6899_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6899"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6899.
+	  Set Y or M to select this feature for specific platform-mt6899,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
 config MTK_GPU_MT6983_SUPPORT
 	tristate "Specify Mediatek GPU Platform is mt6983"
 	depends on MTK_GPU_SUPPORT
@@ -121,16 +256,74 @@ config MTK_GPU_MT6983_SUPPORT
 	  and set N to disable.
 	  It is additional config to separate platforms.
 
-config MTK_GPU_R54P1
-	bool "Use Arm Mali R54P1 GPU stack"
+config MTK_GPU_MT6985_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6985"
 	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6985.
+	  Set Y or M to select this feature for specific platform-mt6985,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6989_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6989"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6989.
+	  Set Y or M to select this feature for specific platform-mt6989,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6991_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6991"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6991.
+	  Set Y or M to select this feature for specific platform-mt6991,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_MT6993_SUPPORT
+	tristate "Specify Mediatek GPU Platform is mt6993"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Select MediaTek GPU Platform is mt6993.
+	  Set Y or M to select this feature for specific platform-mt6993,
+	  and set N to disable.
+	  It is additional config to separate platforms.
+
+config MTK_GPU_DIAGNOSIS_DEBUG
+	bool "Enable gpu diagnosis switch for debug"
+	depends on MTK_GPU_SUPPORT
+	help
+	  Enable gpu diagnosis control switches for gpu debugging.
+	  If this config is set to Y, config nodes for gpu error hook and DB
+	  dump level are available.
+	  This is a config to decide exported debug function.
+
+config MTK_GHPM_MT6991_SUPPORT
+	tristate "Support MTK GHPM Platform is mt6991"
+	help
+	  Choose this option to enable GHPM.
+	  CONFIG_MTK_GHPM_MT6991_SUPPORT defines the ghpm driver would be built as
+	  kernel module or not.
+	  Set Y or M to build ghpm kernel driver and set N to disable.
+
+config MTK_GHPM_MT6993_SUPPORT
+	tristate "Support MTK GHPM Platform is mt6993"
+	help
+	  Choose this option to enable GHPM.
+	  CONFIG_MTK_GHPM_MT6993_SUPPORT defines the ghpm driver would be built as
+	  kernel module or not.
+	  Set Y or M to build ghpm kernel driver and set N to disable.
+
+config MTK_GPU_FWLOG_DEBUG
+	bool "Enable GPU FWLog By Default"
 	default n
 	help
-	  Select the isolated Arm Mali R54P1 CSF driver, its 5.10
-	  GED/GPUEB backports, and the matching MTK platform layer.
+	  Choose this option to enable GPU FWlog by default.
+	  CONFIG_MTK_GPU_FWLOG_DEBUG defines
+	  If this config is set to Y, fw log-level will set to verbosity
+	  and increase buffer size.
+	  This is a config to enable debug feature.
 
-source "drivers/gpu/mediatek/mali-valhall/base/arm/Kconfig"
-
-if MTK_GPU_R54P1
-source "drivers/gpu/mediatek/mali-r54-test/gpu/arm/Kconfig"
-endif

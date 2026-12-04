@@ -14,6 +14,7 @@
 #include <linux/list_sort.h>
 #include <linux/seq_file.h>
 #include <linux/sched/clock.h>
+#include <linux/vmalloc.h>
 
 #include "apu_bmap.h"
 #include "vpu_cfg.h"
@@ -22,7 +23,7 @@
 
 static void vpu_iova_free(struct device *dev, struct vpu_iova *i);
 
-static int vpu_iova_cmp(void *priv, struct list_head *a, struct list_head *b)
+static int vpu_iova_cmp(void *priv, const struct list_head *a, const struct list_head *b)
 {
 	struct vpu_iova *ia, *ib;
 
@@ -49,7 +50,7 @@ static void vpu_iova_show(struct seq_file *s)
 		seq_puts(s, "[");
 		vpu_seq_time(s, i->time);
 		seq_printf(s,
-			"] iova: %llx, addr: %x, size %x, bin: %x, m.pa: %x, m.len: %x\n",
+			"] iova: %llx, addr: %x, size %x, bin: %x, m.pa: %llx, m.len: %x\n",
 			i->iova, i->addr, i->size, i->bin,
 			i->m.pa, i->m.length);
 	}
@@ -79,7 +80,7 @@ static void vpu_mem_exit_v1(void)
 		t = i->time;
 		nsec = do_div(t, 1000000000);
 		pr_info(
-			"%s: [%lu.%06lu] iova: %llx, addr: %x, size %x, bin: %x, m.pa: %x, m.len: %x\n",
+			"%s: [%lu.%06lu] iova: %llx, addr: %x, size %x, bin: %x, m.pa: %llx, m.len: %x\n",
 			__func__, (unsigned long)t, (unsigned long)nsec/1000,
 			i->iova, i->addr, i->size, i->bin,
 			i->m.pa, i->m.length);
@@ -302,12 +303,12 @@ vpu_map_sg_to_iova_v2(
 	vpu_mem_debug("%s: %s: len: %zx, iova: %llx\n",
 		__func__, vd->name, len, (u64)iova);
 
-	size = iommu_map_sg(domain, iova, sg, nents, prot);
+	size = iommu_map_sg(domain, iova, sg, nents, prot, GFP_KERNEL);
 
 	if (size == 0) {
 		dev_info(dev,
 			"%s: iommu_map_sg: len: %zx, iova: %llx, failed\n",
-			__func__, len, (u64)iova, nents);
+			__func__, len, (u64)iova);
 		goto err;
 	} else if (size != len) {
 		dev_info(dev,
@@ -436,6 +437,8 @@ static dma_addr_t vpu_iova_alloc(struct device *dev,
 	/* allocate kvm and map */
 	if (i->bin == VPU_MEM_ALLOC) {
 		ret = vpu_mem_alloc(dev, i, iova);
+		if (ret)
+			goto out;
 		iova = i->iova;
 	/* map from vpu firmware loaded at bootloader */
 	} else if (i->size) {

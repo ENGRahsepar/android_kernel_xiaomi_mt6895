@@ -17,6 +17,7 @@
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
 #include <mt-plat/mrdump.h>
+#include <mt-plat/mtk_blocktag.h>
 
 /*  For msdc register dump  */
 u16 msdc_offsets[] = {
@@ -26,8 +27,6 @@ u16 msdc_offsets[] = {
 	MSDC_INT,
 	MSDC_INTEN,
 	MSDC_FIFOCS,
-	MSDC_TXDATA,
-	MSDC_RXDATA,
 	SDC_CFG,
 	SDC_CMD,
 	SDC_ARG,
@@ -37,11 +36,14 @@ u16 msdc_offsets[] = {
 	SDC_RESP2,
 	SDC_RESP3,
 	SDC_BLK_NUM,
+	SDC_DATCRC_STS,
 	SDC_ADV_CFG0,
+	MSDC_NEW_RX_CFG,
 	EMMC_IOCON,
 	SDC_ACMD_RESP,
 	DMA_SA_H4BIT,
 	MSDC_DMA_SA,
+	MSDC_DMA_CA,
 	MSDC_DMA_CTRL,
 	MSDC_DMA_CFG,
 	MSDC_DBG_SEL,
@@ -61,13 +63,12 @@ u16 msdc_offsets[] = {
 	EMMC50_PAD_DAT23_TUNE,
 	EMMC50_PAD_DAT45_TUNE,
 	EMMC50_PAD_DAT67_TUNE,
-	EMMC51_CFG0,
 	EMMC50_CFG0,
 	EMMC50_CFG1,
+	EMMC50_CFG2,
 	EMMC50_CFG3,
 	EMMC50_CFG4,
 	SDC_FIFO_CFG,
-	CQHCI_SETTING,
 
 	0xFFFF /*as mark of end */
 };
@@ -85,6 +86,16 @@ u16 msdc_offsets_top[] = {
 	EMMC50_PAD_DAT5_TUNE,
 	EMMC50_PAD_DAT6_TUNE,
 	EMMC50_PAD_DAT7_TUNE,
+	LOOP_TEST_CONTROL,
+	MSDC_TOP_STATUS,
+	MSDC_TOP_NEW_RX_CFG,
+	MSDC_TOP_VERSION,
+	MSDC_DLL_CTRL0,
+	MSDC_DLL_CTRL1,
+	MSDC_DLL_CFG,
+	HW_SUPP_VER_IO0,
+	HW_SUPP_VER_IO1,
+	HW_SUPP_VER_IO2,
 
 	0xFFFF /*as mark of end */
 };
@@ -144,7 +155,7 @@ struct tracepoints_table {
 static void msdc_dump_clock_sts_core(char **buff, unsigned long *size,
 	struct seq_file *m, struct msdc_host *host)
 {
-	char buffer[512];
+	char buffer[512] = {0};
 	char *buf_ptr = buffer;
 	int n = 0;
 
@@ -170,6 +181,10 @@ static void msdc_dump_clock_sts_core(char **buff, unsigned long *size,
 		n += scnprintf(&buf_ptr[n], sizeof(buffer) - n,
 			"[src_clk]enable:%d freq:%lu,",
 			__clk_is_enabled(host->src_clk), clk_get_rate(host->src_clk));
+	if (host->macro_clk)
+		n += scnprintf(&buf_ptr[n], sizeof(buffer) - n,
+			"[macro_clk]enable:%d freq:%lu,",
+			__clk_is_enabled(host->macro_clk), clk_get_rate(host->macro_clk));
 	if (host->h_clk)
 		n += scnprintf(&buf_ptr[n], sizeof(buffer) - n,
 			"[h_clk]enable:%d freq:%lu,",
@@ -182,6 +197,23 @@ static void msdc_dump_clock_sts_core(char **buff, unsigned long *size,
 		n += scnprintf(&buf_ptr[n], sizeof(buffer) - n,
 			"[src_clk_cg]enable:%d freq:%lu\n",
 			__clk_is_enabled(host->src_clk_cg), clk_get_rate(host->src_clk_cg));
+
+	if (host->crypto_clk)
+		n += scnprintf(&buf_ptr[n], sizeof(buffer) - n,
+			"[crypto_clk]enable:%d freq:%lu\n",
+			__clk_is_enabled(host->crypto_clk), clk_get_rate(host->crypto_clk));
+
+	if (host->crypto_cg)
+		n += scnprintf(&buf_ptr[n], sizeof(buffer) - n,
+			"[crypto_cg]enable:%d freq:%lu\n",
+			__clk_is_enabled(host->crypto_cg), clk_get_rate(host->crypto_cg));
+
+	if (host->dvfsrc_vcore_power) {
+		n += scnprintf(&buf_ptr[n], sizeof(buffer) - n,
+			"[dvfs vcore] voltage: %d, req vcore: %d, autok_vcore : %d\n",
+			regulator_get_voltage(host->dvfsrc_vcore_power),
+			host->req_vcore, host->autok_vcore);
+	}
 
 	SPREAD_PRINTF(buff, size, m, "%s", buffer);
 }
@@ -206,20 +238,26 @@ void msdc_dump_ldo_sts(char **buff, unsigned long *size,
 	 * is correct.
 	 */
 	case MSDC_EMMC:
-		SPREAD_PRINTF(buff, size, m,
-			" VEMC_EN=0x%x, VEMC_VOL=%duV\n",
-			regulator_is_enabled(mmc->supply.vmmc),
-			regulator_get_voltage(mmc->supply.vmmc));
+		if (!IS_ERR_OR_NULL(mmc->supply.vmmc)) {
+			SPREAD_PRINTF(buff, size, m,
+				" VEMC_EN=0x%x, VEMC_VOL=%duV\n",
+				regulator_is_enabled(mmc->supply.vmmc),
+				regulator_get_voltage(mmc->supply.vmmc));
+		}
 		break;
 	case MSDC_SD:
-		SPREAD_PRINTF(buff, size, m,
-		" VMCH_EN=0x%x, VMCH_VOL=%duV\n",
-			regulator_is_enabled(mmc->supply.vmmc),
-			regulator_get_voltage(mmc->supply.vmmc));
-		SPREAD_PRINTF(buff, size, m,
-		" VMC_EN=0x%x, VMC_VOL=%duV\n",
-			regulator_is_enabled(mmc->supply.vqmmc),
-			regulator_get_voltage(mmc->supply.vqmmc));
+		if (!IS_ERR_OR_NULL(mmc->supply.vmmc)) {
+			SPREAD_PRINTF(buff, size, m,
+			" VMCH_EN=0x%x, VMCH_VOL=%duV\n",
+				regulator_is_enabled(mmc->supply.vmmc),
+				regulator_get_voltage(mmc->supply.vmmc));
+		}
+		if (!IS_ERR_OR_NULL(mmc->supply.vqmmc)) {
+			SPREAD_PRINTF(buff, size, m,
+			" VMC_EN=0x%x, VMC_VOL=%duV\n",
+				regulator_is_enabled(mmc->supply.vqmmc),
+				regulator_get_voltage(mmc->supply.vqmmc));
+		}
 		break;
 	default:
 		break;
@@ -230,12 +268,23 @@ EXPORT_SYMBOL(msdc_dump_ldo_sts);
 void msdc_dump_register_core(char **buff, unsigned long *size,
 	struct seq_file *m, struct msdc_host *host)
 {
-	u32 id = host->id;
+	u32 id;
 	u32 msg_size = 0;
 	u32 val;
 	u16 offset, i;
 	char buffer[PRINTF_REGISTER_BUFFER_SIZE + 1];
 	char *buffer_cur_ptr = buffer;
+
+	if (IS_ERR_OR_NULL(host)) {
+		SPREAD_PRINTF(buff, size, m, "%s msdc host null\n", __func__);
+		return;
+	}
+
+	id = host->id;
+	if (!host->base) {
+		SPREAD_PRINTF(buff, size, m, "%s illegal host->base addr\n", __func__);
+		return;
+	}
 
 	memset(buffer, 0, PRINTF_REGISTER_BUFFER_SIZE);
 	SPREAD_PRINTF(buff, size, m, "MSDC%d normal register\n", id);
@@ -247,8 +296,10 @@ void msdc_dump_register_core(char **buff, unsigned long *size,
 	}
 	SPREAD_PRINTF(buff, size, m, "%s\n", buffer);
 
-	if (!host->top_base)
+	if (!host->top_base) {
+		SPREAD_PRINTF(buff, size, m, "%s illegal host->top_base addr\n", __func__);
 		return;
+	}
 
 	MSDC_RST_REG_PRINT_BUF(msg_size,
 		PRINTF_REGISTER_BUFFER_SIZE, buffer, buffer_cur_ptr);
@@ -277,6 +328,17 @@ void msdc_dump_dbg_register(char **buff, unsigned long *size,
 	u16 i;
 	char buffer[PRINTF_REGISTER_BUFFER_SIZE + 1];
 	char *buffer_cur_ptr = buffer;
+	int ret;
+
+	if (IS_ERR_OR_NULL(host)) {
+		SPREAD_PRINTF(buff, size, m, "%s msdc host null\n", __func__);
+		return;
+	}
+
+	if (!host->base) {
+		SPREAD_PRINTF(buff, size, m, "%s illegal host->base addr\n", __func__);
+		return;
+	}
 
 	memset(buffer, 0, PRINTF_REGISTER_BUFFER_SIZE);
 	SPREAD_PRINTF(buff, size, m, "MSDC debug register [set:out]\n");
@@ -289,8 +351,10 @@ void msdc_dump_dbg_register(char **buff, unsigned long *size,
 			buffer_cur_ptr = buffer;
 		}
 		writel(i, host->base + MSDC_DBG_SEL);
-		snprintf(buffer_cur_ptr, ONE_REGISTER_STRING_SIZE + 1,
+		ret = snprintf(buffer_cur_ptr, ONE_REGISTER_STRING_SIZE + 1,
 			"[%.3hx:%.8x]", i, readl(host->base + MSDC_DBG_OUT));
+		if (ret > ONE_REGISTER_STRING_SIZE)
+			dev_info(host->dev, "buffer was truncated %d\n", ret);
 		buffer_cur_ptr += ONE_REGISTER_STRING_SIZE;
 	}
 	SPREAD_PRINTF(buff, size, m, "%s\n", buffer);
@@ -309,8 +373,10 @@ void msdc_dump_dbg_register(char **buff, unsigned long *size,
 			buffer_cur_ptr = buffer;
 		}
 		writel(i, host->base + EMMC50_CFG4);
-		snprintf(buffer_cur_ptr, ONE_REGISTER_STRING_SIZE + 1,
+		ret = snprintf(buffer_cur_ptr, ONE_REGISTER_STRING_SIZE + 1,
 			"[%.3hx:%.8x]", i, readl(host->base + MSDC_DBG_OUT));
+		if (ret > ONE_REGISTER_STRING_SIZE)
+			dev_info(host->dev, "buffer was truncated %d\n", ret);
 		buffer_cur_ptr += ONE_REGISTER_STRING_SIZE;
 	}
 	SPREAD_PRINTF(buff, size, m, "%s\n", buffer);
@@ -318,157 +384,35 @@ void msdc_dump_dbg_register(char **buff, unsigned long *size,
 	writel(0, host->base + MSDC_DBG_SEL);
 }
 
-void msdc_dump_autok(char **buff, unsigned long *size,
-	struct seq_file *m, struct msdc_host *host)
+int __msdc_dump_info(char **buff, unsigned long *size, struct seq_file *m,
+	struct msdc_host *host)
 {
-	int i, j;
-	int bit_pos, byte_pos, start;
-	char buf[65];
+	if(in_interrupt() || irqs_disabled())
+		return 0;
 
-	SPREAD_PRINTF(buff, size, m, "[AUTOK]VER : 0x%02x%02x%02x%02x\r\n",
-		host->autok_res[0][AUTOK_VER3],
-		host->autok_res[0][AUTOK_VER2],
-		host->autok_res[0][AUTOK_VER1],
-		host->autok_res[0][AUTOK_VER0]);
-
-	for (i = AUTOK_VCORE_LEVEL1; i >= AUTOK_VCORE_LEVEL0; i--) {
-		start = CMD_SCAN_R0;
-		for (j = 0; j < 64; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]CMD Rising \t: %s\r\n", buf);
-
-		start = CMD_SCAN_F0;
-		for (j = 0; j < 64; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]CMD Falling \t: %s\r\n", buf);
-
-		start = DAT_SCAN_R0;
-		for (j = 0; j < 64; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]DAT Rising \t: %s\r\n", buf);
-
-		start = DAT_SCAN_F0;
-		for (j = 0; j < 64; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]DAT Falling \t: %s\r\n", buf);
-
-		/* cmd response use ds pin, but window is
-		 * different with data pin, because cmd response is SDR.
-		 */
-		start = DS_CMD_SCAN_0;
-		for (j = 0; j < 64; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]DS CMD Window \t: %s\r\n", buf);
-
-		start = DS_DAT_SCAN_0;
-		for (j = 0; j < 64; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]DS DAT Window \t: %s\r\n", buf);
-
-		start = D_DATA_SCAN_0;
-		for (j = 0; j < 32; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]Device Data RX \t: %s\r\n", buf);
-
-		start = H_DATA_SCAN_0;
-		for (j = 0; j < 32; j++) {
-			bit_pos = j % 8;
-			byte_pos = j / 8 + start;
-			if (host->autok_res[i][byte_pos] & (1 << bit_pos))
-				buf[j] = 'X';
-			else
-				buf[j] = 'O';
-		}
-		buf[j] = '\0';
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]Host   Data TX \t: %s\r\n", buf);
-
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]CMD [EDGE:%d CMD_FIFO_EDGE:%d DLY1:%d DLY2:%d]\r\n",
-			host->autok_res[i][0], host->autok_res[i][1],
-			host->autok_res[i][5], host->autok_res[i][7]);
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]DAT [RDAT_EDGE:%d RD_FIFO_EDGE:%d WD_FIFO_EDGE:%d]\r\n",
-			host->autok_res[i][2], host->autok_res[i][3],
-			host->autok_res[i][4]);
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]DAT [LATCH_CK:%d DLY1:%d DLY2:%d]\r\n",
-			host->autok_res[i][13], host->autok_res[i][9],
-			host->autok_res[i][11]);
-		SPREAD_PRINTF(buff, size, m,
-			"[AUTOK]DS  [DLY1:%d DLY2:%d DLY3:%d]\r\n",
-			host->autok_res[i][14], host->autok_res[i][16],
-			host->autok_res[i][18]);
-		SPREAD_PRINTF(buff, size, m, "[AUTOK]DAT [TX SEL:%d]\r\n",
-			host->autok_res[i][20]);
+	if (host == NULL) {
+		SPREAD_PRINTF(buff, size, m, "msdc host null\n");
+		return -1;
 	}
+
+	SPREAD_PRINTF(buff, size, m, "[MSDC%d]dump\n", host->id);
+
+	msdc_dump_clock_sts(buff, size, m, host);
+	msdc_dump_ldo_sts(buff, size, m, host);
+	if (host->dump_gpio_start && host->dump_gpio_end)
+		gpio_dump_regs_range(host->dump_gpio_start, host->dump_gpio_end);
+
+	if (!buff)
+		mdelay(10);
+
+	return 0;
 }
+EXPORT_SYMBOL(__msdc_dump_info);
 
 void msdc_dump_info(char **buff, unsigned long *size, struct seq_file *m,
 	struct msdc_host *host)
 {
-	if (host == NULL) {
-		SPREAD_PRINTF(buff, size, m, "msdc host null\n");
-		return;
-	}
-
-	if (host->tuning_in_progress == true)
+	if (__msdc_dump_info(buff, size, m, host))
 		return;
 
 	msdc_dump_register(buff, size, m, host);
@@ -476,18 +420,11 @@ void msdc_dump_info(char **buff, unsigned long *size, struct seq_file *m,
 	if (!buff)
 		mdelay(10);
 
-	msdc_dump_clock_sts(buff, size, m, host);
-
-	msdc_dump_ldo_sts(buff, size, m, host);
-
-	/* prevent bad sdcard, print too much log */
-	if (host->id != MSDC_SD)
-		msdc_dump_autok(buff, size, m, host);
+	msdc_dump_dbg_register(buff, size, m, host);
 
 	if (!buff)
 		mdelay(10);
 
-	msdc_dump_dbg_register(buff, size, m, host);
 }
 EXPORT_SYMBOL(msdc_dump_info);
 
@@ -528,6 +465,11 @@ static bool is_dcmd_request(struct mmc_request *mrq)
 		&& PTR_ERR(mrq->completion.wait.task_list.prev))
 		return false;
 
+	/* skip sw cqhci cmd */
+	if (mrq->cmd->opcode == MMC_EXECUTE_READ_TASK
+		|| mrq->cmd->opcode == MMC_EXECUTE_WRITE_TASK)
+		return false;
+
 	mqrq = container_of(mrq, struct mmc_queue_req, brq.mrq);
 	req = blk_mq_rq_from_pdu(mqrq);
 
@@ -541,23 +483,96 @@ static bool is_dcmd_request(struct mmc_request *mrq)
 
 	host = mq->card->host;
 
-	if (mq->use_cqe && !host->hsq_enabled) {
+	if (host->cqe_enabled && !host->hsq_enabled) {
 		if (req_op(req) == REQ_OP_FLUSH)
 			return (host->caps2 & MMC_CAP2_CQE_DCMD) ? true : false;
 	}
 	return false;
 }
 
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_CQHCI)
+static void __emmc_store_buf_start_hwcqhci(struct mmc_host *mmc, struct mmc_request *mrq,
+	unsigned long long t, unsigned long long nanosec_rem, int l_skip)
+{
+	struct msdc_host *host = NULL;
+	struct cqhci_host *cq_host = NULL;
+	u64 *task_desc = NULL;
+	u64 data = 0;
+
+	host = mmc_priv(mmc);
+	cq_host = host->cq_host;
+
+	if (mrq->cmd || !cq_host || !cq_host->desc_base)
+		return;
+
+	task_desc = (__le64 __force *)dbg_get_desc(cq_host, mrq->tag);
+	cqhci_prep_task_desc_dbg(mrq, &data, 1);
+	*task_desc = cpu_to_le64(data);
+
+	dbg_run_host_log_dat[dbg_host_cnt].time_sec = t;
+	dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
+	dbg_run_host_log_dat[dbg_host_cnt].type = 5;
+	dbg_run_host_log_dat[dbg_host_cnt].cmd = MAGIC_CQHCI_DBG_NUM_L + mrq->tag;
+	dbg_run_host_log_dat[dbg_host_cnt].arg = lower_32_bits(*task_desc);
+	dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
+	dbg_host_cnt++;
+	if (dbg_host_cnt >= dbg_max_cnt)
+		dbg_host_cnt = 0;
+	dbg_run_host_log_dat[dbg_host_cnt].time_sec = t;
+	dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
+	dbg_run_host_log_dat[dbg_host_cnt].type = 5;
+	dbg_run_host_log_dat[dbg_host_cnt].cmd = MAGIC_CQHCI_DBG_NUM_U + mrq->tag;
+	dbg_run_host_log_dat[dbg_host_cnt].arg = upper_32_bits(*task_desc);
+	dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
+	dbg_host_cnt++;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_SW_CQHCI)
+static void __emmc_store_buf_start_swcqhci(struct mmc_host *mmc, struct mmc_request *mrq,
+	unsigned long long t, unsigned long long nanosec_rem, int l_skip)
+{
+	struct msdc_host *host = NULL;
+	struct swcq_host *swcq_host = NULL;
+	u64 data = 0;
+
+	host = mmc_priv(mmc);
+	swcq_host = host->swcq_host;
+
+	if (!swcq_host)
+		return;
+
+	cqhci_prep_task_desc_dbg(mrq, &data, 1);
+	data = cpu_to_le64(data);
+
+	dbg_run_host_log_dat[dbg_host_cnt].time_sec = t;
+	dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
+	dbg_run_host_log_dat[dbg_host_cnt].type = 5;
+	dbg_run_host_log_dat[dbg_host_cnt].cmd = MAGIC_CQHCI_DBG_NUM_L + mrq->tag;
+	dbg_run_host_log_dat[dbg_host_cnt].arg = lower_32_bits(data);
+	dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
+	dbg_host_cnt++;
+	if (dbg_host_cnt >= dbg_max_cnt)
+		dbg_host_cnt = 0;
+	dbg_run_host_log_dat[dbg_host_cnt].time_sec = t;
+	dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
+	dbg_run_host_log_dat[dbg_host_cnt].type = 5;
+	dbg_run_host_log_dat[dbg_host_cnt].cmd = MAGIC_CQHCI_DBG_NUM_U + mrq->tag;
+	dbg_run_host_log_dat[dbg_host_cnt].arg = upper_32_bits(data);
+	dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
+	dbg_host_cnt++;
+}
+#endif
+
 static void __emmc_store_buf_start(void *__data, struct mmc_host *mmc,
 	struct mmc_request *mrq)
 {
-	unsigned long long t, tn;
+	unsigned long long t;
 	unsigned long long nanosec_rem = 0;
 	static int last_cmd, last_arg, skip;
 	int l_skip = 0;
-	u64 *task_desc = NULL;
-	u64 data;
-	struct cqhci_host *cq_host = NULL;
+	unsigned long flags;
+	struct msdc_host *host = NULL;
 
 	if (!cmd_hist_enabled)
 		return;
@@ -565,32 +580,21 @@ static void __emmc_store_buf_start(void *__data, struct mmc_host *mmc,
 	if (!mmc)
 		return;
 
-	cq_host = mmc->cqe_private;
+	host = mmc_priv(mmc);
 	t = cpu_clock(print_cpu_test);
-	tn = t;
 	nanosec_rem = do_div(t, 1000000000)/1000;
-	if (!(mrq->cmd) && cq_host && cq_host->desc_base) { /* CQE */
-		task_desc = (__le64 __force *)dbg_get_desc(cq_host, mrq->tag);
-		cqhci_prep_task_desc_dbg(mrq, &data, 1);
-		*task_desc = cpu_to_le64(data);
 
-		dbg_run_host_log_dat[dbg_host_cnt].time_sec = t;
-		dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
-		dbg_run_host_log_dat[dbg_host_cnt].type = 5;
-		dbg_run_host_log_dat[dbg_host_cnt].cmd = MAGIC_CQHCI_DBG_NUM_L + mrq->tag;
-		dbg_run_host_log_dat[dbg_host_cnt].arg = lower_32_bits(*task_desc);
-		dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
-		dbg_host_cnt++;
-		if (dbg_host_cnt >= dbg_max_cnt)
-			dbg_host_cnt = 0;
-		dbg_run_host_log_dat[dbg_host_cnt].time_sec = t;
-		dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
-		dbg_run_host_log_dat[dbg_host_cnt].type = 5;
-		dbg_run_host_log_dat[dbg_host_cnt].cmd = MAGIC_CQHCI_DBG_NUM_U + mrq->tag;
-		dbg_run_host_log_dat[dbg_host_cnt].arg = upper_32_bits(*task_desc);
-		dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
-		dbg_host_cnt++;
-	} else if (mrq->cmd) { /* non-CQE */
+	spin_lock_irqsave(&host->log_lock, flags);
+
+
+	if (!(mrq->cmd)) { /* CQE */
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_CQHCI)
+		__emmc_store_buf_start_hwcqhci(mmc, mrq, t, nanosec_rem, l_skip);
+#endif
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_SW_CQHCI)
+		__emmc_store_buf_start_swcqhci(mmc, mrq, t, nanosec_rem, l_skip);
+#endif
+	} else { /* non-CQE */
 		/* skip log if last cmd rsp are the same */
 		if (last_cmd == mrq->cmd->opcode &&
 			last_arg == mrq->cmd->arg && mrq->cmd->opcode == 13) {
@@ -599,6 +603,7 @@ static void __emmc_store_buf_start(void *__data, struct mmc_host *mmc,
 				dbg_host_cnt = dbg_max_cnt;
 			/* remove type = 0, command */
 			dbg_host_cnt--;
+			spin_unlock_irqrestore(&host->log_lock, flags);
 			return;
 		}
 		last_cmd = mrq->cmd->opcode;
@@ -627,6 +632,8 @@ static void __emmc_store_buf_start(void *__data, struct mmc_host *mmc,
 
 	if (dbg_host_cnt >= dbg_max_cnt)
 		dbg_host_cnt = 0;
+
+	spin_unlock_irqrestore(&host->log_lock, flags);
 }
 
 static void __emmc_store_buf_end(void *__data, struct mmc_host *mmc,
@@ -636,7 +643,8 @@ static void __emmc_store_buf_end(void *__data, struct mmc_host *mmc,
 	unsigned long long nanosec_rem = 0;
 	static int last_cmd, last_arg, skip;
 	int l_skip = 0;
-	struct cqhci_host *cq_host = NULL;
+	unsigned long flags;
+	struct msdc_host *host = NULL;
 
 	if (!cmd_hist_enabled)
 		return;
@@ -644,17 +652,27 @@ static void __emmc_store_buf_end(void *__data, struct mmc_host *mmc,
 	if (!mmc)
 		return;
 
-	cq_host = mmc->cqe_private;
+	host = mmc_priv(mmc);
 	t = cpu_clock(print_cpu_test);
 
 	nanosec_rem = do_div(t, 1000000000)/1000;
+
+	spin_lock_irqsave(&host->log_lock, flags);
 
 	if (!(mrq->cmd)) { /* CQE */
 		dbg_run_host_log_dat[dbg_host_cnt].time_sec = t;
 		dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
 		dbg_run_host_log_dat[dbg_host_cnt].type = 5;
 		dbg_run_host_log_dat[dbg_host_cnt].cmd = MAGIC_CQHCI_DBG_NUM_RI + mrq->tag;
-		dbg_run_host_log_dat[dbg_host_cnt].arg = cqhci_readl(cq_host, CQHCI_CRA);
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_CQHCI)
+		if (host->cq_host)
+			dbg_run_host_log_dat[dbg_host_cnt].arg =
+				cqhci_readl(host->cq_host, CQHCI_CRA);
+#endif
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_SW_CQHCI)
+		if (host->swcq_host)
+			dbg_run_host_log_dat[dbg_host_cnt].arg = 0;
+#endif
 		dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
 		dbg_host_cnt++;
 	} else if (mrq->cmd) { /* non-CQE */
@@ -666,6 +684,7 @@ static void __emmc_store_buf_end(void *__data, struct mmc_host *mmc,
 				dbg_host_cnt = dbg_max_cnt;
 			/* remove type = 0, command */
 			dbg_host_cnt--;
+			spin_unlock_irqrestore(&host->log_lock, flags);
 			return;
 		}
 		last_cmd = mrq->cmd->opcode;
@@ -678,7 +697,12 @@ static void __emmc_store_buf_end(void *__data, struct mmc_host *mmc,
 			dbg_run_host_log_dat[dbg_host_cnt].time_usec = nanosec_rem;
 			dbg_run_host_log_dat[dbg_host_cnt].type = 61;
 			dbg_run_host_log_dat[dbg_host_cnt].cmd = mrq->cmd->opcode;
-			dbg_run_host_log_dat[dbg_host_cnt].arg = cqhci_readl(cq_host, CQHCI_CRDCT);
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_CQHCI)
+			dbg_run_host_log_dat[dbg_host_cnt].arg =
+				cqhci_readl(host->cq_host, CQHCI_CRDCT);
+#else
+			dbg_run_host_log_dat[dbg_host_cnt].arg = 0;
+#endif
 			dbg_run_host_log_dat[dbg_host_cnt].skip = l_skip;
 			dbg_host_cnt++;
 		} else {
@@ -693,13 +717,17 @@ static void __emmc_store_buf_end(void *__data, struct mmc_host *mmc,
 	}
 	if (dbg_host_cnt >= dbg_max_cnt)
 		dbg_host_cnt = 0;
+
+	spin_unlock_irqrestore(&host->log_lock, flags);
 }
 
 static void __sd_store_buf_start(void *__data, struct mmc_host *mmc,
 	struct mmc_request *mrq)
 {
-	unsigned long long t, tn;
+	unsigned long long t;
 	unsigned long long nanosec_rem;
+	unsigned long flags;
+	struct msdc_host *host = NULL;
 
 	if (!cmd_hist_enabled)
 		return;
@@ -707,9 +735,11 @@ static void __sd_store_buf_start(void *__data, struct mmc_host *mmc,
 	if (!mmc)
 		return;
 
+	host = mmc_priv(mmc);
 	t = cpu_clock(print_cpu_test);
-	tn = t;
 	nanosec_rem = do_div(t, 1000000000)/1000;
+
+	spin_lock_irqsave(&host->log_lock, flags);
 
 	dbg_run_sd_log_dat[dbg_sd_cnt].time_sec = t;
 	dbg_run_sd_log_dat[dbg_sd_cnt].time_usec = nanosec_rem;
@@ -721,15 +751,19 @@ static void __sd_store_buf_start(void *__data, struct mmc_host *mmc,
 
 	if (dbg_sd_cnt >= sd_dbg_max_cnt)
 		dbg_sd_cnt = 0;
+
+	spin_unlock_irqrestore(&host->log_lock, flags);
 }
 
 static void __sd_store_buf_end(void *__data, struct mmc_host *mmc,
 	struct mmc_request *mrq)
 {
-	unsigned long long t, tn;
+	unsigned long long t;
 	unsigned long long nanosec_rem;
 	static int last_cmd, last_arg, skip;
 	int l_skip = 0;
+	unsigned long flags;
+	struct msdc_host *host = NULL;
 
 	if (!cmd_hist_enabled)
 		return;
@@ -737,24 +771,28 @@ static void __sd_store_buf_end(void *__data, struct mmc_host *mmc,
 	if (!mmc)
 		return;
 
+	host = mmc_priv(mmc);
 	t = cpu_clock(print_cpu_test);
-	tn = t;
 	nanosec_rem = do_div(t, 1000000000)/1000;
 
 	/* skip log if last cmd rsp are the same */
 	if (last_cmd == mrq->cmd->opcode &&
 		last_arg == mrq->cmd->arg && mrq->cmd->opcode == 13) {
 		skip++;
+		spin_lock_irqsave(&host->log_lock, flags);
 		if (dbg_sd_cnt == 0)
 			dbg_sd_cnt = sd_dbg_max_cnt;
 		/* remove type = 0, command */
 		dbg_sd_cnt--;
+		spin_unlock_irqrestore(&host->log_lock, flags);
 		return;
 	}
 	last_cmd = mrq->cmd->opcode;
 	last_arg = mrq->cmd->arg;
 	l_skip = skip;
 	skip = 0;
+
+	spin_lock_irqsave(&host->log_lock, flags);
 
 	dbg_run_sd_log_dat[dbg_sd_cnt].time_sec = t;
 	dbg_run_sd_log_dat[dbg_sd_cnt].time_usec = nanosec_rem;
@@ -766,6 +804,8 @@ static void __sd_store_buf_end(void *__data, struct mmc_host *mmc,
 
 	if (dbg_sd_cnt >= sd_dbg_max_cnt)
 		dbg_sd_cnt = 0;
+
+	spin_unlock_irqrestore(&host->log_lock, flags);
 }
 
 /* all cases which except softirq of IO */
@@ -977,10 +1017,19 @@ static ssize_t mmc_debug_proc_write(struct file *file, const char *buf,
 
 static int mmc_debug_proc_show(struct seq_file *m, void *v)
 {
+	struct msdc_host *msdc_host = NULL;
+
 	msdc_dump_host_state(NULL, NULL, m);
 	mmc_cmd_dump(NULL, NULL, m, mtk_mmc_host[0], dbg_max_cnt);
 	sd_cmd_dump(NULL, NULL, m, mtk_mmc_host[1], sd_dbg_max_cnt);
-
+	if (mtk_mmc_host[0]) {
+		msdc_host = mmc_priv(mtk_mmc_host[0]);
+		__msdc_dump_info(NULL, NULL, m, msdc_host);
+	}
+	if (mtk_mmc_host[1]) {
+		msdc_host = mmc_priv(mtk_mmc_host[1]);
+		__msdc_dump_info(NULL, NULL, m, msdc_host);
+	}
 	return 0;
 }
 
@@ -1038,34 +1087,44 @@ static void mmc_dbg_cleanup(void)
 	cmd_hist_cleanup();
 }
 
+static DEFINE_MUTEX(mmc_dbg_lock);
+
 int mmc_dbg_register(struct mmc_host *mmc)
 {
 	int i, ret;
-	bool is_sd;
+
+	if (IS_ERR_OR_NULL(mmc)) {
+		pr_info("%s mmc host null\n", __func__);
+		return -EINVAL;
+	}
 
 	if (!(mmc->caps2 & MMC_CAP2_NO_MMC)) {
 		mtk_mmc_host[0] = mmc;
-		is_sd = false;
 	} else if (!(mmc->caps2 & MMC_CAP2_NO_SD)) {
 		mtk_mmc_host[1] = mmc;
-		is_sd = true;
 	} else /* SDIO no debug */
 		return -EINVAL;
 
+	mutex_lock(&mmc_dbg_lock);
 	/* avoid init repeatedly */
-	if (cmd_hist_init == true)
+	if (cmd_hist_init == true) {
+		mutex_unlock(&mmc_dbg_lock);
 		return 0;
+	}
 
 	/*
 	 * Ignore any failure of AEE buffer allocation to still allow
 	 * command history dump in procfs.
 	 */
-	mmc_aee_buffer = kzalloc(MMC_AEE_BUFFER_SIZE, GFP_NOFS);
+	if (mmc_aee_buffer == NULL)
+		mmc_aee_buffer = kzalloc(MMC_AEE_BUFFER_SIZE, GFP_NOFS);
 
 	/* Blocktag */
+#if IS_ENABLED(CONFIG_MTK_BLOCK_IO_TRACER)
 	ret = mmc_mtk_biolog_init(mmc);
 	if (ret)
-		return ret;
+		pr_info("%s mmc%d blocktag init fail\n", __func__, mmc->index);
+#endif
 
 	spin_lock_init(&cmd_hist_lock);
 
@@ -1078,7 +1137,7 @@ int mmc_dbg_register(struct mmc_host *mmc)
 				interests[i].name);
 			/* Unload previously loaded */
 			mmc_dbg_cleanup();
-			return -EINVAL;
+			break;
 		}
 
 		tracepoint_probe_register(interests[i].tp,
@@ -1093,6 +1152,7 @@ int mmc_dbg_register(struct mmc_host *mmc)
 	cmd_hist_init = true;
 	cmd_hist_enabled = true;
 
+	mutex_unlock(&mmc_dbg_lock);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(mmc_dbg_register);
@@ -1101,6 +1161,7 @@ void mmc_mtk_dbg_get_aee_buffer(unsigned long *vaddr, unsigned long *size)
 {
 	unsigned long free_size = MMC_AEE_BUFFER_SIZE;
 	char *buff;
+	struct msdc_host *msdc_host = NULL;
 
 	if (!mmc_aee_buffer) {
 		pr_info("failed to dump MMC: null AEE buffer");
@@ -1111,7 +1172,14 @@ void mmc_mtk_dbg_get_aee_buffer(unsigned long *vaddr, unsigned long *size)
 	msdc_dump_host_state(&buff, &free_size, NULL);
 	mmc_cmd_dump(&buff, &free_size, NULL, mtk_mmc_host[0], dbg_max_cnt);
 	sd_cmd_dump(&buff, &free_size, NULL, mtk_mmc_host[1], sd_dbg_max_cnt);
-
+	if (mtk_mmc_host[0]) {
+		msdc_host = mmc_priv(mtk_mmc_host[0]);
+		__msdc_dump_info(&buff, &free_size, NULL, msdc_host);
+	}
+	if (mtk_mmc_host[1]) {
+		msdc_host = mmc_priv(mtk_mmc_host[1]);
+		__msdc_dump_info(&buff, &free_size, NULL, msdc_host);
+	}
 	/* return start location */
 	*vaddr = (unsigned long)mmc_aee_buffer;
 	*size = MMC_AEE_BUFFER_SIZE - free_size;
@@ -1132,6 +1200,8 @@ static int __init mmc_mtk_dbg_init(void)
 static void __exit mmc_mtk_dbg_exit(void)
 {
 	mrdump_set_extra_dump(AEE_EXTRA_FILE_MMC, NULL);
+	kfree(mmc_aee_buffer);
+
 	return;
 }
 

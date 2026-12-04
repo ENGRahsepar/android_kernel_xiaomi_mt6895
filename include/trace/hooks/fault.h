@@ -5,45 +5,39 @@
 
 #if !defined(_TRACE_HOOK_FAULT_H) || defined(TRACE_HEADER_MULTI_READ)
 #define _TRACE_HOOK_FAULT_H
-#include <linux/tracepoint.h>
+
 #include <trace/hooks/vendor_hooks.h>
-/*
- * Following tracepoints are not exported in tracefs and provide a
- * mechanism for vendor modules to hook and extend functionality
- */
-#ifdef __GENKSYMS__
+
 struct pt_regs;
-#else
-/* struct pt_regs */
-#include <asm/ptrace.h>
-#endif /* __GENKSYMS__ */
 DECLARE_RESTRICTED_HOOK(android_rvh_die_kernel_fault,
-	TP_PROTO(struct pt_regs *regs, unsigned int esr, unsigned long addr, const char *msg),
-	TP_ARGS(regs, esr, addr, msg), 1);
+	TP_PROTO(const char *msg, unsigned long addr, unsigned long esr, struct pt_regs *regs),
+	TP_ARGS(msg, addr, esr, regs), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_do_sea,
-	TP_PROTO(struct pt_regs *regs, unsigned int esr, unsigned long addr, const char *msg),
-	TP_ARGS(regs, esr, addr, msg), 1);
-
-DECLARE_RESTRICTED_HOOK(android_rvh_do_mem_abort,
-	TP_PROTO(struct pt_regs *regs, unsigned int esr, unsigned long addr, const char *msg),
-	TP_ARGS(regs, esr, addr, msg), 1);
+	TP_PROTO(unsigned long addr, unsigned long esr, struct pt_regs *regs),
+	TP_ARGS(addr, esr, regs), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_do_sp_pc_abort,
-	TP_PROTO(struct pt_regs *regs, unsigned int esr, unsigned long addr, bool user),
-	TP_ARGS(regs, esr, addr, user),
-	TP_CONDITION(!user));
-
-DECLARE_HOOK(android_vh_handle_tlb_conf,
-	TP_PROTO(unsigned long addr, unsigned int esr, int *ret),
-	TP_ARGS(addr, esr, ret));
-
-/* macro versions of hooks are no longer required */
+	TP_PROTO(unsigned long addr, unsigned long esr, struct pt_regs *regs),
+	TP_ARGS(addr, esr, regs),
+	TP_CONDITION(!user_mode(regs)));
 
 DECLARE_HOOK(android_vh_try_fixup_sea,
 	TP_PROTO(unsigned long addr, unsigned long esr, struct pt_regs *regs,
 		 bool *can_fixup),
 	TP_ARGS(addr, esr, regs, can_fixup));
+
+DECLARE_HOOK(android_vh_kernel_nofault,
+	TP_PROTO(bool *use_nofault),
+	TP_ARGS(use_nofault));
+
+DECLARE_HOOK(android_vh_arm64_user_fault_lock_vma,
+	TP_PROTO(unsigned long addr, unsigned int mm_flags, bool *bypass),
+	TP_ARGS(addr, mm_flags, bypass));
+
+DECLARE_HOOK(android_vh_arm64_do_page_fault_retry_vma_lock,
+	TP_PROTO(bool *retry),
+	TP_ARGS(retry));
 
 #endif /* _TRACE_HOOK_FAULT_H */
 /* This part must be outside protection */

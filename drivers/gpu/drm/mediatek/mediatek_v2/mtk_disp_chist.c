@@ -9,30 +9,29 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/soc/mediatek/mtk-cmdq-ext.h>
-
+#include <linux/sched.h>
+#include <uapi/linux/sched/types.h>
 #include "mtk_drm_crtc.h"
 #include "mtk_drm_ddp_comp.h"
 #include "mtk_drm_drv.h"
 #include "mtk_log.h"
 #include "mtk_disp_chist.h"
 #include "mtk_dump.h"
+#include "mtk_disp_pq_helper.h"
+#include "mtk_drm_trace.h"
+#include "mtk_drm_mmp.h"
 
 #define DISP_CHIST_COLOR_FORMAT 0x3ff
 /* channel 0~3 has 256 bins, 4~6 has 128 bins */
 #define DISP_CHIST_MAX_BIN 256
 #define DISP_CHIST_MAX_BIN_LOW 128
+#define DISP_CHIST_MAX_BIN_LOW_INDEX 4
 
 /* chist custom info */
 #define DISP_CHIST_HWC_CHANNEL_INDEX 4
-/* chist custom info end*/
-
 #define DISP_CHIST_YUV_PARAM_COUNT  12
 #define DISP_CHIST_POST_PARAM_INDEX 9
-
-#define DISP_CHIST_CHANNEL_COUNT 7
-#define CHIST_NUM 2
 #define DISP_CHIST_MAX_RGB 0x0321
-
 #define DISP_CHIST_DUAL_PIPE_OVERLAP 0
 
 #define DISP_CHIST_EN                0x0
@@ -44,6 +43,10 @@
 #define DISP_CHIST_Y2R_PAPA_R0       0x50
 #define DISP_CHIST_Y2R_PAPA_POST_A0  0x80
 #define DISP_CHIST_SHADOW_CTRL       0xF0
+#define FLD_APB_MCYC_RD REG_FLD_MSB_LSB(3, 3)
+#define FLD_READ_WRK_REG REG_FLD_MSB_LSB(2, 2)
+#define FLD_FORCE_COMMIT REG_FLD_MSB_LSB(1, 1)
+#define FLD_BYPASS_SHADOW REG_FLD_MSB_LSB(0, 0)
 // channel_n_win_x_main = DISP_CHIST_CH0_WIN_X_MAIN + n * 0x10
 #define DISP_CHIST_CH0_WIN_X_MAIN    0x0460
 #define DISP_CHIST_CH0_WIN_Y_MAIN    0x0464
@@ -62,33 +65,11 @@
 #define DISP_CHIST_HIST_CH_CH0_CNF0  0x0530
 #define DISP_CHIST_HIST_CH_CH0_CNF1  0x0534
 #define DISP_CHIST_HIST_CH_MON       0x0568
-
 #define DISP_CHIST_APB_READ          0x0600
 #define DISP_CHIST_SRAM_R_IF         0x0680
 
-//#define DEBUG_UT_TEST
-
-#ifdef DEBUG_UT_TEST
-#define DISP_CHIST_SHIFT_NUM 0
-#else
-#define DISP_CHIST_SHIFT_NUM 5
-#endif
-
-static unsigned int g_chist_relay_value[2];
-#define index_of_chist(module) ((module == DDP_COMPONENT_CHIST0) ? 0 : 1)
-
-#define get_module_id(index) (index ? DDP_COMPONENT_CHIST1 : DDP_COMPONENT_CHIST0)
 
 static bool debug_dump_hist;
-static bool need_restore;
-
-static DEFINE_SPINLOCK(g_chist_global_lock);
-static DEFINE_SPINLOCK(g_chist_clock_lock);
-
-static DECLARE_WAIT_QUEUE_HEAD(g_chist_get_irq_wq);
-
-static atomic_t g_chist_get_irq[2] = {ATOMIC_INIT(0), ATOMIC_INIT(0)};
-
 static unsigned int sel_index;
 
 static int g_rgb_2_yuv[4][DISP_CHIST_YUV_PARAM_COUNT] = {
@@ -114,98 +95,100 @@ static int g_rgb_2_yuv[4][DISP_CHIST_YUV_PARAM_COUNT] = {
 	 0X100,      0X7FF,    0X7FF}  // POST_RA,POST_GA,POST_BA
 };
 
-static atomic_t g_chist_is_clock_on[2] = { ATOMIC_INIT(0),
-	ATOMIC_INIT(0)};
-
 enum CHIST_IOCTL_CMD {
 	CHIST_CONFIG = 0,
 	CHIST_UNKNOWN,
 };
 
-struct mtk_disp_block_config {
-	unsigned int blk_xofs;
-	unsigned int left_column;
-	unsigned int sum_column;
-	int merge_column;
-};
+static void disp_chist_init_primary_data(struct mtk_ddp_comp *comp);
 
-static struct mtk_disp_block_config g_chist_block_config[CHIST_NUM][DISP_CHIST_CHANNEL_COUNT];
-static struct drm_mtk_channel_config g_chist_config[CHIST_NUM][DISP_CHIST_CHANNEL_COUNT];
-static struct drm_mtk_channel_hist g_disp_hist[CHIST_NUM][DISP_CHIST_CHANNEL_COUNT];
-
-static unsigned int present_fence[2];
-static unsigned int g_pipe_width;
-static unsigned int g_frame_width;
-static unsigned int g_frame_height;
-
-int mtk_drm_ioctl_get_chist_caps(struct drm_device *dev, void *data,
+int mtk_drm_ioctl_chist_get_caps(struct drm_device *dev, void *data,
 	struct drm_file *file_priv)
 {
 	struct mtk_drm_private *private = dev->dev_private;
-	struct mtk_ddp_comp *comp = private->ddp_comp[DDP_COMPONENT_CHIST0];
 	struct drm_mtk_chist_caps *caps_info = data;
-	unsigned int i = 0, index = 0;
+	struct mtk_ddp_comp *comp;
 	struct drm_crtc *crtc;
-	u32 width = 0, height = 0;
+	struct mtk_disp_chist *chist_data;
+	unsigned int crtc_id = caps_info->device_id >> 16 & 0xffff;
+	unsigned int index = caps_info->device_id & 0xffff;
+	int i = 0;
 
-	crtc = list_first_entry(&(dev)->mode_config.crtc_list,
-		typeof(*crtc), head);
-
-	mtk_drm_crtc_get_panel_original_size(crtc, &width, &height);
-	if (width == 0 || height == 0) {
-		DDPFUNC("panel original size error(%dx%d).\n", width, height);
-		width = crtc->mode.hdisplay;
-		height = crtc->mode.vdisplay;
+	if (crtc_id > 0)
+		crtc = drm_crtc_find(dev, file_priv, crtc_id);
+	else
+		crtc = private->crtc[0];
+	if (!crtc) {
+		PQ_ERR("%s, crtc is null id:%d!\n", __func__, crtc_id);
+		return -1;
 	}
 
-	//caps_info->lcm_width = width;
-	//caps_info->lcm_height = height;
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(to_mtk_crtc(crtc), MTK_DISP_CHIST, index);
+	if (comp == NULL) {
+		PQ_ERR("%s, null pointer! index:%d\n", __func__, index);
+		return -1;
+	}
+	chist_data = comp_to_chist(comp);
 
-	//DDPINFO("%s chist id:%d, w:%d,h:%d\n", __func__, caps_info->device_id,
-		//caps_info->lcm_width, caps_info->lcm_height);
-	// just call from pqservice, device_id:low 16bit=module_id, high 16bit=panel_id
-	if (comp_to_chist(comp)->data->module_count > 1 && (caps_info->device_id & 0xffff))
-		index = 1;
-
+	caps_info->lcm_width = chist_data->primary_data->frame_width ?
+				chist_data->primary_data->frame_width : crtc->mode.hdisplay;
+	caps_info->lcm_height = chist_data->primary_data->frame_height ?
+				chist_data->primary_data->frame_height : crtc->mode.vdisplay;
 	caps_info->support_color = DISP_CHIST_COLOR_FORMAT;
 	for (; i < DISP_CHIST_CHANNEL_COUNT; i++) {
 		memcpy(&(caps_info->chist_config[i]),
-			&g_chist_config[index][i], sizeof(g_chist_config[index][i]));
+			&chist_data->primary_data->chist_config[i],
+			sizeof(chist_data->primary_data->chist_config[i]));
+
 		// pqservice use channel 0, 1, 2, 3, if has one chist
 		if (index == 0 && i >= DISP_CHIST_HWC_CHANNEL_INDEX)
 			caps_info->chist_config[i].channel_id = DISP_CHIST_CHANNEL_COUNT;
 		else
 			caps_info->chist_config[i].channel_id = i;
 	}
-	DDPINFO("%s --\n", __func__);
+	DDPINFO("%s device_id:0x%x, w:%d,h:%d\n", __func__, caps_info->device_id,
+		caps_info->lcm_width, caps_info->lcm_height);
 	return 0;
 }
 
-int mtk_drm_ioctl_set_chist_config(struct drm_device *dev, void *data,
+int mtk_drm_ioctl_chist_set_config(struct drm_device *dev, void *data,
 	struct drm_file *file_priv)
 {
 	struct mtk_drm_private *private = dev->dev_private;
 	struct drm_mtk_chist_config *config = data;
-	struct mtk_ddp_comp *comp = private->ddp_comp[DDP_COMPONENT_CHIST0];
-	struct drm_crtc *crtc = private->crtc[0];
+	struct mtk_ddp_comp *comp;
+	struct drm_crtc *crtc;
+	struct mtk_disp_chist *chist_data;
+	unsigned int crtc_id = config->device_id >> 16 & 0xffff;
+	unsigned int index = config->device_id & 0xffff;
 	int i = 0;
 	int ret = 0;
 
+	if (crtc_id > 0)
+		crtc = drm_crtc_find(dev, file_priv, crtc_id);
+	else
+		crtc = private->crtc[0];
+	if (!crtc) {
+		PQ_ERR("%s, crtc is null id:%d!\n", __func__, crtc_id);
+		return -1;
+	}
+
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(to_mtk_crtc(crtc), MTK_DISP_CHIST, index);
+	if (comp == NULL) {
+		PQ_ERR("%s, null pointer! index:%d\n", __func__, index);
+		return -1;
+	}
+
+	chist_data = comp_to_chist(comp);
 	if (config->config_channel_count == 0 ||
 			config->config_channel_count > DISP_CHIST_CHANNEL_COUNT) {
-		DDPPR_ERR("%s, invalid config channel count:%u\n",
+		PQ_ERR("%s, invalid config channel count:%u\n",
 				__func__, config->config_channel_count);
 		return -EINVAL;
 	}
 
-	if (comp_to_chist(comp)->data->module_count > 1
-		&& config->caller == MTK_DRM_CHIST_CALLER_PQ
-		&& (config->device_id & 0xffff))
-		comp = private->ddp_comp[DDP_COMPONENT_CHIST1];
-
-	DDPINFO("%s  chist id:%d, caller:%d, config count:%d\n", __func__,
+	DDPMSG("%s device_id:0x%x, caller:%d, config count:%d\n", __func__,
 		config->device_id, config->caller, config->config_channel_count);
-
 	if (config->caller == MTK_DRM_CHIST_CALLER_HWC) {
 		unsigned int channel_id = DISP_CHIST_HWC_CHANNEL_INDEX;
 
@@ -215,26 +198,42 @@ int mtk_drm_ioctl_set_chist_config(struct drm_device *dev, void *data,
 			channel_id++;
 		}
 	} else {
-#ifndef DEBUG_UT_TEST
-		if (index_of_chist(comp->id) == 0
+		if (chist_data->path_order == 0
 			&& config->config_channel_count > DISP_CHIST_HWC_CHANNEL_INDEX)
 			config->config_channel_count = DISP_CHIST_HWC_CHANNEL_INDEX;
-#endif
 	}
-
-	need_restore = 1;
+	if (!chist_data->primary_data->need_restore)
+		chist_data->primary_data->need_restore = 1;
+	chist_data->primary_data->pre_frame_width = 0;
 	mtk_drm_idlemgr_kick(__func__, crtc, 1);
-
 	ret = mtk_crtc_user_cmd(crtc, comp, CHIST_CONFIG, data);
-
 	mtk_crtc_check_trigger(comp->mtk_crtc, false, true);
-
 	DDPINFO("%s --\n", __func__);
 	return ret;
 }
 
+// need dither to call this api
+void disp_chist_set_tile_overhead(struct mtk_drm_crtc *mtk_crtc, int overhead, bool is_right)
+{
+	struct mtk_ddp_comp *comp;
+	struct mtk_disp_chist *chist_data;
+
+	if (overhead > 0) {
+		// set the tile over head of chist which is after pq
+		if (is_right)
+			comp = mtk_ddp_comp_sel_in_dual_pipe(mtk_crtc, MTK_DISP_CHIST, 0);
+		else
+			comp = mtk_ddp_comp_sel_in_cur_crtc_path(mtk_crtc, MTK_DISP_CHIST, 0);
+
+		if (comp) {
+			chist_data = comp_to_chist(comp);
+			chist_data->tile_overhead = overhead;
+		}
+	}
+}
+
 static void disp_chist_set_interrupt(struct mtk_ddp_comp *comp,
-					bool enabled, struct cmdq_pkt *handle)
+	bool enabled, struct cmdq_pkt *handle)
 {
 	if (enabled && (readl(comp->regs + DISP_CHIST_INTEN) & 0x2))
 		return;
@@ -245,91 +244,97 @@ static void disp_chist_set_interrupt(struct mtk_ddp_comp *comp,
 		comp->regs_pa + DISP_CHIST_INTEN, enabled ? 0x2 : 0, ~0);
 }
 
-static int disp_chist_copy_hist_to_user(struct drm_device *dev,
+static int disp_chist_copy_hist_to_user(struct drm_device *dev, struct drm_file *file_priv,
 	struct drm_mtk_chist_info *hist)
 {
-	unsigned long flags;
 	int ret = 0;
-	unsigned int index = 0, i = 0;
-
+	unsigned int i = 0;
 	struct mtk_drm_private *private = dev->dev_private;
-	struct mtk_ddp_comp *comp = private->ddp_comp[DDP_COMPONENT_CHIST0];
+	struct mtk_ddp_comp *comp;
+	struct drm_crtc *crtc;
+	struct mtk_disp_chist *chist_data;
+	unsigned int crtc_id = hist->device_id >> 16 & 0xffff;
+	unsigned int index = hist->device_id & 0xffff;
 
-	if (comp_to_chist(comp)->data->module_count > 1
-		&& hist->caller == MTK_DRM_CHIST_CALLER_PQ
-		&& (hist->device_id & 0xffff))
-		comp = private->ddp_comp[DDP_COMPONENT_CHIST1];
-
-	index = index_of_chist(comp->id);
-	if (present_fence[index] == 0) {
-		hist->present_fence = 0;
-		DDPPR_ERR("%s, invalid present_fence:%d\n", __func__,
-				present_fence[index]);
-		return ret;
+	if (crtc_id > 0)
+		crtc = drm_crtc_find(dev, file_priv, crtc_id);
+	else
+		crtc = private->crtc[0];
+	if (!crtc) {
+		PQ_ERR("%s, crtc is null id:%d!\n", __func__, crtc_id);
+		return -1;
 	}
-	/* We assume only one thread will call this function */
-	spin_lock_irqsave(&g_chist_global_lock, flags);
 
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(to_mtk_crtc(crtc), MTK_DISP_CHIST, index);
+	if (comp == NULL) {
+		PQ_ERR("%s, null pointer! index:%d\n", __func__, index);
+		return -1;
+	}
+
+	chist_data = comp_to_chist(comp);
+	if (chist_data->primary_data->pre_frame_width > 0
+		&& (chist_data->primary_data->pre_frame_width
+		!= chist_data->primary_data->frame_width)) {
+		PQ_ERR("%s, need reconfig pre width:%d, current width:%d!\n", __func__,
+				chist_data->primary_data->pre_frame_width,
+				chist_data->primary_data->frame_width);
+		return -EAGAIN;
+	}
+
+	mutex_lock(&chist_data->primary_data->data_lock);
 	for (; i < hist->get_channel_count; i++) {
 		unsigned int channel_id = hist->channel_hist[i].channel_id;
 
 		if (channel_id < DISP_CHIST_CHANNEL_COUNT &&
-			g_chist_config[index][channel_id].enabled) {
+			chist_data->primary_data->chist_config[channel_id].enabled) {
+			if (chist_data->primary_data->frame_cnt[channel_id] == 0) {
+				// the channel 1st hist data is not ready!
+				hist->present_fence = 0;
+				DDPINFO("%s, the 1st hist data is not ready!\n", __func__);
+				DDPINFO("%s, comp:%d present_fence:%d frame_cnt[%d]:%d\n",
+					__func__,
+					comp->id,
+					chist_data->primary_data->present_fence,
+					channel_id,
+					chist_data->primary_data->frame_cnt[channel_id]);
+				mutex_unlock(&chist_data->primary_data->data_lock);
+				return ret;
+			}
 			memcpy(&(hist->channel_hist[i]),
-				&g_disp_hist[index][channel_id],
-				sizeof(g_disp_hist[index][channel_id]));
+				&chist_data->primary_data->disp_hist[channel_id],
+				sizeof(chist_data->primary_data->disp_hist[channel_id]));
 		}
 	}
-	hist->present_fence = present_fence[index];
+	hist->present_fence = chist_data->primary_data->present_fence;
+	if (hist->present_fence == 0)
+		DDPMSG("%s, present_fence err return! comp:%d\n", __func__, comp->id);
 
-	spin_unlock_irqrestore(&g_chist_global_lock, flags);
+	DDPINFO("%s: comp:%d hist_fence:%d\n", __func__, comp->id, hist->present_fence);
+	mutex_unlock(&chist_data->primary_data->data_lock);
 
 	//dump all regs
 	if (debug_dump_hist)
-		mtk_chist_dump(comp);
+		disp_chist_dump(comp);
 
 	return ret;
 }
 
-static bool mtk_chist_get_dual_pipe_comp(
-	struct mtk_ddp_comp *comp, struct mtk_ddp_comp **dual_comp)
+static inline int disp_chist_shift_num(struct mtk_ddp_comp *comp)
 {
-	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-	struct drm_crtc *crtc = &mtk_crtc->base;
-	struct mtk_drm_private *priv = crtc->dev->dev_private;
-	int index = index_of_chist(comp->id);
-
-	if (comp_to_chist(comp)->data->module_count > 1) {
-		if (index)
-			*dual_comp = priv->ddp_comp[DDP_COMPONENT_CHIST3];
-		else
-			*dual_comp = priv->ddp_comp[DDP_COMPONENT_CHIST2];
-	} else
-		*dual_comp = priv->ddp_comp[DDP_COMPONENT_CHIST1];
-
-	if (*dual_comp != NULL)
-		return 1;
-
-	DDPINFO("%s get dual comp fail for\n", __func__);
-	return 0;
+	return comp_to_chist(comp)->data->chist_shift_num;
 }
 
-static bool is_dual_pipe_comp(struct mtk_ddp_comp *comp)
-{
-	if (comp_to_chist(comp)->data->module_count > 1)
-		return (comp->id == DDP_COMPONENT_CHIST2 ||
-				comp->id == DDP_COMPONENT_CHIST3);
-
-	return (comp->id == DDP_COMPONENT_CHIST1);
-}
-
-void mtk_chist_dump_impl(struct mtk_ddp_comp *comp)
+void disp_chist_dump_impl(struct mtk_ddp_comp *comp)
 {
 	void __iomem *baddr = comp->regs;
 	int i = 0;
 
-	DDPDUMP("== %s REGS:0x%llx ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return;
+	}
 
+	DDPDUMP("== %s REGS:0x%llx ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
 	mtk_cust_dump_reg(baddr, DISP_CHIST_EN, DISP_CHIST_CFG,
 		DISP_CHIST_SIZE, DISP_CHIST_INTEN);
 	mtk_cust_dump_reg(baddr, DISP_CHIST_HIST_CH_CFG1, DISP_CHIST_HIST_CH_CFG2,
@@ -350,39 +355,39 @@ void mtk_chist_dump_impl(struct mtk_ddp_comp *comp)
 			0x068 + i * 4, DISP_CHIST_Y2R_PAPA_POST_A0 + i * 4);
 }
 
-void mtk_chist_dump(struct mtk_ddp_comp *comp)
+void disp_chist_dump(struct mtk_ddp_comp *comp)
 {
-	struct mtk_ddp_comp *dual_comp;
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
 
-	mtk_chist_dump_impl(comp);
-	if (mtk_chist_get_dual_pipe_comp(comp, &dual_comp))
-		mtk_chist_dump_impl(dual_comp);
+	disp_chist_dump_impl(comp);
+	if (chist_data->companion)
+		disp_chist_dump_impl(chist_data->companion);
 }
 
-int mtk_chist_analysis(struct mtk_ddp_comp *comp)
+int disp_chist_analysis(struct mtk_ddp_comp *comp)
 {
 	DDPDUMP("== %s ANALYSIS ==\n", mtk_dump_comp_str(comp));
 
 	return 0;
 }
 
-int mtk_drm_ioctl_get_chist(struct drm_device *dev, void *data,
+int mtk_drm_ioctl_chist_get_hist(struct drm_device *dev, void *data,
 	struct drm_file *file_priv)
 {
 	struct drm_mtk_chist_info *hist = data;
 	int i = 0;
+	int ret = 0;
 
 	if (hist == NULL) {
-		DDPPR_ERR("%s drm_mtk_hist_info is NULL\n", __func__);
+		PQ_ERR("%s drm_mtk_hist_info is NULL\n", __func__);
 		return -EFAULT;
 	}
 
-	DDPINFO("%s chist id:%d, get count:%d\n", __func__,
+	DDPINFO("%s device_id:0x%x, get count:%d\n", __func__,
 		hist->device_id, hist->get_channel_count);
-
 	if (hist->get_channel_count == 0 ||
 			hist->get_channel_count > DISP_CHIST_CHANNEL_COUNT) {
-		DDPPR_ERR("%s invalid get channel count is %u\n",
+		PQ_ERR("%s invalid get channel count is %u\n",
 				__func__, hist->get_channel_count);
 		return -EFAULT;
 	}
@@ -397,86 +402,59 @@ int mtk_drm_ioctl_get_chist(struct drm_device *dev, void *data,
 		}
 	}
 
-	if (disp_chist_copy_hist_to_user(dev, hist) < 0)
-		return -EFAULT;
-	DDPINFO("%s --\n", __func__);
-	return 0;
+	ret = disp_chist_copy_hist_to_user(dev, file_priv, hist);
+	return ret;
 }
 
-static void mtk_chist_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
+static void disp_chist_bypass(struct mtk_ddp_comp *comp, int bypass,
+	int caller, struct cmdq_pkt *handle)
 {
-	DDPINFO("%s\n", __func__);
+	struct mtk_disp_chist *chist_data;
+	struct mtk_disp_chist_primary *primary_data;
+	struct mtk_ddp_comp *companion;
 
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_CFG, 0x106, ~0);
-	g_chist_relay_value[index_of_chist(comp->id)] = 0;
+	if (comp == NULL) {
+		PQ_ERR("%s, null pointer!", __func__);
+		return;
+	}
+
+	chist_data = comp_to_chist(comp);
+	primary_data = chist_data->primary_data;
+	companion = chist_data->companion;
+
+	DDPINFO("%s: comp:%s, bypass:%d, caller:%d, relay_state:0x%x\n",
+		__func__, mtk_dump_comp_str(comp), bypass, caller, primary_data->relay_state);
+
+	mutex_lock(&primary_data->data_lock);
+	if (bypass == 1) {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_CHIST_CFG, 0x1, ~0);
+		if (comp->mtk_crtc->is_dual_pipe && companion)
+			cmdq_pkt_write(handle, companion->cmdq_base,
+				companion->regs_pa + DISP_CHIST_CFG, 0x1, ~0);
+		primary_data->relay_state |= (1 << caller);
+	} else {
+		primary_data->relay_state &= ~(1 << caller);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_CHIST_CFG, 0x106, ~0);
+		if (comp->mtk_crtc->is_dual_pipe && companion)
+			cmdq_pkt_write(handle, companion->cmdq_base,
+				companion->regs_pa + DISP_CHIST_CFG, 0x106, ~0);
+	}
+	mutex_unlock(&primary_data->data_lock);
 }
 
-static void mtk_chist_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
-{
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_CFG, 0x1, ~0);
-	g_chist_relay_value[index_of_chist(comp->id)] = 1;
-}
-
-static void mtk_chist_bypass(struct mtk_ddp_comp *comp, int bypass,
-	struct cmdq_pkt *handle)
-{
-	DDPINFO("%s\n", __func__);
-
-	if (bypass == 1)
-		mtk_chist_stop(comp, handle);
-	else
-		mtk_chist_start(comp, handle);
-}
-
-static void mtk_chist_channel_enabled(unsigned int channel,
+static void disp_chist_enable_channel(unsigned int channel,
 	bool enabled, struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-
-#ifndef DEBUG_UT_TEST
-
 	if (channel > DISP_CHIST_CHANNEL_COUNT)
 		return;
-
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG1,
+	DDPINFO("%s channel:%d en:%d\n", __func__, channel, enabled);
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_CHIST_HIST_CH_CFG1,
 		(enabled  ? 1 : 0) << channel, 1 << channel);
-
-#else
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_MON, 0x7f7f, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_WEIGHT, 0x101020, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_BLD_CONFIG, 0x08, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG1, 0x3f107f55, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG2, 0xba93218, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG4, 0x77765442, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG5, 0x0b0b0b0b, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG6, 0x0d, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CNF0, 0x7f, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CNF1, 0x8765432, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CH0_CNF0 + channel * 8, 0xffc08040, ~0);
-	if (channel == 6)
-		cmdq_pkt_write(handle, comp->cmdq_base,
-			comp->regs_pa + DISP_CHIST_HIST_CH_CH0_CNF1 + channel * 8, 0x13, ~0);
-	else
-		cmdq_pkt_write(handle, comp->cmdq_base,
-			comp->regs_pa + DISP_CHIST_HIST_CH_CH0_CNF1 + channel * 8, 0x0, ~0);
-#endif
-
 }
 
-static unsigned int mtk_chist_bin_count_regs(unsigned int bin_count)
+static unsigned int disp_chist_bin_count_regs(unsigned int bin_count)
 {
 	switch (bin_count) {
 	case 256:
@@ -496,13 +474,14 @@ static unsigned int mtk_chist_bin_count_regs(unsigned int bin_count)
 	}
 }
 
-static void mtk_chist_channel_config(unsigned int channel,
+static void disp_chist_config_channel(unsigned int channel,
 	struct drm_mtk_channel_config *config,
 	struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
+
 	DDPINFO("%s channel:%d, config->blk_height:%d, config->blk_width:%d\n", __func__,
 			channel, config->blk_height, config->blk_width);
-
 	// roi
 	cmdq_pkt_write(handle, comp->cmdq_base,
 		comp->regs_pa + DISP_CHIST_CH0_WIN_X_MAIN + channel * 0x10,
@@ -519,22 +498,19 @@ static void mtk_chist_channel_config(unsigned int channel,
 	if (channel >= DISP_CHIST_CHANNEL_COUNT)
 		return;
 
-	if (is_dual_pipe_comp(comp))
+	if (chist_data->is_right_pipe)
 		cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + DISP_CHIST_CH0_BLOCK_CROP + channel * 0x10,
-			g_chist_block_config[index_of_chist(comp->id)][channel].blk_xofs, ~0);
+			chist_data->primary_data->block_config[channel].blk_xofs, ~0);
 	else
 		cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + DISP_CHIST_CH0_BLOCK_CROP + channel * 0x10, 0x0, ~0);
 
 	// bin count, 0:256,1:128,2:64,3:32,4:16,5:8
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG3,
-		mtk_chist_bin_count_regs(config->bin_count) << channel * 4,
-		0x07 << channel * 4);
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_CHIST_HIST_CH_CFG3,
+		disp_chist_bin_count_regs(config->bin_count) << channel * 4, 0x07 << channel * 4);
 	// channel sel color format, channel bin count
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_CHIST_HIST_CH_CFG2,
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_CHIST_HIST_CH_CFG2,
 		config->color_format << channel * 4, 0x0F << channel * 4);
 
 	// (HS)V = max(R G B)
@@ -542,10 +518,10 @@ static void mtk_chist_channel_config(unsigned int channel,
 		cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + DISP_CHIST_HIST_CH_CFG4, DISP_CHIST_MAX_RGB, ~0);
 
-	mtk_chist_channel_enabled(channel, 1, comp, handle);
+	disp_chist_enable_channel(channel, 1, comp, handle);
 }
 
-static void ceil(int num, int divisor, int *result)
+static inline void disp_chist_ceil(int num, int divisor, int *result)
 {
 	if (divisor > 0) {
 		if (num % divisor == 0)
@@ -556,60 +532,67 @@ static void ceil(int num, int divisor, int *result)
 		*result = 0;
 }
 
-static void mtk_chist_block_config(struct drm_mtk_channel_config *channel_config,
-	struct drm_mtk_channel_config *channel_config1, unsigned int channel_id, unsigned int index)
+static void disp_chist_config_block(struct drm_mtk_channel_config *channel_config,
+	struct drm_mtk_channel_config *channel_config1,
+	unsigned int channel_id, struct mtk_disp_chist *chist_data)
 {
-	int roi_left_width = g_pipe_width - channel_config->roi_start_x;
-	unsigned long flags;
+	int roi_left_width = chist_data->primary_data->pipe_width - channel_config->roi_start_x;
+	struct mtk_disp_chist *chist_right = comp_to_chist(chist_data->companion);
 
-	if (channel_config->roi_end_x > g_pipe_width
-		&& channel_config->roi_start_x >= g_pipe_width) {
+	if (channel_config->roi_end_x > chist_data->primary_data->pipe_width
+		&& channel_config->roi_start_x >= chist_data->primary_data->pipe_width) {
 		// roi is in right pipe only
-		channel_config1->roi_start_x = channel_config->roi_start_x - g_pipe_width;
-		channel_config1->roi_end_x = channel_config->roi_end_x - g_pipe_width;
+		channel_config1->roi_start_x = channel_config->roi_start_x
+					- chist_data->primary_data->pipe_width;
+		channel_config1->roi_end_x = channel_config->roi_end_x
+					- chist_data->primary_data->pipe_width;
 		channel_config->roi_start_x = 0;
 		channel_config->roi_end_x = 0;
-	} else if (channel_config->roi_end_x < g_pipe_width) {
+	} else if (channel_config->roi_end_x < chist_data->primary_data->pipe_width) {
 		// roi is in left pipe only
 		channel_config1->roi_start_x = 0;
 		channel_config1->roi_end_x = 0;
 	} else {
-		channel_config1->roi_start_x = 0;
-		channel_config1->roi_end_x = channel_config->roi_end_x - g_pipe_width;
-		channel_config->roi_end_x = g_pipe_width - 1;
+		channel_config1->roi_start_x = chist_right->tile_overhead;
+		channel_config1->roi_end_x = channel_config->roi_end_x -
+			chist_data->primary_data->pipe_width + chist_right->tile_overhead;
+		channel_config->roi_end_x = chist_data->primary_data->pipe_width - 1;
 	}
 
-	if (channel_config->blk_width < g_pipe_width) {
+	if (channel_config->blk_width < chist_data->primary_data->pipe_width) {
 		int right_blk_xfos = roi_left_width % channel_config->blk_width;
 		int left_blk_column = roi_left_width / channel_config->blk_width;
 
-		if (index >= CHIST_NUM || channel_id >= DISP_CHIST_CHANNEL_COUNT)
+		if (channel_id >= DISP_CHIST_CHANNEL_COUNT)
 			return;
 
-		spin_lock_irqsave(&g_chist_global_lock, flags);
+		mutex_lock(&chist_data->primary_data->data_lock);
 		if (right_blk_xfos) {
-			g_chist_block_config[index][channel_id].merge_column = left_blk_column;
+			chist_data->primary_data->block_config[channel_id].merge_column
+							= left_blk_column;
 			left_blk_column++;
-			g_chist_block_config[index][channel_id].blk_xofs = right_blk_xfos;
+			chist_data->primary_data->block_config[channel_id].blk_xofs
+							= right_blk_xfos;
 		} else
-			g_chist_block_config[index][channel_id].merge_column = -1;
+			chist_data->primary_data->block_config[channel_id].merge_column = -1;
 
-		g_chist_block_config[index][channel_id].left_column = left_blk_column;
-		spin_unlock_irqrestore(&g_chist_global_lock, flags);
+		chist_data->primary_data->block_config[channel_id].left_column = left_blk_column;
+		mutex_unlock(&chist_data->primary_data->data_lock);
 	}
 }
 
-static int mtk_chist_user_cmd(struct mtk_ddp_comp *comp,
-	struct cmdq_pkt *handle, unsigned int cmd, void *data)
+static int disp_chist_set_config(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, struct drm_mtk_chist_config *config)
 {
-	struct drm_mtk_chist_config *config = data;
-	unsigned long flags;
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
 	int i = 0;
-	unsigned int index = index_of_chist(comp->id);
 	int bypass = 1;
 
 	if (config->config_channel_count == 0)
 		return -EINVAL;
+
+	DDPINFO("%s: comp:%d(%s) caller:%d\n", __func__, comp->id,
+		mtk_dump_comp_str(comp), config->caller);
 
 	for (; i < config->config_channel_count; i++) {
 		struct drm_mtk_channel_config channel_config;
@@ -619,23 +602,44 @@ static int mtk_chist_user_cmd(struct mtk_ddp_comp *comp,
 				sizeof(config->chist_config[i]));
 		channel_id = channel_config.channel_id;
 
-		if (index >= CHIST_NUM || channel_id >= DISP_CHIST_CHANNEL_COUNT)
+		if (channel_id >= DISP_CHIST_CHANNEL_COUNT)
 			continue;
 
-		spin_lock_irqsave(&g_chist_global_lock, flags);
-		memset(&(g_chist_config[index][channel_id]), 0,
+		mutex_lock(&chist_data->primary_data->data_lock);
+		memset(&(chist_data->primary_data->chist_config[channel_id]), 0,
 			sizeof(struct drm_mtk_channel_config));
-		memset(&(g_chist_block_config[index][channel_id]), 0,
+		chist_data->primary_data->chist_config[channel_id].channel_id = channel_id;
+		//if CALLER_RESTORE, should not clear frame_cnt to 0
+		if (config->caller != MTK_DRM_CHIST_CALLER_RESTORE)
+			chist_data->primary_data->frame_cnt[channel_id] = 0;
+		memset(&(chist_data->primary_data->block_config[channel_id]), 0,
 			sizeof(struct mtk_disp_block_config));
-		spin_unlock_irqrestore(&g_chist_global_lock, flags);
-
+		mutex_unlock(&chist_data->primary_data->data_lock);
+		DDPINFO("%s: comp:%d(%s) ch:%d en:%d\n", __func__, comp->id,
+			mtk_dump_comp_str(comp), i, channel_config.enabled);
 		if (channel_config.enabled) {
 			int blk_column = 0;
-			// end of roi, width & height of block can't be 0
+			//check config valid, end of roi, width & height of block can't be 0
 			channel_config.roi_end_x = channel_config.roi_end_x
-			? channel_config.roi_end_x : g_frame_width - 1;
+				? channel_config.roi_end_x : chist_data->primary_data->frame_width - 1;
 			channel_config.roi_end_y = channel_config.roi_end_y
-				? channel_config.roi_end_y : g_frame_height - 1;
+				? channel_config.roi_end_y : chist_data->primary_data->frame_height - 1;
+
+			if (channel_config.roi_end_x < channel_config.roi_start_x) {
+				PQ_ERR("%s, config invalid! comp:%d ch:%d roi_start_x:%d roi_end_x:%d\n",
+					__func__, comp->id, channel_id,
+					channel_config.roi_start_x, channel_config.roi_end_x);
+				channel_config.roi_start_x = 0;
+				channel_config.roi_end_x = chist_data->primary_data->frame_width - 1;
+			}
+			if (channel_config.roi_end_y < channel_config.roi_start_y) {
+				PQ_ERR("%s, config invalid! comp:%d ch:%d roi_start_y:%d roi_end_y:%d\n",
+					__func__, comp->id, channel_id,
+					channel_config.roi_start_y, channel_config.roi_end_y);
+				channel_config.roi_start_y = 0;
+				channel_config.roi_end_y = chist_data->primary_data->frame_height - 1;
+			}
+
 			channel_config.blk_width = channel_config.blk_width
 				? channel_config.blk_width
 				: channel_config.roi_end_x - channel_config.roi_start_x + 1;
@@ -643,137 +647,199 @@ static int mtk_chist_user_cmd(struct mtk_ddp_comp *comp,
 				? channel_config.blk_height
 				: channel_config.roi_end_y - channel_config.roi_start_y + 1;
 
-			ceil((channel_config.roi_end_x - channel_config.roi_start_x + 1),
+			unsigned int roi_width = channel_config.roi_end_x - channel_config.roi_start_x + 1;
+			unsigned int roi_height = channel_config.roi_end_y - channel_config.roi_start_y + 1;
+			unsigned int blk_num = DIV_ROUND_UP(roi_width, channel_config.blk_width) *
+				DIV_ROUND_UP(roi_height, channel_config.blk_height);
+			unsigned int cfg_bins = channel_config.bin_count * blk_num;
+			unsigned int max_bins = (i >= DISP_CHIST_MAX_BIN_LOW_INDEX)
+				? DISP_CHIST_MAX_BIN_LOW : DISP_CHIST_MAX_BIN;
+
+			if (cfg_bins > max_bins) {
+				PQ_ERR("%s, bins invalid! comp:%d ch:%d max_bins:%d cfg_bins:%d bin_count:%d\n",
+					__func__, comp->id, channel_id, max_bins, cfg_bins, channel_config.bin_count);
+				//force limited to max_bins!
+				channel_config.bin_count = max_bins / blk_num;
+			}
+
+			disp_chist_ceil((channel_config.roi_end_x - channel_config.roi_start_x + 1),
 				channel_config.blk_width, &blk_column);
 
-			spin_lock_irqsave(&g_chist_global_lock, flags);
-			g_chist_block_config[index][channel_id].sum_column = blk_column;
+			mutex_lock(&chist_data->primary_data->data_lock);
+			chist_data->primary_data->block_config[channel_id].sum_column = blk_column;
 
-			memcpy(&(g_chist_config[index][channel_id]), &channel_config,
-				sizeof(channel_config));
-			spin_unlock_irqrestore(&g_chist_global_lock, flags);
+			memcpy(&(chist_data->primary_data->chist_config[channel_id]),
+				&channel_config, sizeof(channel_config));
+			mutex_unlock(&chist_data->primary_data->data_lock);
 
 			if (comp->mtk_crtc->is_dual_pipe) {
-				struct mtk_ddp_comp *dual_comp = NULL;
+				struct mtk_ddp_comp *dual_comp = chist_data->companion;
 				struct drm_mtk_channel_config channel_config1;
 
 				memcpy(&channel_config1, &channel_config, sizeof(channel_config));
-
-				if (!mtk_chist_get_dual_pipe_comp(comp, &dual_comp))
+				if (!dual_comp)
 					return 1;
 
-				if (channel_config.roi_start_x >= g_pipe_width) {
+				if (channel_config.roi_start_x >=
+				chist_data->primary_data->pipe_width) {
 					// roi is in the right half, just config right
 					channel_config1.roi_start_x = channel_config1.roi_start_x
-						- g_pipe_width;
+						- chist_data->primary_data->pipe_width;
 					channel_config1.roi_end_x = channel_config1.roi_end_x
-						- g_pipe_width;
-					mtk_chist_channel_config(channel_id,
+						- chist_data->primary_data->pipe_width;
+					disp_chist_config_channel(channel_id,
 						&channel_config1, dual_comp, handle);
 				} else if (channel_config.roi_end_x > 0 &&
-					channel_config.roi_end_x < g_pipe_width) {
+					channel_config.roi_end_x <
+					chist_data->primary_data->pipe_width) {
 					// roi is in the left half, just config left module
-					mtk_chist_channel_config(channel_id,
+					disp_chist_config_channel(channel_id,
 							&channel_config, comp, handle);
 				} else {
-					mtk_chist_block_config(&channel_config,
-						&channel_config1, channel_id, index);
-
-					mtk_chist_channel_config(channel_id, &channel_config,
+					disp_chist_config_block(&channel_config,
+						&channel_config1, channel_id, chist_data);
+					disp_chist_config_channel(channel_id, &channel_config,
 						comp, handle);
-					mtk_chist_channel_config(channel_id, &channel_config1,
+					disp_chist_config_channel(channel_id, &channel_config1,
 						dual_comp, handle);
 				}
 			} else {
-				mtk_chist_channel_config(channel_id, &channel_config,
+				disp_chist_config_channel(channel_id, &channel_config,
 					comp, handle);
 			}
 		} else {
-			mtk_chist_channel_enabled(channel_id, 0, comp, handle);
+			disp_chist_enable_channel(channel_id, 0, comp, handle);
 			if (comp->mtk_crtc->is_dual_pipe) {
-				struct mtk_ddp_comp *dual_comp = NULL;
-
-				if (mtk_chist_get_dual_pipe_comp(comp, &dual_comp))
-					mtk_chist_channel_enabled(channel_id, 0, dual_comp, handle);
+				if (chist_data->companion)
+					disp_chist_enable_channel(channel_id, 0,
+						chist_data->companion, handle);
 			}
+			mutex_lock(&chist_data->primary_data->data_lock);
+			memset(&chist_data->primary_data->disp_hist[channel_id], 0,
+					sizeof(struct drm_mtk_channel_hist));
+			mutex_unlock(&chist_data->primary_data->data_lock);
 		}
 	}
-	spin_lock_irqsave(&g_chist_global_lock, flags);
+	mutex_lock(&chist_data->primary_data->data_lock);
 	for (i = 0; i < DISP_CHIST_CHANNEL_COUNT; i++) {
-		if (g_chist_config[index][i].enabled) {
+		if (chist_data->primary_data->chist_config[i].enabled) {
 			bypass = 0;
 			break;
 		}
 	}
-	spin_unlock_irqrestore(&g_chist_global_lock, flags);
+	mutex_unlock(&chist_data->primary_data->data_lock);
+	disp_chist_bypass(comp, bypass, PQ_FEATURE_KRN_OPT_USE_PQ, handle); //PQ_FEATURE_KRN_OPT_USE_PQ
 
-	mtk_chist_bypass(comp, bypass, handle);
-	if (comp->mtk_crtc->is_dual_pipe) {
-		struct mtk_ddp_comp *dual_comp = NULL;
-
-		if (mtk_chist_get_dual_pipe_comp(comp, &dual_comp))
-			mtk_chist_bypass(dual_comp, bypass, handle);
-	}
 	return 0;
 }
 
-
-static void mtk_chist_prepare(struct mtk_ddp_comp *comp)
+static int disp_chist_user_cmd(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, unsigned int cmd, void *data)
 {
-	unsigned long flags;
-	DDPINFO("%s\n", __func__);
+	int ret = -1;
 
-	mtk_ddp_comp_clk_prepare(comp);
-	spin_lock_irqsave(&g_chist_clock_lock, flags);
-	atomic_set(&g_chist_is_clock_on[index_of_chist(comp->id)], 1);
-	spin_unlock_irqrestore(&g_chist_clock_lock, flags);
+	DDPINFO("%s: comp:%d(%s) cmd:%d\n", __func__, comp->id, mtk_dump_comp_str(comp), cmd);
+	switch (cmd) {
+	case CHIST_CONFIG:
+		ret = disp_chist_set_config(comp, handle, (struct drm_mtk_chist_config *) data);
+		break;
+
+	default:
+		PQ_ERR("%s: error cmd: %d\n", __func__, cmd);
+		return -EINVAL;
+	}
+	return ret;
 }
 
-static void mtk_chist_unprepare(struct mtk_ddp_comp *comp)
+static void disp_chist_prepare(struct mtk_ddp_comp *comp)
 {
-	unsigned long flags;
-	DDPINFO("%s\n", __func__);
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
+	DDPINFO("%s, comp:%d\n", __func__, comp->id);
 
-	spin_lock_irqsave(&g_chist_clock_lock, flags);
-	atomic_set(&g_chist_is_clock_on[index_of_chist(comp->id)], 0);
-	spin_unlock_irqrestore(&g_chist_clock_lock, flags);
+	mtk_ddp_comp_clk_prepare(comp);
+	mutex_lock(&chist_data->primary_data->clk_lock);
+	atomic_set(&chist_data->primary_data->clock_on, 1);
+	mutex_unlock(&chist_data->primary_data->clk_lock);
+}
+
+static void disp_chist_unprepare(struct mtk_ddp_comp *comp)
+{
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
+	DDPINFO("%s, comp:%d\n", __func__, comp->id);
+
+	mutex_lock(&chist_data->primary_data->clk_lock);
+	atomic_set(&chist_data->primary_data->clock_on, 0);
+	mutex_unlock(&chist_data->primary_data->clk_lock);
 	mtk_ddp_comp_clk_unprepare(comp);
 }
 
 static void disp_chist_restore_setting(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
 	struct drm_mtk_chist_config config;
-	unsigned long flags;
 	int i = 0;
-	int index = index_of_chist(comp->id);
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
 
 	config.config_channel_count = DISP_CHIST_CHANNEL_COUNT;
+	config.caller = MTK_DRM_CHIST_CALLER_RESTORE;
 	for (; i < DISP_CHIST_CHANNEL_COUNT; i++) {
-		spin_lock_irqsave(&g_chist_global_lock, flags);
-		memcpy(&(config.chist_config[i]), &(g_chist_config[index][i]),
-			sizeof(g_chist_config[index][i]));
-		spin_unlock_irqrestore(&g_chist_global_lock, flags);
+		mutex_lock(&chist_data->primary_data->data_lock);
+		memcpy(&(config.chist_config[i]), &(chist_data->primary_data->chist_config[i]),
+			sizeof(chist_data->primary_data->chist_config[i]));
+		mutex_unlock(&chist_data->primary_data->data_lock);
 	}
-	mtk_chist_user_cmd(comp, handle, CHIST_CONFIG, &config);
+	disp_chist_user_cmd(comp, handle, CHIST_CONFIG, &config);
 }
 
-static void mtk_chist_config(struct mtk_ddp_comp *comp,
+static void disp_chist_get_resolution(struct mtk_ddp_comp *comp,
+		struct mtk_ddp_config *cfg, unsigned int *width, unsigned int *height)
+{
+	struct drm_crtc *crtc = &(comp->mtk_crtc->base);
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
+	bool is_dual = comp->mtk_crtc->is_dual_pipe;
+
+	*height = cfg->h;
+	*width = is_dual ? cfg->w / 2 : cfg->w;
+
+	if (cfg->tile_overhead.is_support) {
+		if (chist_data->path_order) {
+			if (chist_data->is_right_pipe) {
+				chist_data->tile_overhead = cfg->tile_overhead.right_overhead;
+				*width = cfg->tile_overhead.right_in_width;
+			} else {
+				chist_data->tile_overhead = cfg->tile_overhead.left_overhead;
+				*width = cfg->tile_overhead.left_in_width;
+			}
+			*height = crtc->mode.vdisplay;
+		} else {
+			*width += chist_data->tile_overhead;
+		}
+	} else if (chist_data->path_order) {
+		*width = is_dual ? crtc->mode.hdisplay / 2 : crtc->mode.hdisplay;
+		*height = crtc->mode.vdisplay;
+	}
+	if (!chist_data->is_right_pipe) {
+		chist_data->primary_data->frame_width = chist_data->path_order ?
+						crtc->mode.hdisplay : cfg->w;
+		chist_data->primary_data->frame_height = *height;
+
+		chist_data->primary_data->pipe_width = is_dual ?
+			chist_data->primary_data->frame_width / 2
+			: chist_data->primary_data->frame_width;
+	}
+
+}
+
+static void disp_chist_config(struct mtk_ddp_comp *comp,
 			     struct mtk_ddp_config *cfg,
 			     struct cmdq_pkt *handle)
 {
-	unsigned int width;
+	unsigned int width, height, value;
 	int i = 0;
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
 
-	g_frame_width = cfg->w;
-	g_frame_height = cfg->h;
+	disp_chist_get_resolution(comp, cfg, &width, &height);
 
-	if (comp->mtk_crtc->is_dual_pipe) {
-		width = cfg->w / 2;
-		g_pipe_width = width;
-	} else
-		width = cfg->w;
-
-	DDPINFO("%s, chist:%s\n", __func__, mtk_dump_comp_str(comp));
+	DDPINFO("%s, comp:%s\n", __func__, mtk_dump_comp_str(comp));
 	// rgb 2 yuv regs
 	for (; i < DISP_CHIST_YUV_PARAM_COUNT; i++) {
 		if (i >= DISP_CHIST_POST_PARAM_INDEX)
@@ -791,49 +857,140 @@ static void mtk_chist_config(struct mtk_ddp_comp *comp,
 				   0x1, ~0);
 	cmdq_pkt_write(handle, comp->cmdq_base,
 			   comp->regs_pa + DISP_CHIST_SIZE,
-			   (width << 16) | cfg->h, ~0);
+			   (width << 16) | height, ~0);
+	if (chist_data->data->need_bypass_shadow)
+		value = REG_FLD_VAL((FLD_BYPASS_SHADOW), 1);
+	else
+		value = REG_FLD_VAL((FLD_FORCE_COMMIT), 1) |
+				REG_FLD_VAL((FLD_APB_MCYC_RD), 1);
 	cmdq_pkt_write(handle, comp->cmdq_base,
 				   comp->regs_pa + DISP_CHIST_SHADOW_CTRL,
-				   0x1, ~0);
+				   value, ~0);
 
-	if (comp->id != DDP_COMPONENT_CHIST0 &&
-		comp->id != DDP_COMPONENT_CHIST1)
-		return;
-	// default by pass chist
-	mtk_chist_bypass(comp, 1, handle);
-	if (comp->id == DDP_COMPONENT_CHIST0
-		|| (comp_to_chist(comp)->data->module_count > 1
-		&& comp->id == DDP_COMPONENT_CHIST1)) {
+	if (!chist_data->is_right_pipe) {
 		disp_chist_set_interrupt(comp, 1, handle);
-		if (need_restore)
+		if (chist_data->primary_data->need_restore && (chist_data->primary_data->relay_state == 0))
 			disp_chist_restore_setting(comp, handle);
+		else
+			disp_chist_bypass(comp, 1, PQ_FEATURE_KRN_OPT_USE_PQ, handle);
 	}
 }
 
-void mtk_chist_first_cfg(struct mtk_ddp_comp *comp,
-	       struct mtk_ddp_config *cfg, struct cmdq_pkt *handle)
+static int disp_chist_cfg_set_config(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, void *data, unsigned int data_size)
 {
-	DDPINFO("%s\n", __func__);
-	mtk_chist_config(comp, cfg, handle);
+	struct drm_mtk_chist_config *config = data;
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
+	unsigned int crtc_id = 0;
+	unsigned int chist_id = 0;
+	unsigned int cur_crtc_id = 0;
+	unsigned int cur_chist_id = 0;
+	int i = 0;
+	int ret = -1;
+
+	if (config == NULL || sizeof(struct drm_mtk_chist_config) != data_size) {
+		PQ_ERR("%s:%d, drm_mtk_chist_config is NULL\n", __func__, __LINE__);
+		return -EINVAL;
+	}
+
+	if (config->config_channel_count == 0 ||
+			config->config_channel_count > DISP_CHIST_CHANNEL_COUNT) {
+		PQ_ERR("%s, invalid config channel count:%u\n",
+				__func__, config->config_channel_count);
+		return -EINVAL;
+	}
+
+	if (!comp->mtk_crtc) {
+		PQ_ERR("%s:%d, invalid crtc\n", __func__, __LINE__);
+		return 0;
+	}
+
+	crtc_id = config->device_id >> 16 & 0xffff;
+	chist_id = config->device_id & 0xffff;
+	cur_crtc_id = comp->mtk_crtc->base.base.id;
+	cur_chist_id = chist_data->path_order;
+	if (crtc_id != cur_crtc_id || chist_id != cur_chist_id) {
+		DDPDBG("%s, skip! crtc_id(cur/dest):%d/%d, chist_id(cur/dest):%d/%d\n", __func__,
+			cur_crtc_id, crtc_id, cur_chist_id, chist_id);
+		return 0;
+	}
+
+	DDPMSG("%s comp:%d(%s) crtc_id:%d chist_id:%d, caller:%d, config count:%d\n",
+		__func__, comp->id, mtk_dump_comp_str(comp), crtc_id, chist_id,
+		config->caller, config->config_channel_count);
+
+	if (config->caller == MTK_DRM_CHIST_CALLER_HWC) {
+		unsigned int channel_id = DISP_CHIST_HWC_CHANNEL_INDEX;
+
+		for (; i < config->config_channel_count &&
+			channel_id < DISP_CHIST_CHANNEL_COUNT; i++) {
+			config->chist_config[i].channel_id = channel_id;
+			channel_id++;
+		}
+	}
+	if (!chist_data->primary_data->need_restore)
+		chist_data->primary_data->need_restore = 1;
+
+	chist_data->primary_data->pre_frame_width = 0;
+	ret = disp_chist_set_config(comp, handle, (struct drm_mtk_chist_config *) data);
+
+	return ret;
 }
 
-/* don't need start funcs, chist will start by ioctl_set_config*/
-static const struct mtk_ddp_comp_funcs mtk_disp_chist_funcs = {
-	.config = mtk_chist_config,
-	.first_cfg = mtk_chist_first_cfg,
-	.stop = mtk_chist_stop,
-	.bypass = mtk_chist_bypass,
-	.user_cmd = mtk_chist_user_cmd,
-	.prepare = mtk_chist_prepare,
-	.unprepare = mtk_chist_unprepare,
-};
+int disp_chist_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+	      enum mtk_ddp_io_cmd cmd, void *params)
+{
+	struct mtk_disp_chist *data = comp_to_chist(comp);
 
-static int mtk_disp_chist_bind(struct device *dev, struct device *master,
+	switch (cmd) {
+	case PQ_FILL_COMP_PIPE_INFO:
+	{
+		bool *is_right_pipe = &data->is_right_pipe;
+		int ret, *path_order = &data->path_order;
+		struct mtk_ddp_comp **companion = &data->companion;
+		struct mtk_disp_chist *companion_data;
+
+		if (atomic_read(&comp->mtk_crtc->pq_data->pipe_info_filled) == 1)
+			break;
+		ret = disp_pq_helper_fill_comp_pipe_info(comp, path_order, is_right_pipe, companion);
+		if (!ret && comp->mtk_crtc->is_dual_pipe && data->companion) {
+			companion_data = comp_to_chist(data->companion);
+			companion_data->path_order = data->path_order;
+			companion_data->is_right_pipe = !data->is_right_pipe;
+			companion_data->companion = comp;
+		}
+		disp_chist_init_primary_data(comp);
+		if (comp->mtk_crtc->is_dual_pipe && data->companion)
+			disp_chist_init_primary_data(data->companion);
+	}
+		break;
+	case GET_PQ_CAPS:
+	{
+		int *path_order = &data->path_order;
+		struct DISP_PQ_CAPS *pq_caps = (struct DISP_PQ_CAPS *)params;
+		struct DISP_PQ_HW_CAPS *comp_caps;
+
+		if (data->path_order == 0)
+			comp_caps = &pq_caps->caps[MTK_DISP_PQ_CHIST_AFTER_PQ];
+		else
+			comp_caps = &pq_caps->caps[MTK_DISP_PQ_CHIST_BEFORE_PQ];
+		comp_caps->valid = 1;
+		comp_caps->prop1 = data->path_order;
+	}
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+static int disp_chist_bind(struct device *dev, struct device *master,
 			       void *data)
 {
 	struct mtk_disp_chist *priv = dev_get_drvdata(dev);
 	struct drm_device *drm_dev = data;
-	int ret;
+	int ret = -1;
 
 	DDPINFO("%s\n", __func__);
 
@@ -847,7 +1004,7 @@ static int mtk_disp_chist_bind(struct device *dev, struct device *master,
 	return 0;
 }
 
-static void mtk_disp_chist_unbind(struct device *dev, struct device *master,
+static void disp_chist_unbind(struct device *dev, struct device *master,
 				  void *data)
 {
 	struct mtk_disp_chist *priv = dev_get_drvdata(dev);
@@ -858,175 +1015,387 @@ static void mtk_disp_chist_unbind(struct device *dev, struct device *master,
 }
 
 static const struct component_ops mtk_disp_chist_component_ops = {
-	.bind = mtk_disp_chist_bind, .unbind = mtk_disp_chist_unbind,
+	.bind = disp_chist_bind, .unbind = disp_chist_unbind,
 };
 
-static void mtk_get_hist_dual_pipe(struct mtk_ddp_comp *comp,
-	unsigned int i, int sum_bins, unsigned int index)
+static void disp_chist_get_hist_dual_pipe(struct mtk_ddp_comp *comp,
+	unsigned int i, int sum_bins)
 {
-	struct mtk_ddp_comp *dual_comp = NULL;
 	unsigned int j = 0;
+	struct mtk_disp_chist *data = comp_to_chist(comp);
+	struct mtk_ddp_comp *dual_comp = data->companion;
+	struct mtk_disp_chist_primary *prim_data = data->primary_data;
 
-	if (!mtk_chist_get_dual_pipe_comp(comp, &dual_comp))
+	if (!dual_comp)
 		return;
 	// select channel id
 	writel(0x30 | i, dual_comp->regs + DISP_CHIST_APB_READ);
 
-	if (index >= CHIST_NUM || i >= DISP_CHIST_CHANNEL_COUNT)
+	if (i >= DISP_CHIST_CHANNEL_COUNT)
 		return;
 
 	for (; j < sum_bins; j++) {
-		if (g_chist_config[index][i].roi_start_x >= g_pipe_width)
+		if (prim_data->chist_config[i].roi_start_x >= prim_data->pipe_width)
 			// read right
-			g_disp_hist[index][i].hist[j] = readl(dual_comp->regs
-				+ DISP_CHIST_SRAM_R_IF) >> DISP_CHIST_SHIFT_NUM;
-		else if (g_chist_config[index][i].roi_end_x < g_pipe_width)
+			prim_data->disp_hist[i].hist[j] = readl(dual_comp->regs
+				+ DISP_CHIST_SRAM_R_IF) >> disp_chist_shift_num(comp);
+		else if (prim_data->chist_config[i].roi_end_x < prim_data->pipe_width)
 			// read left
-			g_disp_hist[index][i].hist[j] = readl(comp->regs + DISP_CHIST_SRAM_R_IF)
-				>> DISP_CHIST_SHIFT_NUM;
+			prim_data->disp_hist[i].hist[j] = readl(comp->regs + DISP_CHIST_SRAM_R_IF)
+				>> disp_chist_shift_num(comp);
 		else {
-			if (g_chist_block_config[index][i].sum_column > 1) {
-				int current_column = (j / g_chist_config[index][i].bin_count)
-					% g_chist_block_config[index][i].sum_column;
+			if (prim_data->block_config[i].sum_column > 1) {
+				int current_column = (j / prim_data->chist_config[i].bin_count)
+					% prim_data->block_config[i].sum_column;
 
-				if (current_column < g_chist_block_config[index][i].left_column) {
-					g_disp_hist[index][i].hist[j] = readl(comp->regs
-						+ DISP_CHIST_SRAM_R_IF) >> DISP_CHIST_SHIFT_NUM;
+				if (current_column < prim_data->block_config[i].left_column) {
+					prim_data->disp_hist[i].hist[j] = readl(comp->regs
+						+ DISP_CHIST_SRAM_R_IF) >> disp_chist_shift_num(comp);
 
-					if (g_chist_block_config[index][i].merge_column >= 0 &&
-						g_chist_block_config[index][i].merge_column
+					if (prim_data->block_config[i].merge_column >= 0 &&
+						prim_data->block_config[i].merge_column
 						== current_column) {
-						g_disp_hist[index][i].hist[j] +=
+						prim_data->disp_hist[i].hist[j] +=
 							(readl(dual_comp->regs
 							+ DISP_CHIST_SRAM_R_IF) - 0x10)
-							>> DISP_CHIST_SHIFT_NUM;
+							>> disp_chist_shift_num(comp);
 					}
 				} else {
-					g_disp_hist[index][i].hist[j] = readl(dual_comp->regs
-						+ DISP_CHIST_SRAM_R_IF) >> DISP_CHIST_SHIFT_NUM;
+					prim_data->disp_hist[i].hist[j] = readl(dual_comp->regs
+						+ DISP_CHIST_SRAM_R_IF) >> disp_chist_shift_num(comp);
 				}
 			} else {
-				g_disp_hist[index][i].hist[j] = readl(comp->regs
-					+ DISP_CHIST_SRAM_R_IF) >> DISP_CHIST_SHIFT_NUM;
-				g_disp_hist[index][i].hist[j] += (readl(dual_comp->regs
-					+ DISP_CHIST_SRAM_R_IF) - 0x10) >> DISP_CHIST_SHIFT_NUM;
+				prim_data->disp_hist[i].hist[j] = readl(comp->regs
+					+ DISP_CHIST_SRAM_R_IF) >> disp_chist_shift_num(comp);
+				prim_data->disp_hist[i].hist[j] += (readl(dual_comp->regs
+					+ DISP_CHIST_SRAM_R_IF) - 0x10) >> disp_chist_shift_num(comp);
 			}
 		}
 	}
 }
 
-static void mtk_get_chist(struct mtk_ddp_comp *comp)
+static void disp_chist_get_hist(struct mtk_ddp_comp *comp)
 {
 	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
 	struct drm_crtc *crtc = NULL;
 	struct mtk_drm_private *priv = NULL;
-	unsigned long flags;
-	int max_bins = 0;
-	unsigned int i = 0, index = 0;
-	unsigned int cur_present_fence;
+	int max_bins = 0, pm_ret = 0;
+	unsigned int i = 0;
+	unsigned int cur_present_fence = 0;
+	static unsigned int last_present_fence;
+	struct mtk_disp_chist *data = comp_to_chist(comp);
+	struct mtk_disp_chist_primary *prim_data = data->primary_data;
+	unsigned int data_zero = 0;
+	unsigned int data_invalid = 0;
+	unsigned int channel_en = 0;
+	unsigned int cfg_ch_en = 0;
+	bool detail_debug_log = false;
+	unsigned int crtc_idx = 0;
+
+#if IS_ENABLED(CONFIG_MTK_DISP_DEBUG)
+	detail_debug_log = true;
+#endif
 
 	if (mtk_crtc == NULL)
 		return;
 
 	crtc = &mtk_crtc->base;
 	priv = crtc->dev->dev_private;
-	index = index_of_chist(comp->id);
+	crtc_idx = drm_crtc_index(crtc);
+	cur_present_fence = atomic_read(&priv->crtc_rel_present[crtc_idx]);
 
-	spin_lock_irqsave(&g_chist_clock_lock, flags);
-	if (atomic_read(&(g_chist_is_clock_on[index_of_chist(comp->id)])) == 0) {
-		spin_unlock_irqrestore(&g_chist_clock_lock, flags);
+	if (prim_data->pre_frame_width == 0)
+		prim_data->pre_frame_width = prim_data->frame_width;
+	else if (prim_data->pre_frame_width != prim_data->frame_width)
+		return;//need new config by current resolution
+
+	mutex_lock(&prim_data->clk_lock);
+	if (atomic_read(&(prim_data->clock_on)) == 0) {
+		mutex_unlock(&prim_data->clk_lock);
 		return;
 	}
-	spin_lock_irqsave(&g_chist_global_lock, flags);
-	for (; i < DISP_CHIST_CHANNEL_COUNT; i++) {
-		g_chist_config[index][i].channel_id = i;
-		if (g_chist_config[index][i].enabled) {
-			g_disp_hist[index][i].bin_count = g_chist_config[index][i].bin_count;
-			g_disp_hist[index][i].color_format = g_chist_config[index][i].color_format;
-			g_disp_hist[index][i].channel_id = i;
+	pm_ret = mtk_vidle_pq_power_get(__func__);
+	if (pm_ret) {
+		PQ_ERR("%s pq_power_get failed %d, skip\n", __func__, pm_ret);
+		mutex_unlock(&prim_data->clk_lock);
+		return;
+	}
+	mutex_lock(&prim_data->data_lock);
+	cfg_ch_en = readl(comp->regs + DISP_CHIST_HIST_CH_CFG1) & 0x7f;
+	DRM_MMP_MARK(chist0, (comp->id << 16) | 2, cfg_ch_en);
 
-			if (i >= DISP_CHIST_HWC_CHANNEL_INDEX)
-				max_bins = DISP_CHIST_MAX_BIN_LOW;
+	for (; i < DISP_CHIST_CHANNEL_COUNT; i++) {
+		struct drm_mtk_channel_config *channel_cfg = &prim_data->chist_config[i];
+
+		if (channel_cfg->enabled && (cfg_ch_en & (1 << i))) {
+			unsigned int data_sum = 0;
+			unsigned int target_sum = 0;
+			unsigned int roi_width = 0;
+			unsigned int roi_height = 0;
+			unsigned int blk_num = 0;
+
+			prim_data->disp_hist[i].bin_count = channel_cfg->bin_count;
+			prim_data->disp_hist[i].color_format = channel_cfg->color_format;
+			prim_data->disp_hist[i].channel_id = i;
+			roi_width = channel_cfg->roi_end_x - channel_cfg->roi_start_x + 1;
+			roi_height = channel_cfg->roi_end_y - channel_cfg->roi_start_y + 1;
+			target_sum = roi_width * roi_height;
+			blk_num = DIV_ROUND_UP(roi_width, channel_cfg->blk_width) *
+				DIV_ROUND_UP(roi_height, channel_cfg->blk_height);
+
+			if (i >= DISP_CHIST_MAX_BIN_LOW_INDEX)
+				max_bins = MIN(DISP_CHIST_MAX_BIN_LOW, channel_cfg->bin_count * blk_num);
 			else
-				max_bins = DISP_CHIST_MAX_BIN;
+				max_bins = MIN(DISP_CHIST_MAX_BIN, channel_cfg->bin_count * blk_num);
 
 			// select channel id
 			writel(0x30 | i, comp->regs + DISP_CHIST_APB_READ);
-
 			if (mtk_crtc->is_dual_pipe)
-				mtk_get_hist_dual_pipe(comp, i, max_bins, index);
+				disp_chist_get_hist_dual_pipe(comp, i, max_bins);
 			else {
 				int j = 0;
 				for (; j < max_bins; j++) {
-					g_disp_hist[index][i].hist[j] = readl(comp->regs
-						+ DISP_CHIST_SRAM_R_IF) >> DISP_CHIST_SHIFT_NUM;
+					prim_data->disp_hist[i].hist[j] = readl(comp->regs
+						+ DISP_CHIST_SRAM_R_IF) >> disp_chist_shift_num(comp);
+
+					data_sum += prim_data->disp_hist[i].hist[j];
+					if (detail_debug_log && ((j < 5) || j > (max_bins - 5)))
+						DRM_MMP_MARK(chist0, (comp->id << 16) | 2, (i << 8 | j));
+				}
+
+				if (target_sum != data_sum) {
+					if (prim_data->frame_cnt[i] == 0) {
+						// should skip the first ch_data_invalid,
+						// it may occurred in multi-user case.
+						continue;
+					}
+
+					PQ_ERR("%s: err! comp:%d frame_cnt[%d]:%d ch_en:0x%x check_sum:%d,%d\n",
+						__func__, comp->id, i, prim_data->frame_cnt[i], cfg_ch_en,
+						data_sum, target_sum);
+					data_invalid |= (1 << i);
+					DRM_MMP_MARK(chist, (comp->id << 16) | 0xe2, i);//error2
+					if (data_sum == 0) {
+						data_zero |= (1 << i);
+						DRM_MMP_MARK(chist, (comp->id << 16) | 0xe1, i);//error1
+					}
+					disp_chist_dump(comp);
+				}
+
+				prim_data->frame_cnt[i]++;
+				channel_en = 1;
+
+				if (g_detail_log) {
+					j = 0;
+					DDPMSG("%s: comp:%d read frame_cnt[%d]:%d ch_en:0x%x\n",
+						__func__, comp->id, i, prim_data->frame_cnt[i], cfg_ch_en);
+					DDPMSG("%s: roi_w:%d roi_h:%d max_bins:%d bin_cnt:%d blk_num:%d",
+						__func__, roi_width, roi_height, max_bins,
+						channel_cfg->bin_count, blk_num);
+					for (; j < max_bins; j++)
+						DDPDBG("%s hist[%d][%d]:%d",
+							__func__, i, j, prim_data->disp_hist[i].hist[j]);
 				}
 			}
 		}
 	}
-	spin_unlock_irqrestore(&g_chist_global_lock, flags);
-	spin_unlock_irqrestore(&g_chist_clock_lock, flags);
-	cur_present_fence = *(unsigned int *)(mtk_get_gce_backup_slot_va(mtk_crtc,
-				DISP_SLOT_PRESENT_FENCE(0)));
-	if (cur_present_fence != 0) {
-		if (present_fence[index] == cur_present_fence - 1)
-			present_fence[index] = cur_present_fence;
-		else
-			present_fence[index] = cur_present_fence - 1;
+
+	mutex_unlock(&prim_data->data_lock);
+	if (!pm_ret)
+		mtk_vidle_pq_power_put(__func__);
+	mutex_unlock(&prim_data->clk_lock);
+
+	if (channel_en == 0)
+		return;
+
+	prim_data->present_fence = cur_present_fence;
+	if (detail_debug_log) {
+		DDPINFO("%s: comp:%d(%s) hist_fence:%d cur_pf:%d last_pf:%d cmd_mode:%d\n",
+			__func__, comp->id, mtk_dump_comp_str(comp), prim_data->present_fence,
+			cur_present_fence, last_present_fence,
+			mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base));
+		mtk_drm_trace_begin("hist_fence:%d cur_pf:%d last_pf:%d",
+			prim_data->present_fence, cur_present_fence, last_present_fence);
+		DRM_MMP_MARK(chist0, (comp->id << 16) | 3, prim_data->present_fence);
+		mtk_drm_trace_end();
 	}
+
+	if (data_zero) {
+		// need db
+		DDPMSG("%s: comp:%d hist_fence:%d cur_pf:%d last_pf:%d\n",
+			__func__, comp->id, prim_data->present_fence, cur_present_fence,
+			last_present_fence);
+		PQ_ERR("%s: comp:%d data_zero:0x%x channel_en:%d\n",
+			__func__, comp->id, data_zero, channel_en);
+		if (g_mobile_log)
+			DDPAEE_EXCEPTION("%s, %d: chist err data_zero:%d\n",
+				__func__, __LINE__, data_zero);
+	}
+	last_present_fence = cur_present_fence;
 }
 
-static int mtk_chist_read_kthread(void *data)
+static int disp_chist_read_kthread(void *data)
 {
 	struct mtk_ddp_comp *comp = (struct mtk_ddp_comp *)data;
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
 
 	while (!kthread_should_stop()) {
 		int ret = 0;
 
-		if (atomic_read(&(g_chist_get_irq[index_of_chist(comp->id)])) == 0) {
+		if (atomic_read(&(chist_data->primary_data->irq_event)) == 0) {
 			DDPDBG("%s: wait_event_interruptible ++ ", __func__);
-			ret = wait_event_interruptible(g_chist_get_irq_wq,
-				atomic_read(&(g_chist_get_irq[index_of_chist(comp->id)])) == 1);
+			ret = wait_event_interruptible(chist_data->primary_data->event_wq,
+				atomic_read(&(chist_data->primary_data->irq_event)) == 1);
 			if (ret < 0)
-				DDPPR_ERR("wait %s fail, ret=%d\n", __func__, ret);
+				PQ_ERR("wait %s fail, ret=%d\n", __func__, ret);
 			else
 				DDPDBG("%s: wait_event_interruptible -- ", __func__);
 		} else {
 			DDPDBG("%s: get_irq = 0", __func__);
 		}
-		atomic_set(&(g_chist_get_irq[index_of_chist(comp->id)]), 0);
-
-		mtk_get_chist((struct mtk_ddp_comp *)data);
+		atomic_set(&(chist_data->primary_data->irq_event), 0);
+		DRM_MMP_MARK(chist0, (comp->id << 16) | 1, 0);
+		mtk_drm_trace_begin("disp_chist_get_hist-%d(%s)", comp->id, mtk_dump_comp_str(comp));
+		DDPINFO("%s disp_chist_get_hist comp:%d\n", __func__, comp->id);
+		disp_chist_get_hist((struct mtk_ddp_comp *)data);
+		mtk_drm_trace_end();
+		DRM_MMP_MARK(chist0, (comp->id << 16) | 1, 1);
 	}
 	return 0;
 }
 
-static irqreturn_t mtk_disp_chist_irq_handler(int irq, void *dev_id)
+static void disp_chist_init_primary_data(struct mtk_ddp_comp *comp)
 {
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
+	struct mtk_disp_chist *companion_data = comp_to_chist(chist_data->companion);
+	char thread_name[20] = {0};
+	int len = 0, channel_id = 0;
+	static cpumask_t cpumask;
+	struct task_struct *chist_read_task = NULL;
+	struct sched_param param = {.sched_priority = 1};
+
+	if (chist_data->is_right_pipe) {
+		kfree(chist_data->primary_data);
+		chist_data->primary_data = NULL;
+		chist_data->primary_data = companion_data->primary_data;
+		return;
+	}
+
+	// init primary data
+	init_waitqueue_head(&(chist_data->primary_data->event_wq));
+	mutex_init(&(chist_data->primary_data->clk_lock));
+	mutex_init(&(chist_data->primary_data->data_lock));
+
+	memset(&(chist_data->primary_data->block_config), 0,
+			sizeof(chist_data->primary_data->block_config));
+	memset(&(chist_data->primary_data->chist_config), 0,
+			sizeof(chist_data->primary_data->chist_config));
+	for (channel_id = 0; channel_id < DISP_CHIST_CHANNEL_COUNT; channel_id++)
+		chist_data->primary_data->chist_config[channel_id].channel_id = channel_id;
+
+	memset(&(chist_data->primary_data->disp_hist), 0,
+			sizeof(chist_data->primary_data->disp_hist));
+	memset(chist_data->primary_data->frame_cnt, 0,
+			sizeof(chist_data->primary_data->frame_cnt));
+
+	atomic_set(&(chist_data->primary_data->irq_event), 0);
+	atomic_set(&(chist_data->primary_data->clock_on), 0);
+	chist_data->primary_data->need_restore = 0;
+	chist_data->primary_data->pre_frame_width = 0;
+	chist_data->primary_data->present_fence = 0;
+	chist_data->primary_data->pipe_width = 0;
+	chist_data->primary_data->frame_width = 0;
+	chist_data->primary_data->frame_height = 0;
+	chist_data->primary_data->relay_state = 0x1 << PQ_FEATURE_KRN_OPT_USE_PQ;
+
+	// start thread for hist read
+	len = sprintf(thread_name, "chist_read_%d", comp->id);
+	if (len < 0)
+		strscpy(thread_name, "chist_read_0", sizeof(thread_name));
+	chist_read_task =
+		kthread_create(disp_chist_read_kthread, comp, thread_name);
+	/* Do not use CPU0 to avoid serious delays */
+	cpumask_xor(&cpumask, cpu_all_mask, cpumask_of(0));
+	kthread_bind_mask(chist_read_task, &cpumask);
+	sched_setscheduler(chist_read_task, SCHED_RR, &param);
+	wake_up_process(chist_read_task);
+}
+
+void disp_chist_first_cfg(struct mtk_ddp_comp *comp,
+	       struct mtk_ddp_config *cfg, struct cmdq_pkt *handle)
+{
+	DDPINFO("%s, comp:%s\n", __func__, mtk_dump_comp_str(comp));
+	disp_chist_config(comp, cfg, handle);
+}
+
+static irqreturn_t disp_chist_irq_handler(int irq, void *dev_id)
+{
+	struct mtk_disp_chist *chist = dev_id;
+	struct mtk_ddp_comp *comp = &chist->ddp_comp;
+	struct mtk_drm_crtc *mtk_crtc = NULL;
+	unsigned int intsta;
 	irqreturn_t ret = IRQ_NONE;
-	unsigned int intsta = 0;
-	struct mtk_disp_chist *priv = dev_id;
-	struct mtk_ddp_comp *comp = NULL;
 
-	if (IS_ERR_OR_NULL(priv))
-		return ret;
+	if (IS_ERR_OR_NULL(chist))
+		return IRQ_NONE;
 
-	comp = &priv->ddp_comp;
-	if (IS_ERR_OR_NULL(comp))
-		return ret;
+	if (mtk_drm_top_clk_isr_get(comp) == false) {
+		DDPIRQ("%s, top clk off\n", __func__);
+		return IRQ_NONE;
+	}
+
+	mtk_crtc = chist->ddp_comp.mtk_crtc;
+	if (!mtk_crtc) {
+		PQ_ERR("%s mtk_crtc is NULL\n", __func__);
+		ret = IRQ_NONE;
+		goto out;
+	}
 
 	intsta = readl(comp->regs + DISP_CHIST_INSTA);
 	if (intsta & 0x2) {
-		// Clear irq
 		writel(0, comp->regs + DISP_CHIST_INSTA);
-		atomic_set(&(g_chist_get_irq[index_of_chist(comp->id)]), 1);
-		wake_up_interruptible(&g_chist_get_irq_wq);
+		atomic_set(&(chist->primary_data->irq_event), 1);
+		wake_up_interruptible(&chist->primary_data->event_wq);
+		DRM_MMP_MARK(IRQ, irq, intsta);
+		DRM_MMP_MARK(chist0, (comp->id << 16) | 0, irq);
+		DDPINFO("%s comp:%d wake_up\n", __func__, comp->id);
 	}
+
 	ret = IRQ_HANDLED;
+out:
+	mtk_drm_top_clk_isr_put(comp);
 	return ret;
 }
 
-static int mtk_disp_chist_probe(struct platform_device *pdev)
+static int disp_chist_frame_config(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, unsigned int cmd, void *data, unsigned int data_size)
+{
+	int ret = -1;
+
+	switch (cmd) {
+	case PQ_CHIST_CONFIG:
+		ret = disp_chist_cfg_set_config(comp, handle, data, data_size);
+		break;
+	default:
+		break;
+	}
+
+	return ret;
+}
+
+/* don't need start funcs, chist will start by ioctl_set_config*/
+static const struct mtk_ddp_comp_funcs mtk_disp_chist_funcs = {
+	.config = disp_chist_config,
+	.first_cfg = disp_chist_first_cfg,
+	.bypass = disp_chist_bypass,
+	.user_cmd = disp_chist_user_cmd,
+	.prepare = disp_chist_prepare,
+	.unprepare = disp_chist_unprepare,
+	.pq_frame_config = disp_chist_frame_config,
+	.io_cmd = disp_chist_io_cmd,
+};
+
+static int disp_chist_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_disp_chist *priv;
@@ -1034,83 +1403,153 @@ static int mtk_disp_chist_probe(struct platform_device *pdev)
 	int ret;
 
 	DDPINFO("%s+\n", __func__);
-
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (priv == NULL)
 		return -ENOMEM;
 
+	priv->primary_data = kzalloc(sizeof(*priv->primary_data), GFP_KERNEL);
+	if (priv->primary_data == NULL) {
+		ret = -ENOMEM;
+		PQ_ERR("Failed to alloc primary_data %d\n", ret);
+		goto error_dev_init;
+	}
+
 	comp_id = mtk_ddp_comp_get_id(dev->of_node, MTK_DISP_CHIST);
 	if ((int)comp_id < 0) {
-		DDPPR_ERR("Failed to identify by alias: %d\n", comp_id);
-		return comp_id;
+		PQ_ERR("Failed to identify by alias: %d\n", comp_id);
+		ret = comp_id;
+		goto error_primary;
 	}
 
 	ret = mtk_ddp_comp_init(dev, dev->of_node, &priv->ddp_comp, comp_id,
 				&mtk_disp_chist_funcs);
 	if (ret != 0) {
-		DDPPR_ERR("Failed to initialize component: %d\n", ret);
-		return ret;
+		PQ_ERR("Failed to initialize component: %d\n", ret);
+		ret = -ENOMEM;
+		goto error_primary;
 	}
 
 	priv->data = of_device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
-	ret = devm_request_irq(dev, priv->ddp_comp.irq, mtk_disp_chist_irq_handler,
+	ret = devm_request_irq(dev, priv->ddp_comp.irq, disp_chist_irq_handler,
 		IRQF_TRIGGER_NONE | IRQF_SHARED, dev_name(dev), priv);
 	if (ret)
 		dev_err(dev, "devm_request_irq fail: %d\n", ret);
 
 	mtk_ddp_comp_pm_enable(&priv->ddp_comp);
-
 	ret = component_add(dev, &mtk_disp_chist_component_ops);
 	if (ret != 0) {
 		dev_err(dev, "Failed to add component: %d\n", ret);
 		mtk_ddp_comp_pm_disable(&priv->ddp_comp);
 	}
 
-	if (priv->ddp_comp.id == DDP_COMPONENT_CHIST0)
-		kthread_run(mtk_chist_read_kthread,
-			&(priv->ddp_comp), "mtk_chist_read");
-	else if (priv->data->module_count > 1
-		&& priv->ddp_comp.id == DDP_COMPONENT_CHIST1)
-		kthread_run(mtk_chist_read_kthread,
-			&(priv->ddp_comp), "mtk_chist1_read");
+error_primary:
+	if (ret < 0)
+		kfree(priv->primary_data);
+error_dev_init:
+	if (ret < 0)
+		devm_kfree(dev, priv);
 
 	DDPINFO("%s-\n", __func__);
 	return ret;
 }
 
-static int mtk_disp_chist_remove(struct platform_device *pdev)
+static void disp_chist_remove(struct platform_device *pdev)
 {
 	struct mtk_disp_chist *priv = dev_get_drvdata(&pdev->dev);
 
 	component_del(&pdev->dev, &mtk_disp_chist_component_ops);
-
 	mtk_ddp_comp_pm_disable(&priv->ddp_comp);
-	return 0;
 }
 
 static const struct mtk_disp_chist_data mt6983_chist_driver_data = {
 	.support_shadow = true,
+	.need_bypass_shadow = true,
 	.module_count = 2,
 	.color_format = DISP_CHIST_COLOR_FORMAT,
 	.max_channel = 3,
 	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 5,
 };
 
 static const struct mtk_disp_chist_data mt6895_chist_driver_data = {
 	.support_shadow = true,
+	.need_bypass_shadow = true,
 	.module_count = 2,
 	.color_format = DISP_CHIST_COLOR_FORMAT,
 	.max_channel = 3,
 	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 5,
 };
 
 static const struct mtk_disp_chist_data mt6879_chist_driver_data = {
 	.support_shadow = true,
+	.need_bypass_shadow = true,
 	.module_count = 1,
 	.color_format = DISP_CHIST_COLOR_FORMAT,
 	.max_channel = 3,
 	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 5,
+};
+
+static const struct mtk_disp_chist_data mt6985_chist_driver_data = {
+	.support_shadow = true,
+	.need_bypass_shadow = true,
+	.module_count = 2,
+	.color_format = DISP_CHIST_COLOR_FORMAT,
+	.max_channel = 3,
+	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 7,
+};
+
+static const struct mtk_disp_chist_data mt6897_chist_driver_data = {
+	.support_shadow = true,
+	.need_bypass_shadow = true,
+	.module_count = 2,
+	.color_format = DISP_CHIST_COLOR_FORMAT,
+	.max_channel = 3,
+	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 7,
+};
+
+static const struct mtk_disp_chist_data mt6886_chist_driver_data = {
+	.support_shadow = true,
+	.need_bypass_shadow = true,
+	.module_count = 1,
+	.color_format = DISP_CHIST_COLOR_FORMAT,
+	.max_channel = 3,
+	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 5,
+};
+
+static const struct mtk_disp_chist_data mt6989_chist_driver_data = {
+	.support_shadow = true,
+	.need_bypass_shadow = true,
+	.module_count = 2,
+	.color_format = DISP_CHIST_COLOR_FORMAT,
+	.max_channel = 3,
+	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 7,
+};
+
+static const struct mtk_disp_chist_data mt6991_chist_driver_data = {
+	.support_shadow = true,
+	.need_bypass_shadow = true,
+	.module_count = 2,
+	.color_format = DISP_CHIST_COLOR_FORMAT,
+	.max_channel = 3,
+	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 7,
+};
+
+static const struct mtk_disp_chist_data mt6993_chist_driver_data = {
+	.support_shadow = true,
+	.need_bypass_shadow = true,
+	.module_count = 2,
+	.color_format = DISP_CHIST_COLOR_FORMAT,
+	.max_channel = 3,
+	.max_bin = DISP_CHIST_MAX_BIN_LOW,
+	.chist_shift_num = 7,
 };
 
 static const struct of_device_id mtk_disp_chist_driver_dt_match[] = {
@@ -1120,17 +1559,45 @@ static const struct of_device_id mtk_disp_chist_driver_dt_match[] = {
 	  .data = &mt6895_chist_driver_data},
 	{ .compatible = "mediatek,mt6879-disp-chist",
 	  .data = &mt6879_chist_driver_data},
+	{ .compatible = "mediatek,mt6985-disp-chist",
+	  .data = &mt6985_chist_driver_data},
+	{ .compatible = "mediatek,mt6897-disp-chist",
+	  .data = &mt6897_chist_driver_data},
+	{ .compatible = "mediatek,mt6886-disp-chist",
+	  .data = &mt6886_chist_driver_data},
+	{ .compatible = "mediatek,mt6989-disp-chist",
+	  .data = &mt6989_chist_driver_data},
+	{ .compatible = "mediatek,mt6991-disp-chist",
+	  .data = &mt6991_chist_driver_data},
+	{ .compatible = "mediatek,mt6993-disp-chist",
+	  .data = &mt6993_chist_driver_data},
 	{},
 };
 
 MODULE_DEVICE_TABLE(of, mtk_disp_chist_driver_dt_match);
 
 struct platform_driver mtk_disp_chist_driver = {
-	.probe = mtk_disp_chist_probe,
-	.remove = mtk_disp_chist_remove,
+	.probe = disp_chist_probe,
+	.remove = disp_chist_remove,
 	.driver = {
 			.name = "mediatek-disp-chist",
 			.owner = THIS_MODULE,
 			.of_match_table = mtk_disp_chist_driver_dt_match,
 		},
 };
+
+unsigned int disp_chist_bypass_info(struct mtk_drm_crtc *mtk_crtc, unsigned int chist_id)
+{
+	unsigned int relay = 0;
+	struct mtk_ddp_comp *comp = mtk_ddp_comp_sel_in_cur_crtc_path(
+			mtk_crtc, MTK_DISP_CHIST, chist_id);
+	if (!comp) {
+		PQ_ERR("%s, comp is null!\n", __func__);
+		return 1;
+	}
+	struct mtk_disp_chist *chist_data = comp_to_chist(comp);
+
+	relay = chist_data->primary_data->relay_state != 0 ? 1 : 0;
+
+	return relay;
+}

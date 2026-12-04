@@ -9,6 +9,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
+#include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include "mtk_pbm.h"
@@ -19,8 +20,8 @@
 #include "mtk_ccci_common.h"
 
 static u32 cnted_share_mem[SHARE_MEM_SIZE];
-static u32 rfhw_sel;
 static int mt_mdpm_debug;
+static int md_gen;
 
 static struct md_power_status mdpm_power_sta;
 
@@ -53,6 +54,9 @@ void init_md_section_level(enum pbm_kicker kicker, u32 *share_mem)
 #ifdef DBM_RESERVE_OFFSET
 	share_mem += DBM_RESERVE_OFFSET;
 #endif
+	if ((md_gen == 6295) || (md_gen == 6293))
+		share_mem -= DBM_GEN95_OFFSET;
+
 	dbm_share_mem = share_mem;
 	if (kicker == KR_MD1) {
 		init_md1_section_level(dbm_share_mem);
@@ -69,7 +73,9 @@ EXPORT_SYMBOL(init_md_section_level);
 int get_md1_power(enum mdpm_power_type power_type, bool need_update)
 {
 #if IS_ENABLED(CONFIG_MTK_ECCCI_DRIVER)
+#ifndef GET_MD_SCEANRIO_BY_SHARE_MEMORY
 	u32 share_reg;
+#endif
 	enum md_scenario scenario;
 	int scenario_power, tx_power;
 
@@ -95,7 +101,9 @@ int get_md1_power(enum mdpm_power_type power_type, bool need_update)
 		return MAX_MD1_POWER;
 	}
 
+#ifndef GET_MD_SCEANRIO_BY_SHARE_MEMORY
 	share_reg = get_md1_status_reg();
+#endif
 	if (dbm_share_mem == NULL)
 		return MAX_MD1_POWER;
 
@@ -176,7 +184,7 @@ static int mt_mdpm_power_proc_show(struct seq_file *m, void *v)
 #define PROC_FOPS_RW(name)						\
 static int mt_ ## name ## _proc_open(struct inode *inode, struct file *file)\
 {									\
-	return single_open(file, mt_ ## name ## _proc_show, PDE_DATA(inode));\
+	return single_open(file, mt_ ## name ## _proc_show, pde_data(inode));\
 }									\
 static const struct proc_ops mt_ ## name ## _proc_fops = {	\
 	.proc_open		= mt_ ## name ## _proc_open,			\
@@ -189,7 +197,7 @@ static const struct proc_ops mt_ ## name ## _proc_fops = {	\
 #define PROC_FOPS_RO(name)						\
 static int mt_ ## name ## _proc_open(struct inode *inode, struct file *file)\
 {									\
-	return single_open(file, mt_ ## name ## _proc_show, PDE_DATA(inode));\
+	return single_open(file, mt_ ## name ## _proc_show, pde_data(inode));\
 }									\
 static const struct proc_ops mt_ ## name ## _proc_fops = {	\
 	.proc_open		= mt_ ## name ## _proc_open,		\
@@ -235,7 +243,7 @@ static int mt_mdpm_create_procfs(void)
 	return 0;
 }
 
-static int get_md1_scenario_internal(u32 share_reg)
+static int get_md1_scenario_internal(u64 share_reg)
 {
 	int hit = -1;
 	int i = 0;
@@ -358,32 +366,6 @@ static u32 check_shm_version(u32 *share_mem)
 	return mdpm_version_check;
 }
 
-static u32 get_rfhw(u32 *share_mem)
-{
-	u32 rfhw_version;
-	static u32 rfhw_check;
-	static bool rfhw_updated;
-
-	if (rfhw_updated == 1)
-		return rfhw_sel;
-	else if (rfhw_check == RF_HW_INIT) {
-		mdpm_shm_read(share_mem, M_RF_HW, &rfhw_check,
-			RF_HW_VALID_MASK, RF_HW_VALID_SHIFT);
-	}
-
-	if (rfhw_check == RF_HW_VALID) {
-		mdpm_shm_read(share_mem, M_RF_HW, &rfhw_version,
-				RF_HW_VERSION_MASK, RF_HW_VERSION_SHIFT);
-		if (rfhw_version >= 0 && rfhw_version < RF_HW_NUM) {
-			rfhw_updated = 1;
-			return rfhw_version;
-		} else if (1)
-			pr_notice("wrong rfhw_version %d\n", rfhw_version);
-	}
-
-	return rfhw_sel;
-}
-
 void init_version_check(u32 *share_mem)
 {
 	mdpm_shm_write(share_mem, M_VERSION_CHECK, VERSION_INIT,
@@ -421,6 +403,10 @@ void init_md1_section_level(u32 *share_mem)
 
 			index = get_shm_idx(j, section_shift[i], false);
 			offset = section_shift[i] % 32;
+			if (index >= SHARE_MEM_SIZE) {
+				pr_notice("%s out of bounds, index:%d\n", __func__, index);
+				return;
+			}
 			mem[index] |= mdpm_tx_pwr[j].rfhw->section[i] << offset;
 		}
 	}
@@ -469,19 +455,26 @@ void init_md1_section_level(u32 *share_mem)
 enum md_scenario get_md1_scenario_by_shm(u32 *share_mem)
 {
 	int scenario = S_STANDBY;
-	u32 scen_status = -1;
+	u32 scen_status1 = -1;
+	u32 scen_status2 = -1;
+	u64 scen_status = -1;
 
-	mdpm_shm_read(share_mem, M_MD_SCENARIO, &scen_status,
+	mdpm_shm_read(share_mem, M_MD_SCENARIO_1, &scen_status1,
 		MDPM_SHARE_MEMORY_MASK, MDPM_SHARE_MEMORY_SHIFT);
+	mdpm_shm_read(share_mem, M_MD_SCENARIO_2, &scen_status2,
+		MDPM_SHARE_MEMORY_MASK, MDPM_SHARE_MEMORY_SHIFT);
+
+	scen_status = ((u64)scen_status2 << 32 | scen_status1);
 
 	scenario = get_md1_scenario_internal(scen_status);
 
 	scenario = (scenario < 0) ? S_STANDBY : scenario;
 
 	if (mt_mdpm_debug)
-		pr_info("MD1 scenario: %d(%s), scen_status: 0x%x\n",
-			scenario, mdpm_scen[scenario].scenario_name,
-			scen_status);
+		pr_info("scen_status: 0x%llx, scen_status1: 0x%x, scen_status2: 0x%x\n",
+				scen_status, scen_status1, scen_status2);
+		pr_info("MD1 scenario: %d(%s), scen_status: 0x%llx\n",
+			scenario, mdpm_scen[scenario].scenario_name, scen_status);
 
 	return scenario;
 }
@@ -509,6 +502,7 @@ enum md_scenario get_md1_scenario(u32 share_reg,
 int get_md1_scenario_power(enum md_scenario scenario,
 	enum mdpm_power_type power_type, struct md_power_status *mdpm_pwr_sta)
 {
+	int ret;
 	int s_power = 0;
 
 	switch (power_type) {
@@ -523,8 +517,10 @@ int get_md1_scenario_power(enum md_scenario scenario,
 		break;
 	}
 	mdpm_pwr_sta->scenario_id = scenario;
-	snprintf(mdpm_pwr_sta->scenario_name, sizeof(mdpm_pwr_sta->scenario_name),
+	ret = snprintf(mdpm_pwr_sta->scenario_name, sizeof(mdpm_pwr_sta->scenario_name),
 			"%s", mdpm_scen[scenario].scenario_name);
+	if (ret < 0 || ret >= sizeof(mdpm_pwr_sta->scenario_name))
+		pr_notice("%s snprintf failed, ret =%d\n", __func__, ret);
 	mdpm_pwr_sta->scanario_power = s_power;
 	mdpm_pwr_sta->power_type = power_type;
 
@@ -709,7 +705,7 @@ int get_md1_tx_power(enum md_scenario scenario, u32 *share_mem,
 	enum mdpm_power_type power_type,
 	struct md_power_status *mdpm_pwr_sta)
 {
-	int i, rf_ret, tx_power, tx_power_max, usedBytes;
+	int i, tx_power, tx_power_max, usedBytes = 0;
 	enum tx_rat_type rat;
 	struct md_power_status mdpm_power_s_tmp;
 	char log_buffer[128];
@@ -721,14 +717,12 @@ int get_md1_tx_power(enum md_scenario scenario, u32 *share_mem,
 		return 0;
 	}
 
-	if (check_shm_version(share_mem) == VERSION_VALID)
-		rf_ret = get_rfhw(share_mem);
-	else
+	if (check_shm_version(share_mem) != VERSION_VALID)
 		return 0;
 
 	if (mt_mdpm_debug == 2)
 		for (i = 0; i < SHARE_MEM_SIZE; i++) {
-			usedBytes += sprintf(log_buffer + usedBytes, "0x%x ",
+			usedBytes += snprintf(log_buffer + usedBytes, sizeof(log_buffer) - usedBytes, "0x%x ",
 				share_mem[i]);
 
 			if ((i + 1) % 10 == 0 || (i + 1) == SHARE_MEM_SIZE) {
@@ -791,6 +785,7 @@ static int mdpm_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mdpm_data *mdpm_data;
+	struct device_node *node = dev->of_node;
 
 	mdpm_data = (struct mdpm_data *) of_device_get_match_data(dev);
 
@@ -807,6 +802,10 @@ static int mdpm_probe(struct platform_device *pdev)
 	mdpm_scen = mdpm_data->scenario_power_t;
 	scen_priority = mdpm_data->prority_t;
 
+	if (of_property_read_u32(node,
+		"mediatek,md_generation", &md_gen) != 0)
+		md_gen = 0;
+
 	mt_mdpm_create_procfs();
 
 	return 0;
@@ -817,7 +816,13 @@ enum mdpm_platform {
 	MT6893_MDPM_DATA,
 	MT6983_MDPM_DATA,
 	MT6879_MDPM_DATA,
-	MT6895_MDPM_DATA
+	MT6895_MDPM_DATA,
+	MT6886_MDPM_DATA,
+	MT6985_MDPM_DATA,
+	MT6897_MDPM_DATA,
+	MT6989_MDPM_DATA,
+	MT6855_MDPM_DATA,
+	MT6789_MDPM_DATA
 };
 
 static struct mdpm_data mt6873_mdpm_data = {
@@ -855,6 +860,48 @@ static struct mdpm_data mt6895_mdpm_data = {
 	.prority_t = (void *)&mt6895_scen_priority
 };
 
+static struct mdpm_data mt6886_mdpm_data = {
+	.platform = MT6886_MDPM_DATA,
+	.scenario_power_t = mt6886_mdpm_scen,
+	.tx_power_t = mt6886_mdpm_tx_pwr,
+	.prority_t = (void *)&mt6886_scen_priority
+};
+
+static struct mdpm_data mt6985_mdpm_data = {
+	.platform = MT6985_MDPM_DATA,
+	.scenario_power_t = mt6985_mdpm_scen,
+	.tx_power_t = mt6985_mdpm_tx_pwr,
+	.prority_t = (void *)&mt6985_scen_priority
+};
+
+static struct mdpm_data mt6897_mdpm_data = {
+	.platform = MT6897_MDPM_DATA,
+	.scenario_power_t = mt6897_mdpm_scen,
+	.tx_power_t = mt6897_mdpm_tx_pwr,
+	.prority_t = (void *)&mt6897_scen_priority
+};
+
+static struct mdpm_data mt6989_mdpm_data = {
+	.platform = MT6989_MDPM_DATA,
+	.scenario_power_t = mt6989_mdpm_scen,
+	.tx_power_t = mt6989_mdpm_tx_pwr,
+	.prority_t = (void *)&mt6989_scen_priority
+};
+
+static struct mdpm_data mt6855_mdpm_data = {
+	.platform = MT6855_MDPM_DATA,
+	.scenario_power_t = mt6855_mdpm_scen,
+	.tx_power_t = mt6855_mdpm_tx_pwr,
+	.prority_t = (void *)&mt6855_scen_priority
+};
+
+static struct mdpm_data mt6789_mdpm_data = {
+	.platform = MT6789_MDPM_DATA,
+	.scenario_power_t = mt6789_mdpm_scen,
+	.tx_power_t = mt6789_mdpm_tx_pwr,
+	.prority_t = (void *)&mt6789_scen_priority
+};
+
 static const struct of_device_id mdpm_of_match[] = {
 	{
 		.compatible = "mediatek,mt6873-mdpm",
@@ -875,6 +922,30 @@ static const struct of_device_id mdpm_of_match[] = {
 	{
 		.compatible = "mediatek,mt6895-mdpm",
 		.data = (void *)&mt6895_mdpm_data,
+	},
+	{
+		.compatible = "mediatek,mt6886-mdpm",
+		.data = (void *)&mt6886_mdpm_data,
+	},
+	{
+		.compatible = "mediatek,mt6985-mdpm",
+		.data = (void *)&mt6985_mdpm_data,
+	},
+	{
+		.compatible = "mediatek,mt6897-mdpm",
+		.data = (void *)&mt6897_mdpm_data,
+	},
+	{
+		.compatible = "mediatek,mt6989-mdpm",
+		.data = (void *)&mt6989_mdpm_data,
+	},
+	{
+		.compatible = "mediatek,mt6855-mdpm",
+		.data = (void *)&mt6855_mdpm_data,
+	},
+	{
+		.compatible = "mediatek,mt6789-mdpm",
+		.data = (void *)&mt6789_mdpm_data,
 	},
 	{
 	},

@@ -8,6 +8,7 @@
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -15,31 +16,51 @@
 #include <linux/syscalls.h>
 #include <linux/timer.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
+
+#if IS_ENABLED(CONFIG_MTK_QOS_FRAMEWORK)
+#include <mtk_qos_ipi.h>
+#endif
+
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SCMI)
+#include <linux/scmi_protocol.h>
+#include <tinysys-scmi.h>
+#if IS_ENABLED(CONFIG_MTK_PMSR)
+#include "apmcupm_scmi_v2.h"
+#endif
+#endif
 
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT)
+#include <sspm_reservedmem.h>
 #include <sspm_reservedmem_define.h>
 #endif
 
 /* TODO: GPU fix */
-#if 0
-#if IS_ENABLED(CONFIG_MTK_GPU_SWPM_SUPPORT)
-#include <mtk_gpu_power_sspm_ipi.h>
-#endif
-#endif
+/* #if IS_ENABLED(CONFIG_MTK_GPU_SWPM_SUPPORT) */
+/* #include <mtk_gpu_power_sspm_ipi.h> */
+/* #endif */
 
 #include <swpm_module.h>
 
 /****************************************************************************
  *  Global Variables
  ****************************************************************************/
-DEFINE_MUTEX(swpm_mutex);
+/* DEFINE_MUTEX(swpm_mutex); */
+struct mutex swpm_mutex = __MUTEX_INITIALIZER(swpm_mutex);
 EXPORT_SYMBOL(swpm_mutex);
 
 struct timer_list swpm_timer;
 EXPORT_SYMBOL(swpm_timer);
 
+struct timer_list swpm_sram_timer;
+EXPORT_SYMBOL(swpm_sram_timer);
+
+struct workqueue_struct *swpm_common_wq;
+EXPORT_SYMBOL(swpm_common_wq);
+
 unsigned int swpm_log_interval_ms = DEFAULT_LOG_INTERVAL_MS;
 EXPORT_SYMBOL(swpm_log_interval_ms);
+
 /****************************************************************************
  *  Local Variables
  ****************************************************************************/
@@ -49,6 +70,37 @@ static struct swpm_manager swpm_m = {
 	.mem_ref_tbl = NULL,
 	.ref_tbl_size = 0,
 };
+
+static struct atomic_notifier_head swpm_notifier_list;
+
+static struct scmi_tinysys_info_st *tinfo;
+static int scmi_apmcupm_id;
+/***************************************************************************
+ *  Static functions
+ ***************************************************************************/
+static int swpm_scmi_init(void)
+{
+	unsigned int ret = 0;
+
+	/* for AP to SSPM */
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SCMI)
+	tinfo = get_scmi_tinysys_info();
+
+	if (!tinfo) {
+		pr_info("get scmi info fail\n");
+		return ret;
+	}
+
+	ret = of_property_read_u32(tinfo->sdev->dev.of_node, "scmi-apmcupm",
+			&scmi_apmcupm_id);
+	if (ret) {
+		pr_info("get scmi-apmcupm fail, ret %d\n", ret);
+		ret = -1;
+		return ret;
+	}
+#endif
+	return ret;
+}
 
 /***************************************************************************
  *  API
@@ -99,7 +151,7 @@ int swpm_interface_manager_init(struct swpm_mem_ref_tbl *ref_tbl,
 }
 EXPORT_SYMBOL(swpm_interface_manager_init);
 
-int swpm_mem_addr_request(enum swpm_type id, phys_addr_t **ptr)
+int swpm_mem_addr_request(unsigned int id, phys_addr_t **ptr)
 {
 	int ret = 0;
 
@@ -139,7 +191,9 @@ int swpm_pmu_enable(enum swpm_pmu_user id,
 		return SWPM_ARGS_ERR;
 
 	cmd_code = (!!enable) | (id << SWPM_CODE_USER_BIT);
-	SWPM_OPS->cmd(SET_PMU, cmd_code);
+
+	if (SWPM_OPS->cmd)
+		SWPM_OPS->cmd(SET_PMU, cmd_code);
 
 	return SWPM_SUCCESS;
 }
@@ -163,9 +217,211 @@ int swpm_reserve_mem_init(phys_addr_t *virt,
 }
 EXPORT_SYMBOL(swpm_reserve_mem_init);
 
+/* TODO:deprecated, compatible with old version */
+void swpm_set_cmd(unsigned int type, unsigned int cnt)
+{
+	swpm_lock(&swpm_mutex);
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) &&		\
+	IS_ENABLED(CONFIG_MTK_QOS_FRAMEWORK)
+	{
+		struct qos_ipi_data qos_d;
+
+		qos_d.cmd = QOS_IPI_SWPM_SET_UPDATE_CNT;
+#if !IS_ENABLED(CONFIG_MTK_TINYSYS_SCMI)
+		qos_d.u.swpm_set_update_cnt.type = type;
+		qos_d.u.swpm_set_update_cnt.cnt = cnt;
+#endif
+		qos_ipi_to_sspm_scmi_command(qos_d.cmd, type, cnt, 0,
+					     QOS_IPI_SCMI_SET);
+	}
+#endif
+	swpm_unlock(&swpm_mutex);
+}
+EXPORT_SYMBOL(swpm_set_cmd);
+
+void swpm_set_only_cmd(unsigned int args_0,
+		       unsigned int args_1,
+		       unsigned int action,
+		       unsigned int type)
+{
+	unsigned int code;
+
+	swpm_lock(&swpm_mutex);
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) &&		\
+	IS_ENABLED(CONFIG_MTK_QOS_FRAMEWORK)
+	{
+		struct qos_ipi_data qos_d;
+
+		qos_d.cmd = QOS_IPI_SWPM_INIT;
+
+		code = (SWPM_CMD_MAGIC << SWPM_CMD_MAGIC_BIT)
+		 | ((action & SWPM_CMD_ACTION_MASK) << SWPM_CMD_ACTION_BIT)
+		 | ((type & SWPM_CMD_TYPE_MASK) << SWPM_CMD_TYPE_BIT);
+#if !IS_ENABLED(CONFIG_MTK_TINYSYS_SCMI)
+		qos_d.u.swpm_init.dram_addr = args_0;
+		qos_d.u.swpm_init.dram_size = args_1;
+		qos_d.u.swpm_init.dram_ch_num = code;
+#endif
+		qos_ipi_to_sspm_scmi_command(qos_d.cmd, args_0, args_1, code,
+					     QOS_IPI_SCMI_SET);
+	}
+#endif
+	swpm_unlock(&swpm_mutex);
+}
+EXPORT_SYMBOL(swpm_set_only_cmd);
+
+unsigned int swpm_set_and_get_cmd(unsigned int args_0,
+				  unsigned int args_1,
+				  unsigned int action,
+				  unsigned int type)
+{
+	unsigned int ret = 0;
+	unsigned int code;
+
+	swpm_lock(&swpm_mutex);
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) &&              \
+	IS_ENABLED(CONFIG_MTK_QOS_FRAMEWORK)
+	if (type < NR_SWPM_CMD_TYPE) {
+		struct qos_ipi_data qos_d;
+
+		qos_d.cmd = QOS_IPI_SWPM_INIT;
+
+		code = (SWPM_CMD_MAGIC << SWPM_CMD_MAGIC_BIT)
+		 | ((action & SWPM_CMD_ACTION_MASK) << SWPM_CMD_ACTION_BIT)
+		 | ((type & SWPM_CMD_TYPE_MASK) << SWPM_CMD_TYPE_BIT);
+#if !IS_ENABLED(CONFIG_MTK_TINYSYS_SCMI)
+		qos_d.u.swpm_init.dram_addr = args_0;
+		qos_d.u.swpm_init.dram_size = args_1;
+		qos_d.u.swpm_init.dram_ch_num = code;
+#endif
+		qos_ipi_to_sspm_scmi_command(qos_d.cmd,
+					     args_0, args_1, code,
+					     QOS_IPI_SCMI_SET);
+		ret = qos_ipi_to_sspm_scmi_command(qos_d.cmd,
+						   args_0, args_1, code,
+						   QOS_IPI_SCMI_GET);
+	}
+#endif
+	swpm_unlock(&swpm_mutex);
+
+	return ret;
+}
+EXPORT_SYMBOL(swpm_set_and_get_cmd);
+
+int swpm_set_cmd_v2(unsigned int uuid, unsigned int act,
+		unsigned int in1, unsigned int in2, unsigned int in3, unsigned int in4)
+{
+	int ret = 0;
+
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) && IS_ENABLED(CONFIG_MTK_PMSR)
+	unsigned int user_info = 0;
+
+	if ((uuid >= APMCU_SCMI_UUID_SWPM_NUM) || (act >= SWPM_SCMI_ACT_NUM))
+		return 1;
+#endif
+
+	swpm_lock(&swpm_mutex);
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) && IS_ENABLED(CONFIG_MTK_PMSR)
+	user_info = (APMCU_SET_UID(APMCU_SCMI_UID_SWPM) |
+			APMCU_SET_UUID(uuid) |
+			APMCU_SET_ACT(act) |
+			APMCU_SET_MG);
+	ret = scmi_tinysys_common_set(tinfo->ph, scmi_apmcupm_id,
+					user_info, in1, in2, in3, in4);
+#endif
+	swpm_unlock(&swpm_mutex);
+
+	return ret;
+}
+EXPORT_SYMBOL(swpm_set_cmd_v2);
+
+unsigned int swpm_get_cmd_v2(unsigned int uuid, unsigned int act,
+		unsigned int *out1, unsigned int *out2, unsigned int *out3)
+{
+	unsigned int ret = 0;
+
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) && IS_ENABLED(CONFIG_MTK_PMSR)
+	unsigned int user_info = 0;
+	struct scmi_tinysys_status rvalue = {0};
+
+	if ((uuid >= APMCU_SCMI_UUID_SWPM_NUM) || (act >= SWPM_SCMI_ACT_NUM))
+		return 1;
+#endif
+	swpm_lock(&swpm_mutex);
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) && IS_ENABLED(CONFIG_MTK_PMSR)
+	user_info = (APMCU_SET_UID(APMCU_SCMI_UID_SWPM) |
+			APMCU_SET_UUID(uuid) |
+			APMCU_SET_ACT(act) |
+			APMCU_SET_MG);
+	ret = scmi_tinysys_common_get(tinfo->ph, scmi_apmcupm_id,
+					user_info, &rvalue);
+	if (out1) {
+		*out1 = rvalue.r1;
+		pr_info("[swpm] %s (r1= %u)\n", __func__, rvalue.r1);
+	}
+	if (out2) {
+		*out2 = rvalue.r2;
+		pr_info("[swpm] %s (r2= %u)\n", __func__, rvalue.r2);
+	}
+	if (out3) {
+		*out3 = rvalue.r3;
+		pr_info("[swpm] %s (r3= %u)\n", __func__, rvalue.r3);
+	}
+#endif
+	swpm_unlock(&swpm_mutex);
+	return ret;
+}
+EXPORT_SYMBOL(swpm_get_cmd_v2);
+
+unsigned int swpm_set_and_get_cmd_v2(unsigned int uuid, unsigned int act,
+		unsigned int in1, unsigned int in2, unsigned int in3, unsigned int in4,
+		unsigned int *out1, unsigned int *out2, unsigned int *out3)
+{
+	unsigned int ret = 0;
+
+	ret = swpm_set_cmd_v2(uuid, act, in1, in2, in3, in4);
+	if (ret) {
+		pr_info("[swpm] %s failed(%d)\n", __func__, ret);
+		return ret;
+	}
+	ret = swpm_get_cmd_v2(uuid, act, out1, out2, out3);
+	if (ret)
+		pr_info("[swpm] %s failed(%d)\n", __func__, ret);
+
+	return ret;
+}
+EXPORT_SYMBOL(swpm_set_and_get_cmd_v2);
+
+int swpm_register_event_notifier(struct notifier_block *nb)
+{
+	int err;
+
+	err = atomic_notifier_chain_register(&swpm_notifier_list, nb);
+	return err;
+}
+EXPORT_SYMBOL_GPL(swpm_register_event_notifier);
+
+int swpm_unregister_event_notifier(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_unregister(&swpm_notifier_list, nb);
+}
+EXPORT_SYMBOL_GPL(swpm_unregister_event_notifier);
+
+int swpm_call_event_notifier(unsigned long val, void *v)
+{
+	return atomic_notifier_call_chain(&swpm_notifier_list, val, v);
+}
+EXPORT_SYMBOL_GPL(swpm_call_event_notifier);
+
 static int __init swpm_init(void)
 {
 	int ret = 0;
+
+	swpm_common_wq = create_workqueue("swpm_common_wq");
+
+	swpm_scmi_init();
+
+	ATOMIC_INIT_NOTIFIER_HEAD(&swpm_notifier_list);
 
 	return ret;
 }
@@ -173,6 +429,8 @@ static int __init swpm_init(void)
 #ifdef MTK_SWPM_KERNEL_MODULE
 static void __exit swpm_deinit(void)
 {
+	flush_workqueue(swpm_common_wq);
+	destroy_workqueue(swpm_common_wq);
 }
 
 module_init(swpm_init);

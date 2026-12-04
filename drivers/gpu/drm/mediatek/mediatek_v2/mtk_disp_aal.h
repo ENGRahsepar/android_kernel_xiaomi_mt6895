@@ -7,116 +7,29 @@
 #define __MTK_DISP_AAL_H__
 
 #include <linux/uaccess.h>
-#include <drm/mediatek_drm.h>
+#include <uapi/drm/mediatek_drm.h>
 
-#define AAL_SERVICE_FORCE_UPDATE 0x1
-/*******************************/
-/* field definition */
-/* ------------------------------------------------------------- */
-/* AAL */
-#define DISP_AAL_EN                             (0x000)
-#define DISP_AAL_RESET                          (0x004)
-#define DISP_AAL_INTEN                          (0x008)
-#define DISP_AAL_INTSTA                         (0x00c)
-#define DISP_AAL_STATUS                         (0x010)
-#define DISP_AAL_CFG                            (0x020)
-#define DISP_AAL_IN_CNT                         (0x024)
-#define DISP_AAL_OUT_CNT                        (0x028)
-#define DISP_AAL_CHKSUM                         (0x02c)
-#define DISP_AAL_SIZE                           (0x030)
-#define DISP_AAL_SHADOW_CTL                     (0x0B0)
-#define DISP_AAL_DUMMY_REG                      (0x0c0)
-#define DISP_AAL_SHADOW_CTRL                    (0x0f0)
-#define AAL_BYPASS_SHADOW	BIT(0)
-#define AAL_READ_WRK_REG	BIT(2)
-#define DISP_AAL_MAX_HIST_CONFIG_00             (0x204)
-#define DISP_AAL_CABC_00                        (0x20c)
-#define DISP_AAL_CABC_02                        (0x214)
-#define DISP_AAL_CABC_04                        (0x21c)
-#define DISP_AAL_STATUS_00                      (0x224)
-/* 00 ~ 32: max histogram */
-#define DISP_AAL_STATUS_32                      (0x2a4)
-/* bit 8: dre_gain_force_en */
-#define DISP_AAL_DRE_GAIN_FILTER_00             (0x354)
-#define DISP_AAL_DRE_FLT_FORCE(idx) \
-	(0x358 + (idx) * 4)
-#define DISP_AAL_DRE_CRV_CAL_00                 (0x344)
-#define DISP_AAL_DRE_MAPPING_00                 (0x3b4)
-#define DISP_AAL_CABC_GAINLMT_TBL(idx) \
-	(0x410 + (idx) * 4)
-
-#define DISP_AAL_DBG_CFG_MAIN                   (0x45c)
-
-/* DRE 3.0 */
-#define DISP_AAL_CFG_MAIN                       (0x200)
-#define DISP_AAL_SRAM_CFG                       (0x0c4)
-#define DISP_AAL_SRAM_STATUS                    (0x0c8)
-#define DISP_AAL_SRAM_RW_IF_0                   (0x0cc)
-#define DISP_AAL_SRAM_RW_IF_1                   (0x0d0)
-#define DISP_AAL_SRAM_RW_IF_2                   (0x0d4)
-#define DISP_AAL_SRAM_RW_IF_3                   (0x0d8)
-#define DISP_AAL_WIN_X_MAIN                     (0x460)
-#define DISP_AAL_WIN_Y_MAIN                     (0x464)
-#define DISP_AAL_DRE_BLOCK_INFO_00              (0x468)
-#define DISP_AAL_DRE_BLOCK_INFO_01              (0x46c)
-#define DISP_AAL_DRE_BLOCK_INFO_02              (0x470)
-#define DISP_AAL_DRE_BLOCK_INFO_03              (0x474)
-#define DISP_AAL_DRE_BLOCK_INFO_04              (0x478)
-#define DISP_AAL_DRE_CHROMA_HIST_00             (0x480)
-#define DISP_AAL_DRE_CHROMA_HIST_01             (0x484)
-#define DISP_AAL_DRE_ALPHA_BLEND_00             (0x488)
-#define DISP_AAL_DRE_BITPLUS_00                 (0x48c)
-#define DISP_AAL_DRE_BITPLUS_01                 (0x490)
-#define DISP_AAL_DRE_BITPLUS_02                 (0x494)
-#define DISP_AAL_DRE_BITPLUS_03                 (0x498)
-#define DISP_AAL_DRE_BITPLUS_04                 (0x49c)
-#define DISP_AAL_DRE_BLOCK_INFO_05              (0x4b4)
-#define DISP_AAL_DRE_BLOCK_INFO_06              (0x4b8)
-#define DISP_AAL_DUAL_PIPE_INFO_00              (0x4d0)
-#define DISP_AAL_DUAL_PIPE_INFO_01              (0x4d4)
-#define DISP_AAL_OUTPUT_SIZE                    (0x4d8)
-#define DISP_AAL_OUTPUT_OFFSET                  (0x4dc)
-
-#define DISP_Y_HISTOGRAM_00                     (0x504)
-
-#define DISP_AAL_DRE_BLOCK_INFO_07              (0x0f8)
-#define MDP_AAL_TILE_00				(0x4EC)
-#define MDP_AAL_TILE_01				(0x4F0)
-#define MDP_AAL_TILE_02				(0x0F4)
-
-#define MDP_AAL_DUAL_PIPE00				(0x500)
-#define MDP_AAL_DUAL_PIPE08				(0x544)
 #define AAL_DRE30_GAIN_REGISTER_NUM		(544)
 #define AAL_DRE30_HIST_REGISTER_NUM		(768)
 
-#define AAL_U32_PTR(x) ((unsigned int *)(unsigned long)x)
-#define aal_u32_handle_t unsigned long long
-
-enum AAL_ESS_UD_MODE {
-	CONFIG_BY_CUSTOM_LIB = 0,
-	CONFIG_TO_LCD = 1,
-	CONFIG_TO_AMOLED = 2
+enum MTK_LED_TYPE {
+	TYPE_FILE = 0,
+	TYPE_ATOMIC = 1,
+	TYPE_FACTORY = 2,
+	TYPE_MAX = 3,
 };
 
-enum AAL_DRE_MODE {
-	DRE_EN_BY_CUSTOM_LIB = 0xFFFF,
-	DRE_OFF = 0,
-	DRE_ON = 1
-};
-
-enum AAL_ESS_MODE {
-	ESS_EN_BY_CUSTOM_LIB = 0xFFFF,
-	ESS_OFF = 0,
-	ESS_ON = 1
-};
-
-enum AAL_ESS_LEVEL {
-	ESS_LEVEL_BY_CUSTOM_LIB = 0xFFFF
-};
-
-enum DISP_AAL_REFRESH_LATENCY {
-	AAL_REFRESH_17MS = 17,
-	AAL_REFRESH_33MS = 33
+enum AAL_CMDQ_DMA_MAP {
+	AAL_LOCAL_HIST = 0,
+	AAL_DUAL_PIPE_INFO,
+	AAL_MAX_GHIST,
+	AAL_Y_GHIST,
+	DMDP_AAL_MAX_GHIST,
+	DMDP_AAL_Y_GHIST,
+	COLOR_HIST,
+	DMDP_AAL_CLARITY,
+	TDSHP_CLARITY,
+	AAL_DMA_MAX,
 };
 
 struct DISP_DRE30_HIST {
@@ -137,34 +50,149 @@ struct mtk_disp_aal_data {
 	int aal_dre_hist_end;
 	int aal_dre_gain_start;
 	int aal_dre_gain_end;
+	bool aal_dre3_curve_sram;
+	bool aal_dre3_auto_inc;
+	bool mdp_aal_ghist_support;
 	int bitShift;
 };
 
-void disp_aal_debug(const char *opt);
+struct dre3_node {
+	struct device *dev;
+	void __iomem *va;
+	phys_addr_t pa;
+	struct clk *clk;
+};
 
+struct _mtk_disp_aal_tile_overhead {
+	unsigned int in_width;
+	unsigned int comp_overhead;
+	unsigned int total_overhead;
+};
+
+struct _mtk_disp_aal_tile_overhead_v {
+	unsigned int top_overhead_v;
+	unsigned int bot_overhead_v;
+	unsigned int comp_overhead_v;
+};
+
+struct mtk_aal_feature_option {
+	unsigned int mtk_aal_support;
+	unsigned int mtk_dre30_support;
+	unsigned int mtk_cabc_no_support;
+};
+
+struct work_struct_aal_data {
+	void *data;
+	struct work_struct task;
+};
+
+struct mtk_disp_aal_primary {
+	struct task_struct *sof_irq_event_task;
+	struct timespec64 start;
+	struct timespec64 end;
+	int dbg_en;
+	struct wait_queue_head hist_wq;
+	struct wait_queue_head sof_irq_wq;
+	struct mutex config_lock;
+	struct mutex clk_lock;
+	spinlock_t hist_lock;
+	struct DISP_AAL_HIST hist;
+	atomic_t event_en;
+	atomic_t force_event_en;
+	atomic_t eof_irq_skip;
+	atomic_t sof_irq_available;
+	atomic_t is_init_regs_valid;
+	atomic_t backlight_notified;
+	atomic_t initialed;
+	atomic_t allowPartial;
+	atomic_t should_stop;
+	atomic_t dre30_write;
+	atomic_t force_delay_check_trig;
+	struct workqueue_struct *refresh_wq;
+	int backlight_set;
+	int elvsspn_set;
+	atomic_t dre_halt;
+	struct DISP_DRE30_PARAM dre30_gain;
+	struct DISP_DRE30_HIST dre30_hist;
+	struct DISP_DRE30_PARAM dre30_gain_cpy;
+	struct DISP_DRE30_HIST dre30_hist_cpy;
+	atomic_t change_to_dre30;
+	struct wait_queue_head size_wq;
+	bool get_size_available;
+	struct DISP_AAL_DISPLAY_SIZE size;
+	struct DISP_AAL_DISPLAY_SIZE dual_size;
+	atomic_t panel_type;
+	int ess_level;
+	int dre_en;
+	int ess_en;
+	int ess_level_cmd_id;
+	int dre_en_cmd_id;
+	int ess_en_cmd_id;
+	bool dre30_enabled;
+	bool prv_dre30_enabled;
+	unsigned int dre30_en;
+	struct DISP_CLARITY_REG *disp_clarity_regs;
+	struct mtk_aal_feature_option *aal_fo;
+	struct DISP_AAL_PARAM aal_param;
+	bool aal_param_valid;
+	struct DISP_AAL_ESS20_SPECT_PARAM ess20_spect_param;
+	int disp_clarity_support;
+	struct DISP_AAL_INITREG init_regs;
+	struct work_struct_aal_data refresh_task;
+	enum MTK_LED_TYPE led_type;
+	unsigned int fps;
+	unsigned int relay_state;
+	atomic_t eof_irq_en;
+	atomic_t func_flag;  // 0: ess & dre off; 1: ess | dre on
+	atomic_t hal_force_update;
+	int pre_enable;
+	int dre30_curve_updated;
+};
+
+struct mtk_disp_aal {
+	struct mtk_ddp_comp ddp_comp;
+	struct dre3_node dre3_hw;
+	atomic_t is_clock_on;
+	const struct mtk_disp_aal_data *data;
+	bool is_right_pipe;
+	int path_order;
+	struct mtk_ddp_comp *companion;
+	struct mtk_disp_aal_primary *primary_data;
+	struct _mtk_disp_aal_tile_overhead overhead;
+	struct _mtk_disp_aal_tile_overhead_v tile_overhead_v;
+	atomic_t hist_available;
+	atomic_t dre20_hist_is_ready;
+	atomic_t hw_hist_ready;
+	atomic_t first_frame;
+	atomic_t force_curve_sram_apb;
+	atomic_t force_hist_apb;
+	atomic_t dre_config;
+	struct mtk_ddp_comp *comp_tdshp;
+	struct mtk_ddp_comp *comp_gamma;
+	struct mtk_ddp_comp *comp_color;
+	struct mtk_ddp_comp *comp_dmdp_aal;
+	unsigned int set_partial_update;
+	unsigned int roi_height;
+};
+
+static inline struct mtk_disp_aal *comp_to_aal(struct mtk_ddp_comp *comp)
+{
+	return container_of(comp, struct mtk_disp_aal, ddp_comp);
+}
+
+void disp_aal_debug(struct drm_crtc *crtc, const char *opt);
 /* Provide for LED */
-void disp_aal_notify_backlight_changed(int trans_backlight,
-	int max_backlight);
-
-void disp_aal_on_start_of_frame(void);
+void disp_aal_notify_backlight_changed(struct mtk_ddp_comp *comp, int trans_backlight,
+	int panel_nits, int max_backlight, int need_lock);
 
 /* AAL Control API in Kernel */
-void disp_aal_set_lcm_type(unsigned int panel_type);
-void disp_aal_set_ess_level(int level);
-void disp_aal_set_ess_en(int enable);
-void disp_aal_set_dre_en(int enable);
+void disp_aal_set_ess_level(struct mtk_ddp_comp *comp, int level);
+void disp_aal_set_ess_en(struct mtk_ddp_comp *comp, int enable);
+void disp_aal_set_dre_en(struct mtk_ddp_comp *comp, int enable);
+void disp_aal_regdump(struct mtk_ddp_comp *comp);
 
-int mtk_drm_ioctl_aal_eventctl(struct drm_device *dev, void *data,
-	struct drm_file *file_priv);
-int mtk_drm_ioctl_aal_get_hist(struct drm_device *dev, void *data,
-	struct drm_file *file_priv);
-int mtk_drm_ioctl_aal_init_reg(struct drm_device *dev, void *data,
-	struct drm_file *file_priv);
-int mtk_drm_ioctl_aal_init_dre30(struct drm_device *dev, void *data,
-	struct drm_file *file_priv);
-int mtk_drm_ioctl_aal_get_size(struct drm_device *dev, void *data,
-	struct drm_file *file_priv);
-int mtk_drm_ioctl_aal_set_param(struct drm_device *dev, void *data,
-	struct drm_file *file_priv);
+// for displayPQ update to swpm tppa
+unsigned int disp_aal_bypass_info(struct mtk_drm_crtc *mtk_crtc);
 
 #endif
+

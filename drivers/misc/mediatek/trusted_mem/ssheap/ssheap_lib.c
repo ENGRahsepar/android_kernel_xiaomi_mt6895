@@ -32,6 +32,9 @@
 #include <public/trusted_mem_api.h>
 #include <ssmr/memory_ssmr.h>
 
+#include "public/mtee_regions.h"
+#include "mtee_impl/tmem_ffa.h"
+
 #define independent_ssheap 0
 
 #define HYP_PMM_ASSIGN_BUFFER (0XBB00FFA0)
@@ -49,7 +52,7 @@
 #define MIN_GRANULE SZ_2M
 
 #define PGLIST_PA_BITS (48)
-#define PGLIST_PA_MASK ((1UL << PGLIST_PA_BITS) - 1)
+#define PGLIST_PA_MASK ((1ULL << PGLIST_PA_BITS) - 1)
 #define PGLIST_ATTR_BITS (HYP_PMM_ATTR_BITS)
 #define PGLIST_SET_ATTR(pa, attr)                                              \
 	(((uint64_t)pa & PGLIST_PA_MASK) | ((uint64_t)attr << PGLIST_PA_BITS))
@@ -94,7 +97,7 @@ static int hyp_pmm_enable_cma(void)
 
 	ret = (long)smc_res.a0;
 	if (ret <= 0) {
-		pr_err("%s: enable cma failed %llx\n", __func__, smc_res.a0);
+		pr_err("%s: enable cma failed %lx\n", __func__, smc_res.a0);
 		return -EFAULT;
 	}
 
@@ -111,7 +114,7 @@ static int hyp_pmm_disable_cma(void)
 	arm_smccc_smc(HYP_PMM_DISABLE_CMA, cookie, 0, 0, 0, 0, 0, 0, &smc_res);
 
 	if (smc_res.a0 != 0) {
-		pr_err("%s: enable cma failed %llx\n", __func__, smc_res.a0);
+		pr_err("%s: enable cma failed %lx\n", __func__, smc_res.a0);
 		return -EFAULT;
 	}
 
@@ -141,14 +144,14 @@ static void ssmr_zone_offline(void)
 retry:
 	/* get start time */
 	start = sched_clock();
-	pr_info("%s: cma_alloc size=%llx\n", __func__, ssheap_phys_size);
+	pr_info("%s: cma_alloc size=%llx\n", __func__, (u64)ssheap_phys_size);
 
 	cma_page = cma_alloc(ssheap_dev->cma_area, ssheap_phys_size >> PAGE_SHIFT,
 			 get_order(SZ_2M), GFP_KERNEL);
 
 	/* get end time */
 	end = sched_clock();
-	pr_info("%s: duration: %d ns (%d ms)\n", __func__, end - start, (end - start) / 1000000);
+	pr_info("%s: duration: %llu ns (%llu ms)\n", __func__, end - start, div_u64(end - start, 1000000UL)); //(end - start) / 1000000
 
 	if (cma_page == NULL) {
 		pr_warn("%s: cma_alloc failed retry:%d\n", __func__, retry);
@@ -174,14 +177,14 @@ retry:
 	}
 
 	pr_info("%s: cma_alloc success, cma_page=%llx pa=%llx, size=%llx\n", __func__,
-		(u64)cma_page, page_to_phys(cma_page), ssheap_phys_size);
+		(u64)cma_page, (u64)page_to_phys(cma_page), (u64)ssheap_phys_size);
 	size = (uint64_t)ssheap_phys_size;
 	kaddr = page_address(cma_page);
 
 	spin_lock_irqsave(&cache_lock, flags);
 	/* put into cache page list */
 	do {
-		s_page = kzalloc(sizeof(struct ssheap_page), GFP_KERNEL);
+		s_page = kzalloc(sizeof(struct ssheap_page), GFP_ATOMIC);
 		s_page->page = virt_to_page(kaddr);
 		s_page->size = SZ_2M;
 		list_add_tail(&s_page->entry, &cache_list);
@@ -205,7 +208,7 @@ static void ssmr_zone_online(void)
 		return;
 	}
 
-	pr_info("%s: free %llx cma_page=%llx\n", __func__, ssheap_phys_size, (u64)cma_page);
+	pr_info("%s: free %llx cma_page=%llx\n", __func__, (u64)ssheap_phys_size, (u64)cma_page);
 	if (hyp_pmm_disable_cma() == 0) {
 		cma_release(ssheap_dev->cma_area, cma_page, ssheap_phys_size >> PAGE_SHIFT);
 		cma_page = NULL;
@@ -222,7 +225,7 @@ static inline void free_system_mem(struct page *page, u32 size)
 	struct ssheap_page *s_page = NULL;
 
 	spin_lock_irqsave(&cache_lock, flags);
-	s_page = kzalloc(sizeof(struct ssheap_page), GFP_KERNEL);
+	s_page = kzalloc(sizeof(struct ssheap_page), GFP_ATOMIC);
 	s_page->page = page;
 	s_page->size = size;
 	list_add_tail(&s_page->entry, &cache_list);
@@ -296,16 +299,15 @@ static u64 free_blocks(struct ssheap_buf_info *info)
 
 	/* free blocks */
 	list_for_each_entry_safe(block, temp, &info->block_list, entry) {
-		pr_debug(
-			"free block cpu_addr=%p dma_addr=0x%lx block_size=0x%lx\n",
-			block->cpu_addr, (unsigned long)block->dma_addr,
-			block->block_size);
-
+		// pr_debug("free block cpu_addr=%p\n", block->cpu_addr);
+		// pr_debug("free block dma_addr=0x%lx block_size=0x%lx\n",
+		// (unsigned long)block->dma_addr, block->block_size);
 		free_system_mem(block->page, block->block_size);
 		freed_size += block->block_size;
 		list_del(&block->entry);
 		kfree(block);
 	}
+	pr_debug("free blocks freed_size=0x%llx\n", freed_size);
 	return freed_size;
 }
 
@@ -382,7 +384,6 @@ struct ssheap_buf_info *ssheap_alloc_non_contig(u32 req_size, u32 prefer_align,
 	struct ssheap_buf_info *info;
 	unsigned long allocated_size = 0;
 	unsigned long elems = 0;
-	unsigned long attrs = 0;
 	void *cpu_addr = NULL;
 	struct ssheap_block *block, *temp;
 	unsigned long retry_count = 0;
@@ -396,7 +397,7 @@ struct ssheap_buf_info *ssheap_alloc_non_contig(u32 req_size, u32 prefer_align,
 	}
 
 	if (req_size == 0) {
-		pr_err("Invalid size, size=0x%lx\n", req_size);
+		pr_err("Invalid size, size=0x%x\n", req_size);
 		return NULL;
 	}
 
@@ -441,7 +442,6 @@ struct ssheap_buf_info *ssheap_alloc_non_contig(u32 req_size, u32 prefer_align,
 		goto out_err;
 	}
 
-	attrs = DMA_ATTR_NO_KERNEL_MAPPING;
 	info->mem_type = mem_type;
 
 	while (allocated_size < aligned_req_size) {
@@ -471,12 +471,10 @@ retry:
 		block->block_size = block_size;
 		list_add_tail(&block->entry, &info->block_list);
 
-		pr_debug("dma_addr=%lx size=%lx\n", block->dma_addr,
-			 block->block_size);
-
 		allocated_size += block_size;
 		elems++;
 	}
+	pr_debug("Allocated size=%lx\n", allocated_size);
 	atomic64_add(allocated_size, &total_alloced_size);
 	info->req_size = req_size;
 	info->aligned_req_size = aligned_req_size;
@@ -513,7 +511,6 @@ static int create_pmm_msg(struct ssheap_buf_info *info)
 	unsigned int order = get_order(PAGE_SIZE);
 	struct page *page;
 	void *kaddr;
-	phys_addr_t paddr;
 	int i;
 	struct scatterlist *sg;
 	uint64_t dma_addr;
@@ -525,10 +522,7 @@ static int create_pmm_msg(struct ssheap_buf_info *info)
 
 	info->pmm_msg_page = page;
 	kaddr = page_address(page);
-	paddr = page_to_phys(page);
 	pmm_msg_entry = (uint64_t *)kaddr;
-
-	pr_debug("pmm_msg_page paddr=%pa\n", &paddr);
 
 	for_each_sg(info->table->sgl, sg, info->table->nents, i) {
 		dma_addr = sg_dma_address(sg);
@@ -564,7 +558,7 @@ unsigned long mtee_assign_buffer(struct ssheap_buf_info *info, uint8_t mem_type)
 	pmm_attr = PGLIST_SET_ATTR(paddr, mem_type);
 	arm_smccc_smc(HYP_PMM_ASSIGN_BUFFER, lower_32_bits(pmm_attr),
 		      upper_32_bits(pmm_attr), count, 0, 0, 0, 0, &smc_res);
-	pr_debug("pmm_msg_page paddr=%pa smc_res.a0=%x\n", &paddr, smc_res.a0);
+	pr_debug("pmm_msg_page paddr=%pa smc_res.a0=%lx\n", &paddr, smc_res.a0);
 
 	return smc_res.a0;
 }
@@ -574,7 +568,6 @@ unsigned long mtee_unassign_buffer(struct ssheap_buf_info *info,
 {
 	struct arm_smccc_res smc_res;
 	phys_addr_t paddr;
-	uint64_t pmm_attr;
 	uint32_t count;
 
 	if (!info || !info->pmm_msg_page)
@@ -582,11 +575,10 @@ unsigned long mtee_unassign_buffer(struct ssheap_buf_info *info,
 
 	paddr = page_to_phys(info->pmm_msg_page);
 	count = info->elems;
-	pmm_attr = PGLIST_SET_ATTR(paddr, mem_type);
-	pr_debug("pmm_msg_page paddr=%pa\n", &paddr);
+	// pr_debug("pmm_msg_page paddr=%pa\n", &paddr);
 	arm_smccc_smc(HYP_PMM_UNASSIGN_BUFFER, lower_32_bits(paddr),
 		      upper_32_bits(paddr), count, 0, 0, 0, 0, &smc_res);
-	pr_debug("smc_res.a0=%x\n", smc_res.a0);
+	pr_debug("pmm_msg_page paddr=%pa smc_res.a0=%lx\n", &paddr, smc_res.a0);
 	return smc_res.a0;
 }
 
@@ -598,7 +590,7 @@ void ssheap_dump_mem_info(void)
 		&ssheap_phys_size);
 
 	total_allocated_size = atomic64_read(&total_alloced_size);
-	pr_info("%s: total_alloced_size: 0x%x free: 0x%x\n", __func__,
+	pr_info("%s: total_alloced_size: 0x%llx free: 0x%llx\n", __func__,
 		total_allocated_size, ssheap_phys_size - total_allocated_size);
 }
 

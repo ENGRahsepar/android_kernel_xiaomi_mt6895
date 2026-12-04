@@ -11,12 +11,22 @@
 #include "adsp_reserved_mem.h"
 #include "adsp_feature_define.h"
 
+#define RELEASE_BUS_PROTECT 0
+#define SET_BUS_PROTECT 1
+
 enum ADSP_CORE_STATE {
 	ADSP_RESET       = 0,
 	ADSP_SUSPEND     = 1,
 	ADSP_SLEEP       = 2,
 	ADSP_RUNNING     = 3,
 	ADSP_SUSPENDING  = 4,
+};
+
+enum ADSP_PD {
+	ADSP_TOP = 0,
+	ADSP_INFRA,
+	ADSP_AO,
+	ADSP_PD_NUM,
 };
 
 enum adsp_smc_ops {
@@ -28,6 +38,11 @@ enum adsp_smc_ops {
 	MTK_ADSP_KERNEL_OP_CORE_STOP,
 	MTK_ADSP_KERNEL_OP_CFG_LATCH,
 	MTK_ADSP_KERNEL_OP_RELOAD,
+	MTK_ADSP_KERNEL_OP_QUERY_STATE,
+	MTK_ADSP_KERNEL_OP_DUMP_PWR_CLK,
+	MTK_ADSP_KERNEL_OP_SET_SLP_PROT,
+	MTK_ADSP_KERNEL_OP_SET_CLOCK_MUX,
+	MTK_ADSP_KERNEL_OP_SET_SRAM_SLEEP_MODE,
 	MTK_ADSP_KERNEL_OP_NUM
 };
 
@@ -43,6 +58,7 @@ struct adsp_priv *_get_adsp_core(void *ptr, int id);
 void set_adsp_state(struct adsp_priv *pdata, int state);
 int get_adsp_state(struct adsp_priv *pdata);
 bool is_adsp_system_running(void);
+bool has_system_l2sram(void);
 
 void switch_adsp_power(bool on);
 int adsp_reset(void);
@@ -61,8 +77,17 @@ int adsp_copy_to_sharedmem(struct adsp_priv *pdata, int id, const void *src, int
 int adsp_copy_from_sharedmem(struct adsp_priv *pdata, int id, void *dst, int count);
 
 void adsp_extern_notify_chain(enum ADSP_NOTIFY_EVENT event);
+void adsp_pow_clk_dump(void);
+void adsp_set_slp_prot(bool en, enum ADSP_PD domain);
+void adsp_set_clock_mux(bool en);
+void adsp_set_sram_sleep_mode(bool en);
 
 /* wakelock */
+int adsp_awake_init(struct adsp_priv *pdata);
 int adsp_awake_lock(u32 cid);
 int adsp_awake_unlock(u32 cid);
+
+int adsp_pre_wake_lock(u32 cid);
+int adsp_pre_wake_unlock(u32 cid);
+
 #endif

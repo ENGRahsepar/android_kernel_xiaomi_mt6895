@@ -15,6 +15,7 @@
 #define GED_ERROR_CMD_NOT_PROCESSED	  6
 #define GED_ERROR_INVALID_PARAMS      7
 #define GED_ERROR_INTENTIONAL_BLOCK   8
+#define GED_ERROR_VENDOR_NOT_SUPPORT  9
 #define GED_ERROR                     int
 
 #define GED_HANDLE                    void*
@@ -84,6 +85,9 @@ enum {
 	GAS_CATEGORY_OTHERS,
 };
 
+#define MT6985W_CZA_SEGMENT 0
+#define MT6985W_TCZA_SEGMENT 1
+#define NO_SEGMENT 0xFF
 
 #define	GED_BOOST_GPU_FREQ_LEVEL_MAX  100
 #define GED_BOOST_GPU_FREQ_LEVEL      int

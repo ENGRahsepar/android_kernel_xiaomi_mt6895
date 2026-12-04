@@ -46,6 +46,9 @@ enum MT_SPM_RES_TYPE {
 	MT_SPM_RES_SYSPLL,
 	MT_SPM_RES_DRAM_S0,
 	MT_SPM_RES_DRAM_S1,
+	MT_SPM_RES_VCORE,
+	MT_SPM_RES_EMI,
+	MT_SPM_RES_PMIC,
 	MT_SPM_RES_MAX,
 };
 
@@ -53,6 +56,28 @@ enum dbg_ctrl_enum {
 	DBG_CTRL_COUNT,
 	DBG_CTRL_DURATION,
 	DBG_CTRL_MAX,
+};
+
+enum MT_SPM_STAT_TYPE {
+	SPM_SLP_COUNT,
+	SPM_SLP_DURATION,
+};
+
+enum MT_SPM_STAT_SCENARIO_TYPE {
+	SPM_IDLE_STAT,
+	SPM_SUSPEND_STAT,
+};
+
+enum MT_SPM_STAT_STATE {
+	SPM_STAT_MCUSYS,
+	SPM_STAT_F26M,
+	SPM_STAT_VCORE,
+	NUM_SPM_STAT,
+};
+
+struct lpm_stat_record {
+	u64 count;
+	u64 duration;
 };
 
 /* Determine for operand bit */
@@ -89,6 +114,8 @@ struct spm_condition {
 
 #if IS_ENABLED(CONFIG_MTK_ECCCI_DRIVER)
 struct md_sleep_status {
+	u64 guard_sleep_cnt1;
+	u64 sleep_utc;
 	u64 sleep_wall_clk;
 	u64 sleep_cnt;
 	u64 sleep_cnt_reserve;
@@ -99,14 +126,31 @@ struct md_sleep_status {
 	u64 wcdma_sleep_time; //uS
 	u64 lte_sleep_time; // uS
 	u64 nr_sleep_time; // uS
+	u64 reserved[51]; //0x60~0x1F0
+	u64 guard_sleep_cnt2;
 };
+
+void get_md_sleep_time(struct md_sleep_status *md_data);
+int is_md_sleep_info_valid(struct md_sleep_status *md_data);
+void log_md_sleep_info(void);
+extern u32 *md_share_mem;
+extern struct md_sleep_status before_md_sleep_status;
+extern struct md_sleep_status after_md_sleep_status;
+extern struct md_sleep_status cur_md_sleep_status;
 #endif
+
+struct lpm_dbg_lp_info {
+	struct lpm_stat_record record[NUM_SPM_STAT];
+};
 
 extern u64 spm_26M_off_count;
 extern u64 spm_26M_off_duration;
+extern u64 spm_vcore_off_count;
+extern u64 spm_vcore_off_duration;
 extern u64 ap_pd_count;
 extern u64 ap_slp_duration;
 extern struct spm_condition spm_cond;
+extern int kernel_suspend_only;
 
 int lpm_dbg_plat_ops_register(struct lpm_dbg_plat_ops *lpm_dbg_plat_ops);
 

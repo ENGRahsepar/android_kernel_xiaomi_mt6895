@@ -25,6 +25,8 @@
 #include "vcp_reservedmem_define.h"
 #include "vcp_status.h"
 
+#define POLLING_RETRY 100
+
 struct vcp_dump_st {
 	uint8_t *detail_buff;
 	uint8_t *ramdump;
@@ -62,35 +64,42 @@ struct vcp_dump_st vcp_dump;
 //static unsigned int vcp_A_dump_length;
 static unsigned int vcp_A_task_context_addr;
 
-struct vcp_status_reg *c0_m = NULL;
-struct vcp_status_reg *c0_t1_m = NULL;
-struct vcp_status_reg *c1_m = NULL;
-struct vcp_status_reg *c1_t1_m = NULL;
+struct vcp_status_reg *c0_m;
+struct vcp_status_reg *c0_t1_m;
+struct vcp_status_reg *c1_m;
+struct vcp_status_reg *c1_t1_m;
 void (*vcp_do_tbufdump)(uint32_t*, uint32_t*) = NULL;
 
+void __iomem *vcp_res_req_status_reg;
+
 static struct mutex vcp_excep_mutex;
-int vcp_ee_enable;
+int vcp_excep_mode;
 unsigned int vcp_reset_counts = 0xFFFFFFFF;
 
-#ifdef VCP_DEBUG_REMOVED
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
 static atomic_t coredumping = ATOMIC_INIT(0);
+#endif
 static DECLARE_COMPLETION(vcp_coredump_comp);
-static uint32_t get_MDUMP_size(MDUMP_t type)
+#ifdef VCP_DEBUG_REMOVED
+static uint32_t get_MDUMP_size(enum MDUMP_t type)
 {
 	return vcp_dump.prefix[type] - vcp_dump.prefix[type - 1];
 }
+#endif
 
-static uint32_t get_MDUMP_size_accumulate(MDUMP_t type)
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
+static uint32_t get_MDUMP_size_accumulate(enum MDUMP_t type)
 {
 	return vcp_dump.prefix[type];
 }
 
-static uint8_t *get_MDUMP_addr(MDUMP_t type)
+static uint8_t *get_MDUMP_addr(enum MDUMP_t type)
 {
 	return (uint8_t *)(vcp_dump.ramdump + vcp_dump.prefix[type - 1]);
 }
+#endif // CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT
 
-uint32_t memorydump_size_probe(struct platform_device *pdev)
+uint32_t vcp_dump_size_probe(struct platform_device *pdev)
 {
 	uint32_t i, ret;
 
@@ -105,119 +114,376 @@ uint32_t memorydump_size_probe(struct platform_device *pdev)
 	}
 	return 0;
 }
-#endif
 
 void vcp_dump_last_regs(int mmup_enable)
 {
 	uint32_t *out, *out_end;
+	uint32_t i;
 
 	if (mmup_enable == 0) {
 		pr_notice("[VCP] power off, do not vcp_dump_last_regs\n");
 		return;
 	}
 
-	c0_m->status = readl(R_CORE0_STATUS);
-	c0_m->pc = readl(R_CORE0_MON_PC);
-	c0_m->lr = readl(R_CORE0_MON_LR);
-	c0_m->sp = readl(R_CORE0_MON_SP);
-	c0_m->pc_latch = readl(R_CORE0_MON_PC_LATCH);
-	c0_m->lr_latch = readl(R_CORE0_MON_LR_LATCH);
-	c0_m->sp_latch = readl(R_CORE0_MON_SP_LATCH);
-	if (vcpreg.twohart) {
-		c0_t1_m->pc = readl(R_CORE0_T1_MON_PC);
-		c0_t1_m->lr = readl(R_CORE0_T1_MON_LR);
-		c0_t1_m->sp = readl(R_CORE0_T1_MON_SP);
-		c0_t1_m->pc_latch = readl(R_CORE0_T1_MON_PC_LATCH);
-		c0_t1_m->lr_latch = readl(R_CORE0_T1_MON_LR_LATCH);
-		c0_t1_m->sp_latch = readl(R_CORE0_T1_MON_SP_LATCH);
-	}
-	if (vcpreg.core_nums == 2) {
-		c1_m->status = readl(R_CORE1_STATUS);
-		c1_m->pc = readl(R_CORE1_MON_PC);
-		c1_m->lr = readl(R_CORE1_MON_LR);
-		c1_m->sp = readl(R_CORE1_MON_SP);
-		c1_m->pc_latch = readl(R_CORE1_MON_PC_LATCH);
-		c1_m->lr_latch = readl(R_CORE1_MON_LR_LATCH);
-		c1_m->sp_latch = readl(R_CORE1_MON_SP_LATCH);
-	}
+	if (!infra_vcp_support) {
+		c0_m->status = readl(R_CORE0_STATUS);
+		c0_m->pc = readl(R_CORE0_MON_PC);
+		c0_m->lr = readl(R_CORE0_MON_LR);
+		c0_m->sp = readl(R_CORE0_MON_SP);
+		c0_m->pc_latch = readl(R_CORE0_MON_PC_LATCH);
+		c0_m->lr_latch = readl(R_CORE0_MON_LR_LATCH);
+		c0_m->sp_latch = readl(R_CORE0_MON_SP_LATCH);
+		if (vcpreg.twohart) {
+			c0_t1_m->pc = readl(R_CORE0_T1_MON_PC);
+			c0_t1_m->lr = readl(R_CORE0_T1_MON_LR);
+			c0_t1_m->sp = readl(R_CORE0_T1_MON_SP);
+			c0_t1_m->pc_latch = readl(R_CORE0_T1_MON_PC_LATCH);
+			c0_t1_m->lr_latch = readl(R_CORE0_T1_MON_LR_LATCH);
+			c0_t1_m->sp_latch = readl(R_CORE0_T1_MON_SP_LATCH);
+		}
+		if (vcpreg.core_nums == 2) {
+			c1_m->status = readl(R_CORE1_STATUS);
+			c1_m->pc = readl(R_CORE1_MON_PC);
+			c1_m->lr = readl(R_CORE1_MON_LR);
+			c1_m->sp = readl(R_CORE1_MON_SP);
+			c1_m->pc_latch = readl(R_CORE1_MON_PC_LATCH);
+			c1_m->lr_latch = readl(R_CORE1_MON_LR_LATCH);
+			c1_m->sp_latch = readl(R_CORE1_MON_SP_LATCH);
+		}
 
-	if (vcpreg.core_nums == 2 && vcpreg.twohart) {
-		c1_t1_m->pc = readl(R_CORE1_T1_MON_PC);
-		c1_t1_m->lr = readl(R_CORE1_T1_MON_LR);
-		c1_t1_m->sp = readl(R_CORE1_T1_MON_SP);
-		c1_t1_m->pc_latch = readl(R_CORE1_T1_MON_PC_LATCH);
-		c1_t1_m->lr_latch = readl(R_CORE1_T1_MON_LR_LATCH);
-		c1_t1_m->sp_latch = readl(R_CORE1_T1_MON_SP_LATCH);
-	}
+		if (vcpreg.core_nums == 2 && vcpreg.twohart) {
+			c1_t1_m->pc = readl(R_CORE1_T1_MON_PC);
+			c1_t1_m->lr = readl(R_CORE1_T1_MON_LR);
+			c1_t1_m->sp = readl(R_CORE1_T1_MON_SP);
+			c1_t1_m->pc_latch = readl(R_CORE1_T1_MON_PC_LATCH);
+			c1_t1_m->lr_latch = readl(R_CORE1_T1_MON_LR_LATCH);
+			c1_t1_m->sp_latch = readl(R_CORE1_T1_MON_SP_LATCH);
+		}
 
-	pr_notice("[VCP] c0_status = %08x\n", c0_m->status);
-	pr_notice("[VCP] c0_pc = %08x\n", c0_m->pc);
-	pr_notice("[VCP] c0_pc2 = %08x\n", readl(R_CORE0_MON_PC));
-	pr_debug("[VCP] c0_lr = %08x\n", c0_m->lr);
-	pr_debug("[VCP] c0_sp = %08x\n", c0_m->sp);
-	pr_notice("[VCP] c0_pc_latch = %08x\n", c0_m->pc_latch);
-	pr_debug("[VCP] c0_lr_latch = %08x\n", c0_m->lr_latch);
-	pr_debug("[VCP] c0_sp_latch = %08x\n", c0_m->sp_latch);
-	if (vcpreg.twohart) {
-		pr_notice("[VCP] c0_t1_pc = %08x\n", c0_t1_m->pc);
-		pr_notice("[VCP] c0_t1_pc2 = %08x\n", readl(R_CORE0_T1_MON_PC));
-		pr_debug("[VCP] c0_t1_lr = %08x\n", c0_t1_m->lr);
-		pr_debug("[VCP] c0_t1_sp = %08x\n", c0_t1_m->sp);
-		pr_notice("[VCP] c0_t1_pc_latch = %08x\n", c0_t1_m->pc_latch);
-		pr_debug("[VCP] c0_t1_lr_latch = %08x\n", c0_t1_m->lr_latch);
-		pr_debug("[VCP] c0_t1_sp_latch = %08x\n", c0_t1_m->sp_latch);
-	}
-	if (vcpreg.core_nums == 2) {
-		pr_notice("[VCP] c1_status = %08x\n", c1_m->status);
-		pr_notice("[VCP] c1_pc = %08x\n", c1_m->pc);
-		pr_notice("[VCP] c1_pc2 = %08x\n", readl(R_CORE1_MON_PC));
-		pr_debug("[VCP] c1_lr = %08x\n", c1_m->lr);
-		pr_debug("[VCP] c1_sp = %08x\n", c1_m->sp);
-		pr_notice("[VCP] c1_pc_latch = %08x\n", c1_m->pc_latch);
-		pr_debug("[VCP] c1_lr_latch = %08x\n", c1_m->lr_latch);
-		pr_debug("[VCP] c1_sp_latch = %08x\n", c1_m->sp_latch);
-	}
-	if (vcpreg.core_nums == 2 && vcpreg.twohart) {
-		pr_notice("[VCP] c1_t1_pc = %08x\n", c1_t1_m->pc);
-		pr_notice("[VCP] c1_t1_pc2 = %08x\n", readl(R_CORE1_T1_MON_PC));
-		pr_debug("[VCP] c1_t1_lr = %08x\n", c1_t1_m->lr);
-		pr_debug("[VCP] c1_t1_sp = %08x\n", c1_t1_m->sp);
-		pr_notice("[VCP] c1_t1_pc_latch = %08x\n", c1_t1_m->pc_latch);
-		pr_debug("[VCP] c1_t1_lr_latch = %08x\n", c1_t1_m->lr_latch);
-		pr_debug("[VCP] c1_t1_sp_latch = %08x\n", c1_t1_m->sp_latch);
-	}
+		pr_notice("[VCP] c0_status = %08x\n", c0_m->status);
+		pr_notice("[VCP] c0_pc = %08x\n", c0_m->pc);
+		pr_notice("[VCP] c0_pc2 = %08x\n", readl(R_CORE0_MON_PC));
+		pr_debug("[VCP] c0_lr = %08x\n", c0_m->lr);
+		pr_debug("[VCP] c0_sp = %08x\n", c0_m->sp);
+		pr_notice("[VCP] c0_pc_latch = %08x\n", c0_m->pc_latch);
+		pr_debug("[VCP] c0_lr_latch = %08x\n", c0_m->lr_latch);
+		pr_debug("[VCP] c0_sp_latch = %08x\n", c0_m->sp_latch);
+		pr_notice("[VCP] RSTN_CLR = %08x RSTN_CLR = %08x\n",
+			readl(R_CORE0_SW_RSTN_CLR), readl(R_CORE0_SW_RSTN_SET));
+		if (!IS_ERR((void const *) vcpreg.cfg_pwr))
+			pr_notice("[VCP] SLP_EN = %08x PWR_STATUS = %08x\n",
+				readl(VCP_R_SLP_EN), readl(VCP_POWER_STATUS));
 
-	/* bus tracker reg dump */
-	pr_debug("BUS DBG CON: %x\n", readl(VCP_BUS_DBG_CON));
-	pr_debug("R %08x %08x %08x %08x %08x %08x %08x %08x\n",
-			readl(VCP_BUS_DBG_AR_TRACK0_L),
-			readl(VCP_BUS_DBG_AR_TRACK1_L),
-			readl(VCP_BUS_DBG_AR_TRACK2_L),
-			readl(VCP_BUS_DBG_AR_TRACK3_L),
-			readl(VCP_BUS_DBG_AR_TRACK4_L),
-			readl(VCP_BUS_DBG_AR_TRACK5_L),
-			readl(VCP_BUS_DBG_AR_TRACK6_L),
-			readl(VCP_BUS_DBG_AR_TRACK7_L)
-		   );
-	pr_debug("W %08x %08x %08x %08x %08x %08x %08x %08x\n",
-			readl(VCP_BUS_DBG_AW_TRACK0_L),
-			readl(VCP_BUS_DBG_AW_TRACK1_L),
-			readl(VCP_BUS_DBG_AW_TRACK2_L),
-			readl(VCP_BUS_DBG_AW_TRACK3_L),
-			readl(VCP_BUS_DBG_AW_TRACK4_L),
-			readl(VCP_BUS_DBG_AW_TRACK5_L),
-			readl(VCP_BUS_DBG_AW_TRACK6_L),
-			readl(VCP_BUS_DBG_AW_TRACK7_L)
-		   );
+		pr_notice("[VCP] SRAM region: %08x,%08x,%08x,%08x\n",
+			readl(vcpreg.sram), readl(vcpreg.sram + 0x4),
+			readl(vcpreg.sram + 0x8), readl(vcpreg.sram + 0xc));
 
+		pr_notice("[VCP] SRAM loader: %08x,%08x,%08x,%08x\n",
+			readl(vcpreg.sram + 0x300), readl(vcpreg.sram + 0x304),
+			readl(vcpreg.sram + 0x308), readl(vcpreg.sram + 0x30c));
+
+		pr_notice("[VCP] SRAM image: %08x,%08x,%08x,%08x\n",
+			readl(vcpreg.sram + 0x2000), readl(vcpreg.sram + 0x2004),
+			readl(vcpreg.sram + 0x2008), readl(vcpreg.sram + 0x200c));
+
+		pr_notice("[VCP] irq sta: %08x,%08x,%08x\n", readl(VCP_IRQ_STA0),
+			readl(VCP_IRQ_STA1), readl(VCP_IRQ_STA2));
+
+		pr_notice("[VCP] irq en: %08x,%08x,%08x\n", readl(VCP_IRQ_EN0),
+			readl(VCP_IRQ_EN1), readl(VCP_IRQ_EN2));
+
+		pr_notice("[VCP] irq wakeup en: %08x,%08x,%08x\n", readl(VCP_IRQ_SLP0),
+			readl(VCP_IRQ_SLP1), readl(VCP_IRQ_SLP2));
+
+		if (vcp_res_req_status_reg)
+			pr_notice("[VCP] resource request status: %08x\n",
+				readl(vcp_res_req_status_reg));
+
+		pr_notice("[VCP] CLK_SYS/BUS/APSRC/DDREN REQ: %08x,%08x,%08x,%08x\n",
+			readl(R_CORE0_CLK_SYS_REQ), readl(R_CORE0_BUS_REQ),
+			readl(R_CORE0_APSRC_REQ), readl(R_CORE0_DDREN_REQ));
+		pr_notice("[VCP] SYS_CTRL/SLP_PROT_EN: %08x,%08x\n",
+			readl(VCP_SYS_CTRL), readl(VCP_SLP_PROT_EN));
+		pr_notice("[VCP] DDREN_NEW_CTRL/DDREN_NEW_CTRL2/APSRC_CTRL2: %08x,%08x,%08x\n",
+			readl(VCP_DDREN_NEW_CTRL), readl(VCP_DDREN_NEW_CTRL2),
+			readl(VCP_APSRC_CTRL2));
+		if (vcpreg.bus_prot) {
+			pr_notice("[VCP] bus prot_en/ack\n");
+			for (i = 0; i < 2; i++) {
+				pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+					readl(VCP_BUS_PROT + i * 0x20),
+					readl(VCP_BUS_PROT + i * 0x20 + 0x4),
+					readl(VCP_BUS_PROT + i * 0x20 + 0x8),
+					readl(VCP_BUS_PROT + i * 0x20 + 0xC),
+					readl(VCP_BUS_PROT + i * 0x20 + 0x10),
+					readl(VCP_BUS_PROT + i * 0x20 + 0x14),
+					readl(VCP_BUS_PROT + i * 0x20 + 0x18),
+					readl(VCP_BUS_PROT + i * 0x20 + 0x1C));
+			}
+		}
+
+		if (vcpreg.twohart) {
+			pr_notice("[VCP] c0_t1_pc = %08x\n", c0_t1_m->pc);
+			pr_notice("[VCP] c0_t1_pc2 = %08x\n", readl(R_CORE0_T1_MON_PC));
+			pr_debug("[VCP] c0_t1_lr = %08x\n", c0_t1_m->lr);
+			pr_debug("[VCP] c0_t1_sp = %08x\n", c0_t1_m->sp);
+			pr_notice("[VCP] c0_t1_pc_latch = %08x\n", c0_t1_m->pc_latch);
+			pr_debug("[VCP] c0_t1_lr_latch = %08x\n", c0_t1_m->lr_latch);
+			pr_debug("[VCP] c0_t1_sp_latch = %08x\n", c0_t1_m->sp_latch);
+		}
+		if (vcpreg.core_nums == 2) {
+			pr_notice("[VCP] c1_status = %08x\n", c1_m->status);
+			pr_notice("[VCP] c1_pc = %08x\n", c1_m->pc);
+			pr_notice("[VCP] c1_pc2 = %08x\n", readl(R_CORE1_MON_PC));
+			pr_debug("[VCP] c1_lr = %08x\n", c1_m->lr);
+			pr_debug("[VCP] c1_sp = %08x\n", c1_m->sp);
+			pr_notice("[VCP] c1_pc_latch = %08x\n", c1_m->pc_latch);
+			pr_debug("[VCP] c1_lr_latch = %08x\n", c1_m->lr_latch);
+			pr_debug("[VCP] c1_sp_latch = %08x\n", c1_m->sp_latch);
+		}
+		if (vcpreg.core_nums == 2 && vcpreg.twohart) {
+			pr_notice("[VCP] c1_t1_pc = %08x\n", c1_t1_m->pc);
+			pr_notice("[VCP] c1_t1_pc2 = %08x\n", readl(R_CORE1_T1_MON_PC));
+			pr_debug("[VCP] c1_t1_lr = %08x\n", c1_t1_m->lr);
+			pr_debug("[VCP] c1_t1_sp = %08x\n", c1_t1_m->sp);
+			pr_notice("[VCP] c1_t1_pc_latch = %08x\n", c1_t1_m->pc_latch);
+			pr_debug("[VCP] c1_t1_lr_latch = %08x\n", c1_t1_m->lr_latch);
+			pr_debug("[VCP] c1_t1_sp_latch = %08x\n", c1_t1_m->sp_latch);
+		}
+
+		/* bus debug reg dump */
+		pr_notice("[VCP] BUS DBG CON %08x, port num = %d\n",
+			readl(VCP_BUS_DBG_CON), vcpreg.bus_debug_num_ports);
+		for (i = 0; i < vcpreg.bus_debug_num_ports; i++) {
+			pr_notice("[VCP] bus debug result%d = %08x\n",
+				i, readl(VCP_BUS_DBG_RESULT0 + i * 4));
+		}
+
+		/* bus tracker reg dump */
+		pr_notice("[VCP] BUS TRACKER CON\n");
+		for (i = 0; i < 3; i++) {
+			pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+				readl(VCP_BUS_TRACKER_CON + i * 0x20),
+				readl(VCP_BUS_TRACKER_CON + i * 0x20 + 0x4),
+				readl(VCP_BUS_TRACKER_CON + i * 0x20 + 0x8),
+				readl(VCP_BUS_TRACKER_CON + i * 0x20 + 0xC),
+				readl(VCP_BUS_TRACKER_CON + i * 0x20 + 0x10),
+				readl(VCP_BUS_TRACKER_CON + i * 0x20 + 0x14),
+				readl(VCP_BUS_TRACKER_CON + i * 0x20 + 0x18),
+				readl(VCP_BUS_TRACKER_CON + i * 0x20 + 0x1C));
+		}
+		pr_notice("[VCP] BUS TRACKER AR\n");
+		for (i = 0; i < 8; i++) {
+			pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20),
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x4),
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x8),
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0xC),
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x10),
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x14),
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x18),
+				readl(VCP_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x1C));
+		}
+		pr_notice("[VCP] BUS TRACKER AW\n");
+		for (i = 0; i < 8; i++) {
+			pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20),
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x4),
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x8),
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0xC),
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x10),
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x14),
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x18),
+				readl(VCP_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x1C));
+		}
+
+		/* mmup2infra RX and TX reg dump */
+		pr_notice("[VCP] mmup2infra tx: %08x\n", readl(VCP_TO_INFRA_TX));
+	} else {
+		c0_m->status = readl(VCP_INFRA_CORE0_STATUS);
+		c0_m->pc = readl(VCP_INFRA_CORE0_MON_PC);
+		c0_m->lr = readl(VCP_INFRA_CORE0_MON_LR);
+		c0_m->sp = readl(VCP_INFRA_CORE0_MON_SP);
+		c0_m->pc_latch = readl(VCP_INFRA_CORE0_MON_PC_LATCH);
+		c0_m->lr_latch = readl(VCP_INFRA_CORE0_MON_LR_LATCH);
+		c0_m->sp_latch = readl(VCP_INFRA_CORE0_MON_SP_LATCH);
+		if (vcpreg.twohart) {
+			c0_t1_m->pc = readl(VCP_INFRA_CORE0_T1_MON_PC);
+			c0_t1_m->lr = readl(VCP_INFRA_CORE0_T1_MON_LR);
+			c0_t1_m->sp = readl(VCP_INFRA_CORE0_T1_MON_SP);
+			c0_t1_m->pc_latch = readl(VCP_INFRA_CORE0_T1_MON_PC_LATCH);
+			c0_t1_m->lr_latch = readl(VCP_INFRA_CORE0_T1_MON_LR_LATCH);
+			c0_t1_m->sp_latch = readl(VCP_INFRA_CORE0_T1_MON_SP_LATCH);
+		}
+		if (vcpreg.core_nums == 2) {
+			c1_m->status = readl(VCP_INFRA_CORE1_STATUS);
+			c1_m->pc = readl(VCP_INFRA_CORE1_MON_PC);
+			c1_m->lr = readl(VCP_INFRA_CORE1_MON_LR);
+			c1_m->sp = readl(VCP_INFRA_CORE1_MON_SP);
+			c1_m->pc_latch = readl(VCP_INFRA_CORE1_MON_PC_LATCH);
+			c1_m->lr_latch = readl(VCP_INFRA_CORE1_MON_LR_LATCH);
+			c1_m->sp_latch = readl(VCP_INFRA_CORE1_MON_SP_LATCH);
+		}
+
+		if (vcpreg.core_nums == 2 && vcpreg.twohart) {
+			c1_t1_m->pc = readl(VCP_INFRA_CORE1_T1_MON_PC);
+			c1_t1_m->lr = readl(VCP_INFRA_CORE1_T1_MON_LR);
+			c1_t1_m->sp = readl(VCP_INFRA_CORE1_T1_MON_SP);
+			c1_t1_m->pc_latch = readl(VCP_INFRA_CORE1_T1_MON_PC_LATCH);
+			c1_t1_m->lr_latch = readl(VCP_INFRA_CORE1_T1_MON_LR_LATCH);
+			c1_t1_m->sp_latch = readl(VCP_INFRA_CORE1_T1_MON_SP_LATCH);
+		}
+
+		pr_notice("[VCP] c0_status = %08x\n", c0_m->status);
+		pr_notice("[VCP] c0_pc = %08x\n", c0_m->pc);
+		pr_notice("[VCP] c0_pc2 = %08x\n", readl(VCP_INFRA_CORE0_MON_PC));
+		pr_debug("[VCP] c0_lr = %08x\n", c0_m->lr);
+		pr_debug("[VCP] c0_sp = %08x\n", c0_m->sp);
+		pr_notice("[VCP] c0_pc_latch = %08x\n", c0_m->pc_latch);
+		pr_debug("[VCP] c0_lr_latch = %08x\n", c0_m->lr_latch);
+		pr_debug("[VCP] c0_sp_latch = %08x\n", c0_m->sp_latch);
+		pr_notice("[VCP] RSTN_CLR = %08x RSTN_CLR = %08x\n",
+			readl(VCP_INFRA_CORE0_SW_RSTN_CLR), readl(VCP_INFRA_CORE0_SW_RSTN_SET));
+		if (!IS_ERR((void const *) vcpreg.infra_cfg_pwr))
+			pr_notice("[VCP] SLP_EN = %08x PWR_STATUS = %08x\n",
+				readl(VCP_INFRA_SLP_EN), readl(VCP_INFRA_POWER_STATUS));
+
+		pr_notice("[VCP] SRAM region: %08x,%08x,%08x,%08x\n",
+			readl(vcpreg.infra_sram), readl(vcpreg.infra_sram + 0x4),
+			readl(vcpreg.infra_sram + 0x8), readl(vcpreg.infra_sram + 0xc));
+
+		pr_notice("[VCP] SRAM loader: %08x,%08x,%08x,%08x\n",
+			readl(vcpreg.infra_sram + 0x300), readl(vcpreg.infra_sram + 0x304),
+			readl(vcpreg.infra_sram + 0x308), readl(vcpreg.infra_sram + 0x30c));
+
+		pr_notice("[VCP] SRAM image: %08x,%08x,%08x,%08x\n",
+			readl(vcpreg.infra_sram + 0x2000), readl(vcpreg.infra_sram + 0x2004),
+			readl(vcpreg.infra_sram + 0x2008), readl(vcpreg.infra_sram + 0x200c));
+
+		pr_notice("[VCP] irq sta: %08x,%08x,%08x\n", readl(VCP_INFRA_IRQ_STA0),
+			readl(VCP_INFRA_IRQ_STA1), readl(VCP_INFRA_IRQ_STA2));
+
+		pr_notice("[VCP] irq en: %08x,%08x,%08x\n", readl(VCP_INFRA_IRQ_EN0),
+			readl(VCP_INFRA_IRQ_EN1), readl(VCP_INFRA_IRQ_EN2));
+
+		pr_notice("[VCP] irq wakeup en: %08x,%08x,%08x\n", readl(VCP_INFRA_IRQ_SLP0),
+			readl(VCP_INFRA_IRQ_SLP1), readl(VCP_INFRA_IRQ_SLP2));
+
+		if (vcp_res_req_status_reg)
+			pr_notice("[VCP] resource request status: %08x\n",
+				readl(vcp_res_req_status_reg));
+
+		pr_notice("[VCP] CLK_SYS/BUS/APSRC/DDREN REQ: %08x,%08x,%08x,%08x\n",
+			readl(VCP_INFRA_CORE0_CLK_SYS_REQ), readl(VCP_INFRA_CORE0_BUS_REQ),
+			readl(VCP_INFRA_CORE0_APSRC_REQ), readl(VCP_INFRA_CORE0_DDREN_REQ));
+		pr_notice("[VCP] SYS_CTRL/SLP_PROT_EN: %08x,%08x\n",
+			readl(VCP_INFRA_SYS_CTRL), readl(VCP_INFRA_SLP_PROT_EN));
+		pr_notice("[VCP] DDREN_NEW_CTRL/DDREN_NEW_CTRL2/APSRC_CTRL2: %08x,%08x,%08x\n",
+			readl(VCP_INFRA_DDREN_NEW_CTRL), readl(VCP_INFRA_DDREN_NEW_CTRL2),
+			readl(VCP_INFRA_APSRC_CTRL2));
+		if (vcpreg.infra_bus_prot) {
+			pr_notice("[VCP] bus prot_en/ack\n");
+			for (i = 0; i < 2; i++) {
+				pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+					readl(VCP_INFRA_BUS_PROT + i * 0x20),
+					readl(VCP_INFRA_BUS_PROT + i * 0x20 + 0x4),
+					readl(VCP_INFRA_BUS_PROT + i * 0x20 + 0x8),
+					readl(VCP_INFRA_BUS_PROT + i * 0x20 + 0xC),
+					readl(VCP_INFRA_BUS_PROT + i * 0x20 + 0x10),
+					readl(VCP_INFRA_BUS_PROT + i * 0x20 + 0x14),
+					readl(VCP_INFRA_BUS_PROT + i * 0x20 + 0x18),
+					readl(VCP_INFRA_BUS_PROT + i * 0x20 + 0x1C));
+			}
+		}
+
+		if (vcpreg.twohart) {
+			pr_notice("[VCP] c0_t1_pc = %08x\n", c0_t1_m->pc);
+			pr_notice("[VCP] c0_t1_pc2 = %08x\n", readl(VCP_INFRA_CORE0_T1_MON_PC));
+			pr_debug("[VCP] c0_t1_lr = %08x\n", c0_t1_m->lr);
+			pr_debug("[VCP] c0_t1_sp = %08x\n", c0_t1_m->sp);
+			pr_notice("[VCP] c0_t1_pc_latch = %08x\n", c0_t1_m->pc_latch);
+			pr_debug("[VCP] c0_t1_lr_latch = %08x\n", c0_t1_m->lr_latch);
+			pr_debug("[VCP] c0_t1_sp_latch = %08x\n", c0_t1_m->sp_latch);
+		}
+		if (vcpreg.core_nums == 2) {
+			pr_notice("[VCP] c1_status = %08x\n", c1_m->status);
+			pr_notice("[VCP] c1_pc = %08x\n", c1_m->pc);
+			pr_notice("[VCP] c1_pc2 = %08x\n", readl(VCP_INFRA_CORE1_MON_PC));
+			pr_debug("[VCP] c1_lr = %08x\n", c1_m->lr);
+			pr_debug("[VCP] c1_sp = %08x\n", c1_m->sp);
+			pr_notice("[VCP] c1_pc_latch = %08x\n", c1_m->pc_latch);
+			pr_debug("[VCP] c1_lr_latch = %08x\n", c1_m->lr_latch);
+			pr_debug("[VCP] c1_sp_latch = %08x\n", c1_m->sp_latch);
+		}
+		if (vcpreg.core_nums == 2 && vcpreg.twohart) {
+			pr_notice("[VCP] c1_t1_pc = %08x\n", c1_t1_m->pc);
+			pr_notice("[VCP] c1_t1_pc2 = %08x\n", readl(VCP_INFRA_CORE1_T1_MON_PC));
+			pr_debug("[VCP] c1_t1_lr = %08x\n", c1_t1_m->lr);
+			pr_debug("[VCP] c1_t1_sp = %08x\n", c1_t1_m->sp);
+			pr_notice("[VCP] c1_t1_pc_latch = %08x\n", c1_t1_m->pc_latch);
+			pr_debug("[VCP] c1_t1_lr_latch = %08x\n", c1_t1_m->lr_latch);
+			pr_debug("[VCP] c1_t1_sp_latch = %08x\n", c1_t1_m->sp_latch);
+		}
+
+		/* bus debug reg dump */
+		pr_notice("[VCP] BUS DBG CON %08x, port num = %d\n",
+			readl(VCP_INFRA_BUS_DBG_CON), vcpreg.bus_debug_num_ports);
+		for (i = 0; i < vcpreg.bus_debug_num_ports; i++) {
+			pr_notice("[VCP] bus debug result%d = %08x\n",
+				i, readl(VCP_INFRA_BUS_DBG_RESULT0 + i * 4));
+		}
+
+		/* bus tracker reg dump */
+		pr_notice("[VCP] BUS TRACKER CON\n");
+		for (i = 0; i < 3; i++) {
+			pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20),
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20 + 0x4),
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20 + 0x8),
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20 + 0xC),
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20 + 0x10),
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20 + 0x14),
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20 + 0x18),
+				readl(VCP_INFRA_BUS_TRACKER_CON + i * 0x20 + 0x1C));
+		}
+		pr_notice("[VCP] BUS TRACKER AR\n");
+		for (i = 0; i < 8; i++) {
+			pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20),
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x4),
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x8),
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0xC),
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x10),
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x14),
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x18),
+				readl(VCP_INFRA_BUS_TRACKER_AR_TRACK0 + i * 0x20 + 0x1C));
+		}
+		pr_notice("[VCP] BUS TRACKER AW\n");
+		for (i = 0; i < 8; i++) {
+			pr_notice("[VCP] %08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20),
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x4),
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x8),
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0xC),
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x10),
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x14),
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x18),
+				readl(VCP_INFRA_BUS_TRACKER_AW_TRACK0 + i * 0x20 + 0x1C));
+		}
+
+		/* mmup2infra RX and TX reg dump */
+		pr_notice("[VCP] mmup2infra tx: %08x\n", readl(VCP_INFRA_TO_INFRA_TX));
+	}
 	out = kmalloc(0x400 * sizeof(uint32_t), GFP_DMA|GFP_ATOMIC);
 	if (!out)
 		return;
 
 	out_end = out + 0x400;
-	pr_notice("%s at %d out:0x%08x, out_end:0x%08x\n", __func__, __LINE__, out, out_end);
+	pr_notice("%s at %d out:0x%08lx, out_end:0x%08lx\n", __func__, __LINE__,
+			(unsigned long)out, (unsigned long)out_end);
 	vcp_do_tbufdump(out, out_end);
 	kfree(out);
+
 }
 
 void vcp_do_regdump(uint32_t *out, uint32_t *out_end)
@@ -309,71 +575,160 @@ void vcp_do_tbufdump_RV55(uint32_t *out, uint32_t *out_end)
 	uint32_t tmp, tmp1, index, offset, wbuf_ptr, wbuf1_ptr;
 	int i;
 
-	wbuf1_ptr = readl(R_CORE0_TBUF_WPTR);
-	wbuf_ptr = wbuf1_ptr & 0x1f;
-	wbuf1_ptr = wbuf1_ptr >> 8;
-	tmp = readl(R_CORE0_DBG_CTRL) & M_CORE_TBUF_DBG_SEL_RV55;
-	for (i = 0; i < 32; i++) {
-		index = ((wbuf_ptr + i) / 4) & 0x7;
-		offset = ((wbuf_ptr + i) % 4) * 0x8;
-		tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
-		writel(tmp | tmp1, R_CORE0_DBG_CTRL);
-		*(buf) = readl(R_CORE0_TBUF_DATA31_0 + offset);
-		*(buf + 1) = readl(R_CORE0_TBUF_DATA63_32 + offset);
-		buf += 2;
-	}
-	for (i = 0; i < 32; i++) {
-		pr_notice("[VCP] C0:H0:%02d:0x%08x::0x%08x\n",
-			i, *(out + i * 2), *(out + i * 2 + 1));
-	}
-	for (i = 0; i < 32; i++) {
-		index = (((wbuf1_ptr + i) / 4) & 0x7) | 0x8;
-		offset = ((wbuf1_ptr + i) % 4) * 0x8;
-		tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
-		writel(tmp | tmp1, R_CORE0_DBG_CTRL);
-		*(buf) = readl(R_CORE0_TBUF_DATA31_0 + offset);
-		*(buf + 1) = readl(R_CORE0_TBUF_DATA63_32 + offset);
-		buf += 2;
-	}
-	for (i = 0; i < 32; i++) {
-		pr_notice("[VCP] C0:H1:%02d:0x%08x::0x%08x\n",
-			i, *(out + 64 + i * 2), *(out + 64 + i * 2 + 1));
-	}
+	if (!infra_vcp_support) {
+		wbuf1_ptr = readl(R_CORE0_TBUF_WPTR);
+		wbuf_ptr = wbuf1_ptr & 0x1f;
+		wbuf1_ptr = wbuf1_ptr >> 8;
+		tmp = readl(R_CORE0_DBG_CTRL) & M_CORE_TBUF_DBG_SEL_RV55;
+		for (i = 0; i < 32; i++) {
+			index = ((wbuf_ptr + i) / 4) & 0x7;
+			offset = ((wbuf_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, R_CORE0_DBG_CTRL);
+			*(buf) = readl(R_CORE0_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(R_CORE0_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C0:H0:%02d:0x%08x::0x%08x\n",
+				i, *(out + i * 2), *(out + i * 2 + 1));
+		}
+		for (i = 0; i < 32; i++) {
+			index = (((wbuf1_ptr + i) / 4) & 0x7) | 0x8;
+			offset = ((wbuf1_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, R_CORE0_DBG_CTRL);
+			*(buf) = readl(R_CORE0_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(R_CORE0_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C0:H1:%02d:0x%08x::0x%08x\n",
+				i, *(out + 64 + i * 2), *(out + 64 + i * 2 + 1));
+		}
 
-	if (vcpreg.core_nums == 1)
-		return;
+		if (vcpreg.core_nums == 1)
+			return;
 
-	wbuf1_ptr = readl(R_CORE1_TBUF_WPTR);
-	wbuf_ptr = wbuf1_ptr & 0x1f;
-	wbuf1_ptr = wbuf1_ptr >> 8;
-	tmp = readl(R_CORE1_DBG_CTRL) & M_CORE_TBUF_DBG_SEL_RV55;
-	for (i = 0; i < 32; i++) {
-		index = ((wbuf_ptr + i) / 4) & 0x7;
-		offset = ((wbuf_ptr + i) % 4) * 0x8;
-		tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
-		writel(tmp | tmp1, R_CORE1_DBG_CTRL);
-		*(buf) = readl(R_CORE1_TBUF_DATA31_0 + offset);
-		*(buf + 1) = readl(R_CORE1_TBUF_DATA63_32 + offset);
-		buf += 2;
-	}
-	for (i = 0; i < 32; i++) {
-		pr_notice("[VCP] C1:H0:%02d:0x%08x::0x%08x\n",
-			i, *(out + i * 2), *(out + i * 2 + 1));
-	}
-	for (i = 0; i < 32; i++) {
-		index = (((wbuf1_ptr + i) / 4) & 0x7) | 0x8;
-		offset = ((wbuf1_ptr + i) % 4) * 0x8;
-		tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
-		writel(tmp | tmp1, R_CORE1_DBG_CTRL);
-		*(buf) = readl(R_CORE1_TBUF_DATA31_0 + offset);
-		*(buf + 1) = readl(R_CORE1_TBUF_DATA63_32 + offset);
-		buf += 2;
-	}
-	for (i = 0; i < 32; i++) {
-		pr_notice("[VCP] C1:H1:%02d:0x%08x::0x%08x\n",
-			i, *(out + 64 + i * 2), *(out + 64 + i * 2 + 1));
+		wbuf1_ptr = readl(R_CORE1_TBUF_WPTR);
+		wbuf_ptr = wbuf1_ptr & 0x1f;
+		wbuf1_ptr = wbuf1_ptr >> 8;
+		tmp = readl(R_CORE1_DBG_CTRL) & M_CORE_TBUF_DBG_SEL_RV55;
+		for (i = 0; i < 32; i++) {
+			index = ((wbuf_ptr + i) / 4) & 0x7;
+			offset = ((wbuf_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, R_CORE1_DBG_CTRL);
+			*(buf) = readl(R_CORE1_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(R_CORE1_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C1:H0:%02d:0x%08x::0x%08x\n",
+				i, *(out + i * 2), *(out + i * 2 + 1));
+		}
+		for (i = 0; i < 32; i++) {
+			index = (((wbuf1_ptr + i) / 4) & 0x7) | 0x8;
+			offset = ((wbuf1_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, R_CORE1_DBG_CTRL);
+			*(buf) = readl(R_CORE1_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(R_CORE1_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C1:H1:%02d:0x%08x::0x%08x\n",
+				i, *(out + 64 + i * 2), *(out + 64 + i * 2 + 1));
+		}
+	} else {
+		wbuf1_ptr = readl(VCP_INFRA_CORE0_TBUF_WPTR);
+		wbuf_ptr = wbuf1_ptr & 0x1f;
+		wbuf1_ptr = wbuf1_ptr >> 8;
+		tmp = readl(VCP_INFRA_CORE0_DBG_CTRL) & M_CORE_TBUF_DBG_SEL_RV55;
+		for (i = 0; i < 32; i++) {
+			index = ((wbuf_ptr + i) / 4) & 0x7;
+			offset = ((wbuf_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, VCP_INFRA_CORE0_DBG_CTRL);
+			*(buf) = readl(VCP_INFRA_CORE0_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(VCP_INFRA_CORE0_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C0:H0:%02d:0x%08x::0x%08x\n",
+				i, *(out + i * 2), *(out + i * 2 + 1));
+		}
+		for (i = 0; i < 32; i++) {
+			index = (((wbuf1_ptr + i) / 4) & 0x7) | 0x8;
+			offset = ((wbuf1_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, VCP_INFRA_CORE0_DBG_CTRL);
+			*(buf) = readl(VCP_INFRA_CORE0_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(VCP_INFRA_CORE0_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C0:H1:%02d:0x%08x::0x%08x\n",
+				i, *(out + 64 + i * 2), *(out + 64 + i * 2 + 1));
+		}
+
+		if (vcpreg.core_nums == 1)
+			return;
+
+		wbuf1_ptr = readl(VCP_INFRA_CORE1_TBUF_WPTR);
+		wbuf_ptr = wbuf1_ptr & 0x1f;
+		wbuf1_ptr = wbuf1_ptr >> 8;
+		tmp = readl(VCP_INFRA_CORE1_DBG_CTRL) & M_CORE_TBUF_DBG_SEL_RV55;
+		for (i = 0; i < 32; i++) {
+			index = ((wbuf_ptr + i) / 4) & 0x7;
+			offset = ((wbuf_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, VCP_INFRA_CORE1_DBG_CTRL);
+			*(buf) = readl(VCP_INFRA_CORE1_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(VCP_INFRA_CORE1_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C1:H0:%02d:0x%08x::0x%08x\n",
+				i, *(out + i * 2), *(out + i * 2 + 1));
+		}
+		for (i = 0; i < 32; i++) {
+			index = (((wbuf1_ptr + i) / 4) & 0x7) | 0x8;
+			offset = ((wbuf1_ptr + i) % 4) * 0x8;
+			tmp1 = (index << S_CORE_TBUF_S) | (index << S_CORE_TBUF1_S);
+			writel(tmp | tmp1, VCP_INFRA_CORE1_DBG_CTRL);
+			*(buf) = readl(VCP_INFRA_CORE1_TBUF_DATA31_0 + offset);
+			*(buf + 1) = readl(VCP_INFRA_CORE1_TBUF_DATA63_32 + offset);
+			buf += 2;
+		}
+		for (i = 0; i < 32; i++) {
+			pr_notice("[VCP] C1:H1:%02d:0x%08x::0x%08x\n",
+				i, *(out + 64 + i * 2), *(out + 64 + i * 2 + 1));
+		}
 	}
 }
+
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
+static inline unsigned long vcp_do_dump(void)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL,
+			MTK_TINYSYS_VCP_KERNEL_OP_DUMP_START,
+			0, 0, 0, 0, 0, 0, &res);
+	return res.a0;
+}
+
+static inline unsigned long vcp_do_polling(void)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL,
+			MTK_TINYSYS_VCP_KERNEL_OP_DUMP_POLLING,
+			0, 0, 0, 0, 0, 0, &res);
+	return res.a0;
+}
+
 
 /*
  * this function need VCP to keeping awaken
@@ -386,10 +741,6 @@ static unsigned int vcp_crash_dump(enum vcp_core_id id)
 {
 	unsigned int vcp_dump_size = 0;
 	unsigned int vcp_awake_fail_flag;
-#ifdef VCP_DEBUG_REMOVED
-	uint32_t dram_start = 0;
-	uint32_t dram_size = 0;
-#endif
 
 	/*flag use to indicate vcp awake success or not*/
 	vcp_awake_fail_flag = 0;
@@ -399,30 +750,81 @@ static unsigned int vcp_crash_dump(enum vcp_core_id id)
 		pr_notice("[VCP] %s: awake vcp fail, vcp id=%u\n", __func__, id);
 		vcp_awake_fail_flag = 1;
 	}
-#ifdef VCP_DEBUG_REMOVED
-	//TO DO: SMC aee dump
-	memcpy_from_vcp((void *)get_MDUMP_addr(MDUMP_L2TCM),
-		(void *)(VCP_TCM),
-		(VCP_A_TCM_SIZE));
-	vcp_do_l1cdump((void *)get_MDUMP_addr(MDUMP_L1C),
-		(void *)get_MDUMP_addr(MDUMP_REGDUMP));
-	/* dump sys registers */
-	vcp_do_regdump((void *)&get_MDUMP_addr(MDUMP_REGDUMP),
-		(void *)get_MDUMP_addr(MDUMP_TBUF));
-	vcp_do_tbufdump((void *)get_MDUMP_addr(MDUMP_TBUF),
-		(void *)get_MDUMP_addr(MDUMP_DRAM));
-	vcp_dump_size = get_MDUMP_size_accumulate(MDUMP_TBUF);
+	if (vcpreg.secure_dump) {
+		unsigned long polling = 1;
+		int retry = POLLING_RETRY;
 
-	/* dram support? */
-	if ((int)(vcp_region_info_copy.ap_dram_size) <= 0) {
-		pr_notice("[vcp] ap_dram_size <=0\n");
-	} else {
-		dram_start = vcp_region_info_copy.ap_dram_start;
-		dram_size = vcp_region_info_copy.ap_dram_size;
-		/* copy dram data*/
-		memcpy((void *)&(pMemoryDump->dram),
-			vcp_ap_dram_virt, dram_size);
-		vcp_dump_size += roundup(dram_size, 4);
+		writel(readl(VCP_EE_STAGE) | VCP_EE_START, VCP_EE_STAGE);
+		vcp_do_dump();
+
+		while (polling != 0 && retry > 0) {
+			polling = vcp_do_polling();
+			if (!polling)
+				break;
+			if (polling == -EIO) {
+				pr_notice("[VCP] %s: vcp dump polling not support\n", __func__);
+				break;
+			}
+			mdelay(polling);
+			retry--;
+		}
+
+			/* tbuf is different between rv33/rv55 */
+		if (vcpreg.twohart) {
+			/* RV55 */
+			uint32_t *out = (uint32_t *)get_MDUMP_addr(MDUMP_TBUF);
+			int i;
+
+			for (i = 0; i < 32; i++) {
+				pr_notice("[VCP] C0:%02d:0x%08x::0x%08x\n",
+							i, *(out + i * 2), *(out + i * 2 + 1));
+			}
+			for (i = 0; i < 32; i++) {
+				pr_notice("[VCP] C1:%02d:0x%08x::0x%08x\n",
+							i, *(out + 64 + i * 2),
+							*(out + 64 + i * 2 + 1));
+			}
+		} else {
+			/* RV33 */
+			uint32_t *out = (uint32_t *)get_MDUMP_addr(MDUMP_TBUF);
+			int i;
+
+			for (i = 0; i < 16; i++) {
+				pr_notice("[VCP] C0:%02d:0x%08x::0x%08x\n",
+					i, *(out + i * 2), *(out + i * 2 + 1));
+			}
+			for (i = 0; i < 16; i++) {
+				pr_notice("[VCP] C1:%02d:0x%08x::0x%08x\n",
+					i, *(out + i * 2 + 16), *(out + i * 2 + 17));
+			}
+		}
+		vcp_dump_size = get_MDUMP_size_accumulate(MDUMP_DRAM);
+	}
+#ifdef VCP_DEBUG_REMOVED
+	else {
+		memcpy_from_vcp((void *)get_MDUMP_addr(MDUMP_L2TCM),
+			(void *)(VCP_TCM),
+			(VCP_A_TCM_SIZE));
+		vcp_do_l1cdump((void *)get_MDUMP_addr(MDUMP_L1C),
+			(void *)get_MDUMP_addr(MDUMP_REGDUMP));
+		/* dump sys registers */
+		vcp_do_regdump((void *)get_MDUMP_addr(MDUMP_REGDUMP),
+			(void *)get_MDUMP_addr(MDUMP_TBUF));
+		vcp_do_tbufdump((void *)get_MDUMP_addr(MDUMP_TBUF),
+			(void *)get_MDUMP_addr(MDUMP_DRAM));
+		vcp_dump_size = get_MDUMP_size_accumulate(MDUMP_TBUF);
+
+		/* dram support? */
+		if ((int)(vcp_region_info_copy.ap_dram_size) <= 0) {
+			pr_notice("[vcp] ap_dram_size <=0\n");
+		} else {
+			dram_start = vcp_region_info_copy.ap_dram_start;
+			dram_size = vcp_region_info_copy.ap_dram_size;
+			/* copy dram data*/
+			memcpy((void *)get_MDUMP_addr(MDUMP_DRAM),
+				vcp_ap_dram_virt, dram_size);
+			vcp_dump_size += roundup(dram_size, 4);
+		}
 	}
 #endif
 
@@ -448,7 +850,7 @@ static void vcp_prepare_aed_dump(char *aed_str, enum vcp_core_id id)
 	char *vcp_A_log = NULL;
 	size_t offset = 0;
 
-	pr_debug("[VCP] %s begins:%s\n", __func__, aed_str);
+	pr_notice("[VCP] %s begins:%s\n", __func__, aed_str);
 	vcp_dump_last_regs(mmup_enable_count());
 
 	vcp_A_log = vcp_pickup_log_for_aee();
@@ -459,39 +861,42 @@ static void vcp_prepare_aed_dump(char *aed_str, enum vcp_core_id id)
 		/* prepare vcp aee detail information*/
 		memset(vcp_dump.detail_buff, 0, VCP_AED_STR_LEN);
 
-		offset = snprintf(vcp_dump.detail_buff + offset,
-		VCP_AED_STR_LEN - offset, "%s\n", aed_str);
-		offset = snprintf(vcp_dump.detail_buff + offset,
+		offset += VCP_CHECK_AED_STR_LEN(snprintf(vcp_dump.detail_buff + offset,
+		VCP_AED_STR_LEN - offset, "%s\n", aed_str), offset);
+
+		offset += VCP_CHECK_AED_STR_LEN(snprintf(vcp_dump.detail_buff + offset,
 		VCP_AED_STR_LEN - offset,
 		"core0 pc=0x%08x, lr=0x%08x, sp=0x%08x\n",
-		c0_m->pc, c0_m->lr, c0_m->sp);
+		c0_m->pc, c0_m->lr, c0_m->sp), offset);
 
 		if (!vcpreg.twohart)
 			goto core1;
 
-		offset = snprintf(vcp_dump.detail_buff + offset,
+		offset += VCP_CHECK_AED_STR_LEN(snprintf(vcp_dump.detail_buff + offset,
 		VCP_AED_STR_LEN - offset,
 		"hart1 pc=0x%08x, lr=0x%08x, sp=0x%08x\n",
-		c0_t1_m->pc, c0_t1_m->lr, c0_t1_m->sp);
+		c0_t1_m->pc, c0_t1_m->lr, c0_t1_m->sp), offset);
 core1:
 		if (vcpreg.core_nums == 1)
 			goto end;
 
-		offset = snprintf(vcp_dump.detail_buff + offset,
+		offset += VCP_CHECK_AED_STR_LEN(snprintf(vcp_dump.detail_buff + offset,
 		VCP_AED_STR_LEN - offset,
 		"core1 pc=0x%08x, lr=0x%08x, sp=0x%08x\n",
-		c1_m->pc, c1_m->lr, c1_m->sp);
+		c1_m->pc, c1_m->lr, c1_m->sp), offset);
 
 		if (!vcpreg.twohart)
 			goto end;
 
-		offset = snprintf(vcp_dump.detail_buff + offset,
+		offset += VCP_CHECK_AED_STR_LEN(snprintf(vcp_dump.detail_buff + offset,
 		VCP_AED_STR_LEN - offset,
 		"hart1 pc=0x%08x, lr=0x%08x, sp=0x%08x\n",
-		c1_t1_m->pc, c1_t1_m->lr, c1_t1_m->sp);
+		c1_t1_m->pc, c1_t1_m->lr, c1_t1_m->sp), offset);
 end:
-		snprintf(vcp_dump.detail_buff + offset,
-		VCP_AED_STR_LEN - offset, "last log:\n%s", vcp_A_log);
+		if (vcp_A_log) {
+			offset += VCP_CHECK_AED_STR_LEN(snprintf(vcp_dump.detail_buff + offset,
+			VCP_AED_STR_LEN - offset, "last log:\n%s", vcp_A_log), offset);
+		}
 
 		vcp_dump.detail_buff[VCP_AED_STR_LEN - 1] = '\0';
 	}
@@ -503,6 +908,7 @@ end:
 	pr_notice("[VCP] %s ends, @%p, size = %x\n", __func__,
 		vcp_dump.ramdump, vcp_dump.ramdump_length);
 }
+#endif // CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT
 
 /*
  * generate an exception according to exception type
@@ -512,13 +918,19 @@ end:
  */
 void vcp_aed(enum VCP_RESET_TYPE type, enum vcp_core_id id)
 {
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
 	char *vcp_aed_title = NULL;
+#endif
 
-	if (!vcp_ee_enable) {
-		pr_debug("[VCP]ee disable value=%d\n", vcp_ee_enable);
+	if (vcp_excep_mode == VCP_NO_EXCEP) {
+		pr_debug("[VCP]ee disable value=%d\n", vcp_excep_mode);
 		return;
+	}  else if (vcp_excep_mode == VCP_KE_ENABLE) {
+		vcp_dump_last_regs(1);
+		BUG_ON(1);
 	}
 
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
 	mutex_lock(&vcp_excep_mutex);
 
 	/* get vcp title and exception type*/
@@ -563,15 +975,18 @@ void vcp_aed(enum VCP_RESET_TYPE type, enum vcp_core_id id)
 	pr_debug("[VCP] vcp exception dump is done\n");
 
 	mutex_unlock(&vcp_excep_mutex);
+#endif // CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT
 }
 
-
-
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
 static ssize_t vcp_A_dump_show(struct file *filep,
 		struct kobject *kobj, struct bin_attribute *attr,
 		char *buf, loff_t offset, size_t size)
 {
 	unsigned int length = 0;
+
+	pr_debug("[VCP] %s begins\n", __func__);
+
 
 	mutex_lock(&vcp_excep_mutex);
 
@@ -583,12 +998,14 @@ static ssize_t vcp_A_dump_show(struct file *filep,
 		length = size;
 
 		/* clean the buff after readed */
-		memset(vcp_dump.ramdump + offset, 0x0, size);
+		memset(vcp_dump.ramdump + offset, 0xff, size);
 		/* log for the first and latest cleanup */
 		if (offset == 0 || size == (vcp_dump.ramdump_length - offset))
-			pr_notice("[VCP] %s ramdump cleaned of:0x%x sz:0x%x\n", __func__,
+			pr_notice("[VCP] %s ramdump cleaned of:0x%llx sz:0x%zu\n", __func__,
 				offset, size);
-#ifdef VCP_DEBUG_REMOVED
+
+		//clean the buff after readed
+		memset(vcp_dump.ramdump + offset, 0xff, size);
 		/* the last time read vcp_dump buffer has done
 		 * so the next coredump flow can be continued
 		 */
@@ -598,7 +1015,6 @@ static ssize_t vcp_A_dump_show(struct file *filep,
 				atomic_read(&coredumping));
 			complete(&vcp_coredump_comp);
 		}
-#endif
 	}
 
 	mutex_unlock(&vcp_excep_mutex);
@@ -615,14 +1031,15 @@ struct bin_attribute bin_attr_vcp_dump = {
 	.size = 0,
 	.read = vcp_A_dump_show,
 };
-
-
+#endif // CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT
 
 /*
  * init a work struct
  */
 int vcp_excep_init(void)
 {
+	uint32_t *out;
+
 	mutex_init(&vcp_excep_mutex);
 
 	/* alloc dump memory */
@@ -655,10 +1072,25 @@ int vcp_excep_init(void)
 	else
 		vcp_do_tbufdump = vcp_do_tbufdump_RV33;
 
+	if (vcpreg.secure_dump) {
+		vcp_dump.ramdump =
+			(uint8_t *)(void *)vcp_get_reserve_mem_virt(VCP_SECURE_DUMP_ID);
+
+		if (!vcp_dump.ramdump)
+			return -1;
+
+		out = (uint32_t *)vcp_dump.ramdump;
+		*out = 0;
+		pr_notice("[VCP] %s %d %d %d %d\n", __func__,
+				*out, *(out + 1), *(out + 2), *(out + 3));
+
+	} else {
+		pr_notice("[VCP] %s secure dump not supported\n", __func__);
+	}
+
+
 	/* init global values */
 	vcp_dump.ramdump_length = 0;
-	/* 1: ee on, 0: ee disable */
-	vcp_ee_enable = 0;
 
 	return 0;
 }
@@ -687,6 +1119,10 @@ void vcp_excep_cleanup(void)
 	vfree(vcp_dump.detail_buff);
 	vcp_A_task_context_addr = 0;
 
+	if (vcpreg.secure_dump) {
+		//reset ramdump buffer
+		vcp_dump.ramdump = NULL;
+	}
 	pr_debug("[VCP] %s ends\n", __func__);
 }
 

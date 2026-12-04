@@ -45,6 +45,7 @@ enum CMDQ_IWC_ADDR_METADATA_TYPE {
 	CMDQ_IWC_H_2_MVA = 1, /* sec handle to sec MVA */
 	CMDQ_IWC_NMVA_2_MVA = 2, /* map normal MVA to secure world */
 	CMDQ_IWC_PH_2_MVA = 3, /* protected handle to sec MVA */
+	CMDQ_IWC_MVA_2_MVA = 4, /* no need to use secure handle for sec MVA */
 };
 
 enum CMDQ_SEC_ENG_ENUM {
@@ -248,6 +249,7 @@ struct iwcCmdqCommand_t {
 	uint32_t commandSize;
 	uint64_t engineFlag;
 	uint32_t pVABase[CMDQ_IWC_MAX_CMD_LENGTH];
+	uint8_t hwid;
 
 	/* exec order data */
 	uint32_t waitCookie; /* [IN] index in thread's task list,
@@ -274,7 +276,6 @@ struct iwcCmdqCommand_t {
 	struct readback_engine readback_engs[CMDQ_MAX_READBACK_ENG];
 	uint32_t readback_cnt;
 	int32_t sec_id;
-
 };
 
 enum cmdq_sec_meta_type {
@@ -283,6 +284,8 @@ enum cmdq_sec_meta_type {
 	CMDQ_METAEX_CQ,
 	CMDQ_METAEX_VENC,
 	CMDQ_METAEX_TZMP,
+	CMDQ_METAEX_FD_NO_SUBMIT,
+	CMDQ_METAEX_FD_IOVA,
 };
 
 struct iwc_cq_meta {

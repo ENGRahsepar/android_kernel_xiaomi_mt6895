@@ -14,6 +14,7 @@
 #include <linux/thermal.h>
 #include <linux/types.h>
 #include "charger_cooling.h"
+#include <linux/math64.h>
 
 struct charger_cooler_info {
 	int num_state;
@@ -24,10 +25,10 @@ struct charger_cooler_info {
 static struct charger_cooler_info charger_cl_data;
 /* < -1 is unlimit, unit is uA. */
 static const int master_charger_state_to_current_limit[CHARGER_STATE_NUM] = {
-	-1, 2600000, 2200000, 1800000, 1400000, 1000000, 700000, 500000, 0
+	UNLIMIT_CURRENT_MASK, 2600000, 2200000, 1800000, 1400000, 1000000, 700000, 500000, 0
 };
 static const int slave_charger_state_to_current_limit[CHARGER_STATE_NUM] = {
-	-1, 1800000, 1600000, 1400000, 1200000, 1000000, 700000, 500000, 0
+	UNLIMIT_CURRENT_MASK, 1800000, 1600000, 1400000, 1200000, 1000000, 700000, 500000, 0
 };
 
 /*==================================================
@@ -37,14 +38,23 @@ static const int slave_charger_state_to_current_limit[CHARGER_STATE_NUM] = {
 static int charger_throttle(struct charger_cooling_device *charger_cdev, unsigned long state)
 {
 	struct device *dev = charger_cdev->dev;
+	unsigned long previous = charger_cdev->target_state;
+	int ret;
 
 	charger_cdev->target_state = state;
-	charger_cdev->pdata->state_to_charger_limit(charger_cdev);
+	ret = charger_cdev->pdata->state_to_charger_limit(charger_cdev);
+	if (ret) {
+		/* Partial hardware updates remain retryable; do not report success. */
+		charger_cdev->target_state = previous;
+		return ret;
+	}
 	charger_cl_data.cur_state = state;
-	charger_cl_data.cur_current = master_charger_state_to_current_limit[state];
+	charger_cl_data.cur_current = state == CHARGER_COOLING_UNLIMITED_STATE ?
+		-1 : master_charger_state_to_current_limit[state];
 	dev_info(dev, "%s: set lv = %ld done\n", charger_cdev->name, state);
 	return 0;
 }
+
 static int charger_cooling_get_max_state(struct thermal_cooling_device *cdev, unsigned long *state)
 {
 	struct charger_cooling_device *charger_cdev = cdev->devdata;
@@ -93,14 +103,9 @@ static int cooling_state_to_charger_limit_v1(struct charger_cooling_device *chg)
 	union power_supply_propval prop_s_bat_chr;
 	int ret = -1;
 
-	if (chg->target_state < 0) {
-		pr_info("wrong cooling state\n");
-		return ret;
-	}
-
 	if (chg->chg_psy == NULL || IS_ERR(chg->chg_psy)) {
 		pr_info("Couldn't get chg_psy\n");
-		return ret;
+		return -ENODEV;
 	}
 	prop_bat_chr.intval = master_charger_state_to_current_limit[chg->target_state];
 
@@ -114,7 +119,7 @@ static int cooling_state_to_charger_limit_v1(struct charger_cooling_device *chg)
 	if (prop_bat_chr.intval == 0)
 		prop_input.intval = 0;
 	else
-		prop_input.intval = -1;
+		prop_input.intval = UNLIMIT_CURRENT_MASK;
 	ret = power_supply_set_property(chg->chg_psy,
 		POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &prop_input);
 	if (ret != 0) {
@@ -146,7 +151,7 @@ static int cooling_state_to_charger_limit_v1(struct charger_cooling_device *chg)
 	if (chg->type == DUAL_CHARGER) {
 		if (chg->s_chg_psy == NULL || IS_ERR(chg->s_chg_psy)) {
 			pr_info("Couldn't get s_chg_psy\n");
-			return ret;
+			return -ENODEV;
 		}
 		prop_s_bat_chr.intval = slave_charger_state_to_current_limit[chg->target_state];
 
@@ -179,6 +184,14 @@ static const struct of_device_id charger_cooling_of_match[] = {
 	},
 	{
 		.compatible = "mediatek,mt6375-charger-cooler",
+		.data = (void *)&mt6375_pdata,
+	},
+	{
+		.compatible = "mediatek,mt6379-charger-cooler",
+		.data = (void *)&mt6375_pdata,
+	},
+	{
+		.compatible = "mediatek,mt6720-charger-cooler",
 		.data = (void *)&mt6375_pdata,
 	},
 	{},
@@ -227,10 +240,10 @@ static ssize_t charger_table_show(struct kobject *kobj,
 				-1);
 		else if (i == CHARGER_STATE_NUM - 1)
 			len += snprintf(buf + len, PAGE_SIZE - len, "%d]\n",
-				master_charger_state_to_current_limit[i]/1000);
+				(int)div_s64(master_charger_state_to_current_limit[i], 1000));
 		else
 			len += snprintf(buf + len, PAGE_SIZE - len, "%d,",
-				master_charger_state_to_current_limit[i]/1000);
+				(int)div_s64(master_charger_state_to_current_limit[i], 1000));
 	}
 
 	return len;
@@ -255,7 +268,7 @@ static int charger_cooling_probe(struct platform_device *pdev)
 	struct device_node *np = pdev->dev.of_node;
 	struct thermal_cooling_device *cdev;
 	struct charger_cooling_device *charger_cdev;
-	int ret;
+	int ret, len;
 
 	charger_cdev = devm_kzalloc(dev, sizeof(*charger_cdev), GFP_KERNEL);
 	if (!charger_cdev)
@@ -263,7 +276,9 @@ static int charger_cooling_probe(struct platform_device *pdev)
 
 	charger_cdev->pdata = of_device_get_match_data(dev);
 
-	strncpy(charger_cdev->name, np->name, strlen(np->name));
+	len = (strlen(np->name) > (MAX_CHARGER_COOLER_NAME_LEN - 1)) ?
+		(MAX_CHARGER_COOLER_NAME_LEN - 1) : strlen(np->name);
+	strncpy(charger_cdev->name, np->name, len);
 	charger_cdev->target_state = CHARGER_COOLING_UNLIMITED_STATE;
 	charger_cdev->dev = dev;
 	charger_cdev->max_state = CHARGER_STATE_NUM - 1;
@@ -299,12 +314,12 @@ static int charger_cooling_probe(struct platform_device *pdev)
 	charger_cdev->cdev = cdev;
 
 	platform_set_drvdata(pdev, charger_cdev);
-	dev_info(dev, "register %s done, id=%d\n", charger_cdev->name);
+	dev_info(dev, "register %s done\n", charger_cdev->name);
 
 	return 0;
 }
 
-static int charger_cooling_remove(struct platform_device *pdev)
+static void charger_cooling_remove(struct platform_device *pdev)
 {
 	struct charger_cooling_device *charger_cdev;
 
@@ -312,8 +327,6 @@ static int charger_cooling_remove(struct platform_device *pdev)
 
 	thermal_cooling_device_unregister(charger_cdev->cdev);
 	platform_set_drvdata(pdev, NULL);
-
-	return 0;
 }
 
 static struct platform_driver charger_cooling_driver = {

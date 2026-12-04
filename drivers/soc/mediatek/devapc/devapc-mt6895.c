@@ -12,15 +12,15 @@
 #include "devapc-mt6895.h"
 
 static const struct mtk_device_num mtk6895_devices_num[] = {
-	{SLAVE_TYPE_INFRA, VIO_SLAVE_NUM_INFRA, IRQ_TYPE_INFRA},
-	{SLAVE_TYPE_INFRA1, VIO_SLAVE_NUM_INFRA1, IRQ_TYPE_INFRA},
-	{SLAVE_TYPE_PERI_PAR, VIO_SLAVE_NUM_PERI_PAR, IRQ_TYPE_INFRA},
-	{SLAVE_TYPE_VLP, VIO_SLAVE_NUM_VLP, IRQ_TYPE_VLP},
+	{SLAVE_TYPE_INFRA, VIO_SLAVE_NUM_INFRA, IRQ_TYPE_INFRA, DEVAPC_GET_INFRA},
+	{SLAVE_TYPE_INFRA1, VIO_SLAVE_NUM_INFRA1, IRQ_TYPE_INFRA, DEVAPC_GET_INFRA},
+	{SLAVE_TYPE_PERI_PAR, VIO_SLAVE_NUM_PERI_PAR, IRQ_TYPE_INFRA, DEVAPC_GET_INFRA},
+	{SLAVE_TYPE_VLP, VIO_SLAVE_NUM_VLP, IRQ_TYPE_VLP, DEVAPC_GET_VLP},
 #if ENABLE_DEVAPC_ADSP
-	{SLAVE_TYPE_ADSP, VIO_SLAVE_NUM_ADSP, IRQ_TYPE_ADSP},
+	{SLAVE_TYPE_ADSP, VIO_SLAVE_NUM_ADSP, IRQ_TYPE_ADSP, DEVAPC_GET_ADSP},
 #endif
 #if ENABLE_DEVAPC_MMINFRA
-	{SLAVE_TYPE_MMINFRA, VIO_SLAVE_NUM_MMINFRA, IRQ_TYPE_MMINFRA},
+	{SLAVE_TYPE_MMINFRA, VIO_SLAVE_NUM_MMINFRA, IRQ_TYPE_MMINFRA, DEVAPC_GET_MMINFRA},
 #endif
 };
 
@@ -200,7 +200,7 @@ static const char *mminfra_mi_trans(uint32_t bus_id)
 }
 
 static const char *mt6895_bus_id_to_master(uint32_t bus_id, uint32_t vio_addr,
-		int slave_type, int shift_sta_bit, int domain)
+		int slave_type, int shift_sta_bit, uint32_t domain)
 {
 	pr_debug(PFX "%s:0x%x, %s:0x%x, %s:0x%x, %s:%d\n",
 		"bus_id", bus_id, "vio_addr", vio_addr,
@@ -238,7 +238,7 @@ static const char *mt6895_bus_id_to_master(uint32_t bus_id, uint32_t vio_addr,
 				return "UNKNOWN_MASTER_TO_SCP";
 		/* mi1 */
 		} else if ((vio_addr >= VLP_INFRA_START && vio_addr <= VLP_INFRA_END) ||
-			(vio_addr >= VLP_INFRA_1_START && vio_addr <= VLP_INFRA_1_END)) {
+			(vio_addr >= VLP_INFRA_1_START)) {
 			if ((bus_id & 0x3) == 0x0)
 				return "SCP_M";
 			else if ((bus_id & 0x3) == 0x1)
@@ -606,9 +606,9 @@ static int mt6895_devapc_probe(struct platform_device *pdev)
 	return mtk_devapc_probe(pdev, &mt6895_data);
 }
 
-static int mt6895_devapc_remove(struct platform_device *dev)
+static void mt6895_devapc_remove(struct platform_device *dev)
 {
-	return mtk_devapc_remove(dev);
+	mtk_devapc_remove(dev);
 }
 
 static struct platform_driver mt6895_devapc_driver = {

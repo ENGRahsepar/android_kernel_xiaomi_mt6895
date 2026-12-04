@@ -30,6 +30,49 @@ static const struct mtk_jpeg_enc_qlt mtk_jpeg_enc_quality[] = {
 	{.quality_param = 97, .hardware_value = JPEG_ENC_QUALITY_Q97},
 };
 
+
+void mtk_jpeg_enc_set_resource(void __iomem *base)
+{
+	u32 value = 0;
+
+	value = 0x00000001;
+	writel(value, base+ VENC_GCON_RESOURCE_FLAT_SET);
+
+
+}
+
+void mtk_jpeg_enc_set_axdomain(struct mtk_jpeg_dev *jpeg, void __iomem *base)
+{
+	u32 value = 0;
+	int i;
+
+	for (i = 0; i < jpeg->port_num; i++) {
+		value = readl(base+ (0xF00 + MTK_M4U_TO_PORT(jpeg->port_id[i])*4));
+		value |= jpeg->axdomain;
+		writel(value, base+ (0xF00 + MTK_M4U_TO_PORT(jpeg->port_id[i])*4));
+
+		value = readl(base+ (0xF80 + MTK_M4U_TO_PORT(jpeg->port_id[i])*4));
+		value |= jpeg->axdomain;
+		writel(value, base+ (0xF80 + MTK_M4U_TO_PORT(jpeg->port_id[i])*4));
+	}
+}
+
+void mtk_jpeg_enc_set_34bits(struct mtk_jpeg_ctx *ctx, void __iomem *base,
+				struct vb2_buffer *dst_buf)
+{
+	#ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
+	dma_addr_t dma_addr;
+	u32 value = 0;
+
+	dma_addr = vb2_dma_contig_plane_dma_addr(dst_buf, 0);
+	dma_addr += ctx->dst_offset;
+	value = (dma_addr >> 32);
+	writel(value << 1, base + 0x108);
+	#else
+	pr_info("%s %d: don't support 34bit", __func__, __LINE__);
+	#endif
+}
+
 void mtk_jpeg_enc_reset(void __iomem *base)
 {
 	writel(0, base + JPEG_ENC_RSTB);
@@ -37,10 +80,15 @@ void mtk_jpeg_enc_reset(void __iomem *base)
 	writel(0, base + JPEG_ENC_CODEC_SEL);
 }
 
-u32 mtk_jpeg_enc_get_file_size(void __iomem *base)
+u32 mtk_jpeg_enc_get_file_size(void __iomem *base, enum mtk_jpeg_support_34bits support_34bits)
 {
-	return readl(base + JPEG_ENC_DMA_ADDR0)*4 -
-	       readl(base + JPEG_ENC_DST_ADDR0);
+	if (support_34bits != MTK_JPEG_NON_SUPPORT_34BITS) {
+		return readl(base + JPEG_ENC_DMA_ADDR0)*4 -
+			readl(base + JPEG_ENC_DST_ADDR0);
+	} else {
+		return readl(base + JPEG_ENC_DMA_ADDR0) -
+			readl(base + JPEG_ENC_DST_ADDR0);
+	}
 }
 
 void mtk_jpeg_enc_start(void __iomem *base)
@@ -49,6 +97,10 @@ void mtk_jpeg_enc_start(void __iomem *base)
 
 	value = readl(base + JPEG_ENC_CTRL);
 	value |= JPEG_ENC_CTRL_INT_EN_BIT | JPEG_ENC_CTRL_ENABLE_BIT;
+	value |= JPEG_ENC_CTRL_RDMA_PADDING_EN;
+	value |= JPEG_ENC_CTRL_RDMA_RIGHT_PADDING_EN;
+	value &= ~JPEG_ENC_CTRL_RDMA_PADDING_0_EN;
+
 	writel(value, base + JPEG_ENC_CTRL);
 }
 
@@ -57,18 +109,38 @@ void mtk_jpeg_set_enc_src(struct mtk_jpeg_ctx *ctx,  void __iomem *base,
 {
 	int i;
 	dma_addr_t dma_addr;
+	u32 value = 0;
+	struct mtk_jpeg_dev *jpeg = ctx->jpeg;
 
 	for (i = 0; i < src_buf->num_planes; i++) {
 		dma_addr = vb2_dma_contig_plane_dma_addr(src_buf, i) +
 			   src_buf->planes[i].data_offset;
 		if (!i) {
-			pr_info("%s %d dma_addr %llx", __func__, __LINE__, dma_addr);
+			pr_info("%s %d dma_addr %pad", __func__, __LINE__, &dma_addr);
 			writel(dma_addr, base + JPEG_ENC_SRC_LUMA_ADDR);
+	#ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
 			writel(dma_addr >> 32, base + JPEG_ENC_SRC_LUMA_ADDR_EXT);
+	#endif
+			if (jpeg->config_larbaddr && jpeg->gcon_base != NULL) {
+				value = readl(jpeg->gcon_base + VENC_LARBX_CFG2);
+				value &= 0xFFFFFFF8;
+				value |= (dma_addr >> 32);
+				writel(value, jpeg->gcon_base + VENC_LARBX_CFG2);
+			}
 		} else {
-			pr_info("%s %d dma_addr %llx", __func__, __LINE__, dma_addr);
+			pr_info("%s %d dma_addr %pad", __func__, __LINE__, &dma_addr);
 			writel(dma_addr, base + JPEG_ENC_SRC_CHROMA_ADDR);
+	#ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
 			writel(dma_addr >> 32, base + JPEG_ENC_SRC_CHROMA_ADDR_EXT);
+	#endif
+			if (jpeg->config_larbaddr && jpeg->gcon_base != NULL) {
+				value = readl(jpeg->gcon_base + VENC_LARBX_CFG2);
+				pr_info("%s %d read value %x", __func__, __LINE__, value);
+				value &= 0xFFFFFFC7;
+				value |= ((dma_addr >> 32) << 3);
+				pr_info("%s %d write value %x", __func__, __LINE__, value);
+				writel(value, jpeg->gcon_base + VENC_LARBX_CFG2);
+			}
 		}
 	}
 }
@@ -80,21 +152,34 @@ void mtk_jpeg_set_enc_dst(struct mtk_jpeg_ctx *ctx, void __iomem *base,
 	size_t size;
 	u32 dma_addr_offset;
 	u32 dma_addr_offsetmask;
+	u32 value = 0;
+	struct mtk_jpeg_dev *jpeg = ctx->jpeg;
 
 	dma_addr = vb2_dma_contig_plane_dma_addr(dst_buf, 0);
+	pr_info("%s %d dma_addr %pad", __func__, __LINE__, &dma_addr);
+
 	dma_addr += ctx->dst_offset;
 	dma_addr_offset = 0;
 	dma_addr_offsetmask = dma_addr & JPEG_ENC_DST_ADDR_OFFSET_MASK;
 	size = vb2_plane_size(dst_buf, 0);
 
-	pr_info("%s output size %d dma_addr %llx", __func__, size, (dma_addr - ctx->dst_offset));
-
 	writel(dma_addr_offset & ~0xf, base + JPEG_ENC_OFFSET_ADDR);
 	writel(dma_addr_offsetmask & 0xf, base + JPEG_ENC_BYTE_OFFSET_MASK);
 	writel(dma_addr & ~0xf, base + JPEG_ENC_DST_ADDR0);
+	#ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
 	writel(dma_addr >> 32, base + JPEG_ENC_DEST_ADDR0_EXT);
-	writel((dma_addr + (size - ctx->dst_offset)) & ~0xf, base + JPEG_ENC_STALL_ADDR0);
-	writel(((dma_addr + (size - ctx->dst_offset))>>32), base + JPEG_ENC_STALL_ADDR0_EXT);
+	#endif
+	if (jpeg->config_larbaddr && jpeg->gcon_base != NULL) {
+		value = readl(jpeg->gcon_base + VENC_LARBX_CFG2);
+		value &= 0xFFFFF1FF;
+		value |= ((dma_addr >> 32) << 9);
+		writel(value, jpeg->gcon_base + VENC_LARBX_CFG2);
+	}
+
+	writel((dma_addr + size) & ~0xf, base + JPEG_ENC_STALL_ADDR0);
+	#ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
+	writel(((dma_addr + size)>>32), base + JPEG_ENC_STALL_ADDR0_EXT);
+	#endif
 }
 
 void mtk_jpeg_set_enc_params(struct mtk_jpeg_ctx *ctx,  void __iomem *base)
@@ -114,7 +199,8 @@ void mtk_jpeg_set_enc_params(struct mtk_jpeg_ctx *ctx,  void __iomem *base)
 	writel(value, base + JPEG_ENC_IMG_SIZE);
 
 	if (enc_format == V4L2_PIX_FMT_NV12M ||
-	    enc_format == V4L2_PIX_FMT_NV21M)
+		enc_format == V4L2_PIX_FMT_NV21M ||
+		enc_format == V4L2_PIX_FMT_NV12_AFBC)
 	    /*
 	     * Total 8 x 8 block number of luma and chroma.
 	     * The number of blocks is counted from 0.
@@ -127,7 +213,8 @@ void mtk_jpeg_set_enc_params(struct mtk_jpeg_ctx *ctx,  void __iomem *base)
 	writel(blk_num, base + JPEG_ENC_BLK_NUM);
 
 	if (enc_format == V4L2_PIX_FMT_NV12M ||
-	    enc_format == V4L2_PIX_FMT_NV21M) {
+		enc_format == V4L2_PIX_FMT_NV21M ||
+		enc_format == V4L2_PIX_FMT_NV12_AFBC) {
 		/* 4:2:0 */
 		img_stride = round_up(width, 16);
 		mem_stride = bytesperline;
@@ -138,6 +225,20 @@ void mtk_jpeg_set_enc_params(struct mtk_jpeg_ctx *ctx,  void __iomem *base)
 	}
 	writel(img_stride, base + JPEG_ENC_IMG_STRIDE);
 	writel(mem_stride, base + JPEG_ENC_STRIDE);
+
+	if (enc_format == V4L2_PIX_FMT_NV12_AFBC) {
+		value = (1U << 0) +   //enable
+		(4U << 4) +   //disable SMI command grouping
+		(3U << 8) +   //SMI command grouping number of plane 0 (payload)
+		(4U << 12) +  //SMI command grouping number of plane 2 (header)
+		(15U << 16) +  //SMI gburst type selection
+				//0:Single access
+				//1:Burst 2 access
+				//7:Burst 8 access
+				//15:Burst 16 access
+		(1U << 24);   // support YUV_transform
+		writel(value, base + JPGENC_AFBC_CONFIG_0);
+	}
 
 	enc_quality = JPEG_ENC_QUALITY_Q24;
 	for (i = ARRAY_SIZE(mtk_jpeg_enc_quality)-1; i >= 0; i--) {

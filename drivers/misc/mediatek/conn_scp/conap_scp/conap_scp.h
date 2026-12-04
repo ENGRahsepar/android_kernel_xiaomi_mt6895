@@ -7,9 +7,13 @@
 #define __CONAP_SCP_H__
 
 enum conap_scp_drv_type {
-	DRV_TYPE_CORE = 0,
-	DRV_TYPE_GPS = 1,
-	DRV_TYPE_EM = 2,
+	DRV_TYPE_CORE		= 0,
+	DRV_TYPE_CONN		= 1,
+	DRV_TYPE_GPS		= 2,
+	DRV_TYPE_EM			= 3,
+	DRV_TYPE_FLP		= 4,
+	DRV_TYPE_GEOFENCE	= 5,
+	DRV_TYPE_EM_BLE		= 6,
 	CONAP_SCP_DRV_NUM
 };
 
@@ -31,6 +35,12 @@ struct conap_scp_drv_cb {
 	/* notify was resetted */
 	void (*conap_scp_state_notify_cb)(int state);
 };
+
+/*
+ * 1: ready
+ * 0: not ready
+ */
+int conap_scp_is_ready(void);
 
 /*
  * >= 0: success
@@ -60,5 +70,8 @@ int conap_scp_send_message(enum conap_scp_drv_type type,
  */
 int conap_scp_is_drv_ready(enum conap_scp_drv_type type);
 
+int conap_scp_dfd_cmd_handler(uint8_t drv_type, uint32_t param0, uint32_t param1);
+int conap_scp_dfd_clr_buf_handler(void);
+int conap_scp_dfd_get_value_info(phys_addr_t *addr, uint32_t *size);
 
 #endif

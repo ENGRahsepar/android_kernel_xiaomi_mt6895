@@ -30,6 +30,9 @@
 #define MAX_DEBUG_WRITE_INPUT 256
 #define CODEC_SYS_DEBUG_SIZE (1024 * 32)
 
+static unsigned int bypass_vant18;
+static unsigned int bypass_zcd;
+
 static ssize_t mt6369_codec_sysfs_read(struct file *filep, struct kobject *kobj,
 				       struct bin_attribute *attr,
 				       char *buf, loff_t offset, size_t size);
@@ -68,8 +71,15 @@ EXPORT_SYMBOL_GPL(mt6369_set_mtkaif_protocol);
 static void mt6369_set_playback_gpio(struct mt6369_priv *priv)
 {
 	/* set gpio mosi mode, clk / data / sync */
-	regmap_write(priv->regmap, MT6369_GPIO_MODE4_CLR, 0x38);
-	regmap_write(priv->regmap, MT6369_GPIO_MODE4_SET, 0x8);
+	unsigned int reg_value = 0;
+
+	regmap_read(priv->regmap, MT6369_GPIO_MODE4, &reg_value);
+	/* only reset the IO mode if necessary */
+	if ((reg_value & 0x38) != 0x8) {
+		regmap_write(priv->regmap, MT6369_GPIO_MODE4_CLR, 0x38);
+		regmap_write(priv->regmap, MT6369_GPIO_MODE4_SET, 0x8);
+	}
+
 	regmap_write(priv->regmap, MT6369_GPIO_MODE5_CLR, 0x3f);
 	regmap_write(priv->regmap, MT6369_GPIO_MODE5_SET, 0x9);
 	regmap_write(priv->regmap, MT6369_GPIO_MODE6_CLR, 0x7);
@@ -111,8 +121,8 @@ static void  mt6369_set_vow_gpio(struct mt6369_priv *priv)
 {
 	/* vow gpio set (data) */
 	/* vow gpio set (clock) */
-	regmap_write(priv->regmap, MT6369_GPIO_MODE8_CLR, 0x3f);
-	regmap_write(priv->regmap, MT6369_GPIO_MODE8_SET, 0x24);
+	regmap_write(priv->regmap, MT6369_GPIO_MODE7_CLR, 0x3f);
+	regmap_write(priv->regmap, MT6369_GPIO_MODE7_SET, 0x24);
 }
 
 static void mt6369_reset_vow_gpio(struct mt6369_priv *priv)
@@ -125,15 +135,15 @@ static void mt6369_reset_vow_gpio(struct mt6369_priv *priv)
 	 */
 	/* vow gpio clear (data) */
 	/* vow gpio clear (clock) */
-	regmap_write(priv->regmap, MT6369_GPIO_MODE8_CLR, 0x3f);
+	regmap_write(priv->regmap, MT6369_GPIO_MODE7_CLR, 0x3f);
 
 	regmap_update_bits(priv->regmap, MT6369_GPIO_DIR1,
+			   0x1 << 6, 0x0);
+	regmap_update_bits(priv->regmap, MT6369_GPIO_DIR1,
 			   0x1 << 7, 0x0);
-	regmap_update_bits(priv->regmap, MT6369_GPIO_DIR2,
-			   0x1 << 0, 0x0);
 }
 
-/* use only when doing mtkaif calibraiton at the boot time */
+/* use only when doing mtkaif calibration at the boot time */
 static void mt6369_set_clksq(struct mt6369_priv *priv, bool enable)
 {
 	/* Enable/disable CLKSQ 26MHz */
@@ -142,7 +152,7 @@ static void mt6369_set_clksq(struct mt6369_priv *priv, bool enable)
 			   (enable ? 1 : 0) << RG_CLKSQ_EN_SFT);
 }
 
-/* use only when doing mtkaif calibraiton at the boot time */
+/* use only when doing mtkaif calibration at the boot time */
 static void mt6369_set_aud_global_bias(struct mt6369_priv *priv, bool enable)
 {
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON24,
@@ -150,7 +160,7 @@ static void mt6369_set_aud_global_bias(struct mt6369_priv *priv, bool enable)
 			   (enable ? 0 : 1) << RG_AUDGLB_PWRDN_VA28_SFT);
 }
 
-/* use only when doing mtkaif calibraiton at the boot time */
+/* use only when doing mtkaif calibration at the boot time */
 static void mt6369_set_topck(struct mt6369_priv *priv, bool enable)
 {
 	regmap_update_bits(priv->regmap, MT6369_AUD_TOP_CKPDN_CON0,
@@ -294,27 +304,56 @@ void mt6369_set_mtkaif_calibration_phase(struct snd_soc_component *cmpnt,
 }
 EXPORT_SYMBOL_GPL(mt6369_set_mtkaif_calibration_phase);
 
-/* dl pga gain */
-static const char *const dl_pga_gain[] = {
-	"8Db", "7Db", "6Db", "5Db", "4Db",
-	"3Db", "2Db", "1Db", "0Db", "-1Db",
-	"-2Db", "-3Db", "-4Db", "-5Db", "-6Db",
-	"-7Db", "-8Db", "-9Db", "-10Db", "-40Db"
-};
-
-static const char *const hp_dl_pga_gain[] = {
-	"8Db", "7Db", "6Db", "5Db", "4Db",
-	"3Db", "2Db", "1Db", "0Db", "-1Db",
-	"-2Db", "-3Db", "-4Db", "-5Db", "-6Db",
-	"-7Db", "-8Db", "-9Db", "-10Db", "-11Db",
-	"-12Db", "-13Db", "-14Db", "-15Db", "-16Db",
-	"-17Db", "-18Db", "-19Db", "-20Db", "-21Db",
-	"-22Db", "-40Db"
-};
-
-static void zcd_disable(struct mt6369_priv *priv)
+static void zcd_enable(struct mt6369_priv *priv, bool enable, int device)
 {
-	regmap_write(priv->regmap, MT6369_ZCD_CON0, 0x0);
+	dev_info(priv->dev, "%s(), enable: %d, device: %d\n",
+			 __func__, enable, device);
+	if(bypass_zcd) {
+		dev_info(priv->dev, "%s(), bypass zcd enable\n",__func__);
+		enable = 0;
+	}
+	if (enable) {
+		switch (device) {
+		case DEVICE_RCV:
+			regmap_update_bits(priv->regmap,
+					   MT6369_AUDDEC_ANA_CON20,
+					   RG_AUDZCDMUXSEL_VAUDP15_MASK_SFT,
+					   0x2 << RG_AUDZCDMUXSEL_VAUDP15_SFT);
+			break;
+		case DEVICE_LO:
+			regmap_update_bits(priv->regmap,
+					   MT6369_AUDDEC_ANA_CON20,
+					   RG_AUDZCDMUXSEL_VAUDP15_MASK_SFT,
+					   0x0 << RG_AUDZCDMUXSEL_VAUDP15_SFT);
+			break;
+		case DEVICE_HP:
+		default:
+			regmap_update_bits(priv->regmap,
+					   MT6369_AUDDEC_ANA_CON20,
+					   RG_AUDZCDMUXSEL_VAUDP15_MASK_SFT,
+					   0x1 << RG_AUDZCDMUXSEL_VAUDP15_SFT);
+			break;
+		}
+		/* Enable ZCD, for minimize pop noise */
+		/* timeout, 1 = 5ms, 0 = 30ms */
+		regmap_update_bits(priv->regmap, MT6369_ZCD_CON0,
+				   RG_AUDZCDTIMEOUTMODESEL_MASK_SFT,
+				   0x0 << RG_AUDZCDTIMEOUTMODESEL_SFT);
+		regmap_update_bits(priv->regmap, MT6369_ZCD_CON0,
+				   RG_AUDZCDGAINSTEPSIZE_MASK_SFT,
+				   0x0 << RG_AUDZCDGAINSTEPSIZE_SFT);
+		regmap_update_bits(priv->regmap, MT6369_ZCD_CON0,
+				   RG_AUDZCDGAINSTEPTIME_MASK_SFT,
+				   0x5 << RG_AUDZCDGAINSTEPTIME_SFT);
+		regmap_update_bits(priv->regmap, MT6369_ZCD_CON0,
+				   RG_AUDZCDENABLE_MASK_SFT,
+				   0x1 << RG_AUDZCDENABLE_SFT);
+	} else {
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON20,
+				   RG_AUDZCDMUXSEL_VAUDP15_MASK_SFT,
+				   0x4 << RG_AUDZCDMUXSEL_VAUDP15_SFT);
+		regmap_write(priv->regmap, MT6369_ZCD_CON0, 0x0);
+	}
 }
 
 static void hp_main_output_ramp(struct mt6369_priv *priv, bool up)
@@ -372,7 +411,7 @@ static int hp_gain_ctl_select(struct mt6369_priv *priv,
 			      unsigned int hp_gain_ctl)
 {
 	if (hp_gain_ctl >= HP_GAIN_CTL_NUM) {
-		dev_warn(priv->dev, "%s(), hp_gain_ctl %d invalid\n",
+		dev_info(priv->dev, "%s(), hp_gain_ctl %d invalid\n",
 			 __func__, hp_gain_ctl);
 		return -EINVAL;
 	}
@@ -390,7 +429,7 @@ static int hp_gain_ctl_select(struct mt6369_priv *priv,
 
 static bool is_valid_hp_pga_idx(int reg_idx)
 {
-	return (reg_idx >= DL_GAIN_8DB && reg_idx <= DL_GAIN_N_22DB) ||
+	return (reg_idx >= DL_GAIN_8DB && reg_idx <= DL_GAIN_N_10DB) ||
 	       reg_idx == DL_GAIN_N_40DB;
 }
 
@@ -400,7 +439,7 @@ static void headset_volume_ramp(struct mt6369_priv *priv,
 	int offset = 0, count = 1, reg_idx;
 
 	if (!is_valid_hp_pga_idx(from) || !is_valid_hp_pga_idx(to)) {
-		dev_warn(priv->dev, "%s(), volume index is not valid, from %d, to %d\n",
+		dev_info(priv->dev, "%s(), volume index is not valid, from %d, to %d\n",
 			 __func__, from, to);
 		return;
 	}
@@ -449,6 +488,92 @@ static int dmic_used_get(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT)
+
+static int vow_pbuf_ch_get(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int pbuf_active = 0; // no use
+
+	ucontrol->value.integer.value[0] = pbuf_active;
+
+	return 0;
+}
+
+static int vow_codec_type_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int codec_type = VOW_SCP_FIFO;
+
+	ucontrol->value.integer.value[0] = codec_type;
+
+	return 0;
+}
+
+static int vow_cic_type_get(struct snd_kcontrol *kcontrol,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	unsigned int vow_cic_type = 0; // VOW Legacy CIC
+
+	ucontrol->value.integer.value[0] = vow_cic_type;
+
+	return 0;
+}
+
+#endif
+
+static int mt6369_snd_soc_put_volsw(struct snd_kcontrol *kcontrol,
+				    struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+	unsigned int reg = mc->reg;
+	unsigned int reg2 = mc->rreg;
+	unsigned int shift = mc->shift;
+	unsigned int rshift = mc->rshift;
+	int max = mc->max;
+	int min = mc->min;
+	unsigned int sign_bit = mc->sign_bit;
+	unsigned int mask = (1 << fls(max)) - 1;
+	unsigned int invert = mc->invert;
+	int err;
+	bool type_2r = false;
+	unsigned int val2 = 0;
+	unsigned int val, val_mask;
+
+	if (sign_bit)
+		mask = BIT(sign_bit + 1) - 1;
+
+	val = ucontrol->value.integer.value[0];
+	val = (val + min) & mask;
+	if (invert)
+		val = max - val;
+	val_mask = mask << shift;
+	val = val << shift;
+	if (snd_soc_volsw_is_stereo(mc)) {
+		val2 = ucontrol->value.integer.value[1];
+		val2 = (val2 + min) & mask;
+		if (invert)
+			val2 = max - val2;
+		if (reg == reg2) {
+			val_mask |= mask << rshift;
+			val |= val2 << rshift;
+		} else {
+			val2 = val2 << shift;
+			type_2r = true;
+		}
+	}
+	err = snd_soc_component_update_bits(component, reg, val_mask, val);
+	if (err < 0)
+		return err;
+
+	if (type_2r)
+		err = snd_soc_component_update_bits(component, reg2, val_mask, val2);
+
+	return err;
+}
+
 static int mt6369_put_volsw(struct snd_kcontrol *kcontrol,
 			    struct snd_ctl_elem_value *ucontrol)
 {
@@ -459,9 +584,20 @@ static int mt6369_put_volsw(struct snd_kcontrol *kcontrol,
 		(struct soc_mixer_control *)kcontrol->private_value;
 	unsigned int reg = 0;
 	int index = ucontrol->value.integer.value[0];
-	int ret;
+	int indexr = ucontrol->value.integer.value[1];
+	int ret = 0;
 
-	ret = snd_soc_put_volsw(kcontrol, ucontrol);
+	/* prevent hp_disable between L/R hp volume setting */
+	if (index == 0x1f) {
+		dev_info(priv->dev, "%s(), name %s, set index = %x, index fail, align R channel index = %x\n",
+		 __func__, kcontrol->id.name, index, indexr);
+
+		ucontrol->value.integer.value[0] = ucontrol->value.integer.value[1];
+		index = ucontrol->value.integer.value[0];
+	}
+
+
+	ret = mt6369_snd_soc_put_volsw(kcontrol, ucontrol);
 	if (ret < 0)
 		return ret;
 
@@ -509,14 +645,14 @@ static int mt6369_put_volsw(struct snd_kcontrol *kcontrol,
 	return ret;
 }
 
-static const DECLARE_TLV_DB_SCALE(hp_playback_tlv, -2200, 100, 0);
+static const DECLARE_TLV_DB_SCALE(hp_playback_tlv, -1000, 100, 0);
 static const DECLARE_TLV_DB_SCALE(playback_tlv, -1000, 100, 0);
 static const DECLARE_TLV_DB_SCALE(capture_tlv, 0, 600, 0);
 
 static const struct snd_kcontrol_new mt6369_snd_controls[] = {
 	/* dl pga gain */
 	SOC_DOUBLE_R_EXT_TLV("Headset Volume",
-			   MT6369_ZCD_CON3, MT6369_ZCD_CON4, 0, 0x1E, 0,
+			   MT6369_ZCD_CON3, MT6369_ZCD_CON4, 0, 0x12, 0,
 			   snd_soc_get_volsw, mt6369_put_volsw,
 			   hp_playback_tlv),
 	SOC_DOUBLE_R_EXT_TLV("Lineout Volume",
@@ -561,6 +697,7 @@ static const char *const hp_in_mux_map[] = {
 	"Audio Playback",
 	"Test Mode",
 	"HP Impedance",
+	"Loud DualSPK Playback",
 };
 
 static int hp_in_mux_map_value[] = {
@@ -569,6 +706,7 @@ static int hp_in_mux_map_value[] = {
 	HP_MUX_HP,
 	HP_MUX_TEST_MODE,
 	HP_MUX_HP_IMPEDANCE,
+	HP_MUX_HP_DUALSPK,
 };
 
 static SOC_VALUE_ENUM_SINGLE_DECL(hpl_in_mux_map_enum,
@@ -1022,8 +1160,8 @@ static void mtk_hp_enable(struct mt6369_priv *priv)
 			0x1 << RG_NVREG_EN_VAUDP15_SFT);
 	usleep_range(100, 120);
 
-	/* Disable AUD_ZCD */
-	zcd_disable(priv);
+	/* Enable AUD_ZCD */
+	zcd_enable(priv, true, DEVICE_HP);
 
 	/* Disable headphone short-circuit protection */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON1, 0x30);
@@ -1101,7 +1239,8 @@ static void mtk_hp_enable(struct mt6369_priv *priv)
 
 	if (priv->mux_select[MUX_HP_L] == HP_MUX_HPSPK) {
 		/* HP IVBUF (Vin path) de-gain enable: -12dB */
-		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON18, 0x4);
+		if (priv->apply_n12db_gain)
+			regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON18, 0x4);
 		/* Disable LO short-circuit protection */
 		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON12, 0x10);
 		/* Set LO DR bias current optimization, 010: 6uA */
@@ -1112,9 +1251,11 @@ static void mtk_hp_enable(struct mt6369_priv *priv)
 		/* Set LO STB enhance circuits */
 		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON13, 0x1);
 
-		/* Set LO gain to 0DB */
-		regmap_write(priv->regmap, MT6369_ZCD_CON1, DL_GAIN_0DB);
-		regmap_write(priv->regmap, MT6369_ZCD_CON2, DL_GAIN_0DB);
+		/* Set LO gain to normal gain */
+		regmap_write(priv->regmap, MT6369_ZCD_CON1,
+						priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTL]);
+		regmap_write(priv->regmap, MT6369_ZCD_CON2,
+						priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTR]);
 
 		/* Enable LO driver bias circuits */
 		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON12, 0x12);
@@ -1131,15 +1272,6 @@ static void mtk_hp_enable(struct mt6369_priv *priv)
 	/* Enable low-noise mode of DAC */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0x1, 0x1);
 	usleep_range(100, 120);
-
-	/* Switch HPL MUX to audio DAC */
-	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
-			RG_AUDHPLMUXINPUTSEL_VAUDP15_MASK_SFT,
-			2 << RG_AUDHPLMUXINPUTSEL_VAUDP15_SFT);
-	/* Switch HPR MUX to audio DAC */
-	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
-			RG_AUDHPRMUXINPUTSEL_VAUDP15_MASK_SFT,
-			2 << RG_AUDHPRMUXINPUTSEL_VAUDP15_SFT);
 
 	if (priv->mux_select[MUX_HP_L] == HP_MUX_HPSPK) {
 		/* Switch LOL MUX to audio DACL */
@@ -1166,7 +1298,7 @@ static void mtk_hp_enable(struct mt6369_priv *priv)
 		if (priv->ops.set_adda_predistortion) {
 			priv->ops.set_adda_predistortion(priv->hp_impedance);
 		} else {
-			dev_warn(priv->dev, "%s(), set_adda_predistortion ops not ready\n",
+			dev_info(priv->dev, "%s(), set_adda_predistortion ops not ready\n",
 				 __func__);
 		}
 	}
@@ -1229,7 +1361,10 @@ static void mtk_hp_disable(struct mt6369_priv *priv)
 	/* decrease HPL/R gain to normal gain step by step */
 	headset_volume_ramp(priv,
 			    priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTL],
-			    DL_GAIN_N_22DB);
+			    DL_GAIN_N_10DB);
+
+	/* set HP aux feedback loop gain to max */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON17, 0xf2);
 
 	/* Enable HP aux feedback loop */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xff);
@@ -1272,7 +1407,7 @@ static void mtk_hp_disable(struct mt6369_priv *priv)
 			   0x3 << 2, 0x0);
 
 	/* Disable AUD_ZCD */
-	zcd_disable(priv);
+	zcd_enable(priv, false, DEVICE_HP);
 
 
 	/* Set HPL/HPR gain to mute */
@@ -1286,7 +1421,7 @@ static void mtk_hp_disable(struct mt6369_priv *priv)
 
 	/* Set HP CMFB gate rstb */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON8,
-			   0x1 << 6, 0x0);
+			   0x1 << 6, 0x0 << 6);
 	/* disable Pull-down HPL/R to AVSS28_AUD */
 	hp_pull_down(priv, false);
 
@@ -1294,10 +1429,286 @@ static void mtk_hp_disable(struct mt6369_priv *priv)
 		if (priv->ops.set_adda_predistortion) {
 			priv->ops.set_adda_predistortion(0);
 		} else {
-			dev_warn(priv->dev, "%s(), set_adda_predistortion ops not ready\n",
+			dev_info(priv->dev, "%s(), set_adda_predistortion ops not ready\n",
 				 __func__);
 		}
 	}
+}
+
+static int mtk_hp_dual_spk_enable(struct mt6369_priv *priv)
+{
+	dev_info(priv->dev, "+%s()\n", __func__);
+
+	/* Pull-down HPL/R to AVSS28_AUD */
+	hp_pull_down(priv, true);
+	/* release HP CMFB gate rstb */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON8,
+			0x1 << 6, 0x1 << 6);
+
+	/* Enable AUD_ZCD */
+	zcd_enable(priv, true, DEVICE_HP);
+
+	/* Disable headphone short-circuit protection */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
+		RG_AUDHPLSCDISABLE_VAUDP15_MASK_SFT,
+		0x1 << RG_AUDHPLSCDISABLE_VAUDP15_SFT);
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
+		RG_AUDHPRSCDISABLE_VAUDP15_MASK_SFT,
+		0x1 << RG_AUDHPRSCDISABLE_VAUDP15_SFT);
+
+	/* Enable IBIST */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON22, 0x2);
+	/* Set HP DR bias current optimization, 010: 6uA */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON21, 0x22);
+	/* Set HP & ZCD bias current optimization */
+	/* 01: ZCD: 4uA, HP/HS/LO: 5uA */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON23, 0x55);
+	/* Set HPP/N STB enhance circuits */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON4, 0x33);
+	/* Enable HP aux output stage */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			0xff, 0x0c);
+	/* Enable HP aux feedback loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			0xff, 0x3c);
+	/* Enable HP aux CMFB loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON17,
+			0xff, 0x0c);
+	/* Enable HP driver bias circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
+			0xf0, 0xc0);
+	/* Enable HP driver core circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
+			0xf0, 0xf0);
+	/* Short HP main output to HP aux output stage */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			0xff, 0xfc);
+	/* Enable HP main CMFB loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON17,
+			0xff, 0x0e);
+	/* Disable HP aux CMFB loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON17,
+			0xff, 0x02);
+	/* Select CMFB resistor bulk to AC mode */
+	/* Selec HS/LO cap size (6.5pF default) */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON18, 0x0);
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON19, 0x0);
+	/* Enable HP main output stage */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			0xff, 0xff);
+	/* Enable HPR/L main output stage step by step */
+	hp_main_output_ramp(priv, true);
+	/* Reduce HP aux feedback loop gain step by step */
+	hp_aux_feedback_loop_gain_ramp(priv, true);
+	/* Disable HP aux feedback loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			0xff, 0xcf);
+	/* apply volume setting */
+	headset_volume_ramp(priv,
+			DL_GAIN_N_10DB,
+			priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTL]);
+	/* Disable HP aux output stage */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			0xff, 0xc3);
+	/* Unshort HP main output to HP aux output stage */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			0xff, 0x03);
+
+	/* HP IVBUF (Vin path) de-gain enable: -12dB */
+	if (priv->apply_n12db_gain)
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON18, 0xff, 0x4);
+
+	/* Disable lineout short-ckt protection */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
+			RG_AUDLOLSCDISABLE_VAUDP15_MASK_SFT,
+			0x1 << RG_AUDLOLSCDISABLE_VAUDP15_SFT);
+	/* Set LO STB enhance circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON13,
+			RG_LOOUTPUTSTBENH_VAUDP15_MASK_SFT,
+			0x1 << RG_LOOUTPUTSTBENH_VAUDP15_SFT);
+	/* Set LOL gain to normal gain step by step */
+	regmap_write(priv->regmap, MT6369_ZCD_CON1,
+			priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTL]);
+	/* Enable LO driver bias circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
+			0xff, 0x12);
+	/* Enable LO driver core circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
+			0xff, 0x13);
+
+	/* Disable handset short-ckt protection */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
+			RG_AUDHSSCDISABLE_VAUDP15_MASK_SFT,
+			0x1 << RG_AUDHSSCDISABLE_VAUDP15_SFT);
+	/* Set HS STB enhance circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
+			RG_HSOUTPUTSTBENH_VAUDP15_MASK_SFT,
+			0x1 << RG_HSOUTPUTSTBENH_VAUDP15_SFT);
+	/* Set HS gain to normal gain step by step */
+	regmap_write(priv->regmap, MT6369_ZCD_CON5,
+			priv->ana_gain[AUDIO_ANALOG_VOLUME_HSOUTL]);
+	/* Enable HS driver bias circuits */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON10, 0x92);
+	/* Enable HS driver core circuits */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON10, 0x93);
+	usleep_range(100, 150);
+
+	/* Enable AUD_CLK */
+	mt6369_set_decoder_clk(priv, true);
+	/* Enable Audio DAC  */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0xff);
+	/* Enable low-noise mode of DAC */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0x1);
+	usleep_range(100, 150);
+
+	/* Switch HS MUX to audio DAC L */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
+			RG_AUDHSMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x2 << RG_AUDHSMUXINPUTSEL_VAUDP15_SFT);
+	/* Switch LOL MUX to audio DAC R */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
+			RG_AUDLOLMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x1 << RG_AUDLOLMUXINPUTSEL_VAUDP15_SFT);
+
+	/* Switch HPL MUX to HS */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
+			RG_AUDHPLMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x3 << RG_AUDHPLMUXINPUTSEL_VAUDP15_SFT);
+	/* Switch HPR MUX to LOL */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
+			RG_AUDHPRMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x1 << RG_AUDHPRMUXINPUTSEL_VAUDP15_SFT);
+
+	/* Disable AUD_ZCD */
+	zcd_enable(priv, false, DEVICE_HP);
+	/* Disable Pull-down HPL/R to AVSS28_AUD */
+	hp_pull_down(priv, false);
+
+	return 0;
+}
+
+
+static int mtk_hp_dual_spk_disable(struct mt6369_priv *priv)
+{
+	dev_info(priv->dev, "+%s()\n", __func__);
+
+	/* Pull-down HPL/R to AVSS28_AUD */
+	hp_pull_down(priv, true);
+
+	/* HPR/HPL mux to open */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
+			RG_AUDHPLMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x0 << RG_AUDHPLMUXINPUTSEL_VAUDP15_SFT);
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
+			RG_AUDHPRMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x0 << RG_AUDHPRMUXINPUTSEL_VAUDP15_SFT);
+
+	/* Switch HS MUX to open */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
+			RG_AUDHSMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x0 << RG_AUDHSMUXINPUTSEL_VAUDP15_SFT);
+	/* Switch LOL MUX to open */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
+			RG_AUDLOLMUXINPUTSEL_VAUDP15_MASK_SFT,
+			0x0 << RG_AUDLOLMUXINPUTSEL_VAUDP15_SFT);
+
+	/* Disable low-noise mode of DAC */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0xff, 0x0);
+	/* Disable Audio DAC */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0xf, 0x0);
+	/* Disable AUD_CLK */
+	mt6369_set_decoder_clk(priv, false);
+
+	/* Disable LO driver bias circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
+			RG_AUDLOLPWRUP_IBIAS_VAUDP15_MASK_SFT,
+			0x0 << RG_AUDLOLPWRUP_IBIAS_VAUDP15_SFT);
+	/* Disable LO driver core circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
+			RG_AUDLOLPWRUP_VAUDP15_MASK_SFT,
+			0x0 << RG_AUDLOLPWRUP_VAUDP15_SFT);
+	/* Disable LO STB enhance circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON13,
+			RG_LOOUTPUTSTBENH_VAUDP15_MASK_SFT,
+			0x0 << RG_LOOUTPUTSTBENH_VAUDP15_SFT);
+	/* Set LOL gain to mute */
+	regmap_write(priv->regmap, MT6369_ZCD_CON1, DL_GAIN_N_40DB);
+
+	/* HP IVBUF(Vin path) de-gain Disable: -12db */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON18, 0x0);
+
+	/* Disable HS driver bias circuits */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON10, 0x91);
+	/* Disable HS driver core circuits */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON10, 0x90);
+	/* Disable HS STB enhance circuits */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
+			RG_HSOUTPUTSTBENH_VAUDP15_MASK_SFT,
+			0x0 << RG_HSOUTPUTSTBENH_VAUDP15_SFT);
+	/* Set HS gain to mute */
+	regmap_write(priv->regmap, MT6369_ZCD_CON5, DL_GAIN_N_40DB);
+
+	/* Short HP main output to HP aux output stage */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xc3);
+	/* Enable HP aux output stage*/
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xcf);
+
+	/* decrease HPL/R gain to -10db step by step */
+	headset_volume_ramp(priv,
+			priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTL],
+			DL_GAIN_N_10DB);
+	/* set HP aux feedback loop gain to max */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON17,
+			0xff, 0xf2);
+	/* Enable HP aux feedback loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			   0xff, 0xff);
+	/* Reduce HP aux feedback loop gain */
+	hp_aux_feedback_loop_gain_ramp(priv, false);
+
+	/* decrease HPR/L main output stage step by step */
+	hp_main_output_ramp(priv, false);
+
+	/* Disable HP main output stage */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0x3, 0x0);
+	/* Enable HP aux CMFB loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON17,
+			0x0f, 0x0e);
+	/* Disable HP main CMFB loop */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON17,
+			0x0f, 0x0c);
+	/* Unshort HP main output to HP aux output stage */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			RG_HPLSHORT2HPLAUX_EN_VAUDP15_MASK_SFT,
+			0x0 << RG_HPLSHORT2HPLAUX_EN_VAUDP15_SFT);
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON2,
+			RG_HPRSHORT2HPRAUX_EN_VAUDP15_MASK_SFT,
+			0x0 << RG_HPRSHORT2HPRAUX_EN_VAUDP15_SFT);
+	/* Disable HP driver core circuits */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0xc0);
+	/* Disable HP driver bias circuits */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0x0);
+	/* Disable HP aux CMFB loop */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON17, 0x0);
+	/* Open HP aux feedback loop */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xc);
+	/* Disable HP aux output stage */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0x0);
+
+	/* Set HPL/HPR gain to mute */
+	regmap_write(priv->regmap, MT6369_ZCD_CON3, DL_GAIN_N_40DB);
+	regmap_write(priv->regmap, MT6369_ZCD_CON4, DL_GAIN_N_40DB);
+	/* Increase ESD resistance of AU_REFN */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON5,
+			0xff, 0x0);
+
+	/* Set HP CMFB gate rstb */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON8,
+			   0x1 << 6, 0x0 << 6);
+	/* disable Pull-down HPL/R to AVSS28_AUD */
+	hp_pull_down(priv, false);
+
+	return 0;
 }
 
 static int mtk_hp_impedance_enable(struct mt6369_priv *priv)
@@ -1308,9 +1719,6 @@ static int mtk_hp_impedance_enable(struct mt6369_priv *priv)
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON4,
 			   RG_HPLOUTPUTSTBENH_VAUDP15_MASK_SFT, 0x0);
 
-	/* Disable Pull-down HPL/R to AVSS28_AUD */
-	hp_pull_down(priv, false);
-
 	/* Disable HP aux CMFB loop */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON17, 0xc, 0x0);
 
@@ -1320,6 +1728,9 @@ static int mtk_hp_impedance_enable(struct mt6369_priv *priv)
 	/* Enable Audio L channel DAC */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0x9);
 
+	/* Enable Trim buffer VA28 reference */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0x2, 0x2);
+
 	/* Enable HPDET circuit, */
 	/* select DACLP as HPDET input and HPR as HPDET output */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON15, 0x19);
@@ -1328,6 +1739,9 @@ static int mtk_hp_impedance_enable(struct mt6369_priv *priv)
 	/* Set TRIMBUF gain as 18dB */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON14, 0x72);
 
+	/* Enable AUD_ZCD */
+	zcd_enable(priv, true, DEVICE_HP);
+
 	return 0;
 }
 
@@ -1335,6 +1749,9 @@ static int mtk_hp_impedance_disable(struct mt6369_priv *priv)
 {
 	/* Disable HPDET circuit, select OPEN as HPDET input */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON15, 0x0);
+
+	/* Disable Trim buffer VA28 reference */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0x2, 0x0);
 
 	/* Disable Audio DAC */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
@@ -1355,6 +1772,9 @@ static int mtk_hp_impedance_disable(struct mt6369_priv *priv)
 	/* from accdet request */
 	mt6369_accdet_modify_vref_volt();
 #endif
+
+	/* Disable AUD_ZCD */
+	zcd_enable(priv, false, DEVICE_HP);
 	return 0;
 }
 
@@ -1376,7 +1796,7 @@ static int mt_hp_event(struct snd_soc_dapm_widget *w,
 		if (priv->dev_counter[device] > 1)
 			break;  /* already enabled, do nothing */
 		else if (priv->dev_counter[device] <= 0)
-			dev_warn(priv->dev, "%s(), dev_counter[DEV_HP] %d <= 0\n",
+			dev_info(priv->dev, "%s(), dev_counter[DEV_HP] %d <= 0\n",
 				 __func__,
 				 priv->dev_counter[device]);
 
@@ -1384,6 +1804,8 @@ static int mt_hp_event(struct snd_soc_dapm_widget *w,
 
 		if (mux == HP_MUX_HP || mux == HP_MUX_HPSPK)
 			mtk_hp_enable(priv);
+		else if (mux == HP_MUX_HP_DUALSPK)
+			mtk_hp_dual_spk_enable(priv);
 		else if (mux == HP_MUX_HP_IMPEDANCE)
 			mtk_hp_impedance_enable(priv);
 		break;
@@ -1392,7 +1814,7 @@ static int mt_hp_event(struct snd_soc_dapm_widget *w,
 		if (priv->dev_counter[device] > 0)
 			break;  /* still being used, don't close */
 		else if (priv->dev_counter[device] < 0) {
-			dev_warn(priv->dev, "%s(), dev_counter[DEV_HP] %d < 0\n",
+			dev_info(priv->dev, "%s(), dev_counter[DEV_HP] %d < 0\n",
 				 __func__,
 				 priv->dev_counter[device]);
 			priv->dev_counter[device] = 0;
@@ -1402,6 +1824,8 @@ static int mt_hp_event(struct snd_soc_dapm_widget *w,
 		if (priv->mux_select[MUX_HP_L] == HP_MUX_HP ||
 		    priv->mux_select[MUX_HP_L] == HP_MUX_HPSPK)
 			mtk_hp_disable(priv);
+		else if (priv->mux_select[MUX_HP_L] == HP_MUX_HP_DUALSPK)
+			mtk_hp_dual_spk_disable(priv);
 		else if (priv->mux_select[MUX_HP_L] == HP_MUX_HP_IMPEDANCE)
 			mtk_hp_impedance_disable(priv);
 
@@ -1461,9 +1885,6 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
 				0x1 << RG_NVREG_EN_VAUDP15_SFT);
 		usleep_range(100, 120);
 
-		/* Disable AUD_ZCD */
-		zcd_disable(priv);
-
 		/* Disable handset short-circuit protection */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
 			   RG_AUDHSSCDISABLE_VAUDP15_MASK_SFT,
@@ -1515,22 +1936,29 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
 		/* Enable AUD_CLK */
 		mt6369_set_decoder_clk(priv, true);
 
-		/* Enable Audio DAC  */
-		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0x9);
+		/* Enable Audio DAC L  */
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
+				RG_AUDDACLPWRUP_VAUDP15_MASK_SFT |
+				RG_AUD_DAC_PWL_UP_VA28_MASK_SFT, 0x9);
 		/* Enable low-noise mode of DAC */
 		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0x1);
-		/* Switch HS MUX to audio DAC */
-		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON10, 0x9b);
+		/* Switch HS MUX to audio DAC L */
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
+				RG_AUDHSMUXINPUTSEL_VAUDP15_MASK_SFT,
+				0x2 << RG_AUDHSMUXINPUTSEL_VAUDP15_SFT);
+		/* Enable AUD_ZCD */
+		zcd_enable(priv, true, DEVICE_RCV);
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 		/* HS mux to open */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
 				   RG_AUDHSMUXINPUTSEL_VAUDP15_MASK_SFT,
-				   RCV_MUX_OPEN);
+				   RCV_MUX_OPEN << RG_AUDHSMUXINPUTSEL_VAUDP15_SFT);
 
-		/* Disable Audio DAC */
+		/* Disable Audio DAC L */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
-				   0xf, 0x0);
+				   RG_AUDDACLPWRUP_VAUDP15_MASK_SFT |
+				   RG_AUD_DAC_PWL_UP_VA28_MASK_SFT, 0x0);
 
 		/* Disable AUD_CLK */
 		mt6369_set_decoder_clk(priv, false);
@@ -1545,6 +1973,8 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
 		/* Disable HS driver bias circuits */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON10,
 				   RG_AUDHSPWRUP_IBIAS_VAUDP15_MASK_SFT, 0x0);
+		/* Disable AUD_ZCD */
+		zcd_enable(priv, false, DEVICE_RCV);
 		break;
 	default:
 		break;
@@ -1600,9 +2030,6 @@ static int mt_lo_event(struct snd_soc_dapm_widget *w,
 				0x1 << RG_NVREG_EN_VAUDP15_SFT);
 		usleep_range(100, 120);
 
-		/* Disable AUD_ZCD */
-		zcd_disable(priv);
-
 		/* Disable LO short-circuit protection */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
 				RG_AUDLOLSCDISABLE_VAUDP15_MASK_SFT,
@@ -1648,14 +2075,18 @@ static int mt_lo_event(struct snd_soc_dapm_widget *w,
 		/* Enable AUD_CLK */
 		mt6369_set_decoder_clk(priv, true);
 
+		/* Enable Audio DAC R */
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
+				RG_AUDDACRPWRUP_VAUDP15_MASK_SFT |
+				RG_AUD_DAC_PWR_UP_VA28_MASK_SFT, 0x6);
 		/* Enable low-noise mode of DAC */
 		regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0x1);
-		usleep_range(100, 120);
-		/* Switch LOL MUX to DACL */
+		/* Switch LOL MUX to DACR */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
 				RG_AUDLOLMUXINPUTSEL_VAUDP15_MASK_SFT,
-				2 << RG_AUDLOLMUXINPUTSEL_VAUDP15_SFT);
-
+				0x1 << RG_AUDLOLMUXINPUTSEL_VAUDP15_SFT);
+		/* Enable AUD_ZCD */
+		zcd_enable(priv, true, DEVICE_LO);
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 		/* Switch LOL MUX to open */
@@ -1675,9 +2106,10 @@ static int mt_lo_event(struct snd_soc_dapm_widget *w,
 					   0x3 << 6, 0x0);
 		}
 
-		/* Disable Audio DAC */
+		/* Disable Audio DAC R */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
-				   0x0f, 0x0);
+				   RG_AUDDACRPWRUP_VAUDP15_MASK_SFT |
+				   RG_AUD_DAC_PWR_UP_VA28_MASK_SFT, 0x0);
 
 		/* Disable AUD_CLK */
 		mt6369_set_decoder_clk(priv, false);
@@ -1693,6 +2125,8 @@ static int mt_lo_event(struct snd_soc_dapm_widget *w,
 		/* Disable LO driver bias circuits */
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON12,
 				   RG_AUDLOLPWRUP_IBIAS_VAUDP15_MASK_SFT, 0x0);
+		/* Disable AUD_ZCD */
+		zcd_enable(priv, false, DEVICE_LO);
 		break;
 	default:
 		break;
@@ -1714,7 +2148,7 @@ static int mt_adc_clk_gen_event(struct snd_soc_dapm_widget *w,
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
 		/* Enable audio ADC CLKGEN */
-		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON24,
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON24,
 				   RG_RSTB_ENCODER_VA28_MASK_SFT,
 				   0x1 << RG_RSTB_ENCODER_VA28_SFT);
 
@@ -1766,7 +2200,7 @@ static int mt_adc_clk_gen_event(struct snd_soc_dapm_widget *w,
 		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON6,
 				   RG_AUDADCCLKSEL_MASK_SFT,
 				   0x0 << RG_AUDADCCLKSEL_SFT);
-		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON24,
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON24,
 				   RG_RSTB_ENCODER_VA28_MASK_SFT,
 				   0x0 << RG_RSTB_ENCODER_VA28_SFT);
 		break;
@@ -1914,61 +2348,336 @@ static int mt_vow_aud_lpw_event(struct snd_soc_dapm_widget *w,
 	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
 	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
-	dev_info(priv->dev, "%s(), event 0x%x, single mic select: %d, vow_channel: %d\n",
+	dev_info(priv->dev, "%s(), event = 0x%x, single mic select = %d, vow_channel = %d\n",
 		 __func__, event, priv->vow_single_mic_select, priv->vow_channel);
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+		/* add delay for RC Calibration */
+		usleep_range(1000, 1200);
+
 		/* Enable audio uplink LPW mode */
 		/* Enable Audio ADC 1st Stage LPW */
 		/* Enable Audio ADC 2nd & 3rd LPW */
 		/* Enable Audio ADC flash Audio ADC flash */
-		if (priv->vow_channel == 2) {
-			/* dul mic L + R */
-			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON3,
-					   0x0039, 0x0039);
-			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON4,
-					   0x0039, 0x0039);
-		} else {
-			/* handset single mic (R)*/
-			if (priv->vow_single_mic_select == MIC_INDEX_THIRD)
-				regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON4,
-						   0x0039, 0x0039);
-			/* handset single mic (L) or headset mic mode*/
-			else if (priv->vow_single_mic_select == MIC_INDEX_MAIN ||
-				 priv->vow_single_mic_select == MIC_INDEX_HEADSET)
-				regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON3,
-						   0x0039, 0x0039);
-			else
-				dev_info(priv->dev, "%s(), unsupport mic index %d.\n",
-					 __func__, priv->vow_single_mic_select);
-		}
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON4,
+				   0x19, 0x19);
+		/* Audio ADC 1st Stage Idd adjust bits */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON5,
+				   0x3, 0x3);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		/* Disable audio uplink LPW mode */
 		/* Disable Audio ADC 1st Stage LPW */
 		/* Disable Audio ADC 2nd & 3rd LPW */
 		/* Disable Audio ADC flash Audio ADC flash */
-		if (priv->vow_channel == 2) {
-			/* dul mic L + R */
-			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON6,
-					   0x39, 0x0);
-			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON8,
-					   0x39, 0x0);
-		} else {
-			/* handset mic R or L */
-			if (priv->vow_single_mic_select == MIC_INDEX_THIRD)
-				regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON8,
-						   0x39, 0x0);
-			/* handset single mic (L) or headset mic mode*/
-			else if (priv->vow_single_mic_select == MIC_INDEX_MAIN
-				 || priv->vow_single_mic_select == MIC_INDEX_HEADSET)
-				regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON6,
-						   0x39, 0x0);
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON4,
+				   0x19, 0x0);
+		/* Audio ADC 1st Stage Idd adjust bits */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON5,
+				   0x3, 0x0);
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
+static int mt_vow_clock_event(struct snd_soc_dapm_widget *w,
+				     struct snd_kcontrol *kcontrol,
+				     int event)
+{
+	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
+	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+
+	dev_info(priv->dev, "%s(), event = 0x%x\n", __func__, event);
+	switch (event) {
+	case SND_SOC_DAPM_POST_PMU:
+		/* ADC CLK from: 01_3.25MHz from CLKSQ_XO_3P25M */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON6,
+				   RG_AUDADCCLKSOURCE_MASK_SFT,
+				   0x3 << RG_AUDADCCLKSOURCE_SFT);
+		/* Enable Audio ADC FBDAC 0.25FS LPW */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON6,
+				   RG_AUDADCDAC0P25FS_MASK_SFT,
+				   0x1 << RG_AUDADCDAC0P25FS_SFT);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		/* Disable Audio ADC FBDAC 0.25FS LPW */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON6,
+				   RG_AUDADCDAC0P25FS_MASK_SFT,
+				   0x0 << RG_AUDADCDAC0P25FS_SFT);
+		/* ADC CLK from: 00_13MHz from CLKSQ (Default) */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON6,
+				   RG_AUDADCCLKSOURCE_MASK_SFT,
+				   0x0 << RG_AUDADCCLKSOURCE_SFT);
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
+static int mt_vow_ldo_event(struct snd_soc_dapm_widget *w,
+				     struct snd_kcontrol *kcontrol,
+				     int event)
+{
+	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
+	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+
+	dev_info(priv->dev, "%s(), event = 0x%x\n", __func__, event);
+	switch (event) {
+	case SND_SOC_DAPM_POST_PMU:
+		/* Enable  LCLDO_ENC 1P8V */
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON26,
+				   RG_LCLDO_ENC_EN_VA28_MASK_SFT,
+				   0x1 << RG_LCLDO_ENC_EN_VA28_SFT);
+		/* LCLDO_ENC remote sense */
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON26,
+				   RG_LCLDO_ENC_REMOTE_SENSE_VA28_MASK_SFT,
+				   0x1 << RG_LCLDO_ENC_REMOTE_SENSE_VA28_SFT);
+		/* LCLDO_ENC remote sense */
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON26,
+				   RG_VA28REFGEN_EN_VA28_MASK_SFT,
+				   0x1 << RG_VA28REFGEN_EN_VA28_SFT);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON26,
+				   RG_VA28REFGEN_EN_VA28_MASK_SFT,
+				   0x0 << RG_VA28REFGEN_EN_VA28_SFT);
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON26,
+				   RG_LCLDO_ENC_REMOTE_SENSE_VA28_MASK_SFT,
+				   0x0 << RG_LCLDO_ENC_REMOTE_SENSE_VA28_SFT);
+		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON26,
+				   RG_LCLDO_ENC_EN_VA28_MASK_SFT,
+				   0x0 << RG_LCLDO_ENC_EN_VA28_SFT);
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
+static int mt_vow_pll_event(struct snd_soc_dapm_widget *w,
+			    struct snd_kcontrol *kcontrol,
+			    int event)
+{
+	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
+	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+
+	dev_info(priv->dev, "%s(), event 0x%x\n", __func__, event);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		/* PLL VCOBAND */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON5, 0x43);
+		/* PLL low power */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON4, 0x81);
+		/* PLL devider ratio 32500*(48+2)*8 */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON1, 0x30);
+		/* Set DCKO = 1/4 F_PLL */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON0, 0x8);
+		/* Enable fbdiv relatch (low jitter) */
+		regmap_update_bits(priv->regmap, MT6369_VOWPLL_ANA_CON2,
+				   RG_PLL_RLATCH_EN_MASK_SFT,
+				   0x1 << RG_PLL_RLATCH_EN_SFT);
+		/* Enable VOWPLL CLK */
+		regmap_update_bits(priv->regmap, MT6369_VOWPLL_ANA_CON0,
+				   RG_PLL_EN_MASK_SFT,
+				   0x1 << RG_PLL_EN_SFT);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		/* Disable VOWPLL CLK */
+		regmap_update_bits(priv->regmap, MT6369_VOWPLL_ANA_CON0,
+				   RG_PLL_EN_MASK_SFT,
+				   0x1 << RG_PLL_EN_SFT);
+		/* PLL devider ratio */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON1, 0x31);
+		/* Set DCKO = 1 F_PLL */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON0, 0x0);
+		/* Disable fbdiv relatch (low jitter) */
+		regmap_update_bits(priv->regmap, MT6369_VOWPLL_ANA_CON2,
+				   RG_PLL_RLATCH_EN_MASK_SFT,
+				   0x0 << RG_PLL_RLATCH_EN_SFT);
+		/* Disable PLL low power */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON4, 0x1);
+		/* PLL VCOBAND */
+		regmap_write(priv->regmap, MT6369_VOWPLL_ANA_CON5, 0x23);
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		/* Disable VOW CLKSQ 3.25MHz */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON1,
+				   RG_CLKSQ_EN_VOW_MASK_SFT,
+				   0x0 << RG_CLKSQ_EN_VOW_SFT);
+		/* For Yield */
+		regmap_update_bits(priv->regmap, MT6369_VOWPLL_ANA_CON4,
+				   RG_PLL_HPM_EN_MASK_SFT,
+				   0x1 << RG_PLL_HPM_EN_SFT);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		/* For Yield */
+		regmap_update_bits(priv->regmap, MT6369_VOWPLL_ANA_CON4,
+				   RG_PLL_HPM_EN_MASK_SFT,
+				   0x0 << RG_PLL_HPM_EN_SFT);
+		/* Enable VOW CLKSQ 3.25MHz */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON1,
+				   RG_CLKSQ_EN_VOW_MASK_SFT,
+				   0x1 << RG_CLKSQ_EN_VOW_SFT);
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
+/* VOW MTKIF TX setting */
+static int mt_vow_digital_cfg_event(struct snd_soc_dapm_widget *w,
+				    struct snd_kcontrol *kcontrol,
+				    int event)
+{
+	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
+	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+	unsigned int mic_type0 = priv->mux_select[MUX_MIC_TYPE_0];
+	unsigned int mic_type2 = priv->mux_select[MUX_MIC_TYPE_2];
+	unsigned int vow_ch = 0;
+	unsigned int vow_mtkif_tx_div = 0;
+	unsigned int vow_top_con6 = 0x00;
+	unsigned int vow_top_con7 = 0x00;
+	unsigned int is_dmic = 0;
+
+	dev_info(priv->dev, "%s(), event = 0x%x, mic_type0 = %d, mic_type2 = %d, vow_dmic_lp = %d\n",
+		 __func__, event, mic_type0, mic_type2, priv->vow_dmic_lp);
+
+	switch (event) {
+	case SND_SOC_DAPM_POST_PMU:
+		/* AMIC/DMIC VOW Config Setting */
+		if ((mic_type0 == MIC_TYPE_MUX_DMIC) ||
+		    (mic_type2 == MIC_TYPE_MUX_DMIC)) {
+			if (priv->vow_dmic_lp)
+				/* LP DMIC settings : 812.5k */
+				regmap_update_bits(priv->regmap,
+						   MT6369_AFE_VOW_TOP_CON1,
+						   0x7c, 0x38);
 			else
-				dev_info(priv->dev, "%s(), unsupport mic index %d.\n",
-					 __func__, priv->vow_single_mic_select);
+				/* DMIC settings : 1600k */
+				regmap_update_bits(priv->regmap,
+						   MT6369_AFE_VOW_TOP_CON1,
+						   0x7c, 0x10);
+			is_dmic = 1;
+		} else {
+			/* AMIC settings */
+			regmap_update_bits(priv->regmap,
+					   MT6369_AFE_VOW_TOP_CON1,
+					   0x7c, 0x0);
+			is_dmic = 0;
 		}
+
+		/* Enable vow cfg setting */
+		/* VOW CH1 Config */
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG0,
+			     priv->reg_afe_vow_vad_cfg0 & 0xff);
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG1,
+			     priv->reg_afe_vow_vad_cfg0 >> 8);
+
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG4,
+			     priv->reg_afe_vow_vad_cfg1 & 0xff);
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG5,
+			     priv->reg_afe_vow_vad_cfg1 >> 8);
+
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG8,
+			     priv->reg_afe_vow_vad_cfg2 & 0xff);
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG9,
+			     priv->reg_afe_vow_vad_cfg2 >> 8);
+
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG12,
+			     priv->reg_afe_vow_vad_cfg3 & 0xff);
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG13,
+			     priv->reg_afe_vow_vad_cfg3 >> 8);
+
+		regmap_update_bits(priv->regmap, MT6369_AFE_VOW_VAD_CFG24,
+				   K_GAMMA_CH1_MASK_SFT,
+				   priv->reg_afe_vow_vad_cfg4
+				   << K_GAMMA_CH1_SFT);
+
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG16,
+			     priv->reg_afe_vow_vad_cfg5 & 0xff);
+		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG17,
+			     priv->reg_afe_vow_vad_cfg5 >> 8);
+
+		if (is_dmic) {
+			/* VOW CH1 */
+			/* VOW ADC clk gate power off */
+			regmap_update_bits(priv->regmap,
+					   MT6369_AFE_VOW_TOP_CON2,
+					   VOW_ADC_CK_PDN_CH1_MASK_SFT,
+					   0x1 << VOW_ADC_CK_PDN_CH1_SFT);
+			/* VOW clk gate power on */
+			regmap_update_bits(priv->regmap,
+					   MT6369_AFE_VOW_TOP_CON2,
+					   VOW_CK_PDN_CH1_MASK_SFT,
+					   0x0);
+			/* DMIC power on */
+			/* DMIC select: dmic */
+			regmap_update_bits(priv->regmap,
+					   MT6369_AFE_VOW_TOP_CON3,
+					   0x3 << VOW_DIGMIC_ON_CH1_SFT,
+					   0x1 << VOW_DIGMIC_ON_CH1_SFT);
+		} else {
+			/* VOW CH1 */
+			/* VOW ADC clk gate power on */
+			regmap_update_bits(priv->regmap,
+					   MT6369_AFE_VOW_TOP_CON2,
+					   VOW_ADC_CK_PDN_CH1_MASK_SFT,
+					   0x0);
+			/* VOW clk gate power on */
+			regmap_update_bits(priv->regmap,
+					   MT6369_AFE_VOW_TOP_CON2,
+					   VOW_CK_PDN_CH1_MASK_SFT,
+					   0x0);
+			/* DMIC power off */
+			/* DMIC select: amic */
+			regmap_update_bits(priv->regmap,
+					   MT6369_AFE_VOW_TOP_CON3,
+					   0x3 << VOW_DIGMIC_ON_CH1_SFT,
+					   0x2 << VOW_DIGMIC_ON_CH1_SFT);
+		}
+		/* MTKIF TX Setting */
+		vow_ch = VOW_MTKIF_TX_SET_MONO;  /* mono */
+		vow_mtkif_tx_div = VOW_MCLK / (VOW_MTKIF_TX_MONO_CLK * 2);
+
+		vow_top_con6 = 0x00;
+		vow_top_con7 = 0x00;
+		/* disable SNRDET Auto power down */
+		vow_top_con6 |= (1 << VOW_P2_SNRDET_AUTO_PDN_SFT);
+		vow_top_con6 |= (vow_mtkif_tx_div << VOW_TXIF_SCK_DIV_SFT);
+		vow_top_con7 |= (vow_ch << VOW_TXIF_MONO_SFT);
+		regmap_write(priv->regmap, MT6369_AFE_VOW_TOP_CON6,
+			     vow_top_con6);
+		regmap_write(priv->regmap, MT6369_AFE_VOW_TOP_CON7,
+			     vow_top_con7);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		/* AMIC/DMIC VOW Config Setting */
+		/* AMIC settings */
+		regmap_update_bits(priv->regmap, MT6369_AFE_VOW_TOP_CON1,
+				   0x7c, 0x0);
+		/* VOW CH1 */
+		/* VOW ADC clk gate power off */
+		regmap_update_bits(priv->regmap,
+				   MT6369_AFE_VOW_TOP_CON2,
+				   VOW_ADC_CK_PDN_CH1_MASK_SFT,
+				   0x1 << VOW_ADC_CK_PDN_CH1_SFT);
+		/* VOW clk gate power off */
+		regmap_update_bits(priv->regmap,
+				   MT6369_AFE_VOW_TOP_CON2,
+				   VOW_CK_PDN_CH1_MASK_SFT,
+				   0x1 << VOW_CK_PDN_CH1_SFT);
+		/* DMIC power off */
+		/* DMIC select: amic */
+		regmap_update_bits(priv->regmap,
+				   MT6369_AFE_VOW_TOP_CON3,
+				   0x3 << VOW_DIGMIC_ON_CH1_SFT,
+				   0x2 << VOW_DIGMIC_ON_CH1_SFT);
 		break;
 	default:
 		break;
@@ -2105,7 +2814,7 @@ static int mt_vow_periodic_cfg_event(struct snd_soc_dapm_widget *w,
 	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
 	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
-	dev_info(priv->dev, "%s(), event 0x%x\n", __func__, event);
+	dev_info(priv->dev, "%s(), event = 0x%x\n", __func__, event);
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
 		/* Periodic On/Off */
@@ -2116,218 +2825,6 @@ static int mt_vow_periodic_cfg_event(struct snd_soc_dapm_widget *w,
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		vow_periodic_on_off_reset(priv);
-		break;
-	default:
-		break;
-	}
-	return 0;
-}
-
-/* VOW MTKIF TX setting */
-static int mt_vow_digital_cfg_event(struct snd_soc_dapm_widget *w,
-				    struct snd_kcontrol *kcontrol,
-				    int event)
-{
-	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
-	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
-	unsigned int mic_type0 = priv->mux_select[MUX_MIC_TYPE_0];
-	unsigned int mic_type2 = priv->mux_select[MUX_MIC_TYPE_2];
-	unsigned int vow_ch = 0;
-	unsigned int vow_mtkif_tx_div = 0;
-	unsigned int vow_top_con3 = 0x0000;
-	unsigned int is_dmic = 0;
-
-	dev_info(priv->dev, "%s(), event 0x%x, mic_type0: %d, mic_type2: %d,vow_dmic_lp: %d\n",
-		 __func__, event, mic_type0, mic_type2, priv->vow_dmic_lp);
-
-	switch (event) {
-	case SND_SOC_DAPM_POST_PMU:
-		/* AMIC/DMIC VOW Config Setting */
-		if ((mic_type0 == MIC_TYPE_MUX_DMIC) ||
-		    (mic_type2 == MIC_TYPE_MUX_DMIC)) {
-			if (priv->vow_dmic_lp)
-				/* LP DMIC settings : 812.5k */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON0,
-						   0x7C00, 0x3800);
-			else
-				/* DMIC settings : 1600k */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON0,
-						   0x7C00, 0x1000);
-			is_dmic = 1;
-		} else {
-			/* AMIC settings */
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_TOP_CON0,
-					   0x7C00, 0x0000);
-			is_dmic = 0;
-		}
-
-		/* Enable vow cfg setting */
-		/* VOW CH1 Config */
-		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG0,
-			     priv->reg_afe_vow_vad_cfg0);
-		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG2,
-			     priv->reg_afe_vow_vad_cfg1);
-		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG4,
-			     priv->reg_afe_vow_vad_cfg2);
-		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG6,
-			     priv->reg_afe_vow_vad_cfg3);
-		regmap_update_bits(priv->regmap, MT6369_AFE_VOW_VAD_CFG12,
-				   K_GAMMA_CH1_MASK_SFT,
-				   priv->reg_afe_vow_vad_cfg4
-				   << K_GAMMA_CH1_SFT);
-		regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG8,
-			     priv->reg_afe_vow_vad_cfg5);
-		if (is_dmic) {
-			/* VOW CH1 */
-			/* VOW ADC clk gate power off */
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_TOP_CON1,
-					   VOW_ADC_CK_PDN_CH1_MASK_SFT,
-					   0x1 << VOW_ADC_CK_PDN_CH1_SFT);
-			/* VOW clk gate power on */
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_TOP_CON1,
-					   VOW_CK_PDN_CH1_MASK_SFT,
-					   0x0);
-			/* DMIC power on */
-			/* DMIC select: dmic */
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_TOP_CON1,
-					   0x3 << VOW_DIGMIC_ON_CH1_SFT,
-					   0x1 << VOW_DIGMIC_ON_CH1_SFT);
-		} else {
-			/* VOW CH1 */
-			/* VOW ADC clk gate power on */
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_TOP_CON1,
-					   VOW_ADC_CK_PDN_CH1_MASK_SFT,
-					   0x0);
-			/* VOW clk gate power on */
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_TOP_CON1,
-					   VOW_CK_PDN_CH1_MASK_SFT,
-					   0x0);
-			/* DMIC power off */
-			/* DMIC select: amic */
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_TOP_CON1,
-					   0x3 << VOW_DIGMIC_ON_CH1_SFT,
-					   0x2 << VOW_DIGMIC_ON_CH1_SFT);
-		}
-		/* MTKIF TX Setting */
-		vow_ch = VOW_MTKIF_TX_SET_MONO;  /* mono */
-		vow_mtkif_tx_div = VOW_MCLK / (VOW_MTKIF_TX_MONO_CLK * 2);
-
-		/* VOW CH2 Config */
-		if (priv->vow_channel == 2) {
-			regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG1,
-				     priv->reg_afe_vow_vad_cfg0);
-			regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG3,
-				     priv->reg_afe_vow_vad_cfg1);
-			regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG5,
-				     priv->reg_afe_vow_vad_cfg2);
-			regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG7,
-				     priv->reg_afe_vow_vad_cfg3);
-			regmap_update_bits(priv->regmap,
-					   MT6369_AFE_VOW_VAD_CFG12,
-					   K_GAMMA_CH2_MASK_SFT,
-					   priv->reg_afe_vow_vad_cfg4
-					   << K_GAMMA_CH2_SFT);
-			regmap_write(priv->regmap, MT6369_AFE_VOW_VAD_CFG9,
-				     priv->reg_afe_vow_vad_cfg5);
-			if (is_dmic) {
-				/* VOW CH2 */
-				/* VOW ADC clk gate power off */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON2,
-						   VOW_ADC_CK_PDN_CH2_MASK_SFT,
-						   0x1 << VOW_ADC_CK_PDN_CH2_SFT);
-				/* VOW clk gate power on */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON2,
-						   VOW_CK_PDN_CH2_MASK_SFT,
-						   0x0);
-				/* DMIC power on */
-				/* DMIC select: dmic */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON2,
-						   0x3 << VOW_DIGMIC_ON_CH2_SFT,
-						   0x1 << VOW_DIGMIC_ON_CH2_SFT);
-			} else {
-				/* VOW CH2 */
-				/* VOW ADC clk gate power on */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON2,
-						   VOW_ADC_CK_PDN_CH2_MASK_SFT,
-						   0x0);
-				/* VOW clk gate power on */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON2,
-						   VOW_CK_PDN_CH2_MASK_SFT,
-						   0x0);
-				/* DMIC power off */
-				/* DMIC select: amic */
-				regmap_update_bits(priv->regmap,
-						   MT6369_AFE_VOW_TOP_CON2,
-						   0x3 << VOW_DIGMIC_ON_CH2_SFT,
-						   0x2 << VOW_DIGMIC_ON_CH2_SFT);
-			}
-			/* MTKIF TX Setting */
-			vow_ch = VOW_MTKIF_TX_SET_STEREO;  /* stereo */
-			/* MTKIF TX DIV */
-			vow_mtkif_tx_div = VOW_MCLK /
-					   (VOW_MTKIF_TX_STEREO_CLK * 2);
-		}
-		vow_top_con3 = 0x0000;
-		/* disable SNRDET Auto power down */
-		vow_top_con3 |= (1 << VOW_P2_SNRDET_AUTO_PDN_SFT);
-		vow_top_con3 |= (vow_ch << VOW_TXIF_MONO_SFT);
-		vow_top_con3 |= (vow_mtkif_tx_div << VOW_TXIF_SCK_DIV_SFT);
-		regmap_write(priv->regmap, MT6369_AFE_VOW_TOP_CON3,
-			     vow_top_con3);
-		break;
-	case SND_SOC_DAPM_PRE_PMD:
-		/* AMIC/DMIC VOW Config Setting */
-		/* AMIC settings */
-		regmap_update_bits(priv->regmap, MT6369_AFE_VOW_TOP_CON0,
-				   0x7C00, 0x0000);
-		/* VOW CH1 */
-		/* VOW ADC clk gate power off */
-		regmap_update_bits(priv->regmap,
-				   MT6369_AFE_VOW_TOP_CON1,
-				   VOW_ADC_CK_PDN_CH1_MASK_SFT,
-				   0x1 << VOW_ADC_CK_PDN_CH1_SFT);
-		/* VOW clk gate power off */
-		regmap_update_bits(priv->regmap,
-				   MT6369_AFE_VOW_TOP_CON1,
-				   VOW_CK_PDN_CH1_MASK_SFT,
-				   0x1 << VOW_CK_PDN_CH1_SFT);
-		/* DMIC power off */
-		/* DMIC select: amic */
-		regmap_update_bits(priv->regmap,
-				   MT6369_AFE_VOW_TOP_CON1,
-				   0x3 << VOW_DIGMIC_ON_CH1_SFT,
-				   0x2 << VOW_DIGMIC_ON_CH1_SFT);
-		/* VOW CH2 */
-		/* VOW ADC clk gate power off */
-		regmap_update_bits(priv->regmap,
-				   MT6369_AFE_VOW_TOP_CON2,
-				   VOW_ADC_CK_PDN_CH2_MASK_SFT,
-				   0x1 << VOW_ADC_CK_PDN_CH2_SFT);
-		/* VOW clk gate power off */
-		regmap_update_bits(priv->regmap,
-				   MT6369_AFE_VOW_TOP_CON2,
-				   VOW_CK_PDN_CH2_MASK_SFT,
-				   0x1 << VOW_CK_PDN_CH2_SFT);
-		/* DMIC power off */
-		/* DMIC select: amic */
-		regmap_update_bits(priv->regmap,
-				   MT6369_AFE_VOW_TOP_CON2,
-				   0x3 << VOW_DIGMIC_ON_CH2_SFT,
-				   0x2 << VOW_DIGMIC_ON_CH2_SFT);
 		break;
 	default:
 		break;
@@ -2377,7 +2874,7 @@ static int mt_ul_src_dmic_event(struct snd_soc_dapm_widget *w,
 				     0x80);
 
 		regmap_update_bits(priv->regmap, MT6369_AFE_UL_SRC_CON1,
-				   0xf7, 0x0);
+				   0xf4, 0x0);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		regmap_write(priv->regmap,
@@ -2428,12 +2925,35 @@ static int mt_adc_l_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
 	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+	unsigned int rc_tune = 0;
 
 	dev_info(priv->dev, "%s(), event = 0x%x\n", __func__, event);
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
-		usleep_range(100, 120);
+		usleep_range(500, 520);
+
+		/* adc reset mechanism */
+		regmap_read(priv->regmap, MT6369_AUDENC_ANA_CON10, &rc_tune);
+		dev_vdbg(priv->dev, "%s(), rc_tune_l = 0x%x\n", __func__, rc_tune);
+		rc_tune = rc_tune & 0x1f;
+		if (rc_tune == 0x0 || rc_tune == 0x1f) {
+			dev_info(priv->dev, "%s(), adc_l calibration fail, resetting...\n",
+				 __func__);
+			/* Disable audio L ADC */
+			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON1,
+					   RG_AUDADCLPWRUP_MASK_SFT,
+					   0x0 << RG_AUDADCLPWRUP_SFT);
+			/* Enable audio L ADC */
+			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON1,
+					   RG_AUDADCLPWRUP_MASK_SFT,
+					   0x1 << RG_AUDADCLPWRUP_SFT);
+		}
+		usleep_range(500, 520);
+		regmap_read(priv->regmap, MT6369_AUDENC_ANA_CON10, &rc_tune);
+		dev_vdbg(priv->dev, "%s(), after reset: rc_tune_l = 0x%x\n",
+			__func__, rc_tune);
+
 		/* Audio L preamplifier DCC precharge off */
 		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON0,
 				   RG_AUDPREAMPLDCPRECHARGE_MASK_SFT,
@@ -2452,12 +2972,35 @@ static int mt_adc_r_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
 	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+	unsigned int rc_tune = 0;
 
 	dev_info(priv->dev, "%s(), event = 0x%x\n", __func__, event);
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
-		usleep_range(100, 120);
+		usleep_range(500, 520);
+
+		/* adc reset mechanism */
+		regmap_read(priv->regmap, MT6369_AUDENC_ANA_CON11, &rc_tune);
+		dev_vdbg(priv->dev, "%s(), rc_tune_r = 0x%x\n", __func__, rc_tune);
+		rc_tune = rc_tune & 0x1f;
+		if (rc_tune == 0x0 || rc_tune == 0x1f) {
+			dev_info(priv->dev, "%s(), adc_r calibration fail, resetting...\n",
+				 __func__);
+			/* Disable audio R ADC */
+			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON3,
+					   RG_AUDADCRPWRUP_MASK_SFT,
+					   0x0 << RG_AUDADCRPWRUP_SFT);
+			/* Enable audio R ADC */
+			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON3,
+					   RG_AUDADCRPWRUP_MASK_SFT,
+					   0x1 << RG_AUDADCRPWRUP_SFT);
+		}
+		usleep_range(500, 520);
+		regmap_read(priv->regmap, MT6369_AUDENC_ANA_CON11, &rc_tune);
+		dev_vdbg(priv->dev, "%s(), after reset: rc_tune_r = 0x%x\n",
+			__func__, rc_tune);
+
 		/* Audio R preamplifier DCC precharge off */
 		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON2,
 				   RG_AUDPREAMPRDCPRECHARGE_MASK_SFT,
@@ -2517,13 +3060,13 @@ static int mt_pga_l_event(struct snd_soc_dapm_widget *w,
 		mic_type = priv->mux_select[MUX_MIC_TYPE_2];
 		break;
 	default:
-		dev_err(priv->dev, "%s(), invalid pga mux %d\n",
+		dev_info(priv->dev, "%s(), invalid pga mux %d\n",
 			__func__, mux_pga);
 		return -EINVAL;
 	}
 
-	/* if vow is enabled, always set volume as 4(24dB) */
-	mic_gain_l = priv->vow_enable ? 4 :
+	/* if vow is enabled, always set volume as 3(18dB) */
+	mic_gain_l = priv->vow_enable ? 3 :
 		     priv->ana_gain[AUDIO_ANALOG_VOLUME_MICAMP1];
 	dev_dbg(priv->dev, "%s(), event = 0x%x, mic_type %d, mic_gain_l %d, mux_pga %d\n",
 		__func__, event, mic_type, mic_gain_l, mux_pga);
@@ -2543,18 +3086,7 @@ static int mt_pga_l_event(struct snd_soc_dapm_widget *w,
 				   RG_AUDPREAMPLGAIN_MASK_SFT,
 				   mic_gain_l << RG_AUDPREAMPLGAIN_SFT);
 
-		if (IS_DCC_BASE(mic_type)) {
-			/* L preamplifier DCCEN */
-			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON0,
-					   RG_AUDPREAMPLDCCEN_MASK_SFT,
-					   0x1 << RG_AUDPREAMPLDCCEN_SFT);
-		}
-		break;
-	case SND_SOC_DAPM_POST_PMD:
-		/* L preamplifier DCCEN */
-		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON0,
-				   RG_AUDPREAMPLDCCEN_MASK_SFT,
-				   0x0 << RG_AUDPREAMPLDCCEN_SFT);
+		usleep_range(1000, 1050);
 		break;
 	default:
 		break;
@@ -2584,7 +3116,7 @@ static int mt_pga_r_event(struct snd_soc_dapm_widget *w,
 		mic_type = priv->mux_select[MUX_MIC_TYPE_2];
 		break;
 	default:
-		dev_err(priv->dev, "%s(), invalid pga mux %d\n",
+		dev_info(priv->dev, "%s(), invalid pga mux %d\n",
 			__func__, mux_pga);
 		return -EINVAL;
 	}
@@ -2610,18 +3142,7 @@ static int mt_pga_r_event(struct snd_soc_dapm_widget *w,
 				   RG_AUDPREAMPRGAIN_MASK_SFT,
 				   mic_gain_r << RG_AUDPREAMPRGAIN_SFT);
 
-		if (IS_DCC_BASE(mic_type)) {
-			/* R preamplifier DCCEN */
-			regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON2,
-					   RG_AUDPREAMPRDCCEN_MASK_SFT,
-					   0x1 << RG_AUDPREAMPRDCCEN_SFT);
-		}
-		break;
-	case SND_SOC_DAPM_POST_PMD:
-		/* R preamplifier DCCEN */
-		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON2,
-				   RG_AUDPREAMPRDCCEN_MASK_SFT,
-				   0x0 << RG_AUDPREAMPRDCCEN_SFT);
+		usleep_range(1000, 1050);
 		break;
 	default:
 		break;
@@ -2663,27 +3184,6 @@ static int mt_delay_100_event(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
-static int mt_hp_pull_down_event(struct snd_soc_dapm_widget *w,
-				 struct snd_kcontrol *kcontrol,
-				 int event)
-{
-	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
-	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
-
-	switch (event) {
-	case SND_SOC_DAPM_PRE_PMU:
-		hp_pull_down(priv, true);
-		break;
-	case SND_SOC_DAPM_POST_PMD:
-		hp_pull_down(priv, false);
-		break;
-	default:
-		break;
-	}
-
-	return 0;
-}
-
 static int mt_hp_mute_event(struct snd_soc_dapm_widget *w,
 			    struct snd_kcontrol *kcontrol,
 			    int event)
@@ -2693,9 +3193,9 @@ static int mt_hp_mute_event(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
-		/* Set HPR/HPL gain to -22dB */
-		regmap_write(priv->regmap, MT6369_ZCD_CON3, DL_GAIN_N_22DB);
-		regmap_write(priv->regmap, MT6369_ZCD_CON4, DL_GAIN_N_22DB);
+		/* Set HPR/HPL gain to -10dB */
+		regmap_write(priv->regmap, MT6369_ZCD_CON3, DL_GAIN_N_10DB);
+		regmap_write(priv->regmap, MT6369_ZCD_CON4, DL_GAIN_N_10DB);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		/* Set HPL/HPR gain to mute */
@@ -2981,18 +3481,14 @@ static const struct snd_soc_dapm_widget mt6369_dapm_widgets[] = {
 			      SND_SOC_NOPM, 0, 0,
 			      mt_dcxo_event,
 			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_SUPPLY_S("mt6369_vant18", SUPPLY_SEQ_LDO_VANT18,
-			      MT6369_LDO_VANT18_CON0,
-			      RG_LDO_VANT18_EN_SFT, 0, NULL, 0),
-	SND_SOC_DAPM_SUPPLY_S("mt6369_vaud28", SUPPLY_SEQ_LDO_VAUD28,
-			      MT6369_LDO_VAUD28_CON0,
-			      RG_LDO_VAUD28_EN_SFT, 0, NULL, 0),
+	SND_SOC_DAPM_REGULATOR_SUPPLY("mt6369_vant18", 0, 0),
 	SND_SOC_DAPM_SUPPLY_S("AUDGLB", SUPPLY_SEQ_AUD_GLB,
 			      MT6369_AUDDEC_ANA_CON24,
 			      RG_AUDGLB_PWRDN_VA28_SFT, 1, NULL, 0),
 	/*SND_SOC_DAPM_SUPPLY_S("AUDGLB_VOW", SUPPLY_SEQ_AUD_GLB_VOW,
-			      MT6369_AUDDEC_ANA_CON26,
-			      RG_AUDGLB_LP2_VOW_EN_VA32_SFT, 0, NULL, 0),*/
+	 *		      MT6369_AUDDEC_ANA_CON26,
+	 *		      RG_AUDGLB_LP2_VOW_EN_VA32_SFT, 0, NULL, 0),
+	 */
 	SND_SOC_DAPM_SUPPLY_S("CLKSQ Audio", SUPPLY_SEQ_CLKSQ,
 			      MT6369_AUDENC_ANA_CON12,
 			      RG_CLKSQ_EN_SFT, 0, NULL, SND_SOC_DAPM_PRE_PMU),
@@ -3018,11 +3514,19 @@ static const struct snd_soc_dapm_widget mt6369_dapm_widgets[] = {
 			      MT6369_AUDENC_ANA_CON1,
 			      RG_AUDIO_VOW_EN_SFT, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY_S("VOW_CLK", SUPPLY_SEQ_VOW_CLK,
-			      SND_SOC_NOPM,
-			      0, 0, NULL, 0),
-	SND_SOC_DAPM_SUPPLY_S("VOW_LDO", SUPPLY_SEQ_VOW_LDO,
 			      MT6369_AUDENC_ANA_CON1,
-			      RG_CLKSQ_EN_VOW_SFT, 0, NULL, 0),
+			      RG_CLKSQ_EN_VOW_SFT, 0,
+			      mt_vow_clock_event,
+			      SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
+	SND_SOC_DAPM_SUPPLY_S("VOW_LDO", SUPPLY_SEQ_VOW_LDO,
+			      SND_SOC_NOPM, 0, 0,
+			      mt_vow_ldo_event,
+			      SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
+	SND_SOC_DAPM_SUPPLY_S("VOW_PLL", SUPPLY_SEQ_VOW_PLL,
+			      SND_SOC_NOPM, 0, 0,
+			      mt_vow_pll_event,
+			      SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD |
+			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY_S("VOW_DIG_CFG", SUPPLY_SEQ_VOW_DIG_CFG,
 			      MT6369_AUD_TOP_CKPDN_CON1,
 			      RG_VOW13M_CK_PDN_SFT, 1,
@@ -3156,8 +3660,6 @@ static const struct snd_soc_dapm_widget mt6369_dapm_widgets[] = {
 
 	SND_SOC_DAPM_DAC("DACR", NULL, SND_SOC_NOPM, 0, 0),
 
-	SND_SOC_DAPM_DAC("DAC_3RD", NULL, SND_SOC_NOPM, 0, 0),
-
 	/* Headphone */
 	SND_SOC_DAPM_MUX_E("HPL Mux", SND_SOC_NOPM, 0, 0,
 			   &hpl_in_mux_control,
@@ -3170,11 +3672,6 @@ static const struct snd_soc_dapm_widget mt6369_dapm_widgets[] = {
 
 	SND_SOC_DAPM_SUPPLY("HP_Supply", SND_SOC_NOPM,
 			    0, 0, NULL, 0),
-	SND_SOC_DAPM_SUPPLY_S("HP_PULL_DOWN", SUPPLY_SEQ_HP_PULL_DOWN,
-			      SND_SOC_NOPM,
-			      0, 0,
-			      mt_hp_pull_down_event,
-			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY_S("HP_MUTE", SUPPLY_SEQ_HP_MUTE,
 			      SND_SOC_NOPM,
 			      0, 0,
@@ -3325,21 +3822,18 @@ static const struct snd_soc_dapm_widget mt6369_dapm_widgets[] = {
 			      RG_AUDPREAMPLON_SFT, 0,
 			      mt_pga_l_event,
 			      SND_SOC_DAPM_PRE_PMU |
-			      SND_SOC_DAPM_POST_PMU |
-			      SND_SOC_DAPM_POST_PMD),
+			      SND_SOC_DAPM_POST_PMU),
 	SND_SOC_DAPM_SUPPLY_S("PGA_R_EN", SUPPLY_SEQ_UL_PGA,
 			      MT6369_AUDENC_ANA_CON2,
 			      RG_AUDPREAMPRON_SFT, 0,
 			      mt_pga_r_event,
 			      SND_SOC_DAPM_PRE_PMU |
-			      SND_SOC_DAPM_POST_PMU |
-			      SND_SOC_DAPM_POST_PMD),
+			      SND_SOC_DAPM_POST_PMU),
 
 	/* UL input */
 	SND_SOC_DAPM_INPUT("AIN0"),
 	SND_SOC_DAPM_INPUT("AIN1"),
 	SND_SOC_DAPM_INPUT("AIN2"),
-	SND_SOC_DAPM_INPUT("AIN3"),
 
 	SND_SOC_DAPM_INPUT("AIN0_DMIC"),
 	SND_SOC_DAPM_INPUT("AIN2_DMIC"),
@@ -3423,11 +3917,16 @@ static int mt_dcc_clk_connect(struct snd_soc_dapm_widget *source,
 		return 0;
 }
 
+static int mt_vant18_connect(struct snd_soc_dapm_widget *source,
+			      struct snd_soc_dapm_widget *sink)
+{
+	return !bypass_vant18;
+}
+
 static const struct snd_soc_dapm_route mt6369_dapm_routes[] = {
 	/* Capture */
 	{"AIFTX_Supply", NULL, "CLK_BUF"},
-	{"AIFTX_Supply", NULL, "mt6369_vant18"},
-	{"AIFTX_Supply", NULL, "mt6369_vaud28"},
+	{"AIFTX_Supply", NULL, "mt6369_vant18", mt_vant18_connect},
 	{"AIFTX_Supply", NULL, "AUDGLB"},
 	{"AIFTX_Supply", NULL, "CLKSQ Audio"},
 	{"AIFTX_Supply", NULL, "AUD_CK"},
@@ -3528,10 +4027,10 @@ static const struct snd_soc_dapm_route mt6369_dapm_routes[] = {
 
 	{"PGA_L_Mux", "AIN0", "AIN0"},
 	{"PGA_L_Mux", "AIN1", "AIN1"},
+	{"PGA_L_Mux", "AIN2", "AIN2"},
 
 	{"PGA_R_Mux", "AIN0", "AIN0"},
 	{"PGA_R_Mux", "AIN2", "AIN2"},
-	{"PGA_R_Mux", "AIN3", "AIN3"},
 
 	{"AIN0", NULL, "MIC_BIAS_0"},
 	{"AIN1", NULL, "MIC_BIAS_1"},
@@ -3539,8 +4038,7 @@ static const struct snd_soc_dapm_route mt6369_dapm_routes[] = {
 
 	/* DL Supply */
 	{"DL Power Supply", NULL, "CLK_BUF"},
-	{"DL Power Supply", NULL, "mt6369_vant18"},
-	{"DL Power Supply", NULL, "mt6369_vaud28"},
+	{"DL Power Supply", NULL, "mt6369_vant18", mt_vant18_connect},
 	{"DL Power Supply", NULL, "AUDGLB"},
 	{"DL Power Supply", NULL, "CLKSQ Audio"},
 	{"DL Power Supply", NULL, "AUDNCP_CK"},
@@ -3594,18 +4092,11 @@ static const struct snd_soc_dapm_route mt6369_dapm_routes[] = {
 	{"DACR", NULL, "DAC In Mux"},
 	{"DACR", NULL, "DL Power Supply"},
 
-	/* DAC 3RD */
-	{"DAC In Mux", "Normal Path", "AIF2_RX"},
-	{"DAC_3RD", NULL, "DAC In Mux"},
-	{"DAC_3RD", NULL, "DL Power Supply"},
-
 	/* Lineout Path */
-	{"LOL Mux", "Playback", "DAC_3RD"},
-	{"LOL Mux", "Playback_L_DAC", "DACL"},
+	{"LOL Mux", "Playback", "DACR"},
 	{"LINEOUT L", NULL, "LOL Mux"},
 
 	/* Headphone Path */
-	{"HP_Supply", NULL, "HP_PULL_DOWN"},
 	{"HP_Supply", NULL, "HP_MUTE"},
 	{"HP_Supply", NULL, "HP_ANA_TRIM"},
 	{"HPL Mux", NULL, "HP_Supply"},
@@ -3617,6 +4108,8 @@ static const struct snd_soc_dapm_route mt6369_dapm_routes[] = {
 	{"HPR Mux", "HP Impedance", "DACR"},
 	{"HPL Mux", "LoudSPK Playback", "DACL"},
 	{"HPR Mux", "LoudSPK Playback", "DACR"},
+	{"HPL Mux", "Loud DualSPK Playback", "DACL"},
+	{"HPR Mux", "Loud DualSPK Playback", "DACR"},
 
 	{"Headphone L", NULL, "HPL Mux"},
 	{"Headphone R", NULL, "HPR Mux"},
@@ -3630,8 +4123,7 @@ static const struct snd_soc_dapm_route mt6369_dapm_routes[] = {
 	/* VOW */
 	{"VOW TX", NULL, "VOW_UL_SRC_MUX"},
 	{"VOW TX", NULL, "CLK_BUF"},
-	{"VOW TX", NULL, "mt6369_vant18"},
-	{"VOW TX", NULL, "mt6369_vaud28"},
+	{"VOW TX", NULL, "mt6369_vant18", mt_vant18_connect},
 	{"VOW TX", NULL, "AUDGLB"},
 	//{"VOW TX", NULL, "AUDGLB_VOW", mt_vow_amic_connect},
 	{"VOW TX", NULL, "AUD_CK", mt_vow_amic_connect},
@@ -3639,6 +4131,7 @@ static const struct snd_soc_dapm_route mt6369_dapm_routes[] = {
 	{"VOW TX", NULL, "VOW_CLK"},
 	{"VOW TX", NULL, "AUD_VOW"},
 	{"VOW TX", NULL, "VOW_LDO", mt_vow_amic_connect},
+	{"VOW TX", NULL, "VOW_PLL"},
 	{"VOW TX", NULL, "VOW_DIG_CFG"},
 	{"VOW TX", NULL, "VOW_PERIODIC_CFG", mt_vow_amic_dcc_connect},
 	{"VOW_UL_SRC_MUX", "AMIC", "VOW_AMIC0_MUX"},
@@ -3804,7 +4297,7 @@ static int mt6369_get_hpofs_auxadc(struct mt6369_priv *priv)
 	if (!IS_ERR(auxadc)) {
 		ret = iio_read_channel_raw(auxadc, &value);
 		if (ret < 0) {
-			dev_err(priv->dev, "Error: %s read fail (%d)\n",
+			dev_info(priv->dev, "Error: %s read fail (%d)\n",
 				__func__, ret);
 			return ret;
 		}
@@ -3837,14 +4330,18 @@ static void enable_trim_buf(struct mt6369_priv *priv, bool enable)
 #if !IS_ENABLED(CONFIG_FPGA_EARLY_PORTING)
 static void enable_trim_circuit(struct mt6369_priv *priv, bool enable)
 {
-	if (enable) {
-		regmap_update_bits(priv->regmap, MT6369_LDO_VANT18_CON0,
-				   RG_LDO_VANT18_EN_MASK_SFT,
-				   1 << RG_LDO_VANT18_EN_SFT);
+	int status = 0;
+	unsigned int value = 0;
 
-		regmap_update_bits(priv->regmap, MT6369_LDO_VAUD28_CON0,
-				   RG_LDO_VAUD28_EN_MASK_SFT,
-				   1 << RG_LDO_VAUD28_EN_SFT);
+	if (enable) {
+		if (!bypass_vant18) {
+			if (!IS_ERR(priv->reg_vant18)) {
+				status = regulator_enable(priv->reg_vant18);
+				if (status)
+					dev_info(priv->dev, "%s() failed to enable vant18(%d)\n",
+						__func__, status);
+			}
+		}
 
 		regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON7,
 				   RG_AUDHPTRIM_EN_VAUDP15_MASK_SFT,
@@ -3855,14 +4352,23 @@ static void enable_trim_circuit(struct mt6369_priv *priv, bool enable)
 				   RG_AUDHPTRIM_EN_VAUDP15_MASK_SFT,
 				   0 << RG_AUDHPTRIM_EN_VAUDP15_SFT);
 
-		regmap_update_bits(priv->regmap, MT6369_LDO_VAUD28_CON0,
-				   RG_LDO_VAUD28_EN_MASK_SFT,
-				   0 << RG_LDO_VAUD28_EN_SFT);
-
-		regmap_update_bits(priv->regmap, MT6369_LDO_VANT18_CON0,
-				   RG_LDO_VANT18_EN_MASK_SFT,
-				   0 << RG_LDO_VANT18_EN_SFT);
+		if (!bypass_vant18) {
+			if (!IS_ERR(priv->reg_vant18)) {
+				status = regulator_disable(priv->reg_vant18);
+				if (status)
+					dev_info(priv->dev, "%s() failed to disable vant18(%d)\n",
+						 __func__, status);
+			}
+		}
 	}
+	if (!bypass_vant18) {
+		regmap_read(priv->regmap, MT6369_LDO_VANT18_CON0, &value);
+		dev_dbg(priv->dev, "%s(), enable(%d), 0x%x MT6369_LDO_VANT18_CON0 = 0x%x\n",
+			__func__, enable, MT6369_LDO_VANT18_CON0, value);
+	}
+	regmap_read(priv->regmap, MT6369_LDO_VAUD28_CON0, &value);
+	dev_dbg(priv->dev, "%s(), enable(%d), 0x%x MT6369_LDO_VAUD28_CON0 = 0x%x\n",
+		__func__, enable, MT6369_LDO_VAUD28_CON0, value);
 }
 
 static void start_trim_hardware(struct mt6369_priv *priv)
@@ -3877,6 +4383,9 @@ static void start_trim_hardware(struct mt6369_priv *priv)
 
 	/* Pull-down HPL/R to AVSS30_AUD */
 	hp_pull_down(priv, true);
+	/* release HP CMFB gate rstb */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON8,
+			   0x1 << 6, 0x1 << 6);
 
 	/* enable clk buf */
 #if IS_ENABLED(CONFIG_MT6685_AUDCLK)
@@ -3909,12 +4418,6 @@ static void start_trim_hardware(struct mt6369_priv *priv)
 	/* sdm fifo enable */
 	regmap_write(priv->regmap, MT6369_AFUNC_AUD_CON4, 0xB);
 
-	/* rg_ncp_ck1_valid_cnt = 7'b1100100 */
-	regmap_write(priv->regmap, MT6369_AFE_NCP_CFG1, 0xC8);
-
-	/* rg_ncp_on = 1'b1 */
-	regmap_write(priv->regmap, MT6369_AFE_NCP_CFG0, 0x1);
-
 	/* afe enable, dl_lr_swap = 0, ul_lr_swap = 0 */
 	regmap_update_bits(priv->regmap, MT6369_AFE_UL_DL_CON0,
 			   0xC1, 0x1);
@@ -3934,19 +4437,36 @@ static void start_trim_hardware(struct mt6369_priv *priv)
 	/* Select HPR/HPL gain from ZCD gain */
 	hp_gain_ctl_select(priv, HP_GAIN_CTL_ZCD);
 
-	/* Set HPR/HPL gain to -22dB */
-	regmap_write(priv->regmap, MT6369_ZCD_CON3, DL_GAIN_N_22DB);
-	regmap_write(priv->regmap, MT6369_ZCD_CON4, DL_GAIN_N_22DB);
+	/* Set HPR/HPL gain to -10dB */
+	regmap_write(priv->regmap, MT6369_ZCD_CON3, DL_GAIN_N_10DB);
+	regmap_write(priv->regmap, MT6369_ZCD_CON4, DL_GAIN_N_10DB);
+	usleep_range(250, 270);
+
+	/* Turn on DA_600K_NCP_VA18 */
+	regmap_write(priv->regmap, MT6369_AUDNCP_CLKDIV_CON1, 0x1);
+	/* Set NCP clock as 604kHz // 26MHz/43 = 604KHz	*/
+	regmap_write(priv->regmap, MT6369_AUDNCP_CLKDIV_CON2, 0x2c);
+	/* Toggle RG_DIVCKS_CHG */
+	regmap_write(priv->regmap, MT6369_AUDNCP_CLKDIV_CON0, 0x1);
+	/* Set NCP soft start mode as default mode: 100us */
+	regmap_write(priv->regmap, MT6369_AUDNCP_CLKDIV_CON4, 0x3);
+	/* Enable NCP */
+	regmap_write(priv->regmap, MT6369_AUDNCP_CLKDIV_CON3, 0x0);
 	usleep_range(250, 270);
 
 	/* Enable cap-less LDOs (1.5V) */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON26,
+			RG_VA33REFGEN_EN_VA18_MASK_SFT,
+			0x1 << RG_VA33REFGEN_EN_VA18_SFT);
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON25, 0x55);
 	/* Enable NV regulator (-1.2V) */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON27, 0x1);
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON27,
+			RG_NVREG_EN_VAUDP15_MASK_SFT,
+			0x1 << RG_NVREG_EN_VAUDP15_SFT);
 	usleep_range(100, 120);
 
-	/* Disable AUD_ZCD */
-	zcd_disable(priv);
+	/* Enable AUD_ZCD */
+	zcd_enable(priv, true, DEVICE_HP);
 
 	/* Disable HeadphoneL/HeadphoneR short circuit protection */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON1,
@@ -3957,42 +4477,34 @@ static void start_trim_hardware(struct mt6369_priv *priv)
 			   0x1 << RG_AUDHPRSCDISABLE_VAUDP15_SFT);
 
 	/* Enable IBIST */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON23, 0x55);
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON22,
 			   RG_AUDIBIASPWRDN_VAUDP15_MASK_SFT,
-			   0x0);
+			   0x0 << RG_AUDIBIASPWRDN_VAUDP15_SFT);
 
-	/* Set HP DR bias current optimization, 001: 5uA */
+	/* Set HP DR bias current optimization, 010: 6uA */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON21,
 			   DRBIAS_HP_MASK_SFT,
-			   DRBIAS_5UA << DRBIAS_HP_SFT);
+			   DRBIAS_6UA << DRBIAS_HP_SFT);
 	/* Set HP & ZCD bias current optimization */
-	/* 00: ZCD: 3uA, HP/HS/LO: 4uA */
+	/* 01: ZCD: 4uA, HP/HS/LO: 5uA */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON23,
 			   IBIAS_ZCD_MASK_SFT,
-			   IBIAS_ZCD_3UA << IBIAS_ZCD_SFT);
+			   IBIAS_ZCD_4UA << IBIAS_ZCD_SFT);
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON23,
 			   IBIAS_HP_MASK_SFT,
-			   IBIAS_4UA << IBIAS_HP_SFT);
-
-	/* HP Feedback Cap select 2'b00: 15pF */
-	/* for >= 96KHz sampling rate: 2'b01: 10.5pF */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON18, 0x0);
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON19, 0x0);
+			   IBIAS_5UA << IBIAS_HP_SFT);
 
 	/* Set HPP/N STB enhance circuits */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON4, 0x33);
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON5, 0xf1);
 
 	/* Enable HP aux output stage */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON3, 0x0);
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xc);
 	/* Enable HP aux feedback loop */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0x3c);
 	/* Enable HP aux CMFB loop */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON19, 0xc);
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON17, 0xc);
+
 	/* Enable HP driver bias circuits */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON1, 0x30);
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0xc0);
 	/* Enable HP driver core circuits */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON0, 0xf0);
@@ -4000,24 +4512,30 @@ static void start_trim_hardware(struct mt6369_priv *priv)
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xfc);
 
 	/* Enable HP main CMFB loop */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON19, 0xe);
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON17, 0xe);
 	/* Disable HP aux CMFB loop */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON19, 0x2);
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON17, 0x2);
+
+	/* Select CMFB resistor bulk to AC mode */
+	/* Selec HS/LO cap size (6.5pF default) */
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON18, 0x0);
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON19, 0x0);
 
 	/* Enable HP main output stage */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xff);
+
 	/* Enable HPR/L main output stage step by step */
 	hp_main_output_ramp(priv, true);
 
 	/* Reduce HP aux feedback loop gain */
 	hp_aux_feedback_loop_gain_ramp(priv, true);
+
 	/* Disable HP aux feedback loop */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON3, 0x77);
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON2, 0xcf);
 
 	/* apply volume setting */
 	headset_volume_ramp(priv,
-			    DL_GAIN_N_22DB,
+			    DL_GAIN_N_10DB,
 			    priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTL]);
 
 	/* Disable HP aux output stage */
@@ -4033,14 +4551,8 @@ static void start_trim_hardware(struct mt6369_priv *priv)
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON0,
 			   0xf, 0x0);
 
-	/* Disable Audio DAC (3rd DAC) */
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON13, 0x0);
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON14, 0x0);
-	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON15, 0x0);
-	usleep_range(100, 120);
-
 	/* Disable low-noise mode of DAC */
-	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON18,
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON16,
 			   0x1, 0x0);
 
 	/* Switch HPL/HPR MUX to open */
@@ -4049,6 +4561,9 @@ static void start_trim_hardware(struct mt6369_priv *priv)
 
 	/* Disable Pull-down HPL/R to AVSS30_AUD */
 	hp_pull_down(priv, false);
+
+	/* Enable Trim buffer VA28 reference */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON16, 0x2, 0x2);
 
 	dev_info(priv->dev, "%s(), --\n", __func__);
 }
@@ -4064,15 +4579,25 @@ static void stop_trim_hardware(struct mt6369_priv *priv)
 			   RG_AUDIBIASPWRDN_VAUDP15_MASK_SFT,
 			   0x1 << RG_AUDIBIASPWRDN_VAUDP15_SFT);
 
+	/* Disable AUD_ZCD */
+	zcd_enable(priv, false, DEVICE_HP);
+
 	/* Disable NV regulator (-1.2V) */
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON27,
-			   RG_NVREG_EN_VAUDP15_MASK_SFT, 0x0);
+			   RG_NVREG_EN_VAUDP15_MASK_SFT,
+			   0x0 << RG_NVREG_EN_VAUDP15_SFT);
 
 	/* Disable cap-less LDOs (1.5V) */
-	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON27, 0x5, 0x0);
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON25,
+			   RG_LCLDO_EN_VA18_MASK_SFT,
+			   0x0 << RG_LCLDO_EN_VA18_SFT);
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON25,
+			   RG_HCLDO_EN_VA18_MASK_SFT,
+			   0x0 << RG_HCLDO_EN_VA18_SFT);
+	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON26, 0x0);
 
 	/* Disable NCP */
-	regmap_write(priv->regmap, MT6369_AFE_NCP_CFG0, 0x0);
+	regmap_write(priv->regmap, MT6369_AUDNCP_CLKDIV_CON3, 0x1);
 
 	/* Set HPL/HPR gain to mute */
 	regmap_write(priv->regmap, MT6369_ZCD_CON3, DL_GAIN_N_40DB);
@@ -4121,6 +4646,9 @@ static void stop_trim_hardware(struct mt6369_priv *priv)
 	mt6685_set_dcxo(false);
 #endif
 
+	/* Set HP CMFB gate rstb */
+	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON8,
+			   0x1 << 6, 0x0 << 6);
 	/* Disable Pull-down HPL/R to AVSS30_AUD  */
 	hp_pull_down(priv, false);
 
@@ -4189,7 +4717,7 @@ static void get_hp_dctrim_offset(struct mt6369_priv *priv,
 	set_trim_buf_in_mux(priv, TRIM_BUF_MUX_HPL);
 
 	/* get buffer on auxadc value  */
-	dev_info(priv->dev, "%s(), get on_valueL\n", __func__);
+	dev_dbg(priv->dev, "%s(), get on_valueL\n", __func__);
 	usleep_range(1 * 1000, 10 * 1000);
 	for (i = 0; i < TRIM_TIMES; i++)
 		on_valueL[i] = mt6369_get_hpofs_auxadc(priv);
@@ -4198,7 +4726,7 @@ static void get_hp_dctrim_offset(struct mt6369_priv *priv,
 	set_trim_buf_in_mux(priv, TRIM_BUF_MUX_AU_REFN);
 
 	/* get buffer off auxadc value  */
-	dev_info(priv->dev, "%s(), get off_valueL\n", __func__);
+	dev_dbg(priv->dev, "%s(), get off_valueL\n", __func__);
 	usleep_range(1 * 1000, 10 * 1000);
 	for (i = 0; i < TRIM_TIMES; i++)
 		off_valueL[i] = mt6369_get_hpofs_auxadc(priv);
@@ -4208,7 +4736,7 @@ static void get_hp_dctrim_offset(struct mt6369_priv *priv,
 	set_trim_buf_in_mux(priv, TRIM_BUF_MUX_HPR);
 
 	/* get buffer on auxadc value  */
-	dev_info(priv->dev, "%s(), get on_valueR\n", __func__);
+	dev_dbg(priv->dev, "%s(), get on_valueR\n", __func__);
 	usleep_range(1 * 1000, 10 * 1000);
 	for (i = 0; i < TRIM_TIMES; i++)
 		on_valueR[i] = mt6369_get_hpofs_auxadc(priv);
@@ -4217,7 +4745,7 @@ static void get_hp_dctrim_offset(struct mt6369_priv *priv,
 	set_trim_buf_in_mux(priv, TRIM_BUF_MUX_AU_REFN);
 
 	/* get buffer off auxadc value  */
-	dev_info(priv->dev, "%s(), get off_valueR\n", __func__);
+	dev_dbg(priv->dev, "%s(), get off_valueR\n", __func__);
 	usleep_range(1 * 1000, 10 * 1000);
 	for (i = 0; i < TRIM_TIMES; i++)
 		off_valueR[i] = mt6369_get_hpofs_auxadc(priv);
@@ -4241,8 +4769,8 @@ static void get_hp_dctrim_offset(struct mt6369_priv *priv,
 					  TRIM_TIMES, TRIM_DISCARD_NUM,
 					  TRIM_USEFUL_NUM);
 
-	dev_info(priv->dev, "%s(), R_offset = %d, L_offset = %d\n",
-		 __func__, *hpr_trim, *hpl_trim);
+	dev_info(priv->dev, "%s(), L_offset = %d, R_offset = %d\n",
+		 __func__, *hpl_trim, *hpr_trim);
 }
 
 static void update_finetrim_offset(struct mt6369_priv *priv,
@@ -4254,7 +4782,7 @@ static void update_finetrim_offset(struct mt6369_priv *priv,
 {
 	int hpl_offset = 0, hpr_offset = 0;
 
-	dev_dbg(priv->dev, "%s(), step%d finetrim_code(L/R) = (0x%x/0x%x)\n",
+	dev_info(priv->dev, "%s(), step%d finetrim_code(L/R) = (0x%x/0x%x)\n",
 		__func__, step, finetrim_code_l, finetrim_code_r);
 
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON7,
@@ -4269,7 +4797,7 @@ static void update_finetrim_offset(struct mt6369_priv *priv,
 	*finetrim_offset_l = hpl_offset;
 	*finetrim_offset_r = hpr_offset;
 
-	dev_dbg(priv->dev, "%s(), step%d finetrim_offset(L/R) = (0x%x/0x%x)\n",
+	dev_info(priv->dev, "%s(), step%d finetrim_offset(L/R) = (%d/%d)\n",
 		__func__, step, *finetrim_offset_l, *finetrim_offset_r);
 }
 
@@ -4282,7 +4810,7 @@ static void update_trim_offset(struct mt6369_priv *priv,
 {
 	int hpl_offset = 0, hpr_offset = 0;
 
-	dev_dbg(priv->dev, "%s(), step%d trim_code(L/R) = (0x%x/0x%x)\n",
+	dev_info(priv->dev, "%s(), step%d trim_code(L/R) = (0x%x/0x%x)\n",
 		__func__, step, trim_code_l, trim_code_r);
 
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON6,
@@ -4298,30 +4826,8 @@ static void update_trim_offset(struct mt6369_priv *priv,
 	*trim_offset_l = hpl_offset;
 	*trim_offset_r = hpr_offset;
 
-	dev_dbg(priv->dev, "%s(), step%d trim_offset(L/R) = (0x%x/0x%x)\n",
+	dev_info(priv->dev, "%s(), step%d trim_offset(L/R) = (%d/%d)\n",
 		__func__, step, *trim_offset_l, *trim_offset_r);
-}
-
-static unsigned int update_finetrim_code(const unsigned int trim_offset0,
-		const unsigned int trim_offset1,
-		const unsigned int trim_offset2)
-{
-	unsigned int ret_finetrim_code = 0;
-
-	/* Base on finetrim[0/1/2], choose minimim finetrim_code */
-	if (trim_offset0 < trim_offset1) {
-		if (trim_offset0 < trim_offset2)
-			ret_finetrim_code = 0;
-		else /* (trim_offset0 >= trim_offset2) */
-			ret_finetrim_code = 2;
-	} else { /* (trim_offset0 >= trim_offset1) */
-		if (trim_offset1 < trim_offset2)
-			ret_finetrim_code = 1;
-		else /* (trim_offset1 >= trim_offset2) */
-			ret_finetrim_code = 2;
-	}
-
-	return ret_finetrim_code;
 }
 
 static unsigned int update_trim_code(const bool is_negative,
@@ -4330,18 +4836,21 @@ static unsigned int update_trim_code(const bool is_negative,
 {
 	unsigned int ret_trim_code;
 
-	if (is_negative) { /* value<0, code+1; value>=0, code-1; */
-		if (trim_code == 0x0 && trim_value >= 0)
-			ret_trim_code = 0x11;
+	if (trim_value == 0)
+		return trim_code;
+
+	if (is_negative) { /* value<0, code+1; value>0, code-1; */
+		if (trim_code == 0x8 && trim_value > 0)
+			ret_trim_code = 0x1;
 		else if (trim_code == 0xF && trim_value < 0)
-			ret_trim_code = 0x0F;
+			ret_trim_code = 0xF;
 		else
 			ret_trim_code = trim_code - (trim_value < 0 ? (-1) : 1);
-	} else { /* value<0, code-1; value>=0, code+1; */
-		if (trim_code == 0x10 && trim_value < 0)
-			ret_trim_code = 0x01;
-		else if (trim_code == 0x1F && trim_value >= 0)
-			ret_trim_code = 0x1F;
+	} else { /* value<0, code-1; value>0, code+1; */
+		if (trim_code == 0x0 && trim_value < 0)
+			ret_trim_code = 0x9;
+		else if (trim_code == 0x7 && trim_value > 0)
+			ret_trim_code = 0x7;
 		else
 			ret_trim_code = trim_code + (trim_value < 0 ? (-1) : 1);
 	}
@@ -4351,20 +4860,19 @@ static unsigned int update_trim_code(const bool is_negative,
 static void calculate_lr_finetrim_code(struct mt6369_priv *priv)
 {
 	struct hp_trim_data *hp_trim = &priv->hp_trim_3_pole;
-	unsigned int reg_value;
+	unsigned int reg_value = 0;
 
-	int finetrim_l[TRIM_STEP_NUM - 1] = {0, 0, 0};
-	int finetrim_r[TRIM_STEP_NUM - 1] = {0, 0, 0};
-	unsigned int finetrim_l_code[TRIM_STEP_NUM - 1] = {0, 0, 0};
-	unsigned int finetrim_r_code[TRIM_STEP_NUM - 1] = {0, 0, 0};
+	int finetrim_l[TRIM_STEP_NUM - 2] = {0, 0};
+	int finetrim_r[TRIM_STEP_NUM - 2] = {0, 0};
+	unsigned int finetrim_l_code[TRIM_STEP_NUM - 2] = {0, 0};
+	unsigned int finetrim_r_code[TRIM_STEP_NUM - 2] = {0, 0};
 	unsigned int hpl_finetrim_code = 0, hpr_finetrim_code = 0;
-	unsigned int step = 0;
 
 	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON6, &reg_value);
-	dev_info(priv->dev, "%s(), initial LCH MT6369_AUDDEC_ANA_CON6 = 0x%x\n",
+	dev_dbg(priv->dev, "%s(), initial MT6369_AUDDEC_ANA_CON6 = 0x%x\n",
 		 __func__, reg_value);
 	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON7, &reg_value);
-	dev_info(priv->dev, "%s(), initial RCH MT6369_AUDDEC_ANA_CON7 = 0x%x\n",
+	dev_dbg(priv->dev, "%s(), initial MT6369_AUDDEC_ANA_CON7 = 0x%x\n",
 		 __func__, reg_value);
 
 	/* step0 */
@@ -4374,60 +4882,36 @@ static void calculate_lr_finetrim_code(struct mt6369_priv *priv)
 	update_finetrim_offset(priv, 0,
 			       finetrim_l_code[0], finetrim_r_code[0],
 			       &finetrim_l[0], &finetrim_r[0]);
-	dev_info(priv->dev, "%s(), step0 finetrim(R/L) = (%d/%d)\n",
-		 __func__, finetrim_r[0], finetrim_l[0]);
+	dev_dbg(priv->dev, "%s(), step0 finetrim(L/R) = (%d/%d)\n",
+		 __func__, finetrim_l[0], finetrim_r[0]);
 
 	/* step1 */
 	if (finetrim_l[0] < 0)
 		finetrim_l_code[1] = 0x2;
 	else /* (finetrim_l[0] >= 0) */
-		finetrim_l_code[1] = 0x6;
+		finetrim_l_code[1] = 0x1;
 
 	if (finetrim_r[0] < 0)
 		finetrim_r_code[1] = 0x2;
 	else /* (finetrim_r[0] >= 0) */
-		finetrim_r_code[1] = 0x6;
+		finetrim_r_code[1] = 0x1;
 
 	update_finetrim_offset(priv, 1,
 			       finetrim_l_code[1], finetrim_r_code[1],
 			       &finetrim_l[1], &finetrim_r[1]);
-	dev_info(priv->dev, "%s(), step1 finetrim(R/L) = (%d/%d)\n",
-		 __func__, finetrim_r[1], finetrim_l[1]);
+	dev_dbg(priv->dev, "%s(), step1 finetrim(L/R) = (%d/%d)\n",
+		 __func__, finetrim_l[1], finetrim_r[1]);
 
-	/* step2 */
-	if (finetrim_l[0] < 0 && finetrim_l[1] < 0)
-		finetrim_l_code[2] = 0x3;
-	else if (finetrim_l[0] < 0 && finetrim_l[1] >= 0)
-		finetrim_l_code[2] = 0x1;
-	else if (finetrim_l[0] >= 0 && finetrim_l[1] < 0)
-		finetrim_l_code[2] = 0x7;
-	else /* (finetrim_l[0] >= 0 && finetrim_l[1] >= 0) */
-		finetrim_l_code[2] = 0x5;
+	/* choose result */
+	if (abs(finetrim_l[0]) <= abs(finetrim_l[1]))
+		hpl_finetrim_code = finetrim_l_code[0];
+	else
+		hpl_finetrim_code = finetrim_l_code[1];
 
-	if (finetrim_r[0] < 0 && finetrim_r[1] < 0)
-		finetrim_r_code[2] = 0x3;
-	else if (finetrim_r[0] < 0 && finetrim_r[1] >= 0)
-		finetrim_r_code[2] = 0x1;
-	else if (finetrim_r[0] >= 0 && finetrim_r[1] < 0)
-		finetrim_r_code[2] = 0x7;
-	else /* (finetrim_r[0] >= 0 && finetrim_r[1] >= 0) */
-		finetrim_r_code[2] = 0x5;
-
-	update_finetrim_offset(priv, 2,
-			       finetrim_l_code[2], finetrim_r_code[2],
-			       &finetrim_l[2], &finetrim_r[2]);
-	dev_info(priv->dev, "%s(), step2 finetrim(R/L) = (%d/%d)\n",
-		 __func__, finetrim_r[2], finetrim_l[2]);
-
-	step = update_finetrim_code(finetrim_l[0],
-				    finetrim_l[1],
-				    finetrim_l[2]);
-	hpl_finetrim_code = finetrim_l_code[step];
-
-	step = update_finetrim_code(finetrim_r[0],
-				    finetrim_r[1],
-				    finetrim_r[2]);
-	hpr_finetrim_code = finetrim_r_code[step];
+	if (abs(finetrim_r[0]) <= abs(finetrim_r[1]))
+		hpr_finetrim_code = finetrim_r_code[0];
+	else
+		hpr_finetrim_code = finetrim_r_code[1];
 
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON7,
 			   RG_AUDHPLFINETRIM_VAUDP15_MASK_SFT,
@@ -4439,8 +4923,8 @@ static void calculate_lr_finetrim_code(struct mt6369_priv *priv)
 	hp_trim->hp_fine_trim_l = hpl_finetrim_code;
 	hp_trim->hp_fine_trim_r = hpr_finetrim_code;
 
-	dev_info(priv->dev, "%s(), result finetrim_code(R/L) = (0x%x/0x%x)\n",
-		 __func__, hpr_finetrim_code, hpl_finetrim_code);
+	dev_info(priv->dev, "%s(), result finetrim_code(L/R) = (0x%x/0x%x)\n",
+		 __func__, hpl_finetrim_code, hpr_finetrim_code);
 }
 
 static void calculate_lr_trim_code(struct mt6369_priv *priv)
@@ -4455,16 +4939,9 @@ static void calculate_lr_trim_code(struct mt6369_priv *priv)
 
 	unsigned int hpl_trim_code, hpr_trim_code;
 	bool hpl_negative, hpr_negative;
-	unsigned int reg_value;
+	unsigned int reg_value = 0;
 
 	dev_info(priv->dev, "%s(), Start DCtrim Calibrating\n", __func__);
-
-	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON4, &reg_value);
-	dev_info(priv->dev, "%s(), initial MT6369_AUDDEC_ANA_CON4 = 0x%x\n",
-		 __func__, reg_value);
-	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON5, &reg_value);
-	dev_info(priv->dev, "%s(), initial MT6369_AUDDEC_ANA_CON5 = 0x%x\n",
-		 __func__, reg_value);
 
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON7,
 			   RG_AUDHPLFINETRIM_VAUDP15_MASK_SFT,
@@ -4486,8 +4963,8 @@ static void calculate_lr_trim_code(struct mt6369_priv *priv)
 
 	update_trim_offset(priv, 0, trim_l_code[0], trim_r_code[0],
 			   &trim_l[0], &trim_r[0]);
-	dev_info(priv->dev, "%s(), step0 trim_value(R/L) = (%d/%d)\n",
-		 __func__, trim_r[0], trim_l[0]);
+	dev_dbg(priv->dev, "%s(), step0 trim_value(L/R) = (%d/%d)\n",
+		 __func__, trim_l[0], trim_r[0]);
 
 	if (trim_l[0] == 0 && trim_r[0] == 0) {
 		hpl_trim_code = trim_l_code[0];
@@ -4495,28 +4972,27 @@ static void calculate_lr_trim_code(struct mt6369_priv *priv)
 		goto EXIT;
 	}
 
-	/* start step1, set trim code to 0x2 or 0x12 */
-	if (trim_l[0] < 0) {
-		hpl_negative = true;
-		trim_l_code[1] = 0x2;
-	} else { /* (trim_l[0] >= 0) */
+	/* start step1, set trim code to 0x2 or 0xa */
+	if (trim_l[0] >= 0) {
 		hpl_negative = false;
-		trim_l_code[0] = 0x10;
-		trim_l_code[1] = 0x12;
+		trim_l_code[1] = 0x2;
+	} else { /* (trim_l[0] < 0) */
+		hpl_negative = true;
+		trim_l_code[1] = 0xa;
 	}
-	if (trim_r[0] < 0) {
-		hpr_negative = true;
-		trim_r_code[1] = 0x2;
-	} else { /* (trim_r[0] >= 0) */
+	if (trim_r[0] >= 0) {
 		hpr_negative = false;
-		trim_r_code[0] = 0x10;
-		trim_r_code[1] = 0x12;
+		trim_r_code[1] = 0x2;
+	} else { /* (trim_r[0] < 0) */
+		hpr_negative = true;
+		trim_r_code[1] = 0xa;
 	}
+
 
 	update_trim_offset(priv, 1, trim_l_code[1], trim_r_code[1],
 			   &trim_l[1], &trim_r[1]);
-	dev_info(priv->dev, "%s(), step1 trim_value(R/L) = (%d/%d)\n",
-		 __func__, trim_r[1], trim_l[1]);
+	dev_dbg(priv->dev, "%s(), step1 trim_value(L/R) = (%d/%d)\n",
+		 __func__, trim_l[1], trim_r[1]);
 
 	if (trim_l[1] == 0 && trim_r[1] == 0) {
 		hpl_trim_code = trim_l_code[1];
@@ -4526,26 +5002,20 @@ static void calculate_lr_trim_code(struct mt6369_priv *priv)
 
 	/* start step2, calculate approximate solution*/
 	/* l-channel, find trim offset per trim code step */
-	trim_l_code[2] = (((abs(trim_l[0]) * 2) /
+	trim_l_code[2] = (((abs(trim_l[0]) * 3) /
 			   abs(trim_l[0] - trim_l[1])) + 1) / 2;
-	trim_l_code[2] = trim_l_code[2] + (trim_l[0] > 0 ? 16 : 0);
-
-	if (trim_l_code[2] == 0x10)
-		trim_l_code[0] = 0x10;
+	trim_l_code[2] = (trim_l_code[2] > 7 ? 7 : trim_l_code[2]) + (trim_l[0] < 0 ? 8 : 0);
 
 	/* r-channel, find trim offset per trim code step */
-	trim_r_code[2] = (((abs(trim_r[0]) * 2) /
+	trim_r_code[2] = (((abs(trim_r[0]) * 3) /
 			   abs(trim_r[0] - trim_r[1])) + 1) / 2;
-	trim_r_code[2] = trim_r_code[2] + (trim_r[0] > 0 ? 16 : 0);
+	trim_r_code[2] = (trim_r_code[2] > 7 ? 7 : trim_r_code[2]) + (trim_r[0] < 0 ? 8 : 0);
 
-	if (trim_r_code[2] == 0x10)
-		trim_r_code[0] = 0x10;
 
-	update_trim_offset(priv, 2,
-			   trim_l_code[2], trim_r_code[2],
+	update_trim_offset(priv, 2, trim_l_code[2], trim_r_code[2],
 			   &trim_l[2], &trim_r[2]);
-	dev_info(priv->dev, "%s(), step2 trim_value(R/L) = (%d/%d)\n",
-		 __func__, trim_r[2], trim_l[2]);
+	dev_dbg(priv->dev, "%s(), step2 trim_value(L/R) = (%d/%d)\n",
+		 __func__, trim_l[2], trim_r[2]);
 
 	if (trim_l[2] == 0 && trim_r[2] == 0) {
 		hpl_trim_code = trim_l_code[2];
@@ -4559,34 +5029,34 @@ static void calculate_lr_trim_code(struct mt6369_priv *priv)
 	trim_r_code[3] = update_trim_code(hpr_negative,
 					  trim_r[2], trim_r_code[2]);
 
-	dev_info(priv->dev, "%s(), step3 hp_trim_code(R/L) = (0x%x/0x%x)\n",
-		 __func__, trim_r_code[3], trim_l_code[3]);
+	update_trim_offset(priv, 3, trim_l_code[3], trim_r_code[3],
+			   &trim_l[3], &trim_r[3]);
+	dev_dbg(priv->dev, "%s(), step3 trim_value(L/R) = (%d/%d)\n",
+		 __func__, trim_l[3], trim_r[3]);
 
-	if ((trim_l_code[2] != 0x00 && trim_l_code[2] != 0x02 &&
-	     trim_l_code[2] != 0x10 && trim_l_code[2] != 0x12) ||
-	    (trim_r_code[2] != 0x00 && trim_r_code[2] != 0x02 &&
-	     trim_r_code[2] != 0x10 && trim_r_code[2] != 0x12)) {
-		dev_info(priv->dev, "%s(), need to calculate step4 trim_code\n",
-			 __func__);
-
-		update_trim_offset(priv, 3,
-				   trim_l_code[3], trim_r_code[3],
-				   &trim_l[3], &trim_r[3]);
-		dev_info(priv->dev, "%s(), step3 trim_value(R/L) = (%d/%d)\n",
-			 __func__, trim_r[3], trim_l[3]);
-
-		hpl_trim_code = update_trim_code(hpl_negative,
-						 trim_l[3], trim_l_code[3]);
-
-		hpr_trim_code = update_trim_code(hpr_negative,
-						 trim_r[3], trim_r_code[3]);
-	} else {
+	/* choose result */
+	if (abs(trim_l[2]) <= abs(trim_l[3]))
+		hpl_trim_code = trim_l_code[2];
+	else
 		hpl_trim_code = trim_l_code[3];
+
+	if (abs(trim_r[2]) <= abs(trim_r[3]))
+		hpr_trim_code = trim_r_code[2];
+	else
 		hpr_trim_code = trim_r_code[3];
-	}
 
+	dev_dbg(priv->dev, "%s(), L_offset:[0]=%d, [1]=%d, [2]=%d, [3]=%d\n",
+		__func__, trim_l[0], trim_l[1], trim_l[2], trim_l[3]);
+
+	dev_dbg(priv->dev, "%s(), trim code L:[0]=0x%x, [1]=0x%x, [2]=0x%x, [3]=0x%x\n",
+		__func__, trim_l_code[0], trim_l_code[1], trim_l_code[2], trim_l_code[3]);
+
+	dev_dbg(priv->dev, "%s(), R_offset:[0]=%d, [1]=%d, [2]=%d, [3]=%d\n",
+		__func__, trim_r[0], trim_r[1], trim_r[2], trim_r[3]);
+
+	dev_dbg(priv->dev, "%s(), trim code R:[0]=0x%x, [1]=0x%x, [2]=0x%x, [3]=0x%x\n",
+		__func__, trim_r_code[0], trim_r_code[1], trim_r_code[2], trim_r_code[3]);
 EXIT:
-
 	regmap_update_bits(priv->regmap, MT6369_AUDDEC_ANA_CON6,
 			   RG_AUDHPLTRIM_VAUDP15_MASK_SFT,
 			   hpl_trim_code << RG_AUDHPLTRIM_VAUDP15_SFT);
@@ -4599,8 +5069,8 @@ EXIT:
 	hp_trim_4_pole->hp_trim_l = hpl_trim_code;
 	hp_trim_4_pole->hp_trim_r = hpr_trim_code;
 
-	dev_info(priv->dev, "%s(), result hp_trim_code(R/L) = (0x%x/0x%x)\n",
-		 __func__, hpr_trim_code, hpl_trim_code);
+	dev_info(priv->dev, "%s(), result hp_trim_code(L/R) = (0x%x/0x%x)\n",
+		 __func__, hpl_trim_code, hpr_trim_code);
 }
 #endif /* #if !IS_ENABLED(CONFIG_FPGA_EARLY_PORTING) */
 
@@ -4609,7 +5079,7 @@ static void get_hp_trim_offset(struct mt6369_priv *priv, bool force)
 #if !IS_ENABLED(CONFIG_FPGA_EARLY_PORTING)
 	struct dc_trim_data *dc_trim = &priv->dc_trim;
 	struct hp_trim_data *hp_trim_3_pole = &priv->hp_trim_3_pole;
-	unsigned int reg_value;
+	unsigned int reg_value = 0;
 
 	if (dc_trim->calibrated && !force)
 		return;
@@ -4618,10 +5088,10 @@ static void get_hp_trim_offset(struct mt6369_priv *priv, bool force)
 	dc_trim->calibrated = true;
 
 	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON6, &reg_value);
-	dev_info(priv->dev, "%s(), initial LCH MT6369_AUDDEC_ANA_CON6 = 0x%x\n",
+	dev_dbg(priv->dev, "%s(), initial MT6369_AUDDEC_ANA_CON6 = 0x%x\n",
 		 __func__, reg_value);
-	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON3, &reg_value);
-	dev_info(priv->dev, "%s(), initial RCH MT6369_AUDDEC_ANA_CON7 = 0x%x\n",
+	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON7, &reg_value);
+	dev_dbg(priv->dev, "%s(), initial MT6369_AUDDEC_ANA_CON7 = 0x%x\n",
 		 __func__, reg_value);
 
 	dev_info(priv->dev, "%s(), before trim_code R:(0x%x/0x%x), L:(0x%x/0x%x)",
@@ -4643,6 +5113,21 @@ static void get_hp_trim_offset(struct mt6369_priv *priv, bool force)
 #endif
 }
 
+static void mic_type_default_init(struct mt6369_priv *priv)
+{
+	if (IS_DCC_BASE(priv->mux_select[MUX_MIC_TYPE_0])) {
+		dev_info(priv->dev, "%s(), DCCEN default on", __func__);
+		/* L preamplifier DCCEN */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON0,
+				   RG_AUDPREAMPLDCCEN_MASK_SFT,
+				   0x1 << RG_AUDPREAMPLDCCEN_SFT);
+		/* R preamplifier DCCEN */
+		regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON2,
+				   RG_AUDPREAMPRDCCEN_MASK_SFT,
+				   0x1 << RG_AUDPREAMPRDCCEN_SFT);
+	}
+}
+
 static int dc_trim_thread(void *arg)
 {
 	struct mt6369_priv *priv = arg;
@@ -4652,7 +5137,7 @@ static int dc_trim_thread(void *arg)
 #if IS_ENABLED(CONFIG_SND_SOC_MT6369_ACCDET)
 	mt6369_accdet_late_init(0);
 #endif
-	do_exit(0);
+	//do_exit(0);
 
 	return 0;
 }
@@ -4716,7 +5201,7 @@ static int calculate_impedance(struct mt6369_priv *priv,
 	int r_tmp = 0;
 
 	if (dc_input < dc_init) {
-		dev_warn(priv->dev, "%s(), Wrong[%d] : dc_input(%d) < dc_init(%d)\n",
+		dev_info(priv->dev, "%s(), Wrong[%d] : dc_input(%d) < dc_init(%d)\n",
 			 __func__, pcm_offset, dc_input, dc_init);
 		return 0;
 	}
@@ -4747,7 +5232,7 @@ static int detect_impedance(struct mt6369_priv *priv)
 	int dc_sum = 0, detect_sum = 0;
 	int pick_impedance = 0, impedance = 0, phase_flag = 0;
 	int cur_dc = 0;
-	unsigned int value;
+	unsigned int value = 0;
 
 	/* params by chip */
 	int auxcable_impedance = 5000;
@@ -4769,7 +5254,7 @@ static int detect_impedance(struct mt6369_priv *priv)
 	if (priv->ops.adda_dl_gain_control)
 		priv->ops.adda_dl_gain_control(true);
 	else {
-		dev_warn(priv->dev, "%s(), adda_dl_gain_control ops not ready\n",
+		dev_info(priv->dev, "%s(), adda_dl_gain_control ops not ready\n",
 			 __func__);
 		return 0;
 	}
@@ -4781,7 +5266,7 @@ static int detect_impedance(struct mt6369_priv *priv)
 		priv->ops.set_rch_dc_compensation(0);
 		priv->ops.enable_dc_compensation(true);
 	} else {
-		dev_warn(priv->dev, "%s(), dc compensation ops not ready\n",
+		dev_info(priv->dev, "%s(), dc compensation ops not ready\n",
 			 __func__);
 		return 0;
 	}
@@ -4898,7 +5383,7 @@ static int detect_impedance(struct mt6369_priv *priv)
 			impedance = DIV_ROUND_CLOSEST(impedance * PARALLEL_OHM,
 						      PARALLEL_OHM - impedance);
 		} else {
-			dev_warn(priv->dev, "%s(), PARALLEL_OHM %d <= impedance %d\n",
+			dev_info(priv->dev, "%s(), PARALLEL_OHM %d <= impedance %d\n",
 				 __func__, PARALLEL_OHM, impedance);
 		}
 	}
@@ -4937,7 +5422,7 @@ static int hp_impedance_get(struct snd_kcontrol *kcontrol,
 
 	if (priv->dev_counter[DEVICE_HP] <= 0 ||
 	    priv->mux_select[MUX_HP_L] != HP_MUX_HP_IMPEDANCE) {
-		dev_warn(priv->dev, "%s(), counter %d <= 0 || mux_select[MUX_HP_L] %d != HP_MUX_HP_IMPEDANCE\n",
+		dev_info(priv->dev, "%s(), counter %d <= 0 || mux_select[MUX_HP_L] %d != HP_MUX_HP_IMPEDANCE\n",
 			 __func__,
 			 priv->dev_counter[DEVICE_HP],
 			 priv->mux_select[MUX_HP_L]);
@@ -4968,7 +5453,7 @@ static int get_hp_current_calibrate_val(struct mt6369_priv *priv)
 	/* 1264 / 8 = 158(0x9e) bytes */
 	ret = nvmem_device_read(priv->hp_efuse, 0x9e, 1, &efuse_val);
 	if (ret < 0) {
-		dev_err(priv->dev, "%s(), efuse read fail: %d\n", __func__,
+		dev_info(priv->dev, "%s(), efuse read fail: %d\n", __func__,
 			ret);
 		efuse_val = 0;
 	}
@@ -4999,6 +5484,8 @@ static void *get_vow_coeff_by_name(struct mt6369_priv *priv,
 		return &(priv->reg_afe_vow_vad_cfg4);
 	else if (strcmp(name, "Audio VOWCFG5 Data") == 0)
 		return &(priv->reg_afe_vow_vad_cfg5);
+	else if (strcmp(name, "Audio_Vow_SINGLE_MIC_Select") == 0)
+		return &(priv->vow_single_mic_select);
 	else if (strcmp(name, "Audio_VOW_Periodic") == 0)
 		return &(priv->reg_afe_vow_periodic);
 	else if (strcmp(name, "Audio_VOW_Periodic_Param") == 0)
@@ -5016,7 +5503,7 @@ static int audio_vow_cfg_get(struct snd_kcontrol *kcontrol,
 
 	vow_cfg = (int *)get_vow_coeff_by_name(priv, kcontrol->id.name);
 	if (!vow_cfg) {
-		dev_err(priv->dev, "%s(), vow_cfg == NULL\n", __func__);
+		dev_info(priv->dev, "%s(), vow_cfg == NULL\n", __func__);
 		return -EINVAL;
 	}
 	dev_info(priv->dev, "%s(), %s = 0x%x\n",
@@ -5036,7 +5523,7 @@ static int audio_vow_cfg_set(struct snd_kcontrol *kcontrol,
 
 	vow_cfg = (int *)get_vow_coeff_by_name(priv, kcontrol->id.name);
 	if (!vow_cfg) {
-		dev_err(priv->dev, "%s(), vow_cfg == NULL\n", __func__);
+		dev_info(priv->dev, "%s(), vow_cfg == NULL\n", __func__);
 		return -EINVAL;
 	}
 	dev_info(priv->dev, "%s(), %s = 0x%x\n",
@@ -5060,6 +5547,10 @@ static int audio_vow_periodic_parm_set(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	vow_param_cfg = (struct mt6369_vow_periodic_on_off_data *)
 			get_vow_coeff_by_name(priv, kcontrol->id.name);
+	if (!vow_param_cfg) {
+		dev_info(priv->dev, "%s(), vow_param_cfg == NULL\n", __func__);
+		return -EINVAL;
+	}
 	if (copy_from_user(vow_param_cfg, data,
 			   sizeof(struct mt6369_vow_periodic_on_off_data))) {
 		dev_info(priv->dev, "%s(),Fail copy to user Ptr:%p,r_sz:%zu\n",
@@ -5090,6 +5581,9 @@ static const struct snd_kcontrol_new mt6369_snd_vow_controls[] = {
 	SOC_SINGLE_EXT("Audio VOWCFG5 Data",
 		       SND_SOC_NOPM, 0, 0x80000, 0,
 		       audio_vow_cfg_get, audio_vow_cfg_set),
+	SOC_SINGLE_EXT("Audio_Vow_SINGLE_MIC_Select",
+		       SND_SOC_NOPM, 0, 0x80000, 0,
+		       audio_vow_cfg_get, audio_vow_cfg_set),
 	SOC_SINGLE_EXT("Audio_VOW_Periodic",
 		       SND_SOC_NOPM, 0, 0x80000, 0,
 		       audio_vow_cfg_get, audio_vow_cfg_set),
@@ -5118,7 +5612,7 @@ static int hp_plugged_in_set(struct snd_kcontrol *kcontrol,
 	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
 	if (ucontrol->value.enumerated.item[0] > ARRAY_SIZE(off_on_function)) {
-		dev_warn(priv->dev, "%s(), return -EINVAL\n", __func__);
+		dev_info(priv->dev, "%s(), return -EINVAL\n", __func__);
 		return -EINVAL;
 	}
 
@@ -5136,6 +5630,7 @@ static int mt6369_rcv_acc_set(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
 	struct mt6369_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+	int status = 0;
 
 	/* receiver downlink */
 	mt6369_set_playback_gpio(priv);
@@ -5144,12 +5639,14 @@ static int mt6369_rcv_acc_set(struct snd_kcontrol *kcontrol,
 #if IS_ENABLED(CONFIG_MT6685_AUDCLK)
 	mt6685_set_dcxo(true);
 #endif
-	regmap_update_bits(priv->regmap, MT6369_LDO_VANT18_CON0,
-			   RG_LDO_VANT18_EN_MASK_SFT,
-			   1 << RG_LDO_VANT18_EN_SFT);
-	regmap_update_bits(priv->regmap, MT6369_LDO_VAUD28_CON0,
-			   RG_LDO_VAUD28_EN_MASK_SFT,
-			   1 << RG_LDO_VAUD28_EN_SFT);
+	if (!bypass_vant18) {
+		if (!IS_ERR(priv->reg_vant18)) {
+			status = regulator_enable(priv->reg_vant18);
+			if (status)
+				dev_info(priv->dev, "%s() failed to enable vant18(%d)\n",
+					 __func__, status);
+		}
+	}
 
 	/* audio clk source from internal dcxo */
 	regmap_update_bits(priv->regmap, MT6369_AUDENC_ANA_CON12,
@@ -5178,9 +5675,6 @@ static int mt6369_rcv_acc_set(struct snd_kcontrol *kcontrol,
 	regmap_write(priv->regmap, MT6369_AFUNC_AUD_CON4, 0x3);
 	/* sdm fifo enable */
 	regmap_write(priv->regmap, MT6369_AFUNC_AUD_CON4, 0xB);
-
-	regmap_write(priv->regmap, MT6369_AFE_NCP_CFG1, 0xC8);
-	regmap_write(priv->regmap, MT6369_AFE_NCP_CFG0, 0x1);
 
 	/* afe enable, dl_lr_swap = 0 */
 	regmap_update_bits(priv->regmap, MT6369_AFE_UL_DL_CON0,
@@ -5216,8 +5710,8 @@ static int mt6369_rcv_acc_set(struct snd_kcontrol *kcontrol,
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON27, 0x1);
 	usleep_range(100, 120);
 
-	/* Disable AUD_ZCD */
-	zcd_disable(priv);
+	/* Enable AUD_ZCD */
+	zcd_enable(priv, true, DEVICE_RCV);
 
 	/* Disable handset short-circuit protection */
 	regmap_write(priv->regmap, MT6369_AUDDEC_ANA_CON10, 0x10);
@@ -5333,6 +5827,11 @@ static const struct snd_kcontrol_new mt6369_snd_misc_controls[] = {
 	SOC_ENUM_EXT("PMIC_REG_CLEAR", misc_control_enum[0],
 		     NULL, mt6369_rcv_acc_set),
 	SOC_ENUM_EXT("DMic Used", misc_control_enum[0], dmic_used_get, NULL),
+#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT)
+	SOC_ENUM_EXT("VOW PBUF Channel", misc_control_enum[0], vow_pbuf_ch_get, NULL),
+	SOC_ENUM_EXT("VOW codec type", misc_control_enum[0], vow_codec_type_get, NULL),
+	SOC_ENUM_EXT("VOW CIC type", misc_control_enum[0], vow_cic_type_get, NULL),
+#endif
 };
 
 static int mt6369_codec_init_reg(struct snd_soc_component *cmpnt)
@@ -5343,6 +5842,7 @@ static int mt6369_codec_init_reg(struct snd_soc_component *cmpnt)
 	dev_info(priv->dev, "+%s()\n", __func__);
 	/* enable clk buf */
 #if IS_ENABLED(CONFIG_MT6685_AUDCLK)
+	mt6685_set_dcxo_mode(0);
 	mt6685_set_dcxo(true);
 #endif
 
@@ -5391,7 +5891,7 @@ static int mt6369_codec_init_reg(struct snd_soc_component *cmpnt)
 	priv->hp_hifi_mode = 0;
 
 	/* Disable AUD_ZCD */
-	zcd_disable(priv);
+	zcd_enable(priv, false, DEVICE_NUM);
 
 	/* disable clk buf */
 #if IS_ENABLED(CONFIG_MT6685_AUDCLK)
@@ -5399,6 +5899,9 @@ static int mt6369_codec_init_reg(struct snd_soc_component *cmpnt)
 #endif
 	/* this will trigger widget "DC trim" power down event */
 	enable_trim_buf(priv, true);
+
+	mic_type_default_init(priv);
+
 	dev_info(priv->dev, "-%s()\n", __func__);
 	return 0;
 }
@@ -5476,7 +5979,7 @@ static void codec_write_reg(struct mt6369_priv *priv, void *arg)
 			 __func__,
 			 reg_addr, reg_value);
 	} else
-		dev_err(priv->dev, "token1 or token2 is NULL!\n");
+		dev_info(priv->dev, "token1 or token2 is NULL!\n");
 }
 
 static void debug_write_reg(struct file *file, void *arg)
@@ -6096,6 +6599,26 @@ static ssize_t mt6369_codec_read(struct mt6369_priv *priv, char *buffer, size_t 
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_TOP_CON4 = 0x%x\n",
 		       MT6369_AFE_VOW_TOP_CON4, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_TOP_CON5, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_TOP_CON5 = 0x%x\n",
+		       MT6369_AFE_VOW_TOP_CON5, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_TOP_CON6, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_TOP_CON6 = 0x%x\n",
+		       MT6369_AFE_VOW_TOP_CON6, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_TOP_CON7, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_TOP_CON7 = 0x%x\n",
+		       MT6369_AFE_VOW_TOP_CON7, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_TOP_CON8, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_TOP_CON8 = 0x%x\n",
+		       MT6369_AFE_VOW_TOP_CON8, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_TOP_CON9, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_TOP_CON9 = 0x%x\n",
+		       MT6369_AFE_VOW_TOP_CON9, value);
 	regmap_read(priv->regmap, MT6369_AFE_VOW_TOP_MON0, &value);
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_TOP_MON0 = 0x%x\n",
@@ -6152,6 +6675,54 @@ static ssize_t mt6369_codec_read(struct mt6369_priv *priv, char *buffer, size_t 
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_VAD_CFG12 = 0x%x\n",
 		       MT6369_AFE_VOW_VAD_CFG12, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG13, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG13 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG13, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG14, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG14 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG14, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG15, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG15 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG15, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG16, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG16 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG16, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG17, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG17 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG17, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG18, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG18 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG18, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG19, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG19 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG19, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG20, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG20 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG20, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG21, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG21 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG21, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG22, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG22 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG22, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG23, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG23 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG23, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_CFG24, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_CFG24 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_CFG24, value);
 	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON0, &value);
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_VAD_MON0 = 0x%x\n",
@@ -6200,6 +6771,54 @@ static ssize_t mt6369_codec_read(struct mt6369_priv *priv, char *buffer, size_t 
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_VAD_MON11 = 0x%x\n",
 		       MT6369_AFE_VOW_VAD_MON11, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON12, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON12 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON12, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON13, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON13 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON13, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON14, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON14 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON14, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON15, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON15 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON15, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON16, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON16 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON16, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON17, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON17 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON17, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON18, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON18 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON18, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON19, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON19 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON19, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON20, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON20 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON20, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON21, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON21 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON21, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON22, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON22 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON22, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_VAD_MON23, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_VAD_MON23 = 0x%x\n",
+		       MT6369_AFE_VOW_VAD_MON23, value);
 	regmap_read(priv->regmap, MT6369_AFE_VOW_TGEN_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_TGEN_CFG0 = 0x%x\n",
@@ -6208,6 +6827,14 @@ static ssize_t mt6369_codec_read(struct mt6369_priv *priv, char *buffer, size_t 
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_TGEN_CFG1 = 0x%x\n",
 		       MT6369_AFE_VOW_TGEN_CFG1, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_TGEN_CFG2, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_TGEN_CFG2 = 0x%x\n",
+		       MT6369_AFE_VOW_TGEN_CFG2, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_TGEN_CFG3, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_TGEN_CFG3 = 0x%x\n",
+		       MT6369_AFE_VOW_TGEN_CFG3, value);
 	regmap_read(priv->regmap, MT6369_AFE_VOW_HPF_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_HPF_CFG0 = 0x%x\n",
@@ -6216,6 +6843,46 @@ static ssize_t mt6369_codec_read(struct mt6369_priv *priv, char *buffer, size_t 
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_VOW_HPF_CFG1 = 0x%x\n",
 		       MT6369_AFE_VOW_HPF_CFG1, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_HPF_CFG2, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_HPF_CFG2 = 0x%x\n",
+		       MT6369_AFE_VOW_HPF_CFG2, value);
+	regmap_read(priv->regmap, MT6369_AFE_VOW_HPF_CFG3, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AFE_VOW_HPF_CFG3 = 0x%x\n",
+		       MT6369_AFE_VOW_HPF_CFG3, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_ANA_ID, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_ANA_ID = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_ANA_ID, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_DIG_ID, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_DIG_ID = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_DIG_ID, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_ANA_REV, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_ANA_REV = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_ANA_REV, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_DIG_REV, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_DIG_REV = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_DIG_REV, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_DSN_DBI, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_DSN_DBI = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_DSN_DBI, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_DSN_ESP, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_DSN_ESP = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_DSN_ESP, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_DSN_FPI, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_DSN_FPI = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_DSN_FPI, value);
+	regmap_read(priv->regmap, MT6369_AUDIO_DIG_3_DSN_DXI, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_AUDIO_DIG_3_DSN_DXI = 0x%x\n",
+		       MT6369_AUDIO_DIG_3_DSN_DXI, value);
 	regmap_read(priv->regmap, MT6369_AFE_NCP_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AFE_NCP_CFG0 = 0x%x\n",
@@ -6396,7 +7063,42 @@ static ssize_t mt6369_codec_read(struct mt6369_priv *priv, char *buffer, size_t 
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AUDENC_ANA_CON34 = 0x%x\n",
 		       MT6369_AUDENC_ANA_CON34, value);
-
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON0, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON0 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON0, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON1, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON1 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON1, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON2, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON2 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON2, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON3, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON3 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON3, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON4, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON04 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON4, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON5, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON5 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON5, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON6, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON6 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON6, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON7, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON07 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON7, value);
+	regmap_read(priv->regmap, MT6369_VOWPLL_ANA_CON8, &value);
+	n += scnprintf(buffer + n, size - n,
+		       "[0x%x] MT6369_VOWPLL_ANA_CON8 = 0x%x\n",
+		       MT6369_VOWPLL_ANA_CON8, value);
 	regmap_read(priv->regmap, MT6369_AUDDEC_ANA_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
 		       "[0x%x] MT6369_AUDDEC_ANA_CON0 = 0x%x\n",
@@ -6600,6 +7302,7 @@ static ssize_t mt6369_codec_sysfs_write(struct file *filp, struct kobject *kobj,
 	memset((void *)input, 0, MAX_DEBUG_WRITE_INPUT);
 	memcpy(input, buf, count);
 
+	input[MAX_DEBUG_WRITE_INPUT - 1] = '\0';
 	str_begin = kstrndup(input, MAX_DEBUG_WRITE_INPUT - 1,
 			     GFP_KERNEL);
 	if (!str_begin) {
@@ -6692,9 +7395,10 @@ static ssize_t mt6369_debugfs_write(struct file *f, const char __user *buf,
 	memset((void *)input, 0, MAX_DEBUG_WRITE_INPUT);
 
 	if (copy_from_user(input, buf, count))
-		dev_warn(priv->dev, "%s(), copy_from_user fail, count = %zu\n",
+		dev_info(priv->dev, "%s(), copy_from_user fail, count = %zu\n",
 			 __func__, count);
 
+	input[MAX_DEBUG_WRITE_INPUT - 1] = '\0';
 	str_begin = kstrndup(input, MAX_DEBUG_WRITE_INPUT - 1,
 			     GFP_KERNEL);
 	if (!str_begin) {
@@ -6738,6 +7442,23 @@ static int mt6369_parse_dt(struct mt6369_priv *priv)
 	if (!np)
 		return -EINVAL;
 
+	/* get bypass-vant18 setting */
+	ret = of_property_read_u32(np, "mediatek,bypass-vant18", &bypass_vant18);
+	if (ret) {
+		dev_info(dev, "%s() not setting bypass-vant18, default not bypass\n",
+			 __func__);
+		bypass_vant18 = 0;
+	}
+
+	dev_info(dev, "%s() bypass-vant18 = %d\n", __func__, bypass_vant18);
+
+	/* get bypass zcd */
+	ret = of_property_read_u32(np, "mediatek,bypass-zcd", &bypass_zcd);
+	if (ret) {
+		dev_info(dev, "%s() not setting bypass_zcd, default not bypass\n",__func__);
+		bypass_zcd = 0;
+	}
+
 	/* get mic type */
 	ret = of_property_read_u32(np, "mediatek,dmic-mode",
 				   &priv->dmic_one_wire_mode);
@@ -6775,11 +7496,11 @@ static int mt6369_parse_dt(struct mt6369_priv *priv)
 	ret = PTR_ERR_OR_ZERO(priv->hpofs_cal_auxadc);
 	if (ret) {
 		if (ret != -EPROBE_DEFER)/* EPROBE_DEFER:517 */
-			dev_err(dev,
+			dev_info(dev,
 				"%s() Get pmic_hpofs_cal iio ch failed (%d)\n",
 				__func__, ret);
 		else
-			dev_err(dev,
+			dev_info(dev,
 				"%s() Get pmic_hpofs_cal iio ch failed (%d), will retry ...\n",
 				__func__, ret);
 
@@ -6791,13 +7512,30 @@ static int mt6369_parse_dt(struct mt6369_priv *priv)
 	ret = PTR_ERR_OR_ZERO(priv->hp_efuse);
 	if (ret) {
 		if (ret != -EPROBE_DEFER)
-			dev_err(dev, "%s() Get efuse failed (%d)\n",
+			dev_info(dev, "%s() Get efuse failed (%d)\n",
 				__func__, ret);
 		else
-			dev_err(dev, "%s() Get efuse failed (%d), will retry ...\n",
+			dev_info(dev, "%s() Get efuse failed (%d), will retry ...\n",
 				__func__, ret);
 
 		return ret;
+	}
+
+	if (!bypass_vant18) {
+		/* get pmic regulator handler */
+		priv->reg_vant18 = devm_regulator_get_optional(dev, "reg-vant18");
+		ret = IS_ERR(priv->reg_vant18);
+		if (ret) {
+			ret = PTR_ERR(priv->reg_vant18);
+			if (ret != -EPROBE_DEFER)
+				dev_info(dev, "%s() Get regulator failed (%d)\n",
+					 __func__, ret);
+			else
+				dev_info(dev, "%s() Get regulator failed (%d), will retry ...\n",
+					 __func__, ret);
+
+			return ret;
+		}
 	}
 
 	return 0;
@@ -6829,7 +7567,7 @@ static int mt6369_platform_driver_probe(struct platform_device *pdev)
 
 	ret = mt6369_parse_dt(priv);
 	if (ret) {
-		dev_warn(&pdev->dev,
+		dev_info(&pdev->dev,
 			 "%s() fail to parse dts: %d\n", __func__, ret);
 		return ret;
 	}
@@ -6861,4 +7599,4 @@ MODULE_DESCRIPTION("MT6369 ALSA SoC codec driver");
 MODULE_AUTHOR("KaiChieh Chuang <kaichieh.chuang@mediatek.com>");
 MODULE_AUTHOR("Eason Yen <eason.yen@mediatek.com>");
 MODULE_AUTHOR("Shane Chien <shane.chien@mediatek.com>");
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");

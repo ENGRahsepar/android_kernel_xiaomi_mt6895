@@ -57,9 +57,11 @@ static DEFINE_SPINLOCK(imgsensor_drv_lock);
 #define I2C_BUFFER_LEN 4
 #endif
 
+//#define video_720p_setting_flag 1
+
 static struct imgsensor_info_struct imgsensor_info = {
 	.sensor_id = S5KJD1_SENSOR_ID,
-	.checksum_value = 0xfb225e4d,
+	.checksum_value = 0x8c65ef72,
 	.pre = {
 		.pclk = 1056000000,
 		.linelength = 12108,
@@ -206,7 +208,7 @@ static struct SENSOR_WINSIZE_INFO_STRUCT imgsensor_winsize_info[7] = {
 	    0,   0, 6560, 4920, 0, 0, 6560, 4920},
 	/* video*/
 	{6560, 4920, 0, 0, 6560, 4920, 3280, 2460,
-	   0,   0, 1920, 1080, 0, 0, 1920, 1080},
+	 680, 690, 1920, 1080, 0, 0, 1920, 1080},
 	/* hight speed video */
 	{6560, 4920, 0, 0, 6560, 4920, 3280, 2460,
 	   0,   0, 3280, 2460, 0, 0, 3280, 2460},
@@ -218,7 +220,7 @@ static struct SENSOR_WINSIZE_INFO_STRUCT imgsensor_winsize_info[7] = {
 	   0,   0, 3280, 2460, 0, 0, 3280, 2460},
 	/* custom2 normal video staggered HDR */
 	{6560, 4920, 0, 0, 6560, 4920, 3280, 2460,
-	   0,   0, 1920, 1080, 0, 0, 1920, 1080},
+	 680, 690, 1920, 1080, 0, 0, 1920, 1080}
 };
 
 static struct SENSOR_VC_INFO2_STRUCT SENSOR_VC_INFO2[5] = {
@@ -266,6 +268,11 @@ static struct SENSOR_VC_INFO2_STRUCT SENSOR_VC_INFO2[5] = {
 	},
 };
 
+static struct IMGSENSOR_I2C_CFG *get_i2c_cfg(void)
+{
+	return &(((struct IMGSENSOR_SENSOR_INST *)
+		  (imgsensor.psensor_func->psensor_inst))->i2c_cfg);
+}
 
 static kal_uint16 table_write_cmos_sensor(
 	kal_uint16 *para, kal_uint32 len)
@@ -292,15 +299,23 @@ static kal_uint16 table_write_cmos_sensor(
 
 #if MULTI_WRITE
 	if ((I2C_BUFFER_LEN - tosend) < 4 || IDX == len || addr != addr_last) {
-		iBurstWriteReg_multi(puSendCmd, tosend,
-			imgsensor.i2c_write_id, 4, imgsensor_info.i2c_speed);
-
+		imgsensor_i2c_write(
+			get_i2c_cfg(),
+			puSendCmd,
+			tosend,
+			4,
+			imgsensor.i2c_write_id,
+			imgsensor_info.i2c_speed);
 			tosend = 0;
 	}
 #else
-		iWriteRegI2CTiming(puSendCmd, 4,
-			imgsensor.i2c_write_id, imgsensor_info.i2c_speed);
-
+		imgsensor_i2c_write(
+				get_i2c_cfg(),
+				pu_send_cmd,
+				4,
+				4,
+				imgsensor.i2c_write_id,
+				IMGSENSOR_I2C_SPEED);
 		tosend = 0;
 #endif
 
@@ -314,9 +329,14 @@ static kal_uint16 read_cmos_sensor(kal_uint32 addr)
 
 	char pu_send_cmd[2] = { (char)(addr >> 8), (char)(addr & 0xFF) };
 
-	iReadRegI2C(pu_send_cmd, 2, (u8 *) &get_byte, 1,
-		imgsensor.i2c_write_id);
-
+	imgsensor_i2c_read(
+		get_i2c_cfg(),
+		pu_send_cmd,
+		2,
+		(u8 *)&get_byte,
+		1,
+		imgsensor.i2c_write_id,
+		IMGSENSOR_I2C_SPEED);
 	return get_byte;
 }
 
@@ -325,7 +345,13 @@ static void write_cmos_sensor_8(kal_uint32 addr, kal_uint32 para)
 {
 	char pu_send_cmd[3] = { (char)(addr >> 8), (char)(addr & 0xFF),
 		(char)(para & 0xFF) };
-	iWriteRegI2C(pu_send_cmd, 3, imgsensor.i2c_write_id);
+	imgsensor_i2c_write(
+		get_i2c_cfg(),
+		pu_send_cmd,
+		3,
+		3,
+		imgsensor.i2c_write_id,
+		IMGSENSOR_I2C_SPEED);
 }
 
 static void write_cmos_sensor(kal_uint16 addr, kal_uint16 para)
@@ -333,7 +359,13 @@ static void write_cmos_sensor(kal_uint16 addr, kal_uint16 para)
 	char pusendcmd[4] = {
 		(char)(addr >> 8), (char)(addr & 0xFF),
 		(char)(para >> 8), (char)(para & 0xFF) };
-	iWriteRegI2C(pusendcmd, 4, imgsensor.i2c_write_id);
+	imgsensor_i2c_write(
+		get_i2c_cfg(),
+		pusendcmd,
+		4,
+		4,
+		imgsensor.i2c_write_id,
+		IMGSENSOR_I2C_SPEED);
 }
 
 static void set_dummy(void)
@@ -481,6 +513,97 @@ static void hdr_write_shutter(kal_uint16 LE, kal_uint16 SE)
 		imgsensor.frame_length);
 }
 
+/*************************************************************************
+ * FUNCTION
+ *      set_hdr_shutter_frame_length
+ *
+ * DESCRIPTION
+ *      for frame & 3A sync (HDR stagger)
+ *
+ *************************************************************************/
+static void set_hdr_shutter_frame_length(
+	kal_uint32 le, kal_uint32 se, kal_uint32 frame_length)
+{
+	kal_uint16 realtime_fps = 0;
+
+	spin_lock(&imgsensor_drv_lock);
+	if (frame_length > 1)
+		imgsensor.frame_length = frame_length;
+
+	if (imgsensor.frame_length > imgsensor_info.max_frame_length)
+		imgsensor.frame_length = imgsensor_info.max_frame_length;
+	spin_unlock(&imgsensor_drv_lock);
+
+	if (imgsensor.autoflicker_en) {
+		realtime_fps = imgsensor.pclk /
+			imgsensor.line_length * 10 / imgsensor.frame_length;
+		if (realtime_fps >= 297 && realtime_fps <= 305)
+			set_max_framerate(296, 0);
+		else if (realtime_fps >= 147 && realtime_fps <= 150)
+			set_max_framerate(146, 0);
+		else {
+			/* Extend frame length */
+			write_cmos_sensor(0x0340,
+					imgsensor.frame_length & 0xFFFF);
+		}
+	} else {
+		/* Extend frame length */
+		write_cmos_sensor(0x0340, imgsensor.frame_length & 0xFFFF);
+	}
+
+	/* Update Shutter */
+	write_cmos_sensor(0x0226, le & 0xFFFF); // long exposure
+	write_cmos_sensor(0x0202, se & 0xFFFF); // short exposure
+	LOG_INF("Input shutter LE = %d SE = %d, framelength = %d\n",
+		le, se, frame_length);
+}       /* set_hdr_shutter_frame_length */
+
+/*************************************************************************
+ * FUNCTION
+ *      set_hdr_tri_shutter_frame_length
+ *
+ * DESCRIPTION
+ *      for frame & 3A sync (HDR stagger)
+ *
+ *************************************************************************/
+static void set_hdr_tri_shutter_frame_length(
+	kal_uint32 le, kal_uint32 me, kal_uint32 se, kal_uint32 frame_length)
+{
+	kal_uint16 realtime_fps = 0;
+
+	spin_lock(&imgsensor_drv_lock);
+	if (frame_length > 1)
+		imgsensor.frame_length = frame_length;
+
+	if (imgsensor.frame_length > imgsensor_info.max_frame_length)
+		imgsensor.frame_length = imgsensor_info.max_frame_length;
+	spin_unlock(&imgsensor_drv_lock);
+
+	if (imgsensor.autoflicker_en) {
+		realtime_fps = imgsensor.pclk /
+			imgsensor.line_length * 10 / imgsensor.frame_length;
+		if (realtime_fps >= 297 && realtime_fps <= 305)
+			set_max_framerate(296, 0);
+		else if (realtime_fps >= 147 && realtime_fps <= 150)
+			set_max_framerate(146, 0);
+		else {
+			/* Extend frame length */
+			write_cmos_sensor(0x0340,
+					imgsensor.frame_length & 0xFFFF);
+		}
+	} else {
+		/* Extend frame length */
+		write_cmos_sensor(0x0340, imgsensor.frame_length & 0xFFFF);
+	}
+
+	/* Update Shutter */
+	write_cmos_sensor(0x0226, le & 0xFFFF); // long exposure
+	write_cmos_sensor(0x022C, me & 0xFFFF); // medium exposure
+	write_cmos_sensor(0x0202, se & 0xFFFF); // short exposure
+	LOG_INF("Input shutter LE = %d ME = %d SE = %d, framelength = %d\n",
+		le, me, se, frame_length);
+}       /* set_hdr_tri_shutter_frame_length */
+
 
 /*************************************************************************
  * FUNCTION
@@ -505,9 +628,68 @@ static void set_shutter(kal_uint32 shutter)
 	spin_lock_irqsave(&imgsensor_drv_lock, flags);
 	imgsensor.shutter = shutter;
 	spin_unlock_irqrestore(&imgsensor_drv_lock, flags);
-	LOG_INF("set shutter = %ld\n", shutter);
+	LOG_INF("set shutter = %u\n", shutter);
 	write_shutter(shutter);
 }
+
+/*************************************************************************
+ * FUNCTION
+ *      set_shutter_frame_length
+ *
+ * DESCRIPTION
+ *      for frame & 3A sync
+ *
+ *************************************************************************/
+static void set_shutter_frame_length(kal_uint32 shutter,
+				     kal_uint32 frame_length,
+				     kal_bool auto_extend_en)
+{
+	unsigned long flags;
+	kal_uint16 realtime_fps = 0;
+
+	spin_lock_irqsave(&imgsensor_drv_lock, flags);
+	imgsensor.shutter = shutter;
+	spin_unlock_irqrestore(&imgsensor_drv_lock, flags);
+
+	spin_lock(&imgsensor_drv_lock);
+	if (frame_length > 1)
+		imgsensor.frame_length = frame_length;
+
+	if (imgsensor.frame_length > imgsensor_info.max_frame_length)
+		imgsensor.frame_length = imgsensor_info.max_frame_length;
+	spin_unlock(&imgsensor_drv_lock);
+
+	shutter = (shutter < imgsensor_info.min_shutter)
+		? imgsensor_info.min_shutter
+		: shutter;
+	shutter = (shutter > (imgsensor_info.max_frame_length
+				- imgsensor_info.margin))
+		? (imgsensor_info.max_frame_length - imgsensor_info.margin)
+		: shutter;
+
+	if (imgsensor.autoflicker_en) {
+		realtime_fps = imgsensor.pclk /
+			imgsensor.line_length * 10 / imgsensor.frame_length;
+		if (realtime_fps >= 297 && realtime_fps <= 305)
+			set_max_framerate(296, 0);
+		else if (realtime_fps >= 147 && realtime_fps <= 150)
+			set_max_framerate(146, 0);
+		else {
+			/* Extend frame length */
+			write_cmos_sensor(0x0340,
+					imgsensor.frame_length & 0xFFFF);
+		}
+	} else {
+		/* Extend frame length */
+		write_cmos_sensor(0x0340, imgsensor.frame_length & 0xFFFF);
+	}
+
+	/* Update Shutter */
+	write_cmos_sensor(0X0202, shutter & 0xFFFF);
+	LOG_INF("Exit! shutter =%d, framelength =%d\n",
+		shutter, imgsensor.frame_length);
+
+}       /* set_shutter_frame_length */
 
 static kal_uint16 gain2reg(const kal_uint16 gain)
 {
@@ -560,7 +742,7 @@ static kal_uint32 set_gain(kal_uint32 gain)
 
 static void hdr_write_gain(kal_uint16 lgain, kal_uint16 sgain)
 {
-#if 0
+#ifdef hdr_write_gain_define
 	kal_uint32 reg_lgain;
 	kal_uint32 reg_sgain;
 	kal_uint32 reg_d_lgain;
@@ -604,7 +786,7 @@ static void hdr_write_gain(kal_uint16 lgain, kal_uint16 sgain)
 		/* binary to find A_Gain */
 		reg_a_gain = binary_find_AGain(AGain_table,
 			reg_lgain,
-			ARRAY_SIZE(AGain_table);
+			ARRAY_SIZE(AGain_table));
 
 		/* in case of insufficient accurary, */
 		/* use D_Gain supplement A_Gain */
@@ -645,7 +827,7 @@ static void hdr_write_gain(kal_uint16 lgain, kal_uint16 sgain)
 		/* binary to find A_Gain */
 		reg_a_gain = binary_find_AGain(AGain_table,
 			reg_sgain,
-			ARRAY_SIZE(AGain_table);
+			ARRAY_SIZE(AGain_table));
 
 		/* in case of insufficient accurary */
 		/* use D_Gain supplement A_Gain */
@@ -670,7 +852,7 @@ static void ihdr_write_shutter_gain(kal_uint16 le,
 	/* LOG_INF("le:0x%x, se:0x%x, gain:0x%x\n",le,se,gain); */
 }
 
-#if 0
+#ifdef set_mirror_flip_define
 static void set_mirror_flip(kal_uint8 image_mirror)
 {
 	LOG_INF("image_mirror = %d\n", image_mirror);
@@ -4333,6 +4515,7 @@ static void video_1080p_setting(void)
 	LOG_INF("X\n");
 }
 
+#ifdef video_720p_setting_flag
 static void video_720p_setting(void)
 {
 	/********************************************************
@@ -4410,6 +4593,7 @@ static void video_720p_setting(void)
 
 	LOG_INF("Exit!");
 }				/*    preview_setting  */
+#endif
 
 static void hs_video_setting(void)
 {
@@ -4421,8 +4605,8 @@ static void hs_video_setting(void)
 static void slim_video_setting(void)
 {
 	LOG_INF("E\n");
-
-	video_720p_setting();
+	video_1080p_setting();
+	//video_720p_setting();
 }
 
 kal_uint16 addr_data_pair_custom1_jd1[] = {
@@ -4775,9 +4959,7 @@ static void custom2_setting(void)
 static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
 {
 	kal_uint8 i = 0;
-#if 1
 	int retry = 1;
-#endif
 	//sensor have two i2c address 0x6c 0x6d & 0x21 0x20,
 	//we should detect the module used i2c address
 	//while (imgsensor_info.i2c_addr_table[i] != 0xff) {
@@ -4792,9 +4974,9 @@ static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
 			read_cmos_sensor(0x0000), read_cmos_sensor(0x0001),
 			read_cmos_sensor(0x0000));
 		if (*sensor_id == imgsensor_info.sensor_id) {
-			LOG_INF(
-				"i2c write id: 0x%x, sensor id: 0x%x module_id 0x%x\n",
-				imgsensor.i2c_write_id, *sensor_id,
+			pr_info(
+				"[%s] i2c write id: 0x%x, sensor id: 0x%x module_id 0x%x\n",
+				__func__, imgsensor.i2c_write_id, *sensor_id,
 				imgsensor_info.module_id);
 			break;
 		}
@@ -5097,7 +5279,7 @@ static kal_uint32 Custom2(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *image_window,
 }				/*    Custome1  staggered HDR    */
 
 static kal_uint32 get_resolution(
-	MSDK_SENSOR_RESOLUTION_INFO_STRUCT * sensor_resolution)
+	MSDK_SENSOR_RESOLUTION_INFO_STRUCT *sensor_resolution)
 {
 	LOG_INF("E\n");
 	sensor_resolution->SensorFullWidth =
@@ -5677,15 +5859,40 @@ static kal_uint32 set_test_pattern_mode(kal_bool enable)
 {
 	LOG_INF("enable: %d\n", enable);
 
-	if (enable)
-		write_cmos_sensor_8(0x5081, 0x80);
-	else
-		write_cmos_sensor_8(0x5081, 0x00);
-
+	if (enable) {
+		// 0x5E00[8]: 1 enable,  0 disable
+		// 0x5E00[1:0]; 00 Color bar, 01 Random Data, 10 Square, 11 BLACK
+		write_cmos_sensor(0x3202, 0x0080);
+		write_cmos_sensor(0x3204, 0x0080);
+		write_cmos_sensor(0x3206, 0x0080);
+		write_cmos_sensor(0x3208, 0x0080);
+		write_cmos_sensor(0x3232, 0x0000);
+		write_cmos_sensor(0x3234, 0x0000);
+		write_cmos_sensor(0x32a0, 0x0100);
+		write_cmos_sensor(0x3300, 0x0001);
+		write_cmos_sensor(0x3400, 0x0001);
+		write_cmos_sensor(0x3402, 0x4e00);
+		write_cmos_sensor(0x3268, 0x0000);
+		write_cmos_sensor(0x0600, 0x0002);
+	} else {
+		// 0x5E00[8]: 1 enable,  0 disable
+		// 0x5E00[1:0]; 00 Color bar, 01 Random Data, 10 Square, 11 BLACK
+		write_cmos_sensor(0x3202, 0x0000);
+		write_cmos_sensor(0x3204, 0x0000);
+		write_cmos_sensor(0x3206, 0x0000);
+		write_cmos_sensor(0x3208, 0x0000);
+		write_cmos_sensor(0x3232, 0x0000);
+		write_cmos_sensor(0x3234, 0x0000);
+		write_cmos_sensor(0x32a0, 0x0000);
+		write_cmos_sensor(0x3300, 0x0000);
+		write_cmos_sensor(0x3400, 0x0000);
+		write_cmos_sensor(0x3402, 0x0000);
+		write_cmos_sensor(0x3268, 0x0000);
+		write_cmos_sensor(0x0600, 0x0000);
+	}
 	spin_lock(&imgsensor_drv_lock);
 	imgsensor.test_pattern = enable;
 	spin_unlock(&imgsensor_drv_lock);
-
 	return ERROR_NONE;
 }
 
@@ -5790,6 +5997,11 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 		break;
 	case SENSOR_FEATURE_SET_ESHUTTER:
 		set_shutter(*feature_data);
+		break;
+	case SENSOR_FEATURE_SET_SHUTTER_FRAME_TIME:
+		set_shutter_frame_length((UINT16) (*feature_data),
+					(UINT16) (*(feature_data + 1)),
+					(BOOL) (*(feature_data + 2)));
 		break;
 	case SENSOR_FEATURE_SET_NIGHTMODE:
 		night_mode((BOOL) * feature_data);
@@ -6138,14 +6350,16 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 			switch (*(feature_data + 1)) {
 			case HDR_RAW_STAGGER_3EXP:
 				*(feature_data + 2) = MSDK_SCENARIO_ID_CUSTOM1;
+				break;
 			default:
-					break;
+				break;
 			}
 		}
 		if (*feature_data == MSDK_SCENARIO_ID_VIDEO_PREVIEW) {
 			switch (*(feature_data + 1)) {
 			case HDR_RAW_STAGGER_3EXP:
 				*(feature_data + 2) = MSDK_SCENARIO_ID_CUSTOM2;
+				break;
 			default:
 				break;
 			}
@@ -6154,6 +6368,7 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 			switch (*(feature_data + 1)) {
 			case HDR_NONE:
 				*(feature_data + 2) = MSDK_SCENARIO_ID_CAMERA_PREVIEW;
+				break;
 			default:
 				break;
 			}
@@ -6162,6 +6377,7 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 			switch (*(feature_data + 1)) {
 			case HDR_NONE:
 				*(feature_data + 2) = MSDK_SCENARIO_ID_VIDEO_PREVIEW;
+				break;
 			default:
 				break;
 			}
@@ -6175,6 +6391,13 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 		// implement write shutter for NE/ME/SE
 		hdr_write_shutter((UINT16)*feature_data,
 				(UINT16)*(feature_data+1));
+		break;
+	case SENSOR_FEATURE_SET_HDR_SHUTTER_FRAME_TIME:
+		LOG_INF("SENSOR_FEATURE_SET_HDR_SHUTTER_FRAME_TIME\n");
+		set_hdr_shutter_frame_length(
+			*(feature_data + 0),
+			*(feature_data + 1),
+			*(feature_data + 3));
 		break;
 	case SENSOR_FEATURE_SET_DUAL_GAIN:
 		LOG_INF(
@@ -6250,15 +6473,19 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 		switch (*feature_data) {
 		case MSDK_SCENARIO_ID_CAMERA_PREVIEW:
 			*pScenarios = MSDK_SCENARIO_ID_CUSTOM1;
+			*(pScenarios + 1) = MSDK_SCENARIO_ID_CUSTOM2;
 			break;
 		case MSDK_SCENARIO_ID_CUSTOM1:
 			*pScenarios = MSDK_SCENARIO_ID_CAMERA_PREVIEW;
+			*(pScenarios + 1) = MSDK_SCENARIO_ID_CUSTOM2;
 			break;
 		case MSDK_SCENARIO_ID_CUSTOM2:
 			*pScenarios = MSDK_SCENARIO_ID_VIDEO_PREVIEW;
+			*(pScenarios + 1) = MSDK_SCENARIO_ID_CAMERA_PREVIEW;
 			break;
 		case MSDK_SCENARIO_ID_VIDEO_PREVIEW:
 			*pScenarios = MSDK_SCENARIO_ID_CUSTOM2;
+			*(pScenarios + 1) = MSDK_SCENARIO_ID_CAMERA_PREVIEW;
 			break;
 		case MSDK_SCENARIO_ID_SLIM_VIDEO:
 		case MSDK_SCENARIO_ID_HIGH_SPEED_VIDEO:
@@ -6266,12 +6493,20 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 			*pScenarios = 0xff;
 			break;
 		}
-		pr_debug("SENSOR_FEATURE_GET_SEAMLESS_SCENARIOS %d %d\n",
+		pr_debug("SENSOR_FEATURE_GET_SEAMLESS_SCENARIOS %llu %d\n",
 			*feature_data,
 			*pScenarios);
 		break;
 	case SENSOR_FEATURE_SET_SEAMLESS_EXTEND_FRAME_LENGTH:
 		extend_frame_length((MUINT32) *feature_data);
+		break;
+	case SENSOR_FEATURE_SET_HDR_TRI_SHUTTER_FRAME_TIME:
+		LOG_INF("SENSOR_FEATURE_SET_HDR_TRI_SHUTTER_FRAME_TIME\n");
+		set_hdr_tri_shutter_frame_length(
+			*(feature_data + 0),
+			*(feature_data + 1),
+			*(feature_data + 2),
+			*(feature_data + 3));
 		break;
 	default:
 		break;
@@ -6291,7 +6526,10 @@ static struct SENSOR_FUNCTION_STRUCT sensor_func = {
 UINT32 S5KJD1_MIPI_RAW_SensorInit(struct SENSOR_FUNCTION_STRUCT **pfFunc)
 {
 	/* To Do : Check Sensor status here */
+	sensor_func.arch = IMGSENSOR_ARCH_V2;
 	if (pfFunc != NULL)
 		*pfFunc = &sensor_func;
+	if (imgsensor.psensor_func == NULL)
+		imgsensor.psensor_func = &sensor_func;
 	return ERROR_NONE;
 }				/*    OV5648MIPISensorInit    */

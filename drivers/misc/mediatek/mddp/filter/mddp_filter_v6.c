@@ -159,11 +159,10 @@ static bool mddp_f_add_router_tuple_tcpudp(struct router_tuple *t)
 			__func__, t, t->in.all, t->proto);
 
 	if (atomic_read(&mddp_f_router_cnt) >= mddp_f_max_router) {
-		kmem_cache_free(mddp_f_router_tuple_cache, t);
-
 		MDDP_F_LOG(MDDP_LL_NOTICE,
 				"%s: TCPUDP router is full, tuple[%p], next[%p], prev[%p].\n",
 				__func__, t, t->list.next, t->list.prev);
+		kmem_cache_free(mddp_f_router_tuple_cache, t);
 		return false;
 	}
 	hash = HASH_ROUTER_TUPLE_TCPUDP(t);
@@ -320,9 +319,8 @@ static inline void mddp_f_ip6_tcp_lan(
 
 	ret = mddp_f_check_pkt_need_track_router_tuple(t, &found_router_tuple);
 	MDDP_F_LOG(MDDP_LL_DEBUG,
-		"%s: IPv6 TCP is_need_track[%d], found_tuple[%p], src_ip[%x], dst_ip[%x], ip_p[%d], sport[%x], dport[%x].\n",
-		__func__, ret, found_router_tuple, &t->saddr, &t->daddr,
-		t->proto, t->in.tcp.port, t->out.tcp.port);
+		"%s: IPv6 TCP is_need_track[%d], found_tuple[%p], ip_p[%d], sport[%x], dport[%x].\n",
+		__func__, ret, found_router_tuple, t->proto, t->in.tcp.port, t->out.tcp.port);
 	if (ret == true)
 		desc->flag |= DESC_FLAG_TRACK_ROUTER;
 }
@@ -343,9 +341,8 @@ static inline void mddp_f_ip6_udp_lan(
 
 	ret = mddp_f_check_pkt_need_track_router_tuple(t, &found_router_tuple);
 	MDDP_F_LOG(MDDP_LL_DEBUG,
-		"%s: IPv6 UDP tuple. ret[%d], found_tuple[%p], src_ip[%x], dst_ip[%x], ip_p[%d], sport[%x], dport[%x],.\n",
-		__func__, ret, found_router_tuple, &t->saddr, &t->daddr,
-		t->proto, t->in.tcp.port, t->out.tcp.port);
+		"%s: IPv6 UDP tuple. ret[%d], found_tuple[%p], ip_p[%d], sport[%x], dport[%x],.\n",
+		__func__, ret, found_router_tuple, t->proto, t->in.tcp.port, t->out.tcp.port);
 	if (ret == true)
 		desc->flag |= DESC_FLAG_TRACK_ROUTER;
 }
@@ -463,6 +460,8 @@ static void mddp_f_out_nf_ipv6(struct sk_buff *skb, struct mddp_f_cb *cb)
 	cb->ip_ver = ip6->version;
 	switch (nexthdr) {
 	case IPPROTO_TCP:
+		if (mddp_connection_base_activated_s)
+			break;
 		tcp = (struct tcpheader *) (skb_network_header(skb) + sizeof(struct ip6header));
 
 		ipv6_addr_copy(&(t.saddr), (struct in6_addr *)&(ip6->saddr));

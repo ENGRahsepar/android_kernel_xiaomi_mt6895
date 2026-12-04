@@ -15,48 +15,117 @@
 #include "vcp_excep.h"
 #include "vcp_status.h"
 
-/*
- * handler for wdt irq for vcp
- * dump vcp register
- */
-static void vcp_A_wdt_handler(void)
+static inline void vcp_wdt_clear(uint32_t coreid)
 {
-	pr_notice("[VCP] %s\n", __func__);
-	vcp_dump_last_regs(mmup_enable_count());
-#if VCP_RECOVERY_SUPPORT
-	if (vcp_set_reset_status() == RESET_STATUS_STOP) {
-		pr_debug("[VCP] start to reset vcp...\n");
-		vcp_send_reset_wq(RESET_TYPE_WDT);
-	} else
-		pr_notice("%s: vcp resetting\n", __func__);
-#endif
+	if (!infra_vcp_support)
+		coreid == 0 ? writel(B_WDT_IRQ, R_CORE0_WDT_IRQ) :
+		writel(B_WDT_IRQ, R_CORE1_WDT_IRQ);
+	else
+		coreid == 0 ? writel(B_WDT_IRQ, VCP_INFRA_CORE0_WDT_IRQ) :
+			writel(B_WDT_IRQ, VCP_INFRA_CORE1_WDT_IRQ);
 }
 
-void wait_vcp_wdt_irq_done(void)
+void wait_vcp_ready_to_reboot(void)
 {
 	int retry = 0;
-	unsigned long c0, c1;
+	unsigned long C0_H0 = CORE_RDY_TO_REBOOT;
+	unsigned long C0_H1 = CORE_RDY_TO_REBOOT;
+	unsigned long C1_H0 = CORE_RDY_TO_REBOOT;
+	unsigned long C1_H1 = CORE_RDY_TO_REBOOT;
 
 	/* clr after VCP side INT trigger,
 	 * or VCP may lost INT max wait = 200ms
 	 */
 	for (retry = VCP_AWAKE_TIMEOUT; retry > 0; retry--) {
-		c0 = readl(VCP_GPR_CORE0_REBOOT);
-		c1 = vcpreg.core_nums == 2? readl(VCP_GPR_CORE1_REBOOT):
-			CORE_RDY_TO_REBOOT;
+		if (!infra_vcp_support) {
+			C0_H0 = readl(VCP_GPR_C0_H0_REBOOT);
+			if (vcpreg.twohart)
+				C0_H1 = readl(VCP_GPR_C0_H1_REBOOT);
 
-		if ((c0 == CORE_RDY_TO_REBOOT) && (c1 == CORE_RDY_TO_REBOOT))
+			if (vcpreg.core_nums == 2) {
+				C1_H0 = readl(VCP_GPR_C1_H0_REBOOT);
+				if (vcpreg.twohart)
+					C1_H1 = readl(VCP_GPR_C1_H1_REBOOT);
+			}
+		} else {
+			C0_H0 = readl(VCP_INFRA_GPR_C0_H0_REBOOT);
+			if (vcpreg.twohart)
+				C0_H1 = readl(VCP_INFRA_GPR_C0_H1_REBOOT);
+
+			if (vcpreg.core_nums == 2) {
+				C1_H0 = readl(VCP_INFRA_GPR_C1_H0_REBOOT);
+				if (vcpreg.twohart)
+					C1_H1 = readl(VCP_INFRA_GPR_C1_H1_REBOOT);
+			}
+		}
+		if ((C0_H0 == CORE_RDY_TO_REBOOT) && (C0_H1 == CORE_RDY_TO_REBOOT)
+			&& (C1_H0 == CORE_RDY_TO_REBOOT) && (C1_H1 == CORE_RDY_TO_REBOOT))
 			break;
 		udelay(1);
 	}
 
-	if (retry == 0)
-		pr_notice("[VCP] VCP wakeup timeout c0:0x%x c1:0x%x, Status: 0x%x\n",
-			c0, c1, readl(R_CORE0_STATUS));
+	if (retry == 0) {
+		if (!infra_vcp_support)
+			pr_notice("[VCP] wakeup timeout C0 H0:0x%lx H1:0x%lx C1 H0:0x%lx H1:0x%lx Status: 0x%x\n",
+				C0_H0, C0_H1, C1_H0, C1_H1, readl(R_CORE0_STATUS));
+		else
+			pr_notice("[VCP] wakeup timeout C0 H0:0x%lx H1:0x%lx C1 H0:0x%lx H1:0x%lx Status: 0x%x\n",
+			C0_H0, C0_H1, C1_H0, C1_H1, readl(VCP_INFRA_CORE0_STATUS));
+	}
 
 	udelay(10);
 }
-EXPORT_SYMBOL_GPL(wait_vcp_wdt_irq_done);
+EXPORT_SYMBOL_GPL(wait_vcp_ready_to_reboot);
+
+/*
+ * handler for wdt irq for vcp
+ * dump vcp register
+ */
+static void vcp_A_wdt_handler(struct tasklet_struct *t)
+{
+	unsigned int reg0;
+	unsigned int reg1;
+
+	pr_notice("[VCP] %s\n", __func__);
+
+	if (!infra_vcp_support) {
+		reg0 = readl(R_CORE0_WDT_IRQ);
+		reg1 = vcpreg.core_nums == 2 ? readl(R_CORE1_WDT_IRQ) : 0;
+
+		if (readl(VCP_GPR_DEBUG_HINT) & B_SERR) {
+			pr_notice("[VCP] Serror detected dump !\n");
+			/* Call debug dump */
+		}
+	} else {
+		reg0 = readl(VCP_INFRA_CORE0_WDT_IRQ);
+		reg1 = vcpreg.core_nums == 2 ? readl(VCP_INFRA_CORE1_WDT_IRQ) : 0;
+
+		if (readl(VCP_INFRA_GPR_DEBUG_HINT) & B_SERR) {
+			pr_notice("[VCP] Serror detected dump !\n");
+			/* Call debug dump */
+		}
+	}
+
+#if VCP_RECOVERY_SUPPORT
+	if (vcp_set_reset_status() == RESET_STATUS_STOP) {
+		wait_vcp_ready_to_reboot();
+		/* Wakeup mobile_log_d after vcp flush the log */
+		vcp_logger_wakeup_handler(0, NULL, NULL, 0);
+		pr_debug("[VCP] start to reset vcp...\n");
+		vcp_send_reset_wq(RESET_TYPE_WDT);
+	} else
+		pr_notice("%s: vcp resetting\n", __func__);
+#endif
+	if (reg0)
+		vcp_wdt_clear(0);
+	if (reg1)
+		vcp_wdt_clear(1);
+
+	enable_irq(t->data);
+}
+
+DECLARE_TASKLET(vcp_A_irq0_tasklet, vcp_A_wdt_handler);
+DECLARE_TASKLET(vcp_A_irq1_tasklet, vcp_A_wdt_handler);
 
 /*
  * dispatch vcp irq
@@ -66,18 +135,12 @@ EXPORT_SYMBOL_GPL(wait_vcp_wdt_irq_done);
  */
 irqreturn_t vcp_A_irq_handler(int irq, void *dev_id)
 {
-	unsigned int reg0 = readl(R_CORE0_WDT_IRQ);
-	unsigned int reg1 = vcpreg.core_nums == 2? readl(R_CORE1_WDT_IRQ): 0;
+	disable_irq_nosync(irq);
+	if (likely(irq == vcpreg.irq0))
+		tasklet_schedule(&vcp_A_irq0_tasklet);
+	else
+		tasklet_schedule(&vcp_A_irq1_tasklet);
 
-	if (reg0 | reg1) {
-		vcp_A_wdt_handler();
-		/* clear IRQ */
-		wait_vcp_wdt_irq_done();
-		if (reg0)
-			writel(B_WDT_IRQ, R_CORE0_WDT_IRQ);
-		if (reg1)
-			writel(B_WDT_IRQ, R_CORE1_WDT_IRQ);
-	}
 	return IRQ_HANDLED;
 }
 

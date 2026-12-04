@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Copyright (c) 2019 MediaTek Inc.
+ * Copyright (c) 2023 MediaTek Inc.
  */
 
 #ifndef __MTK_CM_IPI_H__
 #define __MTK_CM_IPI_H__
+
+enum {
+	IPI_CM_MGR_SCMI_SET = 0x00000000,
+	IPI_CM_MGR_SCMI_GET = 0x10000000,
+};
 
 enum {
 	IPI_CM_MGR_INIT,
@@ -44,20 +49,28 @@ enum {
 	IPI_CM_MGR_DSU_MODE = 40,
 	IPI_CM_MGR_HINT = 41,
 	IPI_CM_MGR_AGGRESSIVE = 42,
+	IPI_CM_MGR_DRAM_OPP_CEILING = 43,
+	IPI_CM_MGR_DRAM_OPP_FLOOR = 44,
+	IPI_CM_MGR_DSU_PERF_HINT = 45,
+	IPI_CM_MGR_PASSIVE = 46,
+	IPI_CM_MGR_SSPM_VER = 47,
+	IPI_CM_MGR_CPU_MAP_DRAM_ENABLE = 48,
+	IPI_CM_MGR_PERF_MODE_ENABLE = 49,
+	IPI_CM_MGR_PERF_MODE_CEILING_OPP = 50,
+	IPI_CM_MGR_PERF_MODE_THD = 51,
+	IPI_CM_MGR_CHIP_VER = 52,
+	IPI_CM_MGR_FORCE_POLL = 53,
 	NR_IPI_CM_MGR,
 };
-
 
 struct cm_ipi_data {
 	unsigned int cmd;
 	unsigned int arg;
 };
 
-unsigned int cm_mgr_to_sspm_command(unsigned int cmd, unsigned int val);
+extern int cm_mgr_to_sspm_command(unsigned int cmd, unsigned int val);
 extern void cm_ipi_init(void);
-extern void cm_sspm_enable(int enable);
 extern int cm_get_ipi_enable(void);
 extern void cm_set_ipi_enable(int enable);
 
 #endif /* __MTK_CM_MGR_IPI_H__ */
-

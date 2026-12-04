@@ -3,6 +3,7 @@
  * Copyright (c) 2019 MediaTek Inc.
  */
 
+#include <linux/arm-smccc.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
 #include <linux/sysfs.h>
@@ -11,7 +12,10 @@
 #include <linux/interconnect.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
+#include "dvfsrc-common.h"
 #include "dvfsrc-helper.h"
+#include <linux/soc/mediatek/mtk_dvfsrc.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <linux/sysfs.h>
 
 static DEFINE_MUTEX(bw_lock);
@@ -135,6 +139,9 @@ static ssize_t dvfsrc_dump_show(struct device *dev,
 	if (config->dump_spm_info && dvfsrc->spm_regs)
 		p = config->dump_spm_info(dvfsrc, p, dump_size - (p - buf));
 
+	if (config->dump_hvs_info && dvfsrc->hvs_regs)
+		p = config->dump_hvs_info(dvfsrc, p, dump_size - (p - buf));
+
 	return p - buf;
 }
 static DEVICE_ATTR_RO(dvfsrc_dump);
@@ -191,23 +198,58 @@ static ssize_t dvfsrc_opp_table_show(struct device *dev,
 
 	for (i = 0; i < dvfsrc->opp_desc->num_opp; i++) {
 		j = dvfsrc->opp_desc->num_opp - (i + 1);
-		p += snprintf(p, buff_end - p,
-			"[OPP%-2d]: %-8u uv %-8u khz\n",
-			i,
-			dvfsrc->opp_desc->opps[j].vcore_uv,
-			dvfsrc->opp_desc->opps[j].dram_khz);
+		if (dvfsrc->dvd->dump_flag & DVFSRC_EMI_DUMP_FLAG) {
+			p += snprintf(p, buff_end - p,
+				"[%-3u]:%-6u, %-5u Mbps [%u]\n",
+				i,
+				(dvfsrc->opp_desc->opps[j].vcore_uv),
+				(dvfsrc->opp_desc->opps[j].dram_kbps / 1000),
+				dvfsrc->opp_desc->opps[j].emi_mbps);
+		} else {
+			p += snprintf(p, buff_end - p,
+				"[OPP%-2d]: %-8u uv %-8u kbps\n",
+				i,
+				dvfsrc->opp_desc->opps[j].vcore_uv,
+				dvfsrc->opp_desc->opps[j].dram_kbps);
+		}
 	}
 
 	return p - buf;
 }
 static DEVICE_ATTR_RO(dvfsrc_opp_table);
 
+static ssize_t dvfsrc_ddr_opp_table_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	int i;
+	int level = 0;
+	char *p = buf;
+	char *buff_end = p + PAGE_SIZE;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	if (dvfsrc->opp_desc->num_opp > 0)
+		level = dvfsrc->opp_desc->opps[0].dram_opp;
+
+	for (i = 0; i < dvfsrc->opp_desc->num_opp; i++) {
+		if (dvfsrc->opp_desc->opps[i].dram_opp == level) {
+			p += snprintf(p, buff_end - p,
+			"%lu ",
+			(unsigned long)(dvfsrc->opp_desc->opps[i].dram_kbps)*1000);
+			level = level + 1;
+		}
+	}
+	p += snprintf(p, buff_end - p, "\n");
+
+	return p - buf;
+}
+static DEVICE_ATTR_RO(dvfsrc_ddr_opp_table);
+
 static ssize_t dvfsrc_num_opps_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
 
-	return sprintf(buf, "%d\n", dvfsrc->opp_desc->num_opp);
+	return snprintf(buf, PAGE_SIZE, "%d\n", dvfsrc->opp_desc->num_opp);
 }
 static DEVICE_ATTR_RO(dvfsrc_num_opps);
 
@@ -222,17 +264,247 @@ static ssize_t dvfsrc_get_dvfs_time_show(struct device *dev,
 	config = dvfsrc->dvd->config;
 
 	if (dvfsrc->force_opp_idx >= dvfsrc->opp_desc->num_opp)
-		return sprintf(buf, "Not in force mode\n");
+		return snprintf(buf, PAGE_SIZE, "Not in force mode\n");
 
 	if (config->query_dvfs_time)
 		dvfs_time_us = config->query_dvfs_time(dvfsrc);
 	else
-		return sprintf(buf, "Not Suuport query\n");
+		return snprintf(buf, PAGE_SIZE, "Not Suuport query\n");
 
-	return sprintf(buf, "dvfs_time = %llu us\n", dvfs_time_us);
+	return snprintf(buf, PAGE_SIZE, "dvfs_time = %llu us\n", dvfs_time_us);
 }
 DEVICE_ATTR_RO(dvfsrc_get_dvfs_time);
 
+static inline ssize_t dvfsrc_qos_mode_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", dvfsrc->qos_mode);
+}
+
+static inline ssize_t dvfsrc_qos_mode_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int mode = 0;
+	struct arm_smccc_res ares;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	if (kstrtouint(buf, 0, &mode) != 0)
+		return -EINVAL;
+
+	if (!dvfsrc->afl_fuzzer_en) {
+		arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL, MTK_SIP_VCOREFS_QOS_MODE,
+			mode, 0, 0, 0, 0, 0,
+			&ares);
+
+		if (!ares.a0)
+			dvfsrc->qos_mode = mode;
+	} else {
+		pr_notice("%s:afl_fuzzer enable\n", __func__);
+	}
+
+	return count;
+}
+DEVICE_ATTR_RW(dvfsrc_qos_mode);
+
+static inline ssize_t dvfsrc_qosmm_mode_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%x\n", dvfsrc->qos_mm_mode);
+}
+
+static inline ssize_t dvfsrc_qosmm_mode_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int mode = 0;
+	struct arm_smccc_res ares;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	if (kstrtou32(buf, 16, &mode))
+		return -EINVAL;
+
+	if (!dvfsrc->afl_fuzzer_en) {
+		arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL, MTK_SIP_VCOREFS_QOS_MODE,
+			mode, 0, 0, 0, 0, 0,
+			&ares);
+
+		if (!ares.a0)
+			dvfsrc->qos_mm_mode = mode;
+
+	} else {
+		pr_notice("%s:afl_fuzzer enable\n", __func__);
+	}
+
+	return count;
+}
+DEVICE_ATTR_RW(dvfsrc_qosmm_mode);
+
+static inline ssize_t dvfsrc_qosmd_mode_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%x\n", dvfsrc->qos_mm_mode);
+}
+
+static inline ssize_t dvfsrc_qosmd_mode_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int mode = 0;
+	struct arm_smccc_res ares;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	if (kstrtou32(buf, 16, &mode))
+		return -EINVAL;
+
+	arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL, MTK_SIP_VCOREFS_QOS_MODE,
+		mode, 0, 0, 0, 0, 0,
+		&ares);
+
+	if (!ares.a0)
+		dvfsrc->qos_mm_mode = mode;
+
+	return count;
+}
+DEVICE_ATTR_RW(dvfsrc_qosmd_mode);
+
+static ssize_t dvfsrc_md_floor_table_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	char *p = buf;
+	ssize_t dump_size = PAGE_SIZE - 1;
+	const struct dvfsrc_config *config;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	config = dvfsrc->dvd->config;
+	if (config->dump_md_floor_table)
+		p = config->dump_md_floor_table(dvfsrc, p, dump_size - (p - buf));
+
+	return p - buf;
+}
+static DEVICE_ATTR_RO(dvfsrc_md_floor_table);
+
+static inline ssize_t dvfsrc_ceiling_opp_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+	char *p = buf;
+	char *buff_end = p + PAGE_SIZE;
+	int i;
+
+	for (i = 0; i < CEILING_ITEM_MAX; i++) {
+		p += snprintf(p, buff_end - p, "[%d] : %d\n",
+			i, dvfsrc->ceil_ddr_opp[i]);
+	}
+
+	return p - buf;
+}
+
+static inline ssize_t dvfsrc_ceiling_opp_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int magic = 0, ceil_ddr_opp = 0;
+
+	if (sscanf(buf, "%x %d", &magic, &ceil_ddr_opp) != 2)
+		return -EINVAL;
+
+	if (magic != 0xDEBC)
+		return -EINVAL;
+
+	mtk_dvfsrc_set_ceiling_freq(CEILING_SYSFS, ceil_ddr_opp);
+
+	return count;
+}
+DEVICE_ATTR_RW(dvfsrc_ceiling_opp);
+
+static struct ratelimit_state dvfsrc_force_ddr =
+	RATELIMIT_STATE_INIT_FLAGS("dvfsrc_force_ddr", HZ, 2, RATELIMIT_MSG_ON_RELEASE);
+static inline ssize_t dvfsrc_force_ddr_opp_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	u32 val = 0;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	if (!dvfsrc->ceil_ddr_support)
+		return -EINVAL;
+
+	if (kstrtou32(buf, 10, &val))
+		return -EINVAL;
+
+	if (val == 9595) {
+		dvfsrc->force_ddr_en = true;
+		return count;
+	}
+
+	if (dvfsrc->force_ddr_en) {
+		if (__ratelimit(&dvfsrc_force_ddr))
+			pr_info("dvfsrc_force ddr_opp\n");
+		mtk_dvfsrc_set_ceiling_freq(CEILING_FORCE_MODE, val);
+	}
+
+	return count;
+}
+DEVICE_ATTR_WO(dvfsrc_force_ddr_opp);
+
+static ssize_t dvfsrc_req_emi_opp_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int magic = 0, emi_opp = 0, val = 0;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	if (sscanf(buf, "%x %d", &magic, &emi_opp) != 2)
+		return -EINVAL;
+
+	if (magic != 0xEEEE)
+		return -EINVAL;
+
+	if (emi_opp < dvfsrc->opp_desc->num_emi_opp)
+		val = dvfsrc->opp_desc->num_emi_opp - emi_opp - 1;
+
+	mtk_dvfsrc_send_request(dvfsrc->dev->parent,
+		MTK_DVFSRC_CMD_EMICLK_REQUEST,
+		val);
+
+	return count;
+
+}
+static DEVICE_ATTR_WO(dvfsrc_req_emi_opp);
+
+static ssize_t vcore_avs_zone_dump_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	char *p = buf;
+	ssize_t dump_size = PAGE_SIZE - 1;
+	const struct dvfsrc_config *config;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	config = dvfsrc->dvd->config;
+	if (config->dump_vcore_avs_zone)
+		p = config->dump_vcore_avs_zone(dvfsrc, p, dump_size - (p - buf));
+
+	return p - buf;
+}
+static DEVICE_ATTR_RO(vcore_avs_zone_dump);
+
+static ssize_t dvfsrc_therm_info_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	char *p = buf;
+	ssize_t dump_size = PAGE_SIZE - 1;
+	const struct dvfsrc_config *config;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	config = dvfsrc->dvd->config;
+
+	if (config->dump_therm_info)
+		p = config->dump_therm_info(dvfsrc, p, dump_size - (p - buf));
+
+	return p - buf;
+}
+static DEVICE_ATTR_RO(dvfsrc_therm_info);
 
 static struct attribute *dvfsrc_sysfs_attrs[] = {
 	&dev_attr_dvfsrc_req_bw.attr,
@@ -242,10 +514,14 @@ static struct attribute *dvfsrc_sysfs_attrs[] = {
 	&dev_attr_dvfsrc_dump.attr,
 	&dev_attr_dvfsrc_force_vcore_dvfs_opp.attr,
 	&dev_attr_dvfsrc_opp_table.attr,
+	&dev_attr_dvfsrc_ddr_opp_table.attr,
 	&dev_attr_dvfsrc_num_opps.attr,
 	&dev_attr_dvfsrc_get_dvfs_time.attr,
 	&dev_attr_spm_cmd_dump.attr,
 	&dev_attr_spm_timer_latch_dump.attr,
+	&dev_attr_dvfsrc_qos_mode.attr,
+	&dev_attr_dvfsrc_md_floor_table.attr,
+	&dev_attr_vcore_avs_zone_dump.attr,
 	NULL,
 };
 
@@ -255,11 +531,52 @@ static struct attribute_group dvfsrc_sysfs_attr_group = {
 
 int dvfsrc_register_sysfs(struct device *dev)
 {
-	int ret;
+	int ret, err;
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
 
 	ret = sysfs_create_group(&dev->kobj, &dvfsrc_sysfs_attr_group);
 	if (ret)
 		return ret;
+
+	if (dvfsrc->ceil_ddr_support) {
+		err = sysfs_add_file_to_group(&dev->kobj,
+			      &dev_attr_dvfsrc_ceiling_opp.attr, NULL);
+		if (err)
+			dev_info(dvfsrc->dev, "can't create ceiling_opp sysfs file\n");
+
+		err = sysfs_add_file_to_group(&dev->kobj,
+			      &dev_attr_dvfsrc_force_ddr_opp.attr, NULL);
+		if (err)
+			dev_info(dvfsrc->dev, "can't create force_ddr_opp sysfs file\n");
+	}
+
+	if (dvfsrc->dvd->qos_mm_mode_en) {
+		err = sysfs_add_file_to_group(&dev->kobj,
+			      &dev_attr_dvfsrc_qosmm_mode.attr, NULL);
+		if (err)
+			dev_info(dvfsrc->dev, "can't create mmqos sysfs file\n");
+	}
+
+	if (dvfsrc->dvd->qos_md_mode_en) {
+		err = sysfs_add_file_to_group(&dev->kobj,
+			      &dev_attr_dvfsrc_qosmd_mode.attr, NULL);
+		if (err)
+			dev_info(dvfsrc->dev, "can't create mdqos sysfs file\n");
+	}
+
+	if (dvfsrc->dvd->emi_opp_req_enmode) {
+		err = sysfs_add_file_to_group(&dev->kobj,
+			      &dev_attr_dvfsrc_req_emi_opp.attr, NULL);
+		if (err)
+			dev_info(dvfsrc->dev, "can't create emi_req sysfs file\n");
+	}
+
+	if (dvfsrc->dvd->therm_info_en) {
+		err = sysfs_add_file_to_group(&dev->kobj,
+			      &dev_attr_dvfsrc_therm_info.attr, NULL);
+		if (err)
+			dev_info(dvfsrc->dev, "can't create therm_info sysfs file\n");
+	}
 
 	ret = sysfs_create_link(&dev->parent->kobj, &dev->kobj,
 		"helio-dvfsrc");
@@ -276,4 +593,3 @@ void dvfsrc_unregister_sysfs(struct device *dev)
 	sysfs_remove_link(&dev->parent->kobj, "helio-dvfsrc");
 	sysfs_remove_group(&dev->kobj, &dvfsrc_sysfs_attr_group);
 }
-

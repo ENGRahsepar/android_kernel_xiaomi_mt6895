@@ -8,7 +8,7 @@
 
 #include <linux/if.h>
 
-#define MDDP_MAX_LAN_DEV_NUM 2
+#define MDDP_MAX_LAN_DEV_NUM 1
 #define MDDP_MAX_WAN_DEV_NUM 1
 
 #define MDDP_WAN_DEV_NETIF_ID_BASE 0x00000400 /* IPC_NETIF_ID_LHIF_BEGIN */
@@ -29,5 +29,6 @@ struct mddp_f_dev_netif {
 // -----------------------------------------------------------------------------
 int mddp_f_dev_to_netif_id(struct net_device *netdev);
 void mddp_f_wan_netdev_set(struct net_device *netdev);
+int mddp_f_get_valid_netif_id(void);
 
 #endif /* _MDDP_F_DEV_H */

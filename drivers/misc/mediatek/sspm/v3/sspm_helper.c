@@ -33,6 +33,7 @@
 #include "sspm_sysfs.h"
 #include "sspm_reservedmem.h"
 #include "sspm_timesync.h"
+#include "tinysys-scmi.h"
 
 struct sspm_regs sspmreg;
 struct platform_device *sspm_pdev;
@@ -62,7 +63,7 @@ unsigned int is_sspm_ready(void)
 		return 0;
 }
 
-static int __init sspm_module_init(void)
+static int sspm_module_init(void)
 {
 	if (atomic_inc_return(&sspm_inited) != 1)
 		return 0;
@@ -103,7 +104,6 @@ static int __init sspm_module_init(void)
 		goto error;
 	}
 
-	sspm_lock_emi_mpu();
 
 	pr_debug("[SSPM] sspm_module Done\n");
 
@@ -117,25 +117,40 @@ error:
 	return -1;
 }
 
-static int __init sspm_device_probe(struct platform_device *pdev)
+static int sspm_device_probe(struct platform_device *pdev)
 {
 	struct resource *res;
 	struct device *dev = &pdev->dev;
+#if SSPM_PLT_SERV_SUPPORT
+	struct scmi_tinysys_info_st *tinfo = get_scmi_tinysys_info();
+#endif
 	unsigned int fake_sspm;
 	int ret;
 
-	if (atomic_inc_return(&sspm_dev_inited) != 1)
-		return -1;
-
 	ret = of_property_read_u32(pdev->dev.of_node,
-		"mediatek,fake_sspm", &fake_sspm);
+		"mediatek,fake-sspm", &fake_sspm);
 
 	if (!ret) {
 		pr_info("[SSPM] It's fake probe\n");
 		return 0;
 	}
 
+#if SSPM_PLT_SERV_SUPPORT
+	if (!tinfo) {
+		pr_err("[SSPM]: tinfo is Null!! probe retry...\n");
+		return -EPROBE_DEFER;
+	}
+#endif
+
+	if (atomic_inc_return(&sspm_dev_inited) != 1)
+		return -1;
+
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "cfgreg");
+	if (!res) {
+		pr_err("[SSPM] Failed to get memory resource\n");
+		return -1;
+	}
+
 	sspmreg.cfg = devm_ioremap_resource(dev, res);
 
 	if (IS_ERR((void const *) sspmreg.cfg)) {

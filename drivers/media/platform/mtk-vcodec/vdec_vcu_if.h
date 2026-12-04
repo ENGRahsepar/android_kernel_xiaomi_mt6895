@@ -31,12 +31,15 @@ struct vdec_vcu_inst {
 	enum ipi_id id;
 	void *vsi;
 	int32_t failure;
-	uint32_t inst_addr;
+	uint64_t inst_addr;
 	unsigned int signaled;
 	unsigned int signaled_res;
+	bool in_ipi;
+	bool in_res_ipi;
 	struct mtk_vcodec_ctx *ctx;
 	struct platform_device *dev;
 	ipi_handler_t handler;
+	bool init_done;
 	bool abort;
 	int daemon_pid;
 	struct mutex *ctx_ipi_lock;
@@ -61,16 +64,6 @@ int vcu_dec_init(struct vdec_vcu_inst *vcu);
 int vcu_dec_start(struct vdec_vcu_inst *vcu,
 	uint32_t *data, unsigned int len,
 	struct mtk_vcodec_mem *bs, struct vdec_fb *fb);
-
-/**
- * vcu_dec_end - end decoding, basically the function will be invoked once
- *               when HW decoding done interrupt received successfully. The
- *               decoder in VCU will continute to do referene frame management
- *               and check if there is a new decoded frame available to display.
- *
- * @vcu : instance for vdec_vcu_inst
- */
-int vcu_dec_end(struct vdec_vcu_inst *vcu);
 
 /**
  * vcu_dec_deinit - deinit decoder instance and resource freed in VCU.

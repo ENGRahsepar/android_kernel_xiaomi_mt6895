@@ -62,7 +62,7 @@ static int update_parent(struct apu_gov_data *gov_data)
 	if (!parent_gov->this->profile->polling_ms) {
 		ret = update_devfreq(gov_data->parent);
 		if (ret < 0 && ret != -EPROBE_DEFER)
-			advfs_err(ad->dev, "[%s] update \"%s\" freq fail, ret %d\n",
+			advfs_warn(ad->dev, "[%s] update \"%s\" freq fail, ret %d\n",
 				__func__, apu_dev_name(gov_data->parent->dev.parent), ret);
 	}
 
@@ -104,7 +104,7 @@ static int agov_get_target_freq(struct devfreq *df, unsigned long *freq)
 		apu_dump_list(gov_data);
 		apupw_dbg_dvfs_tag_update(APUGOV_PASSIVE_PE, apu_dev_name(ad->dev),
 			apu_dev_name(req->dev), (u32)req->value, TOMHZ(*freq));
-		advfs_info(ad->dev, "[%s] %s vote opp/freq %d/%u\n", __func__,
+		advfs_info(ad->dev, "[%s] %s vote opp/freq %d/%lu\n", __func__,
 			   apu_dev_name(req->dev), req->value, TOMHZ(*freq));
 	}
 	return 0;
@@ -197,30 +197,33 @@ static int agov_event_handler(struct devfreq *df,
 		break;
 
 	case DEVFREQ_GOV_SUSPEND:
-		get_datas(gov_data, &parent_gov, &ad, &dev);
+		if (df->dev.parent->power.runtime_status == RPM_SUSPENDING) {
+			get_datas(gov_data, &parent_gov, &ad, &dev);
 
-		/* cancel devfreq work queue */
-		devfreq_monitor_suspend(df);
+			/* cancel devfreq work queue */
+			devfreq_monitor_suspend(df);
 
-		/* restore to default opp */
-		gov_data->req.value = gov_data->max_opp;
-		mutex_lock(&apu_pe_mutex);
-		gov_data->gov_pe.req->value = gov_data->max_opp;
-		mutex_unlock(&apu_pe_mutex);
+			/* restore to default opp */
+			gov_data->req.value = gov_data->max_opp;
+			mutex_lock(&apu_pe_mutex);
+			gov_data->gov_pe.req->value = gov_data->max_opp;
+			mutex_unlock(&apu_pe_mutex);
 
-		apu_dump_list(gov_data);
+			apu_dump_list(gov_data);
 
-		/* only allow leaf to update parent's opp */
-		if (!gov_data->depth) {
-			mutex_lock_nested(&gov_data->this->lock, gov_data->depth);
-			list_sort(NULL, &gov_data->head, apu_cmp);
-			update_parent(gov_data);
-			mutex_unlock(&gov_data->this->lock);
+			/* only allow leaf to update parent's opp */
+			if (!gov_data->depth) {
+				mutex_lock_nested(&gov_data->this->lock, gov_data->depth);
+				list_sort(NULL, &gov_data->head, apu_cmp);
+				update_parent(gov_data);
+				mutex_unlock(&gov_data->this->lock);
+			}
 		}
 		break;
 
 	case DEVFREQ_GOV_RESUME:
-		devfreq_monitor_resume(df);
+		if (df->dev.parent->power.runtime_status == RPM_RESUMING)
+			devfreq_monitor_resume(df);
 		break;
 
 	default:
@@ -232,6 +235,7 @@ static int agov_event_handler(struct devfreq *df,
 
 struct devfreq_governor agov_passive_pe = {
 	.name = APUGOV_PASSIVE_PE,
+	.attrs = DEVFREQ_GOV_ATTR_POLLING_INTERVAL,
 	.get_target_freq = agov_get_target_freq,
 	.event_handler = agov_event_handler,
 };

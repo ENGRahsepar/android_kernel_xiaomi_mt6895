@@ -70,7 +70,7 @@ static uint32_t apusys_pwr_smc_call(struct device *dev, uint32_t smc_id,
 	arm_smccc_smc(MTK_SIP_APUSYS_CONTROL, smc_id,
 			a2, 0, 0, 0, 0, 0, &res);
 	if (((int) res.a0) < 0)
-		dev_info(dev, "%s: smc call %d return error(%d)\n",
+		dev_info(dev, "%s: smc call %d return error(%lu)\n",
 				__func__,
 				smc_id, res.a0);
 	return res.a0;
@@ -91,13 +91,19 @@ static void aputop_check_pwr_data(void)
 static void aputop_dump_rpc_data(void)
 {
 	char buf[32];
+	int ret = 0;
 
 	// reg dump for RPC
 	memset(buf, 0, sizeof(buf));
-	snprintf(buf, 32, "phys 0x%08x: ",
+	ret = snprintf(buf, 32, "phys 0x%08x: ",
 			(u32)(apupw.phy_addr[apu_rpc]));
-	print_hex_dump(KERN_INFO, buf, DUMP_PREFIX_OFFSET, 16, 4,
+
+	if (ret > 0) {
+		print_hex_dump(KERN_INFO, buf, DUMP_PREFIX_OFFSET, 16, 4,
 			apupw.regs[apu_rpc], 0x20, true);
+	} else {
+		pr_info("%s %d snprintf fail %d\n", __func__, __LINE__, ret);
+	}
 }
 
 static void aputop_dump_pll_data(void)
@@ -112,8 +118,8 @@ static void aputop_dump_pll_data(void)
 	int offset_arr_size = sizeof(pll_offset_arr) / sizeof(uint32_t);
 	int pll_idx;
 	int ofs_idx;
-	uint32_t phy_addr = 0x0;
 	char buf[256];
+	int ret = 0;
 
 	for (pll_idx = 0 ; pll_idx < base_arr_size ; pll_idx++) {
 
@@ -121,18 +127,18 @@ static void aputop_dump_pll_data(void)
 
 		for (ofs_idx = 0 ; ofs_idx < offset_arr_size ; ofs_idx++) {
 
-			phy_addr = apupw.phy_addr[apu_pll] +
-				pll_base_arr[pll_idx] +
-				pll_offset_arr[ofs_idx];
-
-			snprintf(buf + strlen(buf),
+			ret = snprintf(buf + strlen(buf),
 					sizeof(buf) - strlen(buf),
 					" 0x%08x",
 					apu_readl(apupw.regs[apu_pll] +
 						pll_base_arr[pll_idx] +
 						pll_offset_arr[ofs_idx]));
-
+			if (ret <= 0)
+				break;
 		}
+
+		if (ret <= 0)
+			break;
 
 		pr_info("%s pll_base:0x%08x = %s\n", __func__,
 				apupw.phy_addr[apu_pll] + pll_base_arr[pll_idx],
@@ -757,13 +763,12 @@ static void are_dump_config(int are_hw)
 	int entry = 0;
 	int are_id = 0;
 
-	if (are_hw == 0) {
+	if (are_hw == 0)
 		are_id = apu_are0;
-	} else if (are_hw == 1) {
+	else if (are_hw == 1)
 		are_id = apu_are1;
-	} else {
+	else
 		are_id = apu_are2;
-	}
 
 	pr_info("APU_ARE_DUMP are_hw:%d offset: 0x%03x = 0x%08x\n",
 			are_hw, 0x4, readl(apupw.regs[are_id] + 0x4));
@@ -1132,17 +1137,24 @@ static int mt6895_apu_top_on(struct device *dev)
 	// FIXME: remove this since it should be auto ctl by RPC flow
 	plt_pwr_res_ctl(1);
 #endif
+	apusys_pwr_smc_call(dev,
+			MTK_APUSYS_KERNEL_OP_APUSYS_REGDUMP, 0);
+	aputop_dump_pwr_res();
+	aputop_dump_rpc_data();
+	aputop_dump_pcu_data(dev);
+	aputop_dump_pll_data();
+	aputop_check_pwr_data();
 	ret = __apu_wake_rpc_rcx(dev);
+	aputop_dump_pwr_res();
+	aputop_dump_rpc_data();
+	aputop_dump_pcu_data(dev);
+	aputop_dump_pll_data();
+	aputop_check_pwr_data();
 
 	if (ret) {
 		pr_info("%s fail to wakeup RPC, ret %d, rpc_alive:%d\n",
 					__func__, ret, check_if_rpc_alive());
 		aputop_dump_pwr_reg(dev);
-		aputop_dump_pwr_res();
-		aputop_dump_rpc_data();
-		aputop_dump_pcu_data(dev);
-		aputop_dump_pll_data();
-		aputop_check_pwr_data();
 #if APUPW_DUMP_FROM_APMCU
 		are_dump_config(0);
 		are_dump_config(1);
@@ -1159,7 +1171,11 @@ static int mt6895_apu_top_on(struct device *dev)
 
 	// for refcnt ++ to avoid be auto turned off by regulator framework
 	pr_info("%s enable vapu regulator\n", __func__);
-	regulator_enable(vapu_reg_id);
+	ret = regulator_enable(vapu_reg_id);
+	if (ret < 0) {
+		pr_info("%s fail enable vapu : %d\n", __func__, ret);
+		return -1;
+	}
 
 	pr_info("%s -\n", __func__);
 	return 0;
@@ -1184,10 +1200,10 @@ static int mt6895_apu_top_off(struct device *dev)
 	ret = readl_relaxed_poll_timeout_atomic(
 			(apupw.regs[apu_rpc] + APU_RPC_INTF_PWR_RDY),
 			val, (val & 0x1UL) == 0x0, 50, rpc_timeout_val);
-	if (ret) {
+	if (ret)
 		pr_info("%s polling PWR RDY timeout\n", __func__);
 
-	} else {
+	if (!ret) {
 		ret = readl_relaxed_poll_timeout_atomic(
 				(apupw.regs[apu_rpc] + APU_RPC_STATUS),
 				val, (val & 0x1UL) == 0x1, 50, 10000);
@@ -1210,16 +1226,17 @@ static int mt6895_apu_top_off(struct device *dev)
 		}
 	}
 
+	aputop_dump_pwr_res();
+	aputop_dump_rpc_data();
+	aputop_dump_pcu_data(dev);
+	aputop_dump_pll_data();
+	aputop_check_pwr_data();
+
 	if (ret) {
 		pr_info(
 		"%s timeout to wait RPC sleep (val:%d), ret %d, rpc_alive:%d\n",
 			__func__, rpc_timeout_val, ret, check_if_rpc_alive());
 		aputop_dump_pwr_reg(dev);
-		aputop_dump_pwr_res();
-		aputop_dump_rpc_data();
-		aputop_dump_pcu_data(dev);
-		aputop_dump_pll_data();
-		aputop_check_pwr_data();
 #if APUPW_DUMP_FROM_APMCU
 		are_dump_config(0);
 		are_dump_config(1);
@@ -1233,7 +1250,11 @@ static int mt6895_apu_top_off(struct device *dev)
 
 	// for refcnt ++ to avoid be auto turned off by regulator framework
 	pr_info("%s disable vapu regulator\n", __func__);
-	regulator_disable(vapu_reg_id);
+	ret = regulator_disable(vapu_reg_id);
+	if (ret < 0) {
+		pr_info("%s fail disable vapu : %d\n", __func__, ret);
+		return -1;
+	}
 
 #if (ENABLE_SOC_CLK_MUX || ENABLE_SW_BUCK_CTL)
 	// FIXME: remove this since it should be auto ctl by RPC flow
@@ -1384,10 +1405,6 @@ static int init_reg_base(struct platform_device *pdev)
 			return -ENOMEM;
 		}
 
-		pr_info("%s: %s remap base 0x%x to 0x%x\n",
-				__func__, reg_name[idx],
-				res->start, apupw.regs[idx]);
-
 		apupw.phy_addr[idx] = res->start;
 	}
 
@@ -1396,20 +1413,27 @@ static int init_reg_base(struct platform_device *pdev)
 
 static int mt6895_apu_top_pb(struct platform_device *pdev)
 {
+	int ret = 0;
 #if APU_POWER_INIT
 	int ret_clk = 0;
 #endif
-	int ret = 0;
-
 	pr_info("%s fpga_type : %d\n", __func__, fpga_type);
 
 	init_reg_base(pdev);
 
-	init_plat_pwr_res(pdev);
+	ret = init_plat_pwr_res(pdev);
+	if (ret == -ENOENT) {
+		pr_info("%s fail to init plat pwr res : %d\n", __func__, ret);
+		return -ENOENT;
+	}
 
 #if APU_POWER_INIT
 	// enable vapu buck
-	regulator_enable(vapu_reg_id);
+	ret = regulator_enable(vapu_reg_id);
+	if (ret < 0) {
+		pr_info("%s fail enable vapu : %d\n", __func__, ret);
+		return -1;
+	}
 
 	// set vapu to default voltage
 	regulator_set_voltage(vapu_reg_id, VAPU_DEF_VOLT, VAPU_DEF_VOLT);
@@ -1443,7 +1467,11 @@ static int mt6895_apu_top_pb(struct platform_device *pdev)
 	regulator_set_voltage(vapu_reg_id, VAPU_DEF_VOLT, VAPU_DEF_VOLT);
 
 	// disable vapu buck
-	regulator_disable(vapu_reg_id);
+	ret = regulator_disable(vapu_reg_id);
+	if (ret < 0) {
+		pr_info("%s fail disable vapu : %d\n", __func__, ret);
+		return -1;
+	}
 
 	// Step12. After APUsys is finished, update the following register to 1,
 	//	   ARE will use this information to ensure the SRAM in ARE is
@@ -1493,7 +1521,7 @@ static int mt6895_apu_top_pb(struct platform_device *pdev)
 #endif // APU_POWER_BRING_UP
 
 	aputop_dump_pwr_res();
-	return ret;
+	return 0;
 }
 
 static int mt6895_apu_top_rm(struct platform_device *pdev)

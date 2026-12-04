@@ -12,14 +12,15 @@
 #
 
 
-obj-$(CONFIG_MTK_CAMERA_DIP_ISP6S) += dip/
+$(info "enter cameraisp makefile")
+
+obj-$(CONFIG_MTK_CAMERA_ISP_SUPPORT) += dip/
 obj-$(CONFIG_MTK_CAMERA_ISP_RAW_SUPPORT) += src/
 #obj-y += owe/
 obj-$(CONFIG_MTK_CAMERA_ISP_SUPPORT) += rsc/
-obj-$(CONFIG_MTK_CAMERA_WPE_ISP6S) += wpe/
-#bj-$(CONFIG_MTK_CAMERA_ISP_SUPPORT) += dpe/
-obj-y += dpe/
+obj-$(CONFIG_MTK_CAMERA_ISP_SUPPORT) += wpe/
+obj-$(CONFIG_MTK_CAMERA_ISP_SUPPORT) += dpe/
 #obj-y += tsf/
 obj-$(CONFIG_MTK_CAMERA_ISP_SUPPORT) += mfb/
-obj-$(CONFIG_MTK_CAMERA_ISP_SUPPORT) += fdvt/
+obj-y += fdvt/
 obj-$(CONFIG_MTK_CAMERA_ISP_PDA_SUPPORT) += pda/

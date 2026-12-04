@@ -409,7 +409,7 @@ err_cleanup:
 	return ret;
 }
 
-static int dw9718_remove(struct i2c_client *client)
+static void dw9718_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct dw9718_device *dw9718 = sd_to_dw9718_vcm(sd);
@@ -418,7 +418,6 @@ static int dw9718_remove(struct i2c_client *client)
 
 	dw9718_subdev_cleanup(dw9718);
 
-	return 0;
 }
 
 static const struct i2c_device_id dw9718_id_table[] = {
@@ -438,7 +437,7 @@ static struct i2c_driver dw9718_i2c_driver = {
 		.name = DW9718_NAME,
 		.of_match_table = dw9718_of_table,
 	},
-	.probe_new  = dw9718_probe,
+	.probe  = dw9718_probe,
 	.remove = dw9718_remove,
 	.id_table = dw9718_id_table,
 };

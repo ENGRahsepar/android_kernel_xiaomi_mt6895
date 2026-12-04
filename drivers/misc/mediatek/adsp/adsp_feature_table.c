@@ -7,7 +7,7 @@
 #include <linux/workqueue.h>
 #include <linux/kernel.h>
 #include "adsp_feature_define.h"
-#include "adsp_platform.h"
+#include "adsp_platform_interface.h"
 #include "adsp_core.h"
 
 struct adsp_feature_tb {
@@ -27,35 +27,72 @@ static struct adsp_feature_tb feature_table[ADSP_NUM_FEATURE_ID] = {
 	[OFFLOAD_FEATURE_ID]          = {.name = "offload"},
 	[AUDIO_PLAYBACK_FEATURE_ID]   = {.name = "audplayback"},
 	[AUDIO_MUSIC_FEATURE_ID]      = {.name = "music"},
+	[USB_DL_FEATURE_ID]           = {.name = "usbdl"},
+	[USB_UL_FEATURE_ID]           = {.name = "usbul"},
 	[A2DP_PLAYBACK_FEATURE_ID]    = {.name = "a2dp_playback"},
 	[BLEDL_FEATURE_ID]            = {.name = "bledl"},
 	[BLEUL_FEATURE_ID]            = {.name = "bleul"},
 	[BLEDEC_FEATURE_ID]           = {.name = "bledec"},
 	[BLEENC_FEATURE_ID]           = {.name = "bleenc"},
+	[BTDL_FEATURE_ID]             = {.name = "btdl"},
+	[BTUL_FEATURE_ID]             = {.name = "btul"},
+	[HFCALL_DL_FEATURE_ID]        = {.name = "hfcall_dl"},
+	[HFCALL_UL_FEATURE_ID]        = {.name = "hfcall_ul"},
+	[HFCALL_MUSIC_FEATURE_ID]     = {.name = "hfcall_music"},
 	[AUDIO_DATAPROVIDER_FEATURE_ID] = {.name = "dataprovider"},
 	[SPK_PROTECT_FEATURE_ID]      = {.name = "spk_protect"},
 	[VOICE_CALL_FEATURE_ID]       = {.name = "voice_call"},
 	[VOIP_FEATURE_ID]             = {.name = "voip"},
-	[CAPTURE_UL1_FEATURE_ID]      = {.name = "capture_ul1"},
+	[CAPTURE_FEATURE_ID]          = {.name = "capture"},
+	[UL_PROCESS2_FEATURE_ID]      = {.name = "ulproc2"},
 	[CALL_FINAL_FEATURE_ID]       = {.name = "call_final"},
 	[FAST_FEATURE_ID]             = {.name = "fast"},
 	[SPATIALIZER_FEATURE_ID]      = {.name = "spatializer"},
+	[DYNAMIC_FEATURE_ID]          = {.name = "dynamic"},
 	[KTV_FEATURE_ID]              = {.name = "ktv"},
 	[CAPTURE_RAW_FEATURE_ID]      = {.name = "capture_raw"},
 	[FM_ADSP_FEATURE_ID]          = {.name = "fm_adsp"},
 	[VOICE_CALL_SUB_FEATURE_ID]   = {.name = "voice_call_sub"},
 	[BLE_CALL_DL_FEATURE_ID]      = {.name = "blecalldl"},
 	[BLE_CALL_UL_FEATURE_ID]      = {.name = "blecallul"},
+	[PCIE_FEATURE_ID]             = {.name = "pcie"},
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	[ANC_FEATURE_ID]              = {.name = "anc"},
+	[EXTSTREAM1_FEATURE_ID]       = {.name = "extstream1"},
+	[EXTSTREAM2_FEATURE_ID]       = {.name = "extstream2"},
+	[SUB_PLAYBACK_FEATURE_ID]      = {.name = "sub_playback"},
+	[PLAYBACK0_FEATURE_ID]        = {.name = "playback0"},
+	[PLAYBACK1_FEATURE_ID]        = {.name = "playback1"},
+	[PLAYBACK2_FEATURE_ID]        = {.name = "playback2"},
+	[PLAYBACK3_FEATURE_ID]        = {.name = "playback3"},
+	[PLAYBACK4_FEATURE_ID]        = {.name = "playback4"},
+	[PLAYBACK5_FEATURE_ID]        = {.name = "playback5"},
+	[PLAYBACK6_FEATURE_ID]        = {.name = "playback6"},
+	[PLAYBACK7_FEATURE_ID]        = {.name = "playback7"},
+	[PLAYBACK8_FEATURE_ID]        = {.name = "playback8"},
+	[PLAYBACK9_FEATURE_ID]        = {.name = "playback9"},
+	[PLAYBACK10_FEATURE_ID]        = {.name = "playback10"},
+	[PLAYBACK11_FEATURE_ID]        = {.name = "playback11"},
+	[PLAYBACK12_FEATURE_ID]        = {.name = "playback12"},
+	[PLAYBACK13_FEATURE_ID]        = {.name = "playback13"},
+	[PLAYBACK14_FEATURE_ID]        = {.name = "playback14"},
+	[PLAYBACK15_FEATURE_ID]        = {.name = "playback15"},
+	[CAPTURE_MCH_FEATURE_ID]       = {.name = "capture_mch"},
+	[HFP_CLIENT_TX_FEATURE_ID]    = {.name = "hfp_client_tx"},
+	[HFP_CLIENT_RX_FEATURE_ID]    = {.name = "hfp_client_rx"},
+#endif
 };
 
 int adsp_get_feature_index(const char *str)
 {
 	int i = 0;
-	size_t len = strlen(str);
+	size_t len;
 	struct adsp_feature_tb *unit;
 
 	if (!str)
 		return -EINVAL;
+
+	len = strlen(str);
 
 	for (i = 0; i < ADSP_NUM_FEATURE_ID; i++) {
 		unit = &feature_table[i];
@@ -83,7 +120,7 @@ ssize_t adsp_dump_feature_state(u32 cid, char *buffer, int size)
 			continue;
 		n += scnprintf(buffer + n, size - n, "%-20s %-8d %-3d\n",
 			unit->name,
-			(ctrl->feature_set >> i) & 0x1,
+			(u32)((ctrl->feature_set >> i) & 0x1),
 			unit->counter[cid]);
 	}
 
@@ -93,7 +130,9 @@ ssize_t adsp_dump_feature_state(u32 cid, char *buffer, int size)
 
 bool adsp_feature_is_active(u32 cid)
 {
-	if (cid >= get_adsp_core_total())
+	if (cid >= ADSP_CORE_TOTAL)
+		return false;
+	if (!feature_ctrl[cid].inited)
 		return false;
 
 	return feature_ctrl[cid].total;
@@ -112,7 +151,10 @@ int _adsp_register_feature(u32 cid, u32 fid, u32 opt)
 	struct adsp_feature_control *ctrl;
 	struct adsp_feature_tb *item;
 
-	if (fid >= ADSP_NUM_FEATURE_ID || cid >= get_adsp_core_total())
+	if (fid >= ADSP_NUM_FEATURE_ID || cid >= ADSP_CORE_TOTAL)
+		return -EINVAL;
+
+	if (!feature_ctrl[cid].inited)
 		return -EINVAL;
 
 	ctrl = &feature_ctrl[cid];
@@ -145,7 +187,10 @@ int _adsp_deregister_feature(u32 cid, u32 fid, u32 opt)
 	struct adsp_feature_tb *item;
 	unsigned long delay;
 
-	if (fid >= ADSP_NUM_FEATURE_ID || cid >= get_adsp_core_total())
+	if (fid >= ADSP_NUM_FEATURE_ID || cid >= ADSP_CORE_TOTAL)
+		return -EINVAL;
+
+	if (!feature_ctrl[cid].inited)
 		return -EINVAL;
 
 	ctrl = &feature_ctrl[cid];
@@ -168,7 +213,7 @@ int _adsp_deregister_feature(u32 cid, u32 fid, u32 opt)
 		delay = (opt & DEREGI_FLAG_NODELAY) ?
 			0 : msecs_to_jiffies(ctrl->delay_ms);
 		queue_delayed_work(ctrl->wq, &ctrl->suspend_work, delay);
-		pr_debug("%s, send suspend work cid(%u), fid(%u), delay(%lu)",
+		pr_debug("%s(), send suspend work cid(%u), fid(%u), delay(%lu)",
 			 __func__, cid, fid, delay);
 	}
 
@@ -182,11 +227,27 @@ int _adsp_deregister_feature(u32 cid, u32 fid, u32 opt)
 
 bool is_feature_in_set(u32 cid, u32 fid)
 {
-	if (fid >= ADSP_NUM_FEATURE_ID || cid >= get_adsp_core_total())
+	if (fid >= ADSP_NUM_FEATURE_ID || cid >= ADSP_CORE_TOTAL)
 		return false;
+
+	if (!feature_ctrl[cid].inited)
+		return -EINVAL;
 
 	return (feature_ctrl[cid].feature_set >> fid) & 0x1;
 }
+
+int get_feature_register(u32 fid)
+{
+	struct adsp_feature_tb *item;
+	int cid = adsp_feature_in_which_core(fid);
+
+	if (fid >= ADSP_NUM_FEATURE_ID || cid < 0)
+		return -EINVAL;
+
+	item = &feature_table[fid];
+	return item->counter[cid];
+}
+EXPORT_SYMBOL(get_feature_register);
 
 int adsp_feature_in_which_core(enum adsp_feature_id fid)
 {
@@ -195,7 +256,10 @@ int adsp_feature_in_which_core(enum adsp_feature_id fid)
 	if (fid >= ADSP_NUM_FEATURE_ID)
 		return -1;
 
-	for (cid = 0; cid < get_adsp_core_total(); cid++) {
+	for (cid = 0; cid < ADSP_CORE_TOTAL; cid++) {
+		if (!feature_ctrl[cid].inited)
+			continue;
+
 		if (is_feature_in_set(cid, fid))
 			return cid;
 	}
@@ -208,10 +272,13 @@ int adsp_register_feature(enum adsp_feature_id fid)
 	int ret = -1, cid;
 	bool flag = false;
 
-	if (fid >= ADSP_NUM_FEATURE_ID || fid < 0)
+	if (fid >= ADSP_NUM_FEATURE_ID)
 		return -EINVAL;
 
-	for (cid = 0; cid < get_adsp_core_total(); cid++) {
+	for (cid = 0; cid < ADSP_CORE_TOTAL; cid++) {
+		if (!feature_ctrl[cid].inited)
+			continue;
+
 		if (!is_feature_in_set(cid, fid))
 			continue;
 
@@ -236,10 +303,13 @@ int adsp_deregister_feature(enum adsp_feature_id fid)
 	int ret = -1, cid;
 	bool flag = false;
 
-	if (fid >= ADSP_NUM_FEATURE_ID || fid < 0)
+	if (fid >= ADSP_NUM_FEATURE_ID)
 		return -EINVAL;
 
-	for (cid = 0; cid < get_adsp_core_total(); cid++) {
+	for (cid = 0; cid < ADSP_CORE_TOTAL; cid++) {
+		if (!feature_ctrl[cid].inited)
+			continue;
+
 		if (!is_feature_in_set(cid, fid))
 			continue;
 
@@ -279,8 +349,20 @@ bool flush_suspend_work(u32 cid)
 
 	return false;
 }
+EXPORT_SYMBOL(flush_suspend_work);
 
-int init_adsp_feature_control(u32 cid, u32 feature_set, int delay_ms,
+bool cancel_suspend_work(u32 cid)
+{
+	struct adsp_feature_control *ctrl = &feature_ctrl[cid];
+	bool ret = false;
+
+	if (ctrl->total == 0 && delayed_work_pending(&ctrl->suspend_work))
+		ret = cancel_delayed_work(&ctrl->suspend_work);
+
+	return ret;
+}
+
+int init_adsp_feature_control(u32 cid, u64 feature_set, int delay_ms,
 			struct workqueue_struct *wq,
 			int (*_suspend)(void),
 			int (*_resume)(void))
@@ -288,7 +370,7 @@ int init_adsp_feature_control(u32 cid, u32 feature_set, int delay_ms,
 	struct adsp_feature_control *ctrl;
 	int i = 0;
 
-	if (cid >= get_adsp_core_total() || !wq)
+	if (cid >= ADSP_CORE_TOTAL || !wq)
 		return -EINVAL;
 
 	ctrl = &feature_ctrl[cid];
@@ -303,6 +385,7 @@ int init_adsp_feature_control(u32 cid, u32 feature_set, int delay_ms,
 	ctrl->total = 0;
 	for (i = 0; i < ADSP_NUM_FEATURE_ID; i++)
 		ctrl->total += feature_table[i].counter[cid];
-
+	ctrl->inited = true;
 	return 0;
 }
+EXPORT_SYMBOL(init_adsp_feature_control);

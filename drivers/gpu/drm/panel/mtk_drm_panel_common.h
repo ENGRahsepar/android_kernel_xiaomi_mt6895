@@ -36,21 +36,21 @@ extern int mtk_drm_gateic_power_on(char func);
 extern int mtk_drm_gateic_power_off(char func);
 
 #else
-__attribute__ ((weak)) int mtk_drm_gateic_set_backlight(unsigned int level, char func)
+__weak int mtk_drm_gateic_set_backlight(unsigned int level, char func)
 {
 	return 0;
 };
 
-__attribute__ ((weak)) int mtk_drm_gateic_enable_backlight(char func)
+__weak int mtk_drm_gateic_enable_backlight(char func)
 {
 	return 0;
 };
-__attribute__ ((weak)) int mtk_drm_gateic_power_on(char func)
+__weak int mtk_drm_gateic_power_on(char func)
 {
 	return 0;
 };
 
-__attribute__ ((weak)) int mtk_drm_gateic_power_off(char func)
+__weak int mtk_drm_gateic_power_off(char func)
 {
 	return 0;
 };

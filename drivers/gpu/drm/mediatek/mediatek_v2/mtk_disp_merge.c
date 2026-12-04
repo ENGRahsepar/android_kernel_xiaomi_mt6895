@@ -22,7 +22,6 @@
 #include "mtk_rect.h"
 #include "mtk_drm_drv.h"
 
-
 #define DISP_REG_MERGE_CTRL (0x000)
 	#define FLD_MERGE_EN REG_FLD_MSB_LSB(0, 0)
 	#define FLD_MERGE_RST REG_FLD_MSB_LSB(4, 4)
@@ -41,12 +40,25 @@
 #define DISP_REG_MERGE_DGB1 (0x014)
 	#define FLD_LINE_CNT REG_FLD_MSB_LSB(15, 0)
 
+/* MT6985 */
+#define DISP_REG_VPP_MERGE_ENABLE		(0x000)
+#define DISP_REG_VPP_MERGE_CFG_0		(0x010)
+#define DISP_REG_VPP_MERGE_CFG_1		(0x014)
+#define DISP_REG_VPP_MERGE_CFG_4		(0x020)
+#define DISP_REG_VPP_MERGE_CFG_5		(0x024)
+#define DISP_REG_VPP_MERGE_CFG_12		(0x040)
+#define DISP_REG_VPP_MERGE_CFG_24		(0x070)
+#define DISP_REG_VPP_MERGE_CFG_25		(0x074)
+#define DISP_REG_VPP_MERGE_CFG_26		(0x078)
+#define DISP_REG_VPP_MERGE_CFG_27		(0x07c)
+
+#define DISP_REG_VPP_MERGE_MUTE_0		(0xf00)
+
 struct mtk_merge_config_struct {
 	unsigned short width_right;
 	unsigned short width_left;
 	unsigned int height;
 };
-
 
 struct mtk_disp_merge {
 	struct mtk_ddp_comp ddp_comp;
@@ -60,27 +72,40 @@ static inline struct mtk_disp_merge *comp_to_merge(struct mtk_ddp_comp *comp)
 
 static void mtk_merge_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	int ret;
+	struct mtk_drm_private *priv = NULL;
 
-	ret = pm_runtime_get_sync(comp->dev);
-	if (ret < 0)
-		DRM_ERROR("Failed to enable power domain: %d\n", ret);
-	DDPMSG("%s\n", __func__);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		       comp->regs_pa + DISP_REG_MERGE_CTRL, 0x1, ~0);
+	if (!comp) {
+		DDPPR_ERR("find comp fail\n");
+		return;
+	}
+
+	if (comp->mtk_crtc && comp->mtk_crtc->base.dev->dev_private)
+		priv = comp->mtk_crtc->base.dev->dev_private;
+
+	if (priv && priv->data && (priv->data->mmsys_id == MMSYS_MT6985 ||
+		priv->data->mmsys_id == MMSYS_MT6897 || bif_enabled(&comp->mtk_crtc->base))) {
+		mtk_ddp_write_relaxed(comp, 0x1, DISP_REG_VPP_MERGE_ENABLE, handle);
+	} else {
+		if (comp->mtk_crtc && comp->mtk_crtc->is_dual_pipe == false) {
+			/* bypass merge function */
+			mtk_ddp_write_relaxed(comp, 0x100, DISP_REG_MERGE_CTRL, handle);
+		} else
+			mtk_ddp_write_relaxed(comp, 0x1, DISP_REG_MERGE_CTRL, handle);
+	}
 }
 
 static void mtk_merge_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	int ret;
+	struct mtk_drm_private *priv = comp->mtk_crtc->base.dev->dev_private;
 
-	DDPMSG("%s\n", __func__);
-	ret = pm_runtime_put(comp->dev);
-	if (ret < 0)
-		DRM_ERROR("Failed to disable power domain: %d\n", ret);
-
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		       comp->regs_pa + DISP_REG_MERGE_CTRL, 0x0, ~0);
+	if (priv->data->mmsys_id == MMSYS_MT6985 ||
+		priv->data->mmsys_id == MMSYS_MT6897) {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_ENABLE, 0x0, ~0);
+	} else {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_MERGE_CTRL, 0x0, ~0);
+	}
 }
 
 static int mtk_merge_check_params(struct mtk_merge_config_struct *merge_config)
@@ -97,12 +122,35 @@ static int mtk_merge_check_params(struct mtk_merge_config_struct *merge_config)
 			  merge_config->width_right, merge_config->height);
 	return 0;
 }
+static void mtk_merge_bif_write_config(struct mtk_ddp_comp *comp,
+				struct mtk_ddp_config *cfg,
+		       struct cmdq_pkt *handle)
+{
+	int width = cfg->w/3;
+	int height = cfg->h;
+	int offset = comp->mtk_crtc->bif_info->wdma_offset;
 
+	DDPBIF("%s,comp:%s,(%dx%d)offset:%d\n", __func__,
+		mtk_dump_comp_str(comp), width, height, offset);
+
+	mtk_ddp_write_relaxed(comp, (height << 16) | width, DISP_REG_VPP_MERGE_CFG_0, handle);
+	mtk_ddp_write_relaxed(comp, (height << 16) | offset, DISP_REG_VPP_MERGE_CFG_1, handle);
+	mtk_ddp_write_relaxed(comp, (height << 16) | (width+offset), DISP_REG_VPP_MERGE_CFG_4, handle);
+	mtk_ddp_write_relaxed(comp, 0, DISP_REG_VPP_MERGE_CFG_5, handle);
+	mtk_ddp_write_relaxed(comp, 0x18, DISP_REG_VPP_MERGE_CFG_12, handle);
+	mtk_ddp_write_relaxed(comp, (height << 16) | width, DISP_REG_VPP_MERGE_CFG_24, handle);
+	mtk_ddp_write_relaxed(comp, (height << 16) | offset, DISP_REG_VPP_MERGE_CFG_25, handle);
+	mtk_ddp_write_relaxed(comp, (height << 16) | width, DISP_REG_VPP_MERGE_CFG_26, handle);
+	mtk_ddp_write_relaxed(comp, (height << 16) | offset, DISP_REG_VPP_MERGE_CFG_27, handle);
+	mtk_ddp_write_relaxed(comp, 0, DISP_REG_VPP_MERGE_MUTE_0, handle);
+	mtk_ddp_write_relaxed(comp, 0x1, DISP_REG_VPP_MERGE_ENABLE, handle);
+}
 static void mtk_merge_config(struct mtk_ddp_comp *comp,
 				struct mtk_ddp_config *cfg,
 		       struct cmdq_pkt *handle)
 {
 	struct mtk_merge_config_struct merge_config;
+	struct mtk_drm_private *priv = comp->mtk_crtc->base.dev->dev_private;
 
 	merge_config.height = cfg->h;
 	merge_config.width_left = cfg->w / 2;
@@ -110,14 +158,119 @@ static void mtk_merge_config(struct mtk_ddp_comp *comp,
 
 	mtk_merge_check_params(&merge_config);
 
-	DDPMSG("%s\n", __func__);
+	DDPMSG("%s, mmsys_id=0x%x\n", __func__, priv->data->mmsys_id);
+
+	if (priv->data->mmsys_id == MMSYS_MT6985) {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_0,
+			merge_config.width_left | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_1,
+			merge_config.width_right | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_4,
+			cfg->w | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_12,
+			0x11,
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_24,
+			(merge_config.width_left >> 1) | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_25,
+			(merge_config.width_right >> 1) | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_26,
+			(merge_config.width_left >> 1) | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_27,
+			(merge_config.width_right >> 1) | (merge_config.height << 16),
+			~0);
+	} else if (priv->data->mmsys_id == MMSYS_MT6897) {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_0,
+			merge_config.width_left | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_1,
+			merge_config.width_right | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_4,
+			cfg->w | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_12,
+			0x11,
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_24,
+			(merge_config.width_left) | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_25,
+			(merge_config.width_right) | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_26,
+			(merge_config.width_left) | (merge_config.height << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_27,
+			(merge_config.width_right) | (merge_config.height << 16),
+			~0);
+	} else {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_MERGE_WIDTH,
+			merge_config.width_left | (merge_config.width_right << 16),
+			~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+				   comp->regs_pa + DISP_REG_MERGE_HEIGHT,
+				   merge_config.height, ~0);
+	}
+}
+
+static void mtk_merge_addon_config(struct mtk_ddp_comp *comp,
+				 enum mtk_ddp_comp_id prev,
+				 enum mtk_ddp_comp_id next,
+				 union mtk_addon_config *cfg,
+				 struct cmdq_pkt *handle)
+{
+	unsigned int width, height;
+	struct drm_crtc *crtc = &(comp->mtk_crtc->base);
+
 	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_REG_MERGE_WIDTH,
-		merge_config.width_left | (merge_config.width_right << 16),
+			comp->regs_pa + DISP_REG_VPP_MERGE_ENABLE, 0x01, ~0);
+	cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_VPP_MERGE_CFG_12, 0x01, ~0);
+
+	/* To do: get width & height by addon scenario */
+	width = mtk_crtc_get_width_by_comp(__func__, crtc, comp, true);
+	height = mtk_crtc_get_height_by_comp(__func__, crtc, comp, true);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + DISP_REG_VPP_MERGE_CFG_0,
+		width | (height << 16),
 		~0);
 	cmdq_pkt_write(handle, comp->cmdq_base,
-		       comp->regs_pa + DISP_REG_MERGE_HEIGHT,
-		       merge_config.height, ~0);
+		comp->regs_pa + DISP_REG_VPP_MERGE_CFG_1,
+		width | (height << 16),
+		~0);
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + DISP_REG_VPP_MERGE_CFG_4,
+		width | (height << 16),
+		~0);
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + DISP_REG_VPP_MERGE_CFG_5,
+		width | (height << 16),
+		~0);
 }
 
 void mtk_merge_dump(struct mtk_ddp_comp *comp)
@@ -125,15 +278,18 @@ void mtk_merge_dump(struct mtk_ddp_comp *comp)
 	void __iomem *baddr = comp->regs;
 	int i = 0;
 
-	DDPDUMP("== DISP %s REGS:0x%x ==\n", mtk_dump_comp_str(comp), comp->regs);
-	for (i = 0; i < 1; i++) {
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return;
+	}
+
+	DDPDUMP("== DISP %s REGS:0x%pa ==\n", mtk_dump_comp_str(comp), &comp->regs_pa);
+	for (i = 0; i < 10; i++) {
 		DDPDUMP("0x%03X: 0x%08x 0x%08x 0x%08x 0x%08x\n", i * 0x10,
 			readl(baddr + i * 0x10), readl(baddr + i * 0x10 + 0x4),
 			readl(baddr + i * 0x10 + 0x8),
 			readl(baddr + i * 0x10 + 0xC));
 	}
-	DDPDUMP("0x010: 0x%08x 0x%08x;\n", readl(baddr + 0x10),
-		readl(baddr + 0x14));
 }
 
 int mtk_merge_analysis(struct mtk_ddp_comp *comp)
@@ -145,9 +301,13 @@ int mtk_merge_analysis(struct mtk_ddp_comp *comp)
 	u32 enable = 0;
 	u32 dbg0 = 0;
 	u32 dbg1 = 0;
-
 	int ret;
 	char msg[LEN];
+
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return 0;
+	}
 
 	enable = readl(baddr + DISP_REG_MERGE_CTRL);
 	width = readl(baddr + DISP_REG_MERGE_WIDTH);
@@ -155,7 +315,7 @@ int mtk_merge_analysis(struct mtk_ddp_comp *comp)
 	dbg0 = readl(baddr + DISP_REG_MERGE_DGB0);
 	dbg1 = readl(baddr + DISP_REG_MERGE_DGB1);
 
-	DDPDUMP("== DISP %s ANALYSIS ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
+	DDPDUMP("== DISP %s ANALYSIS %pa ==\n", mtk_dump_comp_str(comp), &comp->regs_pa);
 
 	ret = snprintf(msg, LEN,
 		"en:%d,swap:%d,dcm_dis:%d,width_L:%d,width_R:%d,h:%d,pix_cnt:%d,line_cnt:%d\n",
@@ -166,7 +326,6 @@ int mtk_merge_analysis(struct mtk_ddp_comp *comp)
 		REG_FLD_VAL_GET(FLD_IN_WIDHT_R, width),
 		REG_FLD_VAL_GET(FLD_IN_HEIGHT, height),
 		REG_FLD_VAL_GET(FLD_PIXEL_CNT, dbg0),
-		REG_FLD_VAL_GET(FLD_MERGE_STATE, dbg0),
 		REG_FLD_VAL_GET(FLD_LINE_CNT, dbg1));
 
 	if (ret >= 0)
@@ -186,9 +345,11 @@ static void mtk_merge_unprepare(struct mtk_ddp_comp *comp)
 }
 
 static const struct mtk_ddp_comp_funcs mtk_disp_merge_funcs = {
+	.addon_config = mtk_merge_addon_config,
 	.start = mtk_merge_start,
 	.stop = mtk_merge_stop,
 	.config = mtk_merge_config,
+	.bif_write_config = mtk_merge_bif_write_config,
 	.prepare = mtk_merge_prepare,
 	.unprepare = mtk_merge_unprepare,
 };
@@ -266,14 +427,12 @@ static int mtk_disp_merge_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int mtk_disp_merge_remove(struct platform_device *pdev)
+static void mtk_disp_merge_remove(struct platform_device *pdev)
 {
 	struct mtk_disp_merge *priv = dev_get_drvdata(&pdev->dev);
 
 	component_del(&pdev->dev, &mtk_disp_merge_component_ops);
 	mtk_ddp_comp_pm_disable(&priv->ddp_comp);
-
-	return 0;
 }
 
 static const struct of_device_id mtk_disp_merge_driver_dt_match[] = {
@@ -281,6 +440,10 @@ static const struct of_device_id mtk_disp_merge_driver_dt_match[] = {
 	{.compatible = "mediatek,mt6885-disp-merge", },
 	{.compatible = "mediatek,mt6983-disp-merge", },
 	{.compatible = "mediatek,mt6895-disp-merge", },
+	{.compatible = "mediatek,mt6985-disp-merge", },
+	{.compatible = "mediatek,mt6897-disp-merge", },
+	{.compatible = "mediatek,mt6991-disp-merge", },
+	{.compatible = "mediatek,mt6993-disp-merge", },
 	{},
 };
 MODULE_DEVICE_TABLE(of, mtk_disp_merge_driver_dt_match);

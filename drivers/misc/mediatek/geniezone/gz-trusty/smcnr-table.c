@@ -84,6 +84,8 @@ static const uint32_t gz_smcnr_table[SMCF_END][TEE_ID_END] = {
 		MT_SMC_SC_GZ_SET_RAMCONSOLE, SMC_UNDEFINED },
 	[MT_SMCF_SC_VPU] = {
 		MT_SMC_SC_GZ_VPU, SMC_UNDEFINED },
+	[MT_SMCF_SC_SAPU_DRAM_FB] = {
+		MT_SMC_SC_SAPU_DRAM_FB, SMC_UNDEFINED },
 	[MT_SMCF_FC_KTIME_ALIGN] = {
 		MT_SMC_FC_GZ_KTIME, SMC_UNDEFINED },
 
@@ -135,7 +137,7 @@ int init_smcnr_table(struct device *dev, enum tee_id_t tee_id)
 		return -EINVAL;
 	}
 
-	ver = trusty_fast_call32(dev, SMC_FC_GZ_API_VERSION,
+	ver = gz_trusty_fast_call32(dev, SMC_FC_GZ_API_VERSION,
 				 TRUSTY_API_VERSION_CURRENT, tee_id, 0);
 
 	if (ver == SMC_UNDEFINED)
@@ -156,7 +158,7 @@ inline uint32_t get_smcnr_teeid(enum smc_functions fid, enum tee_id_t tee_id)
 {
 	uint32_t smcnr;
 
-	if (unlikely(fid < 0 || fid >= SMCF_END || !is_tee_id(tee_id))) {
+	if (unlikely(fid >= SMCF_END || !is_tee_id(tee_id))) {
 		WARN(1, "ERROR parameters %d, %d\n", fid, tee_id);
 		return SMC_UNDEFINED;
 	}

@@ -13,6 +13,7 @@
 
 #include <linux/cdev.h>
 #include <linux/device.h>
+#include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/kernel.h>
@@ -22,12 +23,23 @@
 #include <linux/uaccess.h>
 #include <linux/fs.h>
 #include <soc/mediatek/smi.h>
-#include <linux/proc_fs.h>
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+#include <linux/debugfs.h>
 #include <linux/seq_file.h>
+#endif
 #include <linux/suspend.h>
 
 #include "camera_mem.h"
+#include "mtk_heap.h"
+#include "cam_common.h"
+#if IS_ENABLED(CONFIG_MTK_TRUSTED_MEMORY_SUBSYSTEM)
+#include "trusted_mem_api.h"
+#endif
 
+#if IS_ENABLED(CONFIG_COMPAT)
+/* 32/64 bit compatible */
+#include <linux/compat.h>
+#endif
 
 #define CAM_MEM_DEV_NAME "camera-mem"
 
@@ -48,15 +60,8 @@
 	pr_notice(LogTag "[%s] " format, __func__, ##args)
 
 
-static int g_larb_num;
-
 struct cam_mem_device {
 	struct device *dev;
-
-	/* p1: larb13/14, larb16/17/18
-	 * p2: larb9, larb11 and larb20
-	 */
-	struct device **larbs;
 };
 
 struct CAM_MEM_USER_INFO_STRUCT {
@@ -69,6 +74,7 @@ struct ION_BUFFER {
 	struct dma_buf_attachment *attach;
 	struct sg_table *sgt;
 	dma_addr_t dmaAddr;
+	unsigned int need_sec_handle;
 };
 
 /* A list to store the ION_BUFFER which mapped the dmaAddr(aka iova or PA) by the ioctl,
@@ -81,15 +87,15 @@ struct ION_BUFFER_LIST {
 	struct dma_buf_attachment *attach;
 	struct sg_table *sgt;
 	dma_addr_t dmaAddr; /* physical addr / iova / secure handle */
-	int memID; /* ion buffer fd */
+	int memID; /* buffer fd */
 	unsigned int refCnt; /* map count */
 	unsigned long long timestamp; /* timestamp after mapping iova in ns */
 	char username[64]; /* userspace user name */
+	unsigned int need_sec_handle;
 };
 
 struct CAM_MEM_INFO_STRUCT {
 	spinlock_t SpinLock_CamMemRef; /* SpinLock for UserCount */
-	spinlock_t SpinLock_Larb;
 	unsigned int UserCount; /* Open user count */
 };
 
@@ -107,81 +113,11 @@ static struct mutex cam_mem_ion_mutex[HASH_BUCKET_NUM];
 
 static struct ION_BUFFER_LIST g_ion_buf_list[HASH_BUCKET_NUM];
 
-static unsigned int G_u4EnableLarbCount;
 static atomic_t G_u4DevNodeCt;
-
+static unsigned int g_platform_id;
 
 #define WARNING_STR_SIZE (1024)
 
-/*******************************************************************************
- *
- ******************************************************************************/
-static inline void smi_larbs_get(void)
-{
-	int ret;
-	int i = 0;
-
-	if (g_larb_num <= 0)
-		return;
-
-	for (i = 0; i < g_larb_num; i++) {
-		if (cam_mem_dev.larbs[i]) {
-			ret = mtk_smi_larb_get(cam_mem_dev.larbs[i]);
-			if (ret) {
-				LOG_NOTICE("mtk_smi_larb_get larbs[%d] fail %d\n", i, ret);
-			} else {
-				spin_lock(&(CamMemInfo.SpinLock_Larb));
-				G_u4EnableLarbCount++;
-				spin_unlock(&(CamMemInfo.SpinLock_Larb));
-			}
-		} else
-			LOG_NOTICE("No larbs[%d] device\n", i);
-	}
-}
-
-/*******************************************************************************
- *
- ******************************************************************************/
-static inline void smi_larbs_put(void)
-{
-	int i = 0;
-
-	if (g_larb_num <= 0)
-		return;
-
-	for (i = 0; i < g_larb_num; i++) {
-		if (cam_mem_dev.larbs[g_larb_num - 1 - i]) {
-			mtk_smi_larb_put(cam_mem_dev.larbs[g_larb_num - 1 - i]);
-			spin_lock(&(CamMemInfo.SpinLock_Larb));
-			G_u4EnableLarbCount--;
-			spin_unlock(&(CamMemInfo.SpinLock_Larb));
-		} else
-			LOG_NOTICE("cam_mem_dev.larbs[%d] is NULL!\n", g_larb_num - 1 - i);
-	}
-}
-
-/*******************************************************************************
- *
- ******************************************************************************/
-static void CamMem_EnableLarb(bool En)
-{
-	if (En) {
-		smi_larbs_get(); /* !!cannot be used in spinlock!! */
-	} else {
-		spin_lock(&(CamMemInfo.SpinLock_Larb));
-		if (G_u4EnableLarbCount == 0) {
-			spin_unlock(&(CamMemInfo.SpinLock_Larb));
-
-			LOG_DBG("G_u4EnableLarbCount aleady be 0, do nothing\n");
-
-			return;
-		}
-		spin_unlock(&(CamMemInfo.SpinLock_Larb));
-
-		/* !!cannot be used in spinlock!! */
-		smi_larbs_put();
-	}
-}
 
 /*******************************************************************************
  *
@@ -242,10 +178,14 @@ static int cam_mem_open(struct inode *pInode, struct file *pFile)
 static void cam_mem_mmu_put_dma_buffer(struct ION_BUFFER *mmu)
 {
 	if (likely(mmu->dmaBuf)) {
-		dma_buf_unmap_attachment(mmu->attach, mmu->sgt,
-			DMA_BIDIRECTIONAL);
-		dma_buf_detach(mmu->dmaBuf, mmu->attach);
-		dma_buf_put(mmu->dmaBuf);
+		if (unlikely((IS_SECURE_TZMP1(g_platform_id)) && mmu->need_sec_handle)) {
+			dma_buf_put(mmu->dmaBuf);
+		} else {
+			dma_buf_unmap_attachment_unlocked(mmu->attach, mmu->sgt,
+				DMA_BIDIRECTIONAL);
+			dma_buf_detach(mmu->dmaBuf, mmu->attach);
+			dma_buf_put(mmu->dmaBuf);
+		}
 	} else
 		LOG_NOTICE("mmu->dmaBuf is NULL\n");
 }
@@ -275,6 +215,7 @@ static void cam_mem_unmap_all(void)
 			pIonBuf.dmaBuf = tmp->dmaBuf;
 			pIonBuf.attach = tmp->attach;
 			pIonBuf.sgt = tmp->sgt;
+			pIonBuf.need_sec_handle = tmp->need_sec_handle;
 			cam_mem_mmu_put_dma_buffer(&pIonBuf);
 
 			/* delete a mapped node in the list. */
@@ -291,8 +232,6 @@ static void cam_mem_unmap_all(void)
  ******************************************************************************/
 static int cam_mem_release(struct inode *pInode, struct file *pFile)
 {
-	unsigned int i = 0;
-
 	mutex_lock(&open_cam_mem_mutex);
 
 	LOG_NOTICE("+. UserCount: %d.\n", CamMemInfo.UserCount);
@@ -316,22 +255,12 @@ static int cam_mem_release(struct inode *pInode, struct file *pFile)
 	} else
 		spin_unlock(&(CamMemInfo.SpinLock_CamMemRef));
 
-	spin_lock(&(CamMemInfo.SpinLock_Larb));
-	i = G_u4EnableLarbCount;
-	spin_unlock(&(CamMemInfo.SpinLock_Larb));
 
 	/* clear all mapped iova */
 	cam_mem_unmap_all();
 
-	LOG_NOTICE("Disable all larbs, total count:%d.\n", i);
-	while (i > 0) {
-		CamMem_EnableLarb(false);
-		i--;
-	}
-
 EXIT:
-	LOG_NOTICE("-. UserCount: %d. G_u4EnableLarbCount:%d\n",
-		CamMemInfo.UserCount, G_u4EnableLarbCount);
+	LOG_NOTICE("-. UserCount: %d\n", CamMemInfo.UserCount);
 
 	mutex_unlock(&open_cam_mem_mutex);
 
@@ -339,7 +268,7 @@ EXIT:
 }
 
 /*******************************************************************************
- *
+ * dump single cam_mem buf list.
  ******************************************************************************/
 static void dumpIonBufferList(struct ION_BUFFER_LIST *ion_buf_list,
 		unsigned int entry_num, bool TurnOn)
@@ -348,6 +277,8 @@ static void dumpIonBufferList(struct ION_BUFFER_LIST *ion_buf_list,
 	struct list_head *pos;
 	int i = 0;
 	unsigned int list_length = 0;
+	unsigned long long second;
+	unsigned long long nano_second;
 
 	if (TurnOn == false)
 		return;
@@ -359,45 +290,158 @@ static void dumpIonBufferList(struct ION_BUFFER_LIST *ion_buf_list,
 		list_length++;
 	}
 
-	LOG_NOTICE("## ion buf list length(%d); show %d newer entry ##\n",
-		list_length, entry_num);
 	list_for_each(pos, &ion_buf_list->list) {
-		if (i < entry_num) {
-			entry = list_entry(pos, struct ION_BUFFER_LIST, list);
-			LOG_NOTICE("#%3d: dump: memID(%3d); pa(0x%lx); refCnt(%d) user(%s)\n", i,
-				entry->memID,
-				entry->dmaAddr, entry->refCnt, entry->username);
-			i++;
-		} else
+		if (i >= entry_num)
 			break;
+
+		entry = list_entry(pos, struct ION_BUFFER_LIST, list);
+		second = entry->timestamp;
+		nano_second = do_div(second, 1000000000);
+
+		LOG_NOTICE("%3d/%3d:memID(%3d);P:0x%lx;S:0x%zx;RC(%d);user(%s);T(%llu.%llu)\n",
+			i, list_length, entry->memID, (unsigned long)entry->dmaAddr, entry->dmaBuf->size,
+			entry->refCnt, entry->username, second, nano_second);
+		i++;
 	}
-	LOG_NOTICE("##################\n");
+}
+
+/*******************************************************************************
+ * dump all cam_mem buf list
+ ******************************************************************************/
+static void dumpAllBufferList(void)
+{
+	struct ION_BUFFER_LIST *entry;
+	struct list_head *pos;
+	int i = 0, j = 0;
+	unsigned long long total_size = 0;
+
+	LOG_NOTICE(" idx memID        pa     aligned-size   refCnt       user         timestamp\n");
+
+	for (j = 0; j < HASH_BUCKET_NUM; j++) {
+
+		mutex_lock(&cam_mem_ion_mutex[j]);
+
+		if (list_empty(&g_ion_buf_list[j].list)) {
+			mutex_unlock(&cam_mem_ion_mutex[j]);
+			continue;
+		}
+
+		list_for_each(pos, &g_ion_buf_list[j].list) {
+			unsigned long long second;
+			unsigned long long nano_second;
+
+			entry = list_entry(pos, struct ION_BUFFER_LIST, list);
+
+			second = entry->timestamp;
+			nano_second = do_div(second, 1000000000);
+
+			total_size += entry->dmaBuf->size;
+
+			LOG_NOTICE("#%03d   %3d   0x%09lx  0x%07zx     %2d   %-32s %llu.%llu\n",
+				i,
+				entry->memID,
+				(unsigned long)entry->dmaAddr, entry->dmaBuf->size,
+				entry->refCnt, entry->username, second, nano_second);
+				i++;
+		}
+		mutex_unlock(&cam_mem_ion_mutex[j]);
+	}
+	if (total_size > 0) {
+		LOG_NOTICE("           Total Size= 0x%llx (%lld KBytes)\n",
+			total_size, total_size >> 10);
+	}
+}
+
+
+static bool cam_mem_get_secure_handle(struct ION_BUFFER *mmu,
+		struct CAM_MEM_DEV_ION_NODE_STRUCT *IonNode)
+{
+	struct dma_buf *buf;
+
+	if (unlikely(IonNode->memID < 0)) {
+		LOG_NOTICE("invalid memID(%d)!\n", IonNode->memID);
+		return false;
+	}
+	/* va: buffer fd from user space, we get dmabuf from buffer fd. */
+	buf = dma_buf_get(IonNode->memID);
+
+	mmu->dmaBuf = buf;
+#if IS_ENABLED(CONFIG_MTK_CAMERA_MEM_SECURE_SUPPORT)
+#if IS_ENABLED(CONFIG_MTK_IOMMU_MISC_SECURE)
+	#if IS_ENABLED(CONFIG_MTK_TRUSTED_MEMORY_SUBSYSTEM)
+	IonNode->sec_handle = dmabuf_to_secure_handle(mmu->dmaBuf);
+	if (IonNode->sec_handle == 0) {
+		LOG_NOTICE("Get sec_handle failed! memID(%d)\n", IonNode->memID);
+		return false;
+	}
+	#endif
+#endif
+#endif
+	return true;
 }
 
 /*******************************************************************************
  *
  ******************************************************************************/
-static bool cam_mem_mmu_get_dma_buffer(struct ION_BUFFER *mmu, int va)
+static bool cam_mem_mmu_get_dma_buffer(
+	struct ION_BUFFER *mmu, struct CAM_MEM_DEV_ION_NODE_STRUCT *IonNode)
 {
 	struct dma_buf *buf;
+	int ret = 0;
 
-	if (unlikely(va == -1)) {
-		LOG_NOTICE("invalid ion fd!\n");
+	if (unlikely(IonNode->memID < 0)) {
+		LOG_NOTICE("invalid memID(%d)!\n", IonNode->memID);
 		return false;
 	}
 	/* va: buffer fd from user space, we get dmabuf from buffer fd. */
-	buf = dma_buf_get(va);
-	if (IS_ERR(buf))
+	buf = dma_buf_get(IonNode->memID);
+	if (IS_ERR(buf)) {
+		LOG_NOTICE("dma_buf_get failed! memID(%d)\n", IonNode->memID);
 		return false;
-
+	}
 	mmu->dmaBuf = buf;
+#if IS_ENABLED(CONFIG_MTK_CAMERA_MEM_SECURE_SUPPORT)
+#if IS_ENABLED(CONFIG_MTK_IOMMU_MISC_SECURE)
+	#if IS_ENABLED(CONFIG_MTK_TRUSTED_MEMORY_SUBSYSTEM)
+	if (IonNode->need_sec_handle) {
+		IonNode->sec_handle = dmabuf_to_secure_handle(mmu->dmaBuf);
+		if (IonNode->sec_handle == 0) {
+			LOG_NOTICE("Get sec_handle failed! memID(%d)\n", IonNode->memID);
+			return false;
+		}
+		if (IS_PKVM_SUPPORTED(g_platform_id)) {
+			/* Get Secure PA */
+			ret = trusted_mem_api_query_pa(0, 0, 0, 0,
+				&IonNode->sec_handle, 0, 0, 0, (uint64_t *)&IonNode->sec_pa);
+			if (ret || !IonNode->sec_pa) {
+				LOG_NOTICE("get sec_pa failed (sec_handle:0x%llx, ret:%d)\n",
+					IonNode->sec_handle, ret);
+			} else {
+				LOG_NOTICE("get sec_pa success (iova:0x%llx, sec_handle:0x%llx, sec_pa:0x%llx)\n",
+					IonNode->dma_pa, IonNode->sec_handle, IonNode->sec_pa);
+			}
+		}
+	}
+	#endif
+#endif
+#endif
 	mmu->attach = dma_buf_attach(mmu->dmaBuf, cam_mem_dev.dev);
-	if (IS_ERR(mmu->attach))
+	if (IS_ERR(mmu->attach)) {
+		LOG_NOTICE("dma_buf_attach failed! memID(%d) size(0x%zx)\n",
+			IonNode->memID, buf->size);
 		goto err_attach;
+	}
+
+	/* Lower down the MIPS */
+	mmu->attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+
 	/* buffer and iova map */
-	mmu->sgt = dma_buf_map_attachment(mmu->attach, DMA_BIDIRECTIONAL);
-	if (IS_ERR(mmu->sgt))
+	mmu->sgt = dma_buf_map_attachment_unlocked(mmu->attach, DMA_BIDIRECTIONAL);
+	if (IS_ERR(mmu->sgt)) {
+		LOG_NOTICE("dma_buf_map_attachment failed! memID(%d) size(0x%zx)\n",
+			IonNode->memID, buf->size);
 		goto err_map;
+	}
 	return true;
 
 err_map:
@@ -417,7 +461,6 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 
 	struct CAM_MEM_USER_INFO_STRUCT *pUserInfo;
 	struct CAM_MEM_DEV_ION_NODE_STRUCT IonNode;
-	int power_on;
 
 	if (unlikely(pFile->private_data == NULL)) {
 		LOG_NOTICE(
@@ -434,21 +477,18 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 	case CAM_MEM_ION_MAP_PA:
 		if (likely(copy_from_user(&IonNode, (void *)Param,
 			sizeof(struct CAM_MEM_DEV_ION_NODE_STRUCT)) == 0)) {
-			dma_addr_t dmaPa;
+			dma_addr_t dmaPa = 0, found_dmaPa = 0;
 			struct list_head *pos;
 			/* tmp ION_BUFFER_LIST node to add into the list. */
 			struct ION_BUFFER_LIST *tmp;
 			struct ION_BUFFER_LIST *entry;
 			struct ION_BUFFER mmu = {NULL, NULL, NULL, 0};
-			bool bMapped = false;
 			unsigned int refCnt = 0;
-			char warningStr[WARNING_STR_SIZE];
-			int c_num = 0, size_remain = WARNING_STR_SIZE;
 			int bucketID = 0;
 
 			if (unlikely(IonNode.memID <= 0)) {
 				LOG_NOTICE(
-					"[CAM_MEM_ION_MAP_PA] invalid ion fd(%d)\n",
+					"[CAM_MEM_ION_MAP_PA] invalid memID(%d)\n",
 					IonNode.memID);
 				Ret = -EFAULT;
 				break;
@@ -464,63 +504,57 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 
 				entry->refCnt++;
 				refCnt = entry->refCnt;
-				bMapped = true;
-
-				if (unlikely((size_remain <= 0) || (c_num >= WARNING_STR_SIZE))) {
-					LOG_NOTICE("m: warningStr size is not enough: (%d,%d)\n",
-						size_remain, c_num);
-					break;
-				} else {
-					int tmp = 0;
-					unsigned long long second;
-					unsigned long long nano_second;
-
-					second = entry->timestamp;
-					nano_second = do_div(second, 1000000000);
-
-					tmp = snprintf(warningStr + c_num, size_remain,
-						"pa(0x%lx);dmabuf(0x%p);user(%s);ts(%llu.%llu) ",
-						entry->dmaAddr, entry->dmaBuf,
-						entry->username, second, nano_second);
-
-					if (unlikely(tmp < 0))
-						LOG_NOTICE("snprintf failed\n");
-					else {
-						c_num += tmp;
-						size_remain -= c_num;
-					}
-				}
+				found_dmaPa = entry->dmaAddr;
 			}
 			mutex_unlock(&cam_mem_ion_mutex[bucketID]);
 
-			if (refCnt > 1)
-				LOG_DBG("Warning:map:memID(%d)refCnt(%d)>1: %s\n",
-					IonNode.memID, refCnt, warningStr);
-
 			/* Map iova. */
-			LOG_DBG("CAM_MEM_ION_MAP_PA: do map. memID(%d)\n", IonNode.memID);
-			if (unlikely(cam_mem_mmu_get_dma_buffer(&mmu, IonNode.memID) == false)) {
-				LOG_NOTICE(
-					"CAM_MEM_ION_MAP_PA: map pa failed, memID(%d)\n",
+			/*TZMP1 non-support get iova, support get secure handle*/
+			if (unlikely((IS_SECURE_TZMP1(g_platform_id)) && IonNode.need_sec_handle)) {
+				if (unlikely(cam_mem_get_secure_handle(&mmu, &IonNode) == false)) {
+					LOG_NOTICE(
+					"CAM_MEM_ION_MAP_PA: cam_mem_get_secure_handle fail, memID(%d)\n",
 					IonNode.memID);
-				Ret = -ENOMEM;
-				break;
+					Ret = -ENOMEM;
+					break;
+				}
+			} else {
+				LOG_DBG("CAM_MEM_ION_MAP_PA: do map. memID(%d)\n", IonNode.memID);
+				if (unlikely(cam_mem_mmu_get_dma_buffer(&mmu, &IonNode) == false)) {
+					LOG_NOTICE(
+						"CAM_MEM_ION_MAP_PA: map pa failed, memID(%d)\n",
+						IonNode.memID);
+
+					dumpAllBufferList();
+
+					Ret = -ENOMEM;
+					break;
+				}
+				/* get iova. */
+				dmaPa = sg_dma_address(mmu.sgt->sgl);
+				if (unlikely(!dmaPa)) {
+					Ret = -ENOMEM;
+					LOG_NOTICE(
+						"CAM_MEM_ION_MAP_PA: sg_dma_address fail, memID(%d)\n",
+						IonNode.memID);
+					break;
+				}
+				IonNode.dma_pa = mmu.dmaAddr = dmaPa;
+
+				if (unlikely((found_dmaPa != dmaPa) && (found_dmaPa != 0))) {
+					LOG_NOTICE(
+					"memID(%d)P(0x%lx)S(0x%zx): 1 fd with multi iova:\n",
+						IonNode.memID, (unsigned long)dmaPa, mmu.dmaBuf->size);
+					mutex_lock(&cam_mem_ion_mutex[bucketID]);
+					dumpIonBufferList(&g_ion_buf_list[bucketID], 100, true);
+					mutex_unlock(&cam_mem_ion_mutex[bucketID]);
+				}
 			}
-			/* get iova. */
-			dmaPa = sg_dma_address(mmu.sgt->sgl);
-			if (unlikely(!dmaPa)) {
-				Ret = -ENOMEM;
-				LOG_NOTICE(
-					"CAM_MEM_ION_MAP_PA: sg_dma_address fail, memID(%d)\n",
-					IonNode.memID);
-				break;
-			}
-			IonNode.dma_pa = mmu.dmaAddr = dmaPa;
 			/* Add an entry to global ION_BUFFER list. */
 			tmp = kmalloc(
 				sizeof(struct ION_BUFFER_LIST), GFP_KERNEL);
 			if (unlikely(tmp == NULL)) {
-				LOG_NOTICE("alloc Ion buf list fail, memID(%d)\n",
+				LOG_NOTICE("alloc buf list fail, memID(%d)\n",
 					IonNode.memID);
 				Ret = -EFAULT;
 				break;
@@ -531,7 +565,8 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 			tmp->dmaAddr = IonNode.dma_pa;
 			tmp->memID = IonNode.memID;
 			tmp->timestamp = ktime_get();
-			if (!bMapped)
+			tmp->need_sec_handle = IonNode.need_sec_handle;
+			if (found_dmaPa == 0)
 				tmp->refCnt = 1;
 			else
 				tmp->refCnt = refCnt;
@@ -609,6 +644,7 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 				pIonBuf.dmaBuf = tmp->dmaBuf;
 				pIonBuf.attach = tmp->attach;
 				pIonBuf.sgt = tmp->sgt;
+				pIonBuf.need_sec_handle = tmp->need_sec_handle;
 
 				/* delete a mapped node in the list. */
 				list_del(pos);
@@ -620,7 +656,7 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 			if (unlikely(!foundFD)) {
 				LOG_NOTICE("Warning: unmap: memID(%d); PA(0x%lx);"
 					" (%s) not found.\n",
-					IonNode.memID, IonNode.dma_pa,
+					IonNode.memID, (unsigned long)IonNode.dma_pa,
 					IonNode.username);
 				Ret = -EFAULT;
 				break;
@@ -634,43 +670,16 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 			if (refCnt > 0) {
 				struct list_head *pos2;
 				struct ION_BUFFER_LIST *entry;
-				char warningStr[WARNING_STR_SIZE];
-				int c_num = 0, size_remain = WARNING_STR_SIZE;
 
 				mutex_lock(&cam_mem_ion_mutex[bucketID]);
 				list_for_each(pos2,
 					&g_ion_buf_list[bucketID].list) {
-					int tmp = 0;
-
 					entry = list_entry(pos2, struct ION_BUFFER_LIST, list);
 					if (unlikely(entry->memID != IonNode.memID))
 						continue;
 					entry->refCnt--;
-
-					if (unlikely(
-						(size_remain <= 0) ||
-						(c_num >= WARNING_STR_SIZE))) {
-						LOG_NOTICE("um: Strbuf sz is not enough: (%d,%d)\n",
-							size_remain, c_num);
-						break;
-					}
-
-					tmp = snprintf(warningStr + c_num, size_remain,
-						"pa(0x%lx)dmaBuf(0x%p)user(%s); ",
-						entry->dmaAddr, entry->dmaBuf,
-						entry->username);
-
-					if (unlikely(tmp < 0))
-						LOG_NOTICE("snprintf failed\n");
-					else {
-						c_num += tmp;
-						size_remain -= c_num;
-					}
 				}
 				mutex_unlock(&cam_mem_ion_mutex[bucketID]);
-
-				LOG_DBG("Warning:unamp:memID(%d)refCnt(%d) still > 0: %s\n",
-					IonNode.memID, refCnt, warningStr);
 			}
 #ifdef CAM_MEM_DEBUG
 			mutex_lock(&cam_mem_ion_mutex[bucketID]);
@@ -684,81 +693,16 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 		break;
 
 	case CAM_MEM_ION_GET_PA:
-		if (copy_from_user(&IonNode, (void *)Param,
-			sizeof(struct CAM_MEM_DEV_ION_NODE_STRUCT)) == 0) {
-			struct list_head *pos;
-			struct ION_BUFFER_LIST *entry;
-			bool bMapped = false;
-			int bucketID = 0;
+		LOG_NOTICE("CAM_MEM_ION_GET_PA is NOT supported\n");
+		Ret = -EFAULT;
 
-			if (IonNode.memID <= 0) {
-				LOG_NOTICE(
-					"CAM_MEM_ION_GET_PA: invalid ion fd(%d)\n",
-					IonNode.memID);
-				Ret = -EFAULT;
-				break;
-			}
-			LOG_NOTICE("CAM_MEM_ION_GET_PA: IonNode.memID(%d)\n",
-				IonNode.memID);
-
-			bucketID = IonNode.memID % HASH_BUCKET_NUM;
-			mutex_lock(&cam_mem_ion_mutex[bucketID]);
-
-			if (list_empty(&g_ion_buf_list[bucketID].list)) {
-				LOG_NOTICE(
-					"CAM_MEM_ION_GET_PA: no mapped PA for memID(%d)\n",
-					IonNode.memID);
-				mutex_unlock(&cam_mem_ion_mutex[bucketID]);
-				break;
-			}
-
-			list_for_each(pos, &g_ion_buf_list[bucketID].list) {
-				entry = list_entry(pos, struct ION_BUFFER_LIST, list);
-				if (entry->memID == IonNode.memID) {
-					IonNode.dma_pa = entry->dmaAddr;
-					bMapped = true;
-					break;
-				}
-			}
-
-			if (!bMapped) {
-				IonNode.dma_pa = 0;
-				LOG_NOTICE("GET_PA: never mapped for memID(%d),name(%s)\n",
-					IonNode.memID, IonNode.username);
-			} else
-				LOG_NOTICE("GET_PA: memID(%d) get pa(0x%lx), name(%s)\n",
-					IonNode.memID, IonNode.dma_pa, IonNode.username);
-
-			mutex_unlock(&cam_mem_ion_mutex[bucketID]);
-
-			if (copy_to_user((void *)Param, &IonNode,
-				sizeof(struct CAM_MEM_DEV_ION_NODE_STRUCT)) != 0) {
-				LOG_NOTICE("copy to user fail\n");
-				Ret = -EFAULT;
-			}
-		} else {
-			LOG_NOTICE(
-				"[CAM_MEM_ION_GET_PA]copy_from_user failed\n");
-			Ret = -EFAULT;
-		}
 		break;
 
 	case CAM_MEM_POWER_CTRL:
-		if (likely(copy_from_user(&power_on, (void *)Param,
-			sizeof(int)) == 0)) {
-			mutex_lock(&cam_mem_pwr_ctrl_mutex);
-			if (power_on == 1) {
-				LOG_DBG("power on\n");
-				CamMem_EnableLarb(true);
-			} else {
-				LOG_DBG("power off\n");
-				CamMem_EnableLarb(false);
-			}
-			mutex_unlock(&cam_mem_pwr_ctrl_mutex);
-		} else {
-			LOG_NOTICE("CAM_MEM_POWER_CTRL: copy_from_user failed\n");
-			Ret = -EFAULT;
-		}
+
+		LOG_NOTICE("CAM_MEM_POWER_CTRL is NOT supported\n");
+		Ret = -EFAULT;
+
 		break;
 
 	default:
@@ -776,6 +720,18 @@ static long cam_mem_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Pa
 	return Ret;
 }
 
+#if IS_ENABLED(CONFIG_COMPAT)
+static long cam_mem_ioctl_compat(struct file *filp, unsigned int cmd,
+			     unsigned long arg)
+{
+	if (!filp->f_op || !filp->f_op->unlocked_ioctl) {
+		LOG_NOTICE("No op or no unlocked_ioctl\n");
+		return -ENOTTY;
+	}
+
+	return filp->f_op->unlocked_ioctl(filp, cmd, arg);
+}
+#endif
 
 /*******************************************************************************
  *
@@ -789,6 +745,9 @@ static const struct file_operations CamMemFileOper = {
 	.open = cam_mem_open,
 	.release = cam_mem_release,
 	.unlocked_ioctl = cam_mem_ioctl,
+#if IS_ENABLED(CONFIG_COMPAT)
+	.compat_ioctl = cam_mem_ioctl_compat,
+#endif
 };
 
 /*******************************************************************************
@@ -848,79 +807,23 @@ EXIT:
 	return Ret;
 }
 
-/*******************************************************************************
- *
- ******************************************************************************/
-/*
- * Before common kernel 5.4 iommu's device link ready.
- * we need to use SMI API to power on bus directly.
- */
-static void CamMem_get_larb(struct platform_device *pDev)
-{
-	struct device_node *node;
-	struct platform_device *larb_pdev;
-	unsigned int larb_id = 0;
-	int i = 0;
-	bool bSearchDone = false;
-	struct device **tmp_larbs;
-
-	do {
-		node = of_parse_phandle(pDev->dev.of_node, "mediatek,larbs", i);
-
-		if (!node) {
-			LOG_NOTICE("%s: no more mediatek,larbs found\n",
-				pDev->dev.of_node->name);
-			bSearchDone = true;
-			break;
-		}
-		larb_pdev = of_find_device_by_node(node);
-
-		if (of_property_read_u32(node, "mediatek,larb-id", &larb_id))
-			LOG_NOTICE("Error: get larb id from DTS fail!!\n");
-		else
-			LOG_NOTICE("%s gets larb_id=%d\n",
-				pDev->dev.of_node->name, larb_id);
-
-		of_node_put(node);
-		if (!larb_pdev) {
-			LOG_NOTICE("%s: no mediatek,larb device found\n",
-				pDev->dev.of_node->name);
-			bSearchDone = true;
-			break;
-		}
-
-		tmp_larbs = krealloc(cam_mem_dev.larbs, sizeof(struct device *) * (i + 1),
-			GFP_KERNEL);
-
-		if (tmp_larbs == NULL) {
-			LOG_NOTICE("Error: krealloc fail!!\n");
-			bSearchDone = true;
-			break;
-		}
-
-		cam_mem_dev.larbs = tmp_larbs;
-
-		cam_mem_dev.larbs[i] = &larb_pdev->dev;
-		i++;
-
-		LOG_NOTICE("%s: get %s\n", pDev->dev.of_node->name,
-			larb_pdev->dev.of_node->name);
-	} while (!bSearchDone);
-
-	g_larb_num = i;
-}
 
 /*******************************************************************************
  *
  ******************************************************************************/
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+static struct dentry *cam_mem_dbgfs_dir;
+static struct dentry *cam_mem_dbgfs_file;
+
 static int cam_mem_buf_list_read(struct seq_file *m, void *v)
 {
 	struct ION_BUFFER_LIST *entry;
 	struct list_head *pos;
 	int i = 0, j = 0;
+	unsigned long long total_size = 0;
 
-	seq_puts(m, " idx memID        pa     aligned-size   refCnt       user       timestamp\n");
-	seq_puts(m, "===================================================================\n");
+	seq_puts(m, " idx memID        pa     aligned-size   refCnt       user        timestamp\n");
+	seq_puts(m, "==================================================================\n");
 
 	for (j = 0; j < HASH_BUCKET_NUM; j++) {
 
@@ -940,27 +843,39 @@ static int cam_mem_buf_list_read(struct seq_file *m, void *v)
 			second = entry->timestamp;
 			nano_second = do_div(second, 1000000000);
 
-			seq_printf(m, "#%03d   %3d   0x%09lx  0x%07zx     %2d   %-20s %llu.%llu\n",
+			total_size += entry->dmaBuf->size;
+
+			seq_printf(m, "#%03d   %3d   0x%09lx  0x%07zx     %2d   %-32s %llu.%llu\n",
 				i,
 				entry->memID,
-				entry->dmaAddr, entry->dmaBuf->size,
+				(unsigned long)entry->dmaAddr, entry->dmaBuf->size,
 				entry->refCnt, entry->username, second, nano_second);
 				i++;
 		}
 		mutex_unlock(&cam_mem_ion_mutex[j]);
 	}
+	if (total_size > 0) {
+		seq_puts(m, "==================================================================\n");
+		seq_printf(m, "           Total Size= 0x%llx (%lld KBytes)\n",
+			total_size, total_size >> 10);
+	}
+
 	return 0;
 };
 
-static int proc_open_cam_mem_buf_list(struct inode *inode, struct file *file)
+static int cam_mem_dbgfs_open(struct inode *inode, struct file *file)
 {
 	return single_open(file, cam_mem_buf_list_read, NULL);
-};
+}
 
-static const struct proc_ops fcam_mem_proc_fops = {
-	.proc_open = proc_open_cam_mem_buf_list,
-	.proc_read = seq_read,
+static const struct file_operations fcam_mem_dbgfs_fops = {
+	.owner   = THIS_MODULE,
+	.open    = cam_mem_dbgfs_open,
+	.read    = seq_read,
+	.llseek  = seq_lseek,
+	.release = single_release,
 };
+#endif
 
 /*******************************************************************************
  *
@@ -969,6 +884,7 @@ static int cam_mem_probe(struct platform_device *pDev)
 {
 	int Ret = 0;
 	struct device *dev = NULL;
+	unsigned int bit_mask_val = 0;
 
 	LOG_NOTICE("+\n");
 
@@ -987,14 +903,21 @@ static int cam_mem_probe(struct platform_device *pDev)
 		return Ret;
 	}
 
-	CamMem_get_larb(pDev);
 
-	if (dma_set_mask_and_coherent(&pDev->dev, DMA_BIT_MASK(34)))
-		LOG_NOTICE("%s: No suitable DMA available\n",
-			pDev->dev.of_node->name);
+#if IS_ENABLED(CONFIG_ARM64)
+	bit_mask_val = 34;
+#else
+	bit_mask_val = 31;
+#endif
+	if (dma_set_mask_and_coherent(&pDev->dev, DMA_BIT_MASK(bit_mask_val)))
+		LOG_NOTICE("%s: No suitable DMA available, DMA_BIT_MASK(%d)\n",
+			pDev->dev.of_node->name, bit_mask_val);
+	else
+		LOG_INF("dma_set_mask_and_coherent(%s, DMA_BIT_MASK(%d))\n",
+			pDev->dev.of_node->name, bit_mask_val);
 
 	/* Create class register */
-	pCamMemClass = class_create(THIS_MODULE, "CamMemDrv");
+	pCamMemClass = class_create("CamMemDrv");
 	if (IS_ERR(pCamMemClass)) {
 		Ret = PTR_ERR(pCamMemClass);
 		LOG_NOTICE("Unable to create class, err = %d\n", Ret);
@@ -1013,9 +936,18 @@ static int cam_mem_probe(struct platform_device *pDev)
 	}
 
 	spin_lock_init(&(CamMemInfo.SpinLock_CamMemRef));
-	spin_lock_init(&(CamMemInfo.SpinLock_Larb));
 
-	proc_create("driver/cam_mem_buf_list", 0000, NULL, &fcam_mem_proc_fops);
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+	cam_mem_dbgfs_dir = debugfs_create_dir("cam_mem", NULL);
+	if (!cam_mem_dbgfs_dir)
+		LOG_NOTICE("Unable to create debugfs dir\n");
+	else {
+		cam_mem_dbgfs_file = debugfs_create_file("cam_mem_buf_list",
+				0444, cam_mem_dbgfs_dir, NULL, &fcam_mem_dbgfs_fops);
+		if (!cam_mem_dbgfs_file)
+			LOG_NOTICE("Unable to create debugfs file\n");
+	}
+#endif
 
 EXIT:
 	if (Ret < 0)
@@ -1029,7 +961,7 @@ EXIT:
 /*******************************************************************************
  * Called when the device is being detached from the driver
  ******************************************************************************/
-static int cam_mem_remove(struct platform_device *pDev)
+static void cam_mem_remove(struct platform_device *pDev)
 {
 	LOG_NOTICE("+\n");
 
@@ -1042,11 +974,9 @@ static int cam_mem_remove(struct platform_device *pDev)
 	class_destroy(pCamMemClass);
 	pCamMemClass = NULL;
 
-	remove_proc_entry("driver/cam_mem_buf_list", NULL);
-
-	kfree(cam_mem_dev.larbs);
-
-	return 0;
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+	debugfs_remove_recursive(cam_mem_dbgfs_dir);
+#endif
 }
 
 /*******************************************************************************
@@ -1083,7 +1013,7 @@ static struct platform_driver CamMemDriver = {
 	.driver = {
 		.name = CAM_MEM_DEV_NAME,
 		.owner = THIS_MODULE,
-#ifdef CONFIG_OF
+#if IS_ENABLED(CONFIG_OF)
 		.of_match_table = cam_mem_of_ids,
 #endif
 	}
@@ -1095,44 +1025,6 @@ static struct platform_driver CamMemDriver = {
  ******************************************************************************/
 static int cam_mem_pm_event_suspend(void)
 {
-	int ret = 0;
-	unsigned int loopCnt;
-
-	/* update device node count */
-	atomic_dec(&G_u4DevNodeCt);
-
-	/* Check larb counter instead of check CamMemInfo.UserCount
-	 *  for ensuring current larbs are on or off
-	 */
-	spin_lock(&(CamMemInfo.SpinLock_Larb));
-	if (!G_u4EnableLarbCount) {
-		spin_unlock(&(CamMemInfo.SpinLock_Larb));
-
-		if (CamMemInfo.UserCount != 0) {
-			LOG_INF("X. UserCount=%d,Cnt:%d,devct:%d\n",
-				CamMemInfo.UserCount,
-				G_u4EnableLarbCount,
-				atomic_read(&G_u4DevNodeCt));
-		}
-
-		return ret;
-	}
-	spin_unlock(&(CamMemInfo.SpinLock_Larb));
-
-	/* last dev node will disable larb "G_u4EnableLarbCount" times */
-	if (!atomic_read(&G_u4DevNodeCt)) {
-		spin_lock(&(CamMemInfo.SpinLock_Larb));
-		loopCnt = G_u4EnableLarbCount;
-		spin_unlock(&(CamMemInfo.SpinLock_Larb));
-
-		LOG_INF("X. last dev node,disable larb %d time\n",
-			loopCnt);
-		while (loopCnt > 0) {
-			CamMem_EnableLarb(false);
-			loopCnt--;
-		}
-	}
-
 	return 0;
 }
 
@@ -1141,20 +1033,7 @@ static int cam_mem_pm_event_suspend(void)
  ******************************************************************************/
 static void cam_mem_pm_event_resume(void)
 {
-	/* update device node count */
-	atomic_inc(&G_u4DevNodeCt);
-
-	if (CamMemInfo.UserCount == 0) {
-		LOG_DBG("- X. UserCount=0\n");
-
-		return;
-	}
-
-	CamMem_EnableLarb(true);
-
-	LOG_INF("EnableLarbCount:%d,devct:%d\n",
-		G_u4EnableLarbCount,
-		atomic_read(&G_u4DevNodeCt));
+	return;
 }
 
 /*******************************************************************************
@@ -1201,6 +1080,8 @@ static int __init cam_mem_Init(void)
 
 	atomic_set(&G_u4DevNodeCt, 0);
 
+	g_platform_id = GET_PLATFORM_ID("mediatek,cam_mem");
+	LOG_NOTICE("g_platform_id = 0x%x\n", g_platform_id);
 	Ret = platform_driver_register(&CamMemDriver);
 	if ((Ret) < 0) {
 		LOG_NOTICE("platform_driver_register fail");
@@ -1241,4 +1122,5 @@ module_init(cam_mem_Init);
 module_exit(cam_mem_Exit);
 MODULE_DESCRIPTION("Camera Mem driver");
 MODULE_AUTHOR("SW7");
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL");

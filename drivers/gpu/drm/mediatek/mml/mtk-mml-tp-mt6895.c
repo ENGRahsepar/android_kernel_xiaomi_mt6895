@@ -271,9 +271,9 @@ static void tp_dump_path(const struct mml_topology_path *path)
 
 	for (i = 0; i < path->node_cnt; i++) {
 		mml_log(
-			"[topology]engine %hhu (%p) prev %p next %p %p comp %p tile idx %hhu out %hhu",
+			"[topology]engine %hhu (%p) prev %p %p next %p %p comp %p tile idx %hhu out %hhu",
 			path->nodes[i].id, &path->nodes[i],
-			path->nodes[i].prev,
+			path->nodes[i].prev[0], path->nodes[i].prev[1],
 			path->nodes[i].next[0], path->nodes[i].next[1],
 			path->nodes[i].comp,
 			path->nodes[i].tile_eng_idx,
@@ -346,7 +346,7 @@ static void tp_parse_path(struct mml_dev *mml, struct mml_topology_path *path,
 			/* connect out 0 */
 			prev[0]->next[0] = &path->nodes[i];
 			/* replace current out 0 to this engine */
-			path->nodes[i].prev = prev[0];
+			path->nodes[i].prev[0] = prev[0];
 			prev[0] = &path->nodes[i];
 			connect_eng[0] = next0;
 			path->nodes[i].out_idx = 0;
@@ -365,7 +365,7 @@ static void tp_parse_path(struct mml_dev *mml, struct mml_topology_path *path,
 			else
 				prev[1]->next[1] = &path->nodes[i];
 			/* replace current out 1 to this engine */
-			path->nodes[i].prev = prev[1];
+			path->nodes[i].prev[0] = prev[1];
 			prev[1] = &path->nodes[i];
 			connect_eng[1] = next0;
 			path->nodes[i].out_idx = 1;
@@ -375,7 +375,7 @@ static void tp_parse_path(struct mml_dev *mml, struct mml_topology_path *path,
 			 */
 			if (next1)
 				mml_err("[topology]%s wrong path index %hhu engine %hhu",
-					i, eng);
+					__func__, i, eng);
 		} else {
 			mml_err("[topology]connect fail idx:%hhu engine:%hhu next0:%hhu next1:%hhu from:%hhu %hhu",
 				i, eng, next0, next1,
@@ -394,7 +394,7 @@ static void tp_parse_path(struct mml_dev *mml, struct mml_topology_path *path,
 	/* collect tile engines */
 	tile_idx = 0;
 	for (i = 0; i < path->node_cnt; i++) {
-		if (!path->nodes[i].prev && !path->nodes[i].next[0]) {
+		if (!path->nodes[i].prev[0] && !path->nodes[i].next[0]) {
 			path->nodes[i].tile_eng_idx = ~0;
 			continue;
 		}
@@ -474,14 +474,16 @@ static inline bool tp_need_resize(struct mml_frame_info *info)
 		info->dest[0].crop.x_sub_px ||
 		info->dest[0].crop.y_sub_px ||
 		info->dest[0].crop.w_sub_px ||
-		info->dest[0].crop.h_sub_px;
+		info->dest[0].crop.h_sub_px ||
+		info->dest[0].compose.width != info->dest[0].data.width ||
+		info->dest[0].compose.height != info->dest[0].data.height;
 }
 
 static void tp_select_path(struct mml_topology_cache *cache,
 	struct mml_frame_config *cfg,
 	struct mml_topology_path **path)
 {
-	enum topology_scenario scene[2];
+	enum topology_scenario scene[2] = {0};
 	bool en_rsz;
 
 	if (cfg->info.mode == MML_MODE_RACING) {
@@ -527,12 +529,14 @@ done:
 static inline bool tp_need_dual(struct mml_frame_config *cfg)
 {
 	const struct mml_frame_data *src = &cfg->info.src;
+	const struct mml_frame_data *dest = &cfg->info.dest[0].data;
 	u32 min_crop_w, i;
 
 	if (cfg->info.mode == MML_MODE_RACING)
 		return true;
 
-	if (src->width * src->height < MML_DUAL_FRAME)
+	if (src->width * src->height < MML_DUAL_FRAME &&
+	    dest->width * dest->height < MML_DUAL_FRAME)
 		return false;
 
 	min_crop_w = cfg->info.dest[0].crop.r.width;
@@ -590,7 +594,8 @@ static s32 tp_select(struct mml_topology_cache *cache,
 	return 0;
 }
 
-static enum mml_mode tp_query_mode(struct mml_dev *mml, struct mml_frame_info *info)
+static enum mml_mode tp_query_mode(struct mml_dev *mml, struct mml_frame_info *info,
+	u32 *reason)
 {
 	struct mml_topology_cache *tp;
 	u32 pixel;
@@ -602,8 +607,9 @@ static enum mml_mode tp_query_mode(struct mml_dev *mml, struct mml_frame_info *i
 	if (unlikely(mml_racing)) {
 		if (mml_racing == 2)
 			goto decouple;
-	} else if (!mml_racing_enable(mml))
+	} else if (!mml_racing_enable(mml)) {
 		goto decouple;
+	}
 
 	/* skip all racing mode check if use prefer dc */
 	if (info->mode == MML_MODE_MML_DECOUPLE ||
@@ -632,7 +638,7 @@ static enum mml_mode tp_query_mode(struct mml_dev *mml, struct mml_frame_info *i
 
 	/* get mid opp frequency */
 	tp = mml_topology_get_cache(mml);
-	if (!tp || !tp->opp_cnt) {
+	if (!tp || !tp->dvfs->opp_cnt) {
 		mml_err("not support racing due to opp not ready");
 		goto decouple;
 	}
@@ -641,7 +647,7 @@ static enum mml_mode tp_query_mode(struct mml_dev *mml, struct mml_frame_info *i
 	if (!info->act_time)
 		info->act_time = 3375 * info->dest[0].data.height;
 
-	freq = tp->opp_speeds[MML_IR_MAX_OPP];
+	freq = tp->dvfs->opp_speeds[MML_IR_MAX_OPP];
 	if (!freq) {
 		mml_err("no opp table support");
 		goto decouple;
@@ -677,15 +683,23 @@ static struct cmdq_client *get_racing_clt(struct mml_topology_cache *cache, u32 
 	return cache->paths[PATH_MML_NOPQ_P0 + pipe].clt;
 }
 
+static enum mml_mode support_couple(void)
+{
+	return MML_MODE_RACING;
+}
+
 static const struct mml_topology_ops tp_ops_mt6895 = {
 	.query_mode = tp_query_mode,
 	.init_cache = tp_init_cache,
 	.select = tp_select,
 	.get_racing_clt = get_racing_clt,
+	.support_couple = support_couple,
 };
 
 static __init int mml_topology_ip_init(void)
 {
+	mml_dc = 0x1;
+
 	return mml_topology_register_ip(TOPOLOGY_PLATFORM, &tp_ops_mt6895);
 }
 module_init(mml_topology_ip_init);

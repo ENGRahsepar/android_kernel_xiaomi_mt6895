@@ -191,53 +191,131 @@ static void dvfsrc_met_unregister_sysfs(struct device *dev)
 static const struct dvfsrc_met_data mt6873_data = {
 	.met = &mt6873_met_config,
 	.version = 0x6873,
+	.max_emi_mon =  5,
 };
 
 static const struct dvfsrc_met_data mt6853_data = {
 	.met = &mt6873_met_config,
 	.version = 0x6853,
+	.max_emi_mon =  5,
+};
+
+static const struct dvfsrc_met_data mt6789_data = {
+	.met = &mt6873_met_config,
+	.version = 0x6789,
+	.max_emi_mon =  5,
 };
 
 static const struct dvfsrc_met_data mt6885_data = {
 	.met = &mt6873_met_config,
 	.version = 0x6885,
+	.max_emi_mon =  5,
 };
 
 static const struct dvfsrc_met_data mt6893_data = {
 	.met = &mt6873_met_config,
 	.version = 0x6893,
+	.max_emi_mon =  6,
 };
 
 static const struct dvfsrc_met_data mt6833_data = {
 	.met = &mt6873_met_config,
 	.version = 0x6833,
+	.max_emi_mon =  6,
+};
+
+static const struct dvfsrc_met_data mt6781_data = {
+	.met = &mt6873_met_config,
+	.version = 0x6781,
+	.max_emi_mon =  9,
 };
 
 static const struct dvfsrc_met_data mt6877_data = {
 	.met = &mt6873_met_config,
 	.version = 0x6877,
+	.max_emi_mon =  6,
 };
 
 static const struct dvfsrc_met_data mt6983_data = {
 	.met = &mt6983_met_config,
 	.version = 0x6983,
+	.max_emi_mon =  7,
 };
 
 static const struct dvfsrc_met_data mt6895_data = {
 	.met = &mt6983_met_config,
 	.version = 0x6895,
+	.max_emi_mon =  7,
 };
 
 static const struct dvfsrc_met_data mt6879_data = {
 	.met = &mt6983_met_config,
 	.version = 0x6879,
+	.max_emi_mon =  6,
 };
 
 static const struct dvfsrc_met_data mt6855_data = {
 	.met = &mt6983_met_config,
 	.version = 0x6855,
+	.max_emi_mon =  6,
 };
 
+static const struct dvfsrc_met_data mt6985_data = {
+	.met = &mt6983_met_config,
+	.version = 0x6985,
+	.max_emi_mon =  7,
+};
+
+static const struct dvfsrc_met_data mt6886_data = {
+	.met = &mt6983_met_config,
+	.version = 0x6886,
+	.max_emi_mon =  7,
+};
+
+static const struct dvfsrc_met_data mt6897_data = {
+	.met = &mt6983_met_config,
+	.version = 0x6897,
+	.max_emi_mon =  7,
+};
+
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6768)
+static const struct dvfsrc_met_data mt6768_data = {
+	.met = &mt6768_met_config,
+	.version = 0x6768,
+};
+#endif
+
+static const struct dvfsrc_met_data mt6878_data = {
+	.met = &mt6983_met_config,
+	.version = 0x6878,
+	.max_emi_mon =  7,
+};
+
+static const struct dvfsrc_met_data mt6858_data = {
+	.met = &mt6983_met_config,
+	.version = 0x6858,
+	.max_emi_mon =  7,
+};
+
+static const struct dvfsrc_met_data mt6881_data = {
+	.met = &mt6983_met_config,
+	.version = 0x6881,
+	.max_emi_mon =  7,
+};
+
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6765)
+static const struct dvfsrc_met_data mt6765_data = {
+	.met = &mt6765_met_config,
+	.version = 0x6765,
+};
+#endif
+
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6761)
+static const struct dvfsrc_met_data mt6761_data = {
+	.met = &mt6768_met_config,
+	.version = 0x6761,
+};
+#endif
 
 static const struct of_device_id dvfsrc_met_of_match[] = {
 #if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6873)
@@ -248,6 +326,9 @@ static const struct of_device_id dvfsrc_met_of_match[] = {
 		.compatible = "mediatek,mt6853-dvfsrc",
 		.data = &mt6853_data,
 	}, {
+		.compatible = "mediatek,mt6789-dvfsrc",
+		.data = &mt6789_data,
+	}, {
 		.compatible = "mediatek,mt6885-dvfsrc",
 		.data = &mt6885_data,
 	}, {
@@ -256,6 +337,9 @@ static const struct of_device_id dvfsrc_met_of_match[] = {
 	}, {
 		.compatible = "mediatek,mt6833-dvfsrc",
 		.data = &mt6833_data,
+	}, {
+		.compatible = "mediatek,mt6781-dvfsrc",
+		.data = &mt6781_data,
 	}, {
 		.compatible = "mediatek,mt6877-dvfsrc",
 		.data = &mt6877_data,
@@ -271,6 +355,42 @@ static const struct of_device_id dvfsrc_met_of_match[] = {
 	}, {
 		.compatible = "mediatek,mt6855-dvfsrc",
 		.data = &mt6855_data,
+	}, {
+		.compatible = "mediatek,mt6985-dvfsrc",
+		.data = &mt6985_data,
+	}, {
+		.compatible = "mediatek,mt6886-dvfsrc",
+		.data = &mt6886_data,
+	}, {
+		.compatible = "mediatek,mt6897-dvfsrc",
+		.data = &mt6897_data,
+	}, {
+		.compatible = "mediatek,mt6878-dvfsrc",
+		.data = &mt6878_data,
+	}, {
+		.compatible = "mediatek,mt6858-dvfsrc",
+		.data = &mt6858_data,
+	}, {
+		.compatible = "mediatek,mt6881-dvfsrc",
+		.data = &mt6881_data,
+	},
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6768)
+	{
+		.compatible = "mediatek,mt6768-dvfsrc",
+		.data = &mt6768_data,
+	},
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6765)
+	{
+		.compatible = "mediatek,mt6765-dvfsrc",
+		.data = &mt6765_data,
+	},
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6761)
+	{
+		.compatible = "mediatek,mt6761-dvfsrc",
+		.data = &mt6761_data,
 	},
 #endif
 	{
@@ -287,6 +407,7 @@ static int mtk_dvfsrc_met_probe(struct platform_device *pdev)
 	struct mtk_dvfsrc_met *dvfsrc;
 
 	match = of_match_node(dvfsrc_met_of_match, dev->parent->of_node);
+
 	if (!match) {
 		dev_info(dev, "invalid compatible string\n");
 		return -ENODEV;
@@ -314,7 +435,7 @@ static int mtk_dvfsrc_met_probe(struct platform_device *pdev)
 		return PTR_ERR(dvfsrc->regs);
 
 	dvfsrc->dvfsrc_vcore_power =
-		regulator_get_optional(dvfsrc->dev, "rc-vcore");
+		devm_regulator_get_optional(dvfsrc->dev, "rc-vcore");
 	if (IS_ERR(dvfsrc->dvfsrc_vcore_power)) {
 		dev_info(dvfsrc->dev, "get dvfsrc_vcore failed = %ld\n",
 			PTR_ERR(dvfsrc->dvfsrc_vcore_power));
@@ -340,13 +461,12 @@ static int mtk_dvfsrc_met_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int mtk_dvfsrc_met_remove(struct platform_device *pdev)
+static void mtk_dvfsrc_met_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 
 	dvfsrc_met_unregister_sysfs(dev);
 	dvfsrc_drv = NULL;
-	return 0;
 }
 
 static const struct of_device_id mtk_dvfsrc_met_of_match[] = {

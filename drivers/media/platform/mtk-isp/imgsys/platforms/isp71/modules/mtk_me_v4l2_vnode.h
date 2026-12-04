@@ -24,7 +24,7 @@
 #include "mtk_imgsys-dev.h"
 #include "mtk_imgsys-hw.h"
 
-#include "mtk_imgsys_v4l2.h"
+//#include "mtk_imgsys_v4l2.h"
 #include "mtk_header_desc.h"
 
 #define defaultdesc 0
@@ -102,8 +102,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME Input",
 	},
 	{
@@ -120,8 +118,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME Input",
 	},
 	{
@@ -138,8 +134,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L1 Input ",
 	},
 	{
@@ -156,8 +150,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L1 Input ",
 	},
 	{
@@ -174,8 +166,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME IMGSTATS Input ",
 	},
 	{
@@ -192,8 +182,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L0RMV Input ",
 	},
 	{
@@ -210,8 +198,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L1RMV Input ",
 	},
 	{
@@ -228,8 +214,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L0FMB Input ",
 	},
 	{
@@ -246,8 +230,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L1FMB Input ",
 	},
 	{
@@ -264,8 +246,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &in_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_out_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME MIL Input ",
 	},
 	{
@@ -282,8 +262,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME MMGMIL Output ",
 	},
 	{
@@ -300,8 +278,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L0WMV Output ",
 	},
 	{
@@ -318,8 +294,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L1WMV Output ",
 	},
 	{
@@ -336,8 +310,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME CONF Output ",
 	},
 	{
@@ -354,8 +326,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME WMAP Output ",
 	},
 	{
@@ -372,8 +342,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME OTHERS Output ",
 	},
 	{
@@ -390,8 +358,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME FST Output ",
 	},
 	{
@@ -408,8 +374,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME LMI Output ",
 	},
 	{
@@ -426,8 +390,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L0FMB Output ",
 	},
 	{
@@ -444,8 +406,6 @@ static const struct mtk_imgsys_video_device_desc me_setting[] = {
 		.default_height = MTK_DIP_OUTPUT_MAX_HEIGHT,
 		.dma_port = 0,
 		.frmsizeenum = &out_frmsizeenum,
-		.ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops,
-		.vb2_ops = &mtk_imgsys_vb2_video_ops,
 		.description = "ME L1FMB Output ",
 	},
 };

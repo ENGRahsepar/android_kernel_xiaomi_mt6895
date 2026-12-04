@@ -8,9 +8,10 @@
 
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
 #include "vcp.h"
+#include "vcp_helper.h"
 
 /* vcp awake timeout count definition */
-#define VCP_AWAKE_TIMEOUT 50000
+#define VCP_AWAKE_TIMEOUT 200000
 
 /* this is only for ipi to distinguish core0 and core1 */
 enum {
@@ -23,5 +24,8 @@ extern char *core_ids[VCP_CORE_TOTAL];
 extern void vcp_reset_awake_counts(void);
 extern int vcp_clr_spm_reg(void *unused);
 extern int vcp_awake_counts[];
+#if IS_ENABLED(CONFIG_MTK_EMI)
+extern void mtk_emidbg_dump(void);
+#endif
 
 #endif

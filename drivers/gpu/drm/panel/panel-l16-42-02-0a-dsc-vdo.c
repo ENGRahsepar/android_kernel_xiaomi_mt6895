@@ -1,9 +1,11 @@
+
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
  * Copyright (C) 2020 XiaoMi, Inc.
  */
 #include <linux/backlight.h>
+#include <linux/vmalloc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_modes.h>
@@ -21,7 +23,6 @@
 #include <linux/of_graph.h>
 #include <linux/platform_device.h>
 #include <linux/of_gpio.h>
-#include "../mediatek/mediatek_v2/mi_disp/mi_dsi_panel.h"
 #include "../mediatek/mediatek_v2/mi_disp/mi_panel_ext.h"
 #include "../mediatek/mediatek_v2/mtk_drm_crtc.h"
 #ifdef CONFIG_MI_DISP
@@ -95,6 +96,40 @@ extern int ktz8863a_reg_read_bytes(unsigned char addr, char *value);
 	static const u8 d[] = { seq };\
 	lcm_dcs_write(ctx, d, ARRAY_SIZE(d));\
 })
+/* Xaga private panel state, formerly declared by the 5.10 CRTC header. */
+struct lcm {
+	struct device *dev;
+	struct drm_panel panel;
+	struct backlight_device *backlight;
+	struct gpio_desc *reset_gpio;
+	struct gpio_desc *bias_pos;
+	struct gpio_desc *dvdd_gpio;
+	struct gpio_desc *cam_gpio;
+	struct gpio_desc *leden_gpio;
+
+	bool prepared;
+	bool enabled;
+	bool hbm_en;
+	bool wqhd_en;
+	bool dc_status;
+	bool hbm_enabled;
+
+	int error;
+	const char *panel_info;
+	int dynamic_fps;
+	u32 doze_brightness_state;
+
+	struct pinctrl *pinctrl_gpios;
+	struct pinctrl_state *err_flag_irq;
+
+	u32 max_brightness_clone;
+	struct mutex panel_lock;
+	int bl_max_level;
+	int gir_status;
+	int spr_status;
+	int crc_level;
+};
+
 static inline struct lcm *panel_to_lcm(struct drm_panel *panel)
 {
 	return container_of(panel, struct lcm, panel);
@@ -164,14 +199,14 @@ static int lcm_panel_vddi_enable(struct device *dev)
 	int ret = 0;
 	int retval = 0;
 	int status = 0;
-	pr_debug("%s +\n",__func__);
+	pr_info("%s +\n",__func__);
 	/* set voltage with min & max*/
 	ret = regulator_set_voltage(disp_vddi, 1800000, 1800000);
 	if (ret < 0)
 		pr_err("set voltage disp_vddi fail, ret = %d\n", ret);
 	retval |= ret;
 	status = regulator_is_enabled(disp_vddi);
-	pr_debug("%s regulator_is_enabled = %d, vrf18_start_up = %d\n", __func__, status, vrf18_start_up);
+	pr_info("%s regulator_is_enabled = %d, vrf18_start_up = %d\n", __func__, status, vrf18_start_up);
 	if (!status || vrf18_start_up){
 		/* enable regulator */
 		ret = regulator_enable(disp_vddi);
@@ -180,7 +215,7 @@ static int lcm_panel_vddi_enable(struct device *dev)
 		vrf18_start_up = 0;
 		retval |= ret;
 	}
-	pr_debug("%s -\n",__func__);
+	pr_info("%s -\n",__func__);
 	return retval;
 }
 static int lcm_panel_vddi_disable(struct device *dev)
@@ -188,16 +223,16 @@ static int lcm_panel_vddi_disable(struct device *dev)
 	int ret = 0;
 	int retval = 0;
 	int status = 0;
-	pr_debug("%s +\n",__func__);
+	pr_info("%s +\n",__func__);
 	status = regulator_is_enabled(disp_vddi);
-	pr_debug("%s regulator_is_enabled = %d\n", __func__, status);
+	pr_info("%s regulator_is_enabled = %d\n", __func__, status);
 	if (status){
 		ret = regulator_disable(disp_vddi);
 		if (ret < 0)
 			pr_err("disable regulator disp_vddi fail, ret = %d\n", ret);
 	}
 	retval |= ret;
-	pr_debug("%s -\n",__func__);
+	pr_info("%s -\n",__func__);
 	return retval;
 }
 static struct LCM_setting_table lcm_init_setting[] = {
@@ -301,7 +336,7 @@ static void lcm_panel_init(struct lcm *ctx)
 	usleep_range(10 * 1000, (10 * 1000)+20);
 	devm_gpiod_put(ctx->dev, ctx->reset_gpio);
 	push_table(ctx, lcm_init_setting, sizeof(lcm_init_setting) / sizeof(struct LCM_setting_table));
-	pr_debug("%s-\n", __func__);
+	pr_info("%s-\n", __func__);
 }
 static int lcm_disable(struct drm_panel *panel)
 {
@@ -318,7 +353,7 @@ static int lcm_disable(struct drm_panel *panel)
 static int lcm_unprepare(struct drm_panel *panel)
 {
 	struct lcm *ctx = panel_to_lcm(panel);
-	pr_debug("%s+\n", __func__);
+	pr_info("%s+\n", __func__);
 	if (!ctx->prepared)
 		return 0;
 	push_table(ctx, lcm_suspend_setting, sizeof(lcm_suspend_setting) / sizeof(struct LCM_setting_table));
@@ -376,7 +411,7 @@ static int lcm_prepare(struct drm_panel *panel)
 {
 	struct lcm *ctx = panel_to_lcm(panel);
 	int ret;
-	pr_debug("%s+\n", __func__);
+	pr_info("%s+\n", __func__);
 	if (ctx->prepared)
 		return 0;
 	if (is_tp_doubleclick_enable() == false ||get_panel_dead_flag()) {
@@ -964,7 +999,7 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 	int ret = 0;
 	struct drm_display_mode *m = get_mode_by_id(connector, mode);
 	struct lcm *ctx = panel_to_lcm(panel);
-	pr_debug("%s thh drm_mode_vrefresh = %d, m->hdisplay = %d\n",
+	pr_info("%s thh drm_mode_vrefresh = %d, m->hdisplay = %d\n",
 		__func__, drm_mode_vrefresh(m), m->hdisplay);
 	if (drm_mode_vrefresh(m) == 30)
 		ext->params = &ext_params_30hz;
@@ -989,7 +1024,7 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 static void mode_switch_to_144(struct drm_panel *panel)
 {
 	struct lcm *ctx = panel_to_lcm(panel);
-	pr_debug("%s\n", __func__);
+	pr_info("%s\n", __func__);
 	lcm_dcs_write_seq_static(ctx, 0xFF, 0x25);
 	lcm_dcs_write_seq_static(ctx, 0xFB, 0x01);
 	lcm_dcs_write_seq_static(ctx, 0x18, 0x20);
@@ -999,7 +1034,7 @@ static void mode_switch_to_144(struct drm_panel *panel)
 static void mode_switch_to_120(struct drm_panel *panel)
 {
 	struct lcm *ctx = panel_to_lcm(panel);
-	pr_debug("%s\n", __func__);
+	pr_info("%s\n", __func__);
 	lcm_dcs_write_seq_static(ctx, 0xFF, 0x25);
 	lcm_dcs_write_seq_static(ctx, 0xFB, 0x01);
 	lcm_dcs_write_seq_static(ctx, 0x18, 0x21);
@@ -1009,7 +1044,7 @@ static void mode_switch_to_120(struct drm_panel *panel)
 static void mode_switch_to_90(struct drm_panel *panel)
 {
 	struct lcm *ctx = panel_to_lcm(panel);
-	pr_debug("%s\n", __func__);
+	pr_info("%s\n", __func__);
 	lcm_dcs_write_seq_static(ctx, 0xFF, 0x25);
 	lcm_dcs_write_seq_static(ctx, 0xFB, 0x01);
 	lcm_dcs_write_seq_static(ctx, 0x18, 0x22);
@@ -1023,7 +1058,7 @@ static int mode_switch(struct drm_panel *panel,
 	int ret = 0;
 	struct drm_display_mode *m = get_mode_by_id(connector, dst_mode);
 	struct lcm *ctx = panel_to_lcm(panel);
-	pr_debug("%s cur_mode = %d dst_mode %d\n", __func__, cur_mode, dst_mode);
+	pr_info("%s cur_mode = %d dst_mode %d\n", __func__, cur_mode, dst_mode);
 	if (drm_mode_vrefresh(m) == 90) {
 		mode_switch_to_90(panel);
 	} else if (drm_mode_vrefresh(m) == 120) {
@@ -1067,10 +1102,10 @@ int panel_trigger_get_wpinfo(struct drm_panel *panel, char *buf, size_t size)
 	struct mtk_ddic_dsi_msg *cmd_msg;
 	if (!panel) {
 		pr_err("%s: panel is NULL\n", __func__);
-		goto NOMEM;
+		return -EINVAL;
 	}
 	/* CMD2 Page1 is selected */
-	cmd_msg = vmalloc(sizeof(struct mtk_ddic_dsi_msg));
+	cmd_msg = vzalloc(sizeof(struct mtk_ddic_dsi_msg));
 	if (!cmd_msg)
 		goto NOMEM;
 	cmd_msg->channel = 1;
@@ -1079,7 +1114,7 @@ int panel_trigger_get_wpinfo(struct drm_panel *panel, char *buf, size_t size)
 	cmd_msg->type[0] = ARRAY_SIZE(select_page_cmd1) > 2 ? 0x39 : 0x15;
 	cmd_msg->tx_buf[0] = select_page_cmd1;
 	cmd_msg->tx_len[0] = ARRAY_SIZE(select_page_cmd1);
-	ret = mtk_ddic_dsi_send_cmd(cmd_msg, true, false);
+	ret = mtk_ddic_dsi_send_cmd(cmd_msg, true);
 	if (ret != 0) {
 		pr_err("%s error\n", __func__);
 		goto DONE2;
@@ -1096,7 +1131,7 @@ int panel_trigger_get_wpinfo(struct drm_panel *panel, char *buf, size_t size)
 	cmd_msg->rx_buf[0] = kzalloc(3 * sizeof(unsigned char), GFP_KERNEL);
 	if (!cmd_msg->rx_buf[0]) {
 		pr_err("%s: memory allocation failed\n", __func__);
-		ret = 0;
+		ret = -ENOMEM;
 		goto DONE2;
 	}
 	cmd_msg->rx_len[0] = 3;
@@ -1106,13 +1141,12 @@ int panel_trigger_get_wpinfo(struct drm_panel *panel, char *buf, size_t size)
 		goto DONE1;
 	}
 	for (i = 0; i < 3; i++) {
-		pr_debug("read reg value:0x%x--byte:%d,val:0x%02hhx\n",
+		pr_info("read reg value:0x%x--byte:%d,val:0x%02hhx\n",
 			*(unsigned char *)(cmd_msg->tx_buf[0]), i,
 			*(unsigned char *)(cmd_msg->rx_buf[0] + i));
 	}
-	read_wp_info[0] = *(unsigned char *)cmd_msg->rx_buf[0];
-	read_wp_info[1] = *(unsigned char *)cmd_msg->rx_buf[1];
-	read_wp_info[2] = *(unsigned char *)cmd_msg->rx_buf[2];
+	memcpy(read_wp_info, cmd_msg->rx_buf[0], 3);
+	kfree(cmd_msg->rx_buf[0]);
 	/*CMD2 Page1 is selected*/
 	memset(cmd_msg, 0, sizeof(struct mtk_ddic_dsi_msg));
 	cmd_msg->channel = 1;
@@ -1121,16 +1155,16 @@ int panel_trigger_get_wpinfo(struct drm_panel *panel, char *buf, size_t size)
 	cmd_msg->type[0] = ARRAY_SIZE(select_page_cmd2) > 2 ? 0x39 : 0x15;
 	cmd_msg->tx_buf[0] = select_page_cmd2;
 	cmd_msg->tx_len[0] = ARRAY_SIZE(select_page_cmd2);
-	mtk_ddic_dsi_send_cmd(cmd_msg, true, false);
+	ret = mtk_ddic_dsi_send_cmd(cmd_msg, true);
 DONE1:
 	kfree(cmd_msg->rx_buf[0]);
 DONE2:
 	vfree(cmd_msg);
-	pr_debug("%s end -\n", __func__);
+	pr_info("%s end -\n", __func__);
 	return ret;
 NOMEM:
 	pr_err("%s: memory allocation failed\n", __func__);
-	return 0;
+	return -ENOMEM;
 }
 int panel_get_wp_info(struct drm_panel *panel, char *buf, size_t size)
 {
@@ -1143,13 +1177,18 @@ int panel_get_wp_info(struct drm_panel *panel, char *buf, size_t size)
 		}
 		ret = snprintf(buf, size, "%02hhx%02hhx%02hhx\n",
 			read_wp_info[0], read_wp_info[1], read_wp_info[2]);
-		pr_debug("read maxlum & wp: %02hhx, %02hhx, %02hhx\n",
+		pr_info("read maxlum & wp: %02hhx, %02hhx, %02hhx\n",
 			read_wp_info[0], read_wp_info[1], read_wp_info[2]);
 	} else {
+		if (panel) {
+			ret = panel_trigger_get_wpinfo(panel, buf, size);
+			if (ret < 0)
+				return ret;
+		}
 		pr_err("failed to parse wp and lux info from cmdline !\n");
 		ret = snprintf(buf, size, "%02hhx%02hhx%02hhx\n",
 			read_wp_info[0], read_wp_info[1], read_wp_info[2]);
-		pr_debug("read maxlum & wp: %02hhx, %02hhx, %02hhx\n",
+		pr_info("read maxlum & wp: %02hhx, %02hhx, %02hhx\n",
 			read_wp_info[0], read_wp_info[1], read_wp_info[2]);
 	}
 	return ret;
@@ -1197,8 +1236,8 @@ static int lcm_led_i2c_reg_op(char *buffer, int op, int count)
 		pr_err("%s,buffer is null\n", __func__);
 		return ret;
 	}
-	pr_debug("%s,reg_val is %s reg_addr = %s\n", __func__, buffer, reg_addr);
-	pr_debug("pr_debug%s,reg_val is %s reg_addr = %s\n", __func__, buffer, reg_addr);
+	pr_info("%s,reg_val is %s reg_addr = 0x%02hhx\n", __func__, buffer, reg_addr);
+	pr_info("pr_info%s,reg_val is %s reg_addr = 0x%02hhx\n", __func__, buffer, reg_addr);
 	if (op == KTZ8863A_REG_READ) {
 		for (i = 0; i < count; i++) {
 			ret = ktz8863a_reg_read_bytes(reg_addr, reg_val);
@@ -1260,7 +1299,7 @@ static bool get_lcm_initialized(struct drm_panel *panel)
 	struct lcm *ctx;
 	bool ret = false;
 	if (!panel) {
-		pr_err(": panel is NULL\n", __func__);
+		pr_err("%s: panel is NULL\n", __func__);
 		goto err;
 	}
 	ctx = panel_to_lcm(panel);
@@ -1278,7 +1317,6 @@ static struct mtk_panel_funcs ext_funcs = {
 	.led_i2c_reg_op = lcm_led_i2c_reg_op,
 	.get_panel_dynamic_fps =  panel_get_dynamic_fps,
 	.get_panel_max_brightness_clone = panel_get_max_brightness_clone,
-	.trigger_get_wpinfo = panel_trigger_get_wpinfo,
 	.get_wp_info = panel_get_wp_info,
 	.setbacklight_control = lcm_setbacklight_control,
 	.get_panel_initialized = get_lcm_initialized,
@@ -1397,21 +1435,21 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	struct lcm *ctx;
 	struct device_node *backlight;
 	int ret;
-	pr_debug("l16_42_02_0a_dsc_vdo %s+\n", __func__);
+	pr_info("l16_42_02_0a_dsc_vdo %s+\n", __func__);
 	dsi_node = of_get_parent(dev->of_node);
 	if (dsi_node) {
 		endpoint = of_graph_get_next_endpoint(dsi_node, NULL);
 		if (endpoint) {
 			remote_node = of_graph_get_remote_port_parent(endpoint);
 			if (!remote_node) {
-				pr_debug("No panel connected,skip probe lcm\n");
+				pr_info("No panel connected,skip probe lcm\n");
 				return -ENODEV;
 			}
-			pr_debug("device node name:%s\n", remote_node->name);
+			pr_info("device node name:%s\n", remote_node->name);
 		}
 	}
 	if (remote_node != dev->of_node) {
-		pr_debug("%s+ skip probe due to not current lcm\n", __func__);
+		pr_info("%s+ skip probe due to not current lcm\n", __func__);
 		return -ENODEV;
 	}
 	ctx = devm_kzalloc(dev, sizeof(struct lcm), GFP_KERNEL);
@@ -1422,7 +1460,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE
-			 |MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET;
+			 |MIPI_DSI_MODE_LPM;
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
 	if (backlight) {
 		ctx->backlight = of_find_backlight_by_node(backlight);
@@ -1456,9 +1494,19 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 		lcm_panel_vddi_enable(dev);
 	else
 		pr_err("%s init vrf18_aif regulator error\n", __func__);
-	ext_params.err_flag_irq_gpio = of_get_named_gpio_flags(
-		dev->of_node, "mi,esd-err-irq-gpio",
-		0, (enum of_gpio_flags *)&(ext_params.err_flag_irq_flags));
+	ext_params.err_flag_irq_gpio = of_get_named_gpio(
+		dev->of_node, "mi,esd-err-irq-gpio", 0);
+	/* Preserve this Xiaomi binding's raw second GPIO cell when present. */
+	{
+		struct of_phandle_args irq_gpio;
+
+		if (!of_parse_phandle_with_args(dev->of_node, "mi,esd-err-irq-gpio",
+				"#gpio-cells", 0, &irq_gpio)) {
+			if (irq_gpio.args_count == 2)
+				ext_params.err_flag_irq_flags = irq_gpio.args[1];
+			of_node_put(irq_gpio.np);
+		}
+	}
 	ext_params_30hz.err_flag_irq_gpio = ext_params.err_flag_irq_gpio;
 	ext_params_30hz.err_flag_irq_flags = ext_params.err_flag_irq_flags;
 	ext_params_48hz.err_flag_irq_gpio = ext_params.err_flag_irq_gpio;
@@ -1490,10 +1538,10 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return ret;
 #endif
-	pr_debug("l16_42_02_0a_dsc_vdo %s-\n", __func__);
+	pr_info("l16_42_02_0a_dsc_vdo %s-\n", __func__);
 	return ret;
 }
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -1505,7 +1553,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_detach(ext_ctx);
 	mtk_panel_remove(ext_ctx);
 #endif
-	return 0;
 }
 static const struct of_device_id lcm_of_match[] = {
 	{ .compatible = "l16_42_02_0a_dsc_vdo,lcm", },

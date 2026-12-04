@@ -37,8 +37,6 @@
 #define BYPASS_FILTER_SHIFT	12
 
 #define BUS_TRACE_CON			0x0
-#define BUS_TRACE_CON_SYNC_SET		0x4
-#define BUS_TRACE_CON_SYNC_STATUS	0x8
 #define BUS_TRACE_ADDR_RANGE0_L		0x10
 #define BUS_TRACE_ADDR_RANGE0_H		0x14
 #define BUS_TRACE_ADDR_RANGE1_L		0x18
@@ -79,23 +77,18 @@
 #define ETB_TRIGGERCOUNT	0x1c
 #define ETB_CTRL		0x20
 #define ETB_RWD			0x24
+#define ETB_REG28		0x28
+#define ETB_REG110		0x110
+#define ETB_REG304		0x304
 #define ETB_LAR			0xfb0
 
 #define DEM_DBGRST_ALL		0x28
+#define DEM_ATB_CG		0x68
 #define DEM_ATB_CLK		0x70
 #define INSERT_TS0		0x80
 #define ETR_AWID		0x84
 #define ETR_AWUSER		0x88
 #define DEM_LAR			0xfb0
-
-#define DBG_ERR_FLAG_CON		0x80
-#define DBG_ERR_FLAG_WDT_MASK_EN	0x84
-#define DBG_ERR_FLAG_STATUS0		0x88
-#define DBG_ERR_FLAG_STATUS1		0x8c
-#define DBG_ERR_FLAG_SYSTIMER_L		0x90
-#define DBG_ERR_FLAG_SYSTIMER_H		0x94
-#define DBG_ERR_FLAG_ERR_STAGE		0x98
-#define DBG_ERR_FLAG_IRQ_POLARITY	0x9c
 
 #define REPLICATOR1_BASE	0x1000
 #define REPLICATOR_LAR		0xfb0
@@ -125,6 +118,9 @@ static inline void CS_UNLOCK(void __iomem *addr)
 		mb();
 	} while (0);
 }
+
+void disable_etb_capture(void);
+void enable_etb_for_gpu_mcu(void);
 
 #endif /* end of __BUS_TRACER_V1_H__ */
 

@@ -248,7 +248,7 @@ static int fan53870_write_voltage(struct fan53870_regulator* fan_reg, int min_uv
 
 	fan53870_debug(fan_reg, "VSET=[%2x]\n", vset);
 	return 0;
-}
+} 
 
 static int fan53870_regulator_set_voltage(struct regulator_dev *rdev,
 	int min_uv, int max_uv, unsigned int* selector)
@@ -417,8 +417,7 @@ static int fan53870_parse_regulator(struct regmap *regmap, struct device *dev)
 	return 0;
 }
 
-static int fan53870_regulator_probe(struct i2c_client *client,
-	const struct i2c_device_id *id)
+static int fan53870_regulator_probe(struct i2c_client *client)
 {
 	int rc = 0;
 	unsigned int val = 0;
@@ -479,3 +478,4 @@ static struct i2c_driver fan53870_regulator_driver = {
 
 module_i2c_driver(fan53870_regulator_driver);
 MODULE_LICENSE("GPL v2");
+

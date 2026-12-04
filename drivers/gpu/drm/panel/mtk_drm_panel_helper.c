@@ -10,6 +10,7 @@
 
 unsigned long long mtk_lcm_total_size;
 
+/* read u32 array and parsing into u32 buffer */
 int mtk_lcm_dts_read_u32_array(struct device_node *np, char *prop,
 		u32 *out, int min_len, int max_len)
 {
@@ -25,11 +26,11 @@ int mtk_lcm_dts_read_u32_array(struct device_node *np, char *prop,
 			prop, out, min_len, max_len);
 #if MTK_LCM_DEBUG_DUMP
 	if (len == 1)
-		DDPMSG("%s: %s = %u\n", __func__, prop, *out);
+		DDPDBG("%s: %s = %u\n", __func__, prop, *out);
 	else if (len > 0)
-		DDPMSG("%s: %s array of %d data\n", __func__, prop, len);
+		DDPDBG("%s: %s array of %d data\n", __func__, prop, len);
 	else if (len == 0)
-		DDPMSG("%s: %s is empty\n", __func__, prop);
+		DDPDBG("%s: %s is empty\n", __func__, prop);
 	else
 		DDPMSG("%s: %s is not existed or overflow, %d\n",
 			__func__, prop, len);
@@ -37,12 +38,14 @@ int mtk_lcm_dts_read_u32_array(struct device_node *np, char *prop,
 
 	return len;
 }
+EXPORT_SYMBOL(mtk_lcm_dts_read_u32_array);
 
 void mtk_lcm_dts_read_u32(struct device_node *np, char *prop,
 		u32 *out)
 {
 	mtk_lcm_dts_read_u32_array(np, prop, out, 0, 1);
 }
+EXPORT_SYMBOL(mtk_lcm_dts_read_u32);
 
 void mtk_lcm_dts_read_u8(struct device_node *np, char *prop,
 		u8 *out)
@@ -54,8 +57,10 @@ void mtk_lcm_dts_read_u8(struct device_node *np, char *prop,
 	if (ret == 0)
 		*out = (u8)data;
 }
+EXPORT_SYMBOL(mtk_lcm_dts_read_u8);
 
-int mtk_lcm_dts_read_u8_array(struct device_node *np, char *prop,
+/* read u32 array and parsing into u8 buffer */
+int mtk_lcm_dts_read_u8_array_from_u32(struct device_node *np, char *prop,
 		u8 *out, int min_len, int max_len)
 {
 	int len = 0, i = 0;
@@ -68,7 +73,7 @@ int mtk_lcm_dts_read_u8_array(struct device_node *np, char *prop,
 		return 0;
 
 	LCM_KZALLOC(data, sizeof(u32) * max_len, GFP_KERNEL);
-	if (IS_ERR_OR_NULL(data)) {
+	if (data == NULL) {
 		DDPMSG("%s, failed to allocate buffer\n", __func__);
 		return -ENOMEM;
 	}
@@ -84,9 +89,9 @@ int mtk_lcm_dts_read_u8_array(struct device_node *np, char *prop,
 		for (i = 0; i < len; i++)
 			out[i] = (u8)data[i];
 #if MTK_LCM_DEBUG_DUMP
-		DDPMSG("%s: %s array of %d data\n", __func__, prop, len);
+		DDPDBG("%s: %s array of %d data\n", __func__, prop, len);
 	} else if (len == 0) {
-		DDPMSG("%s: %s is empty\n", __func__, prop);
+		DDPDBG("%s: %s is empty\n", __func__, prop);
 	} else {
 		DDPMSG("%s: %s is not existed or overflow, %d\n",
 			__func__, prop, len);
@@ -96,6 +101,137 @@ int mtk_lcm_dts_read_u8_array(struct device_node *np, char *prop,
 	LCM_KFREE(data, sizeof(u32) * max_len);
 	return len;
 }
+EXPORT_SYMBOL(mtk_lcm_dts_read_u8_array_from_u32);
+
+/* read u8 array and parsing into u8 buffer */
+int mtk_lcm_dts_read_u8_array(struct device_node *np, char *prop,
+		u8 *out, int min_len, int max_len)
+{
+	int len = 0;
+
+	if (IS_ERR_OR_NULL(prop) ||
+	    IS_ERR_OR_NULL(np) ||
+	    IS_ERR_OR_NULL(out) ||
+	    max_len == 0)
+		return 0;
+
+	len = of_property_read_variable_u8_array(np,
+			prop, out, min_len, max_len);
+#if MTK_LCM_DEBUG_DUMP
+	if (len == 1) {
+		DDPDBG("%s: %s = 0x%x\n", __func__, prop, *out);
+	} else if (len > 0) {
+		int i = 0;
+
+		DDPMSG("%s: %s array of %d data\n", __func__, prop, len);
+		for (i = 0; i < len - 8; i += 8)
+			DDPMSG("data%u: 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x\n",
+			i, out[i], out[i+1], out[i+2], out[i+3],
+			out[i+4], out[i+5], out[i+6], out[i+7]);
+	} else if (len == 0) {
+		DDPDBG("%s: %s is empty\n", __func__, prop);
+	} else {
+		DDPMSG("%s: %s is not existed or overflow, %d\n",
+			__func__, prop, len);
+	}
+#endif
+
+	return len;
+}
+EXPORT_SYMBOL(mtk_lcm_dts_read_u8_array);
+
+int mtk_lcm_dts_read_u32_pointer(struct device_node *np, char *prop,
+	u32 **out)
+{
+	struct property *pp = NULL;
+	u32 *data = NULL;
+	int len = 0, ret = 0, count = 0;
+
+	if (IS_ERR_OR_NULL(prop) ||
+	    IS_ERR_OR_NULL(np))
+		return 0;
+
+	pp = of_find_property(np, prop, &len);
+	if (pp == NULL || len <= 0) {
+		DDPMSG("%s, %d, invalid %s, len%d\n",
+			__func__, __LINE__, prop, len);
+		*out = NULL;
+		return 0;
+	}
+
+	LCM_KZALLOC(data, len + sizeof(u32), GFP_KERNEL);
+	if (data == NULL) {
+		DDPPR_ERR("%s,%d: failed to allocate %s\n",
+			__func__, __LINE__, prop);
+		*out = NULL;
+		return -ENOMEM;
+	}
+
+	count = len / sizeof(u32);
+	ret = mtk_lcm_dts_read_u32_array(np, prop,
+				data, 0, count + 1);
+	if (ret <= 0) {
+		DDPPR_ERR("%s,%d: failed to parse %s\n",
+			__func__, __LINE__, prop);
+		LCM_KFREE(data, len + sizeof(u32));
+		data = NULL;
+		*out = NULL;
+		return -EFAULT;
+	}
+
+	data[count] = 0;
+	*out = data;
+	DDPDUMP("%s, %d, %s,%d/%u\n",
+		__func__, __LINE__, prop, len, count);
+	return count;
+}
+EXPORT_SYMBOL(mtk_lcm_dts_read_u32_pointer);
+
+int mtk_lcm_dts_read_u8_pointer(struct device_node *np, char *prop,
+	u8 **out)
+{
+	struct property *pp = NULL;
+	u8 *data = NULL;
+	int len = 0, ret = 0;
+
+	if (IS_ERR_OR_NULL(prop) ||
+	    IS_ERR_OR_NULL(np))
+		return 0;
+
+	pp = of_find_property(np, prop, &len);
+	if (pp == NULL || len <= 0) {
+		DDPDBG("%s, %d, invalid %s, len%d\n",
+			__func__, __LINE__, prop, len);
+		*out = NULL;
+		return 0;
+	}
+
+	LCM_KZALLOC(data, len + 1, GFP_KERNEL);
+	if (data == NULL) {
+		DDPPR_ERR("%s,%d: failed to allocate %s\n",
+			__func__, __LINE__, prop);
+		*out = NULL;
+		return -ENOMEM;
+	}
+
+	ret = mtk_lcm_dts_read_u8_array(np, prop,
+				data, 0, len + 1);
+	if (ret <= 0) {
+		DDPPR_ERR("%s,%d: failed to parse %s\n",
+			__func__, __LINE__, prop);
+		LCM_KFREE(data, len + 1);
+		data = NULL;
+		*out = NULL;
+		return -EFAULT;
+	}
+
+	data[len] = '\0';
+	*out = data;
+	DDPDUMP("%s, %d, %s %d\n",
+		__func__, __LINE__, prop, len);
+	return len;
+}
+EXPORT_SYMBOL(mtk_lcm_dts_read_u8_pointer);
 
 static int parse_lcm_params_dt_node(struct device_node *np,
 		struct mtk_lcm_params *params)
@@ -117,11 +253,11 @@ static int parse_lcm_params_dt_node(struct device_node *np,
 			&params->type);
 	mtk_lcm_dts_read_u32_array(np, "lcm-params-resolution",
 			&params->resolution[0], 0, 2);
-	mtk_lcm_dts_read_u32(np, "lcm-params-physical_width",
+	mtk_lcm_dts_read_u32(np, "lcm-params-physical-width",
 			&params->physical_width);
-	mtk_lcm_dts_read_u32(np, "lcm-params-physical_height",
+	mtk_lcm_dts_read_u32(np, "lcm-params-physical-height",
 			&params->physical_height);
-	dump_lcm_params_basic(params);
+	//dump_lcm_params_basic(params);
 
 	switch (params->type) {
 	case MTK_LCM_FUNC_DBI:
@@ -130,7 +266,7 @@ static int parse_lcm_params_dt_node(struct device_node *np,
 					"mediatek,lcm-params-dbi")) {
 				ret = parse_lcm_params_dbi(type_np,
 						&params->dbi_params);
-				if (ret >= 0)
+				if (ret != 0)
 					dump_lcm_params_dbi(&params->dbi_params, NULL);
 			}
 		}
@@ -141,7 +277,7 @@ static int parse_lcm_params_dt_node(struct device_node *np,
 					"mediatek,lcm-params-dpi")) {
 				ret = parse_lcm_params_dpi(type_np,
 						&params->dpi_params);
-				if (ret >= 0)
+				if (ret != 0)
 					dump_lcm_params_dpi(&params->dpi_params, NULL);
 			}
 		}
@@ -152,7 +288,7 @@ static int parse_lcm_params_dt_node(struct device_node *np,
 					"mediatek,lcm-params-dsi")) {
 				ret = parse_lcm_params_dsi(type_np,
 						&params->dsi_params);
-				if (ret >= 0)
+				if (ret != 0)
 					dump_lcm_params_dsi(&params->dsi_params, NULL);
 			}
 		}
@@ -165,7 +301,7 @@ static int parse_lcm_params_dt_node(struct device_node *np,
 
 	return ret;
 }
-#define MTK_LCM_DATA_OFFSET (2)
+
 static int parse_lcm_ops_func_util(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
 		unsigned int len)
 {
@@ -178,16 +314,16 @@ static int parse_lcm_ops_func_util(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
 
 	switch (lcm_op->type) {
 	case MTK_LCM_UTIL_TYPE_RESET:
-		/* func type size data */
+		/* type size data */
 		lcm_op->param.util_data =  (unsigned int)dts[MTK_LCM_DATA_OFFSET];
 		break;
 	case MTK_LCM_UTIL_TYPE_MDELAY:
 	case MTK_LCM_UTIL_TYPE_UDELAY:
-		/* func type size data */
+		/* type size data */
 		lcm_op->param.util_data = (unsigned int)dts[MTK_LCM_DATA_OFFSET];
 		break;
 	case MTK_LCM_UTIL_TYPE_POWER_VOLTAGE:
-		/* func type size addr level */
+		/* type size voltage */
 		lcm_op->param.util_data =  (unsigned int)dts[MTK_LCM_DATA_OFFSET];
 		break;
 	default:
@@ -200,8 +336,11 @@ static int parse_lcm_ops_func_util(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
 }
 
 static int parse_lcm_ops_func_cmd(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
-		unsigned int len)
+		unsigned int len, unsigned int flag_len)
 {
+	unsigned int i = 0;
+	unsigned int flag_off = MTK_LCM_DATA_OFFSET + flag_len;
+
 	if (IS_ERR_OR_NULL(lcm_op) ||
 	    IS_ERR_OR_NULL(dts)) {
 		DDPMSG("%s,%d: invalid parameters\n",
@@ -211,206 +350,152 @@ static int parse_lcm_ops_func_cmd(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
 
 	switch (lcm_op->type) {
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER:
-		/* func type size data0 data1 ... */
-		LCM_KZALLOC(lcm_op->param.buffer_data, lcm_op->size + 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.buffer_data)) {
+		/* type size flag3 flag2 flag1 flag0 data0 data1 ... */
+		for (i = 0; i < flag_len; i++)
+			lcm_op->param.buf_data.flag |=
+					(dts[MTK_LCM_DATA_OFFSET + i] <<
+						((flag_len - i - 1) * 8));
+		lcm_op->param.buf_data.data_len = lcm_op->size -
+				flag_len;
+		LCM_KZALLOC(lcm_op->param.buf_data.data,
+				lcm_op->param.buf_data.data_len + 1, GFP_KERNEL);
+		if (lcm_op->param.buf_data.data == NULL) {
 			DDPPR_ERR("%s,%d: failed to allocate data\n",
 				__func__, __LINE__);
 			return -ENOMEM;
 		}
-
-		memcpy(lcm_op->param.buffer_data,
-			dts + MTK_LCM_DATA_OFFSET, lcm_op->size);
-		*(lcm_op->param.buffer_data + lcm_op->size) = '\0';
+		memcpy(lcm_op->param.buf_data.data,
+			dts + flag_off, lcm_op->param.buf_data.data_len);
+		*(lcm_op->param.buf_data.data + lcm_op->param.buf_data.data_len) = '\0';
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION:
-		/* func type size input_type condition data0 data1 ... */
-		LCM_KZALLOC(lcm_op->param.buf_con_data.data, lcm_op->size - 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.buf_con_data.data)) {
+		/* type size flag3 flag2 flag1 flag0 condition_name condition data0 data1 ... */
+		for (i = 0; i < flag_len; i++)
+			lcm_op->param.buf_con_data.flag |=
+					(dts[MTK_LCM_DATA_OFFSET + i] <<
+						((flag_len - i - 1) * 8));
+		lcm_op->param.buf_con_data.name = dts[flag_off];
+		lcm_op->param.buf_con_data.condition = dts[flag_off + 1];
+		lcm_op->param.buf_con_data.data_len = lcm_op->size -
+				flag_len - 2;
+		LCM_KZALLOC(lcm_op->param.buf_con_data.data,
+				lcm_op->param.buf_con_data.data_len + 1, GFP_KERNEL);
+		if (lcm_op->param.buf_con_data.data == NULL) {
 			DDPPR_ERR("%s,%d: failed to allocate data\n",
 				__func__, __LINE__);
 			return -ENOMEM;
 		}
-
-		lcm_op->param.buf_con_data.name = dts[MTK_LCM_DATA_OFFSET];
-		lcm_op->param.buf_con_data.condition = dts[MTK_LCM_DATA_OFFSET + 1];
-		lcm_op->param.buf_con_data.data_len = lcm_op->size - 2;
 		memcpy(lcm_op->param.buf_con_data.data,
-			dts + MTK_LCM_DATA_OFFSET + 2,
+			dts + flag_off + 2,
 			lcm_op->param.buf_con_data.data_len);
 		*(lcm_op->param.buf_con_data.data +
 			lcm_op->param.buf_con_data.data_len) = '\0';
-		DDPMSG("%s, condition, %u, %u, %u\n", __func__,
+#if MTK_LCM_DEBUG_DUMP
+		DDPMSG("%s, condition:%u-%u,data:%u,flag:0x%x\n", __func__,
 			lcm_op->param.buf_con_data.name,
 			lcm_op->param.buf_con_data.condition,
-			(unsigned int)lcm_op->param.buf_con_data.data_len);
+			(unsigned int)lcm_op->param.buf_con_data.data_len,
+			lcm_op->param.buf_con_data.flag);
+#endif
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT:
-		/* func type size input_type id data0 data1 ... */
-		LCM_KZALLOC(lcm_op->param.buf_runtime_data.data, lcm_op->size - 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.buf_runtime_data.data)) {
-			DDPPR_ERR("%s,%d: failed to allocate data\n",
-				__func__, __LINE__);
+		/* type size flag3 flag2 flag1 flag0 input_name
+		 * id_count id0, id1 ... data_count data0 data1 ...
+		 */
+		for (i = 0; i < flag_len; i++)
+			lcm_op->param.buf_runtime_data.flag |=
+					(dts[MTK_LCM_DATA_OFFSET + i] <<
+						((flag_len - i - 1) * 8));
+		lcm_op->param.buf_runtime_data.name = dts[flag_off];
+		lcm_op->param.buf_runtime_data.id_len = dts[flag_off + 1];
+		LCM_KZALLOC(lcm_op->param.buf_runtime_data.id,
+			lcm_op->param.buf_runtime_data.id_len + 1, GFP_KERNEL);
+		if (lcm_op->param.buf_runtime_data.id == NULL) {
+			DDPPR_ERR("%s,%d: failed to allocate id, %lu\n",
+				__func__, __LINE__, lcm_op->param.buf_runtime_data.id_len);
 			return -ENOMEM;
 		}
 
-		lcm_op->param.buf_runtime_data.name = dts[MTK_LCM_DATA_OFFSET];
-		lcm_op->param.buf_runtime_data.id = dts[MTK_LCM_DATA_OFFSET + 1];
-		lcm_op->param.buf_runtime_data.data_len = lcm_op->size - 2;
-		if (lcm_op->param.buf_runtime_data.data_len <=
-		    lcm_op->param.buf_runtime_data.id) {
-			DDPMSG("%s, %d, runtime data index:%u is invalid, %u\n",
-				__func__, __LINE__,
-				lcm_op->param.buf_runtime_data.id,
-				(unsigned int)lcm_op->param.buf_runtime_data.data_len);
-			LCM_KFREE(lcm_op->param.buf_runtime_data.data,
-				lcm_op->param.buf_runtime_data.data_len + 1);
-			return -EINVAL;
+		memcpy(lcm_op->param.buf_runtime_data.id,
+			dts + flag_off + 2,
+			lcm_op->param.buf_runtime_data.id_len);
+		*(lcm_op->param.buf_runtime_data.id +
+				lcm_op->param.buf_runtime_data.id_len) = '\0';
+
+		lcm_op->param.buf_runtime_data.data_len = dts[flag_off +
+			lcm_op->param.buf_runtime_data.id_len + 2];
+		LCM_KZALLOC(lcm_op->param.buf_runtime_data.data,
+			lcm_op->param.buf_runtime_data.data_len + 1, GFP_KERNEL);
+		if (lcm_op->param.buf_runtime_data.data == NULL) {
+			DDPPR_ERR("%s,%d: failed to allocate data, %lu\n",
+				__func__, __LINE__, lcm_op->param.buf_runtime_data.data_len);
+			return -ENOMEM;
 		}
 		memcpy(lcm_op->param.buf_runtime_data.data,
-			dts + MTK_LCM_DATA_OFFSET + 2,
+			dts + flag_off +
+			lcm_op->param.buf_runtime_data.id_len + 3,
 			lcm_op->param.buf_runtime_data.data_len);
 		*(lcm_op->param.buf_runtime_data.data +
-			lcm_op->param.buf_runtime_data.data_len) = '\0';
-		DDPMSG("%s, runtime, %u, %u, %u\n", __func__,
-			lcm_op->param.buf_runtime_data.name,
-			lcm_op->param.buf_runtime_data.id,
-			(unsigned int)lcm_op->param.buf_runtime_data.data_len);
+				lcm_op->param.buf_runtime_data.data_len) = '\0';
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_CMD:
-		/* func type size cmd data0 data1 ... */
-		LCM_KZALLOC(lcm_op->param.cmd_data.data, lcm_op->size, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cmd_data.data)) {
+		/* type size flag3 flag2 flag1 flag0 cmd data0 data1 ... */
+		for (i = 0; i < flag_len; i++)
+			lcm_op->param.cmd_data.flag |=
+					(dts[MTK_LCM_DATA_OFFSET + i] <<
+						((flag_len - i - 1) * 8));
+		lcm_op->param.cmd_data.cmd = dts[flag_off];
+		lcm_op->param.cmd_data.tx_len = lcm_op->size - flag_len - 1;
+		LCM_KZALLOC(lcm_op->param.cmd_data.tx_data,
+				lcm_op->param.cmd_data.tx_len + 1, GFP_KERNEL);
+		if (lcm_op->param.cmd_data.tx_data == NULL) {
 			DDPPR_ERR("%s,%d: failed to allocate data\n",
 				__func__, __LINE__);
 			return -ENOMEM;
 		}
-
-		lcm_op->param.cmd_data.cmd = dts[MTK_LCM_DATA_OFFSET];
-		lcm_op->param.cmd_data.data_len = lcm_op->size - 1;
-		memcpy(lcm_op->param.cmd_data.data,
-			dts + MTK_LCM_DATA_OFFSET + 1,
-			lcm_op->size - 1);
-		*(lcm_op->param.cmd_data.data + lcm_op->size - 1) = '\0';
+		memcpy(lcm_op->param.cmd_data.tx_data,
+			dts + flag_off + 1,
+			lcm_op->param.cmd_data.tx_len);
+		*(lcm_op->param.cmd_data.tx_data +
+				lcm_op->param.cmd_data.tx_len) = '\0';
 		break;
 	case MTK_LCM_CMD_TYPE_READ_BUFFER:
-		/* func type size data0 data1 ... */
-		LCM_KZALLOC(lcm_op->param.cmd_data.data, lcm_op->size - 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cmd_data.data)) {
+		/* type size flag3 flag2 flag1 flag0 rx_off rx_len data0 data1 ... */
+		for (i = 0; i < flag_len; i++)
+			lcm_op->param.cmd_data.flag |=
+					(dts[MTK_LCM_DATA_OFFSET + i] <<
+						((flag_len - i - 1) * 8));
+		lcm_op->param.cmd_data.rx_off = dts[flag_off];
+		lcm_op->param.cmd_data.rx_len = dts[flag_off + 1];
+		lcm_op->param.cmd_data.tx_len =
+				lcm_op->size - flag_len - 2;
+		LCM_KZALLOC(lcm_op->param.cmd_data.tx_data,
+				lcm_op->param.cmd_data.tx_len + 1, GFP_KERNEL);
+		if (lcm_op->param.cmd_data.tx_data == NULL) {
 			DDPPR_ERR("%s,%d: failed to allocate data\n",
 				__func__, __LINE__);
 			return -ENOMEM;
 		}
-		lcm_op->param.cmd_data.start_id = dts[MTK_LCM_DATA_OFFSET];
-		lcm_op->param.cmd_data.data_len = dts[MTK_LCM_DATA_OFFSET + 1];
-		memcpy(lcm_op->param.cmd_data.data,
-			dts + MTK_LCM_DATA_OFFSET + 2,
-			lcm_op->size - 2);
-		*(lcm_op->param.cmd_data.data + lcm_op->size - 2) = '\0';
+		memcpy(lcm_op->param.cmd_data.tx_data,
+			dts + flag_off + 2,
+			lcm_op->param.cmd_data.tx_len);
+		*(lcm_op->param.cmd_data.tx_data +
+				lcm_op->param.cmd_data.tx_len) = '\0';
 		break;
 	case MTK_LCM_CMD_TYPE_READ_CMD:
-		/* func type size cmd data0 data1 ... */
-		LCM_KZALLOC(lcm_op->param.cmd_data.data, lcm_op->size - 2, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cmd_data.data)) {
-			DDPPR_ERR("%s,%d: failed to allocate data\n",
-				__func__, __LINE__);
-			return -ENOMEM;
-		}
-		lcm_op->param.cmd_data.start_id = dts[MTK_LCM_DATA_OFFSET];
-		lcm_op->param.cmd_data.data_len = dts[MTK_LCM_DATA_OFFSET + 1];
-		lcm_op->param.cmd_data.cmd = dts[MTK_LCM_DATA_OFFSET + 2];
-		*(lcm_op->param.cmd_data.data) = '\0';
+		/* type size flag3 flag2 flag1 flag0 rx_off rx_len cmd */
+		for (i = 0; i < flag_len; i++)
+			lcm_op->param.cmd_data.flag |=
+					(dts[MTK_LCM_DATA_OFFSET + i] <<
+						((flag_len - i - 1) * 8));
+		lcm_op->param.cmd_data.rx_off = dts[flag_off];
+		lcm_op->param.cmd_data.rx_len = dts[flag_off + 1];
+		lcm_op->param.cmd_data.cmd = dts[flag_off + 2];
+		lcm_op->param.cmd_data.tx_len = 0;
+		lcm_op->param.cmd_data.tx_data = NULL;
 		break;
 	default:
-		DDPPR_ERR("%s/%d: invalid type:%d\n",
-			__func__, __LINE__, lcm_op->type);
-		return -EINVAL;
-	}
-	return 0;
-}
-
-static int parse_lcm_ops_func_cb(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
-		unsigned int len)
-{
-	if (IS_ERR_OR_NULL(lcm_op) ||
-	    IS_ERR_OR_NULL(dts)) {
-		DDPMSG("%s,%d: invalid parameters\n",
-			__func__, __LINE__);
-		return -EINVAL;
-	}
-
-	switch (lcm_op->type) {
-	case MTK_LCM_CB_TYPE_RUNTIME:
-		/* func type size data0 data1 ... */
-		LCM_KZALLOC(lcm_op->param.cb_id_data.buffer_data, lcm_op->size + 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cb_id_data.buffer_data)) {
-			DDPPR_ERR("%s,%d: failed to allocate data\n",
-				__func__, __LINE__);
-			return -ENOMEM;
-		}
-
-		lcm_op->param.cb_id_data.data_count = lcm_op->size;
-		memcpy(lcm_op->param.cb_id_data.buffer_data,
-			dts + MTK_LCM_DATA_OFFSET, lcm_op->size);
-		*(lcm_op->param.cb_id_data.buffer_data + lcm_op->size) = '\0';
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT:
-		/* func type size data0 data1 ... */
-		lcm_op->param.cb_id_data.id_count = 1;
-		lcm_op->param.cb_id_data.data_count = lcm_op->size - 1;
-		LCM_KZALLOC(lcm_op->param.cb_id_data.buffer_data,
-			lcm_op->param.cb_id_data.data_count + 1, GFP_KERNEL);
-		LCM_KZALLOC(lcm_op->param.cb_id_data.id,
-			lcm_op->param.cb_id_data.id_count + 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cb_id_data.buffer_data) ||
-		    IS_ERR_OR_NULL(lcm_op->param.cb_id_data.id)) {
-			DDPPR_ERR("%s,%d: failed to allocate data\n",
-				__func__, __LINE__);
-			return -ENOMEM;
-		}
-
-		lcm_op->param.cb_id_data.id[0] = dts[MTK_LCM_DATA_OFFSET];
-		lcm_op->param.cb_id_data.id[1] = '\0';
-		memcpy(lcm_op->param.cb_id_data.buffer_data,
-			dts + MTK_LCM_DATA_OFFSET + 1,
-			lcm_op->param.cb_id_data.data_count);
-		*(lcm_op->param.cb_id_data.buffer_data +
-			lcm_op->param.cb_id_data.data_count) = '\0';
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT_MULTIPLE:
-		/* func type size id_count id0, id1 ... data_count data0 data1 ... */
-		lcm_op->param.cb_id_data.id_count = dts[MTK_LCM_DATA_OFFSET];
-		LCM_KZALLOC(lcm_op->param.cb_id_data.id,
-			lcm_op->param.cb_id_data.id_count + 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cb_id_data.id)) {
-			DDPPR_ERR("%s,%d: failed to allocate id\n",
-				__func__, __LINE__);
-			return -ENOMEM;
-		}
-		memcpy(lcm_op->param.cb_id_data.id,
-			dts + MTK_LCM_DATA_OFFSET + 1,
-			lcm_op->param.cb_id_data.id_count);
-		*(lcm_op->param.cb_id_data.id +
-				lcm_op->param.cb_id_data.id_count) = '\0';
-
-		lcm_op->param.cb_id_data.data_count = dts[MTK_LCM_DATA_OFFSET +
-			lcm_op->param.cb_id_data.id_count + 1];
-		LCM_KZALLOC(lcm_op->param.cb_id_data.buffer_data,
-			lcm_op->param.cb_id_data.data_count + 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cb_id_data.id)) {
-			DDPPR_ERR("%s,%d: failed to allocate data\n",
-				__func__, __LINE__);
-			return -ENOMEM;
-		}
-		memcpy(lcm_op->param.cb_id_data.buffer_data,
-			dts + MTK_LCM_DATA_OFFSET +
-			lcm_op->param.cb_id_data.id_count + 2,
-			lcm_op->param.cb_id_data.data_count);
-		*(lcm_op->param.cb_id_data.buffer_data +
-				lcm_op->param.cb_id_data.data_count) = '\0';
-		break;
-	default:
-		DDPPR_ERR("%s/%d: invalid type:%d\n",
+		DDPPR_ERR("%s %d: invalid type:%d\n",
 			__func__, __LINE__, lcm_op->type);
 		return -EINVAL;
 	}
@@ -441,7 +526,7 @@ static int parse_lcm_ops_func_gpio(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
 		lcm_op->param.gpio_data.data = dts[MTK_LCM_DATA_OFFSET + 1];
 		break;
 	default:
-		DDPPR_ERR("%s/%d: invalid type:%d\n",
+		DDPPR_ERR("%s %d: invalid type:%d\n",
 			__func__, __LINE__, lcm_op->type);
 		return -EINVAL;
 	}
@@ -449,24 +534,21 @@ static int parse_lcm_ops_func_gpio(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
 }
 
 static int parse_lcm_ops_func_cust(struct mtk_lcm_ops_data *lcm_op,
-		u8 *dts, struct mtk_panel_cust *cust)
+		u8 *dts, const struct mtk_panel_cust *cust, unsigned int flag_len)
 {
 	if (IS_ERR_OR_NULL(lcm_op) ||
-	    IS_ERR_OR_NULL(dts) || IS_ERR_OR_NULL(cust))
-		return -EINVAL;
-
-	if (atomic_read(&cust->cust_enabled) == 0 ||
+	    IS_ERR_OR_NULL(dts) || IS_ERR_OR_NULL(cust) ||
 	    IS_ERR_OR_NULL(cust->parse_ops))
 		return -EINVAL;
 
-	cust->parse_ops(lcm_op->func, lcm_op->type,
-		 dts, lcm_op->size,	lcm_op->param.cust_data);
+	cust->parse_ops(lcm_op, dts, flag_len);
 
 	return 0;
 }
 
 static int parse_lcm_ops_basic(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
-		struct mtk_panel_cust *cust, unsigned int len)
+		const struct mtk_panel_cust *cust,
+		unsigned int len, unsigned int flag_len)
 {
 	int ret = 0;
 
@@ -486,22 +568,21 @@ static int parse_lcm_ops_basic(struct mtk_lcm_ops_data *lcm_op, u8 *dts,
 		ret = parse_lcm_ops_func_util(lcm_op, dts, len);
 	else if (lcm_op->type > MTK_LCM_CMD_TYPE_START &&
 	    lcm_op->type < MTK_LCM_CMD_TYPE_END)
-		ret = parse_lcm_ops_func_cmd(lcm_op, dts, len);
+		ret = parse_lcm_ops_func_cmd(lcm_op, dts, len, flag_len);
 	else if (lcm_op->type > MTK_LCM_LK_TYPE_START &&
 	    lcm_op->type < MTK_LCM_LK_TYPE_END)
-		ret = parse_lcm_ops_func_cmd(lcm_op, dts, len);
-	else if (lcm_op->type > MTK_LCM_CB_TYPE_START &&
-	    lcm_op->type < MTK_LCM_CB_TYPE_END)
-		ret = parse_lcm_ops_func_cb(lcm_op, dts, len);
+		ret = parse_lcm_ops_func_cmd(lcm_op, dts, len, flag_len);
 	else if (lcm_op->type > MTK_LCM_GPIO_TYPE_START &&
 	    lcm_op->type < MTK_LCM_GPIO_TYPE_END)
 		ret = parse_lcm_ops_func_gpio(lcm_op, dts, len);
 	else if (lcm_op->type > MTK_LCM_CUST_TYPE_START &&
-	    lcm_op->type < MTK_LCM_CUST_TYPE_END)
+	    lcm_op->type < MTK_LCM_CUST_TYPE_END) {
+		DDPDBG("%s, cust ops:%d\n", __func__, lcm_op->type);
 		ret = parse_lcm_ops_func_cust(lcm_op,
-				dts, cust);
+				dts, cust, flag_len);
+	}
 	else {
-		DDPPR_ERR("%s/%d: invalid type:0x%x\n",
+		DDPPR_ERR("%s %d: invalid type:0x%x\n",
 			__func__, __LINE__, lcm_op->type);
 		return -EINVAL;
 	}
@@ -548,12 +629,13 @@ int parse_lcm_ops_check(struct mtk_lcm_ops_data *ops, u8 *dts,
 	return phase_skip_flag;
 }
 
-u8 table_dts_buf[MTK_PANEL_TABLE_OPS_COUNT * 1024];
 int parse_lcm_ops_func(struct device_node *np,
 		struct mtk_lcm_ops_table *table, char *func,
-		unsigned int panel_type,
-		struct mtk_panel_cust *cust, unsigned int phase)
+		unsigned int flag_len, unsigned int panel_type,
+		const struct mtk_panel_cust *cust, unsigned int phase)
 {
+	u8 *table_dts_buf = NULL;
+	int table_dts_size = 0;
 	unsigned int i = 0, skip_count = 0;
 	u8 *tmp;
 	int len = 0, tmp_len = 0, ret = 0;
@@ -567,27 +649,19 @@ int parse_lcm_ops_func(struct device_node *np,
 		return -EFAULT;
 	}
 
-	memset(table_dts_buf, 0, sizeof(table_dts_buf));
-	len = mtk_lcm_dts_read_u8_array(np,
-				func, &table_dts_buf[0], 0, sizeof(table_dts_buf));
-	if (len == 0) {
-		return 0;
-	} else if (len < 0) {
+	len = mtk_lcm_dts_read_u8_pointer(np,
+				func, &table_dts_buf);
+	if (len <= 0) {
 #if MTK_LCM_DEBUG_DUMP
 		DDPMSG("%s, failed to get table dts, len:%d\n",
 			__func__, len);
 #endif
 		return 0;
-	} else if ((unsigned int)len < sizeof(table_dts_buf)) {
-		table_dts_buf[len] = '\0';
-		DDPINFO("%s: start to parse:%s, dts_len:%u, phase:0x%x\n",
-			__func__, func, len, phase);
-	} else {
-		table_dts_buf[sizeof(table_dts_buf) - 1] = '\0';
-		DDPMSG("%s: start to parse:%s, len:%u has out of size:%u\n",
-			__func__, func, len, sizeof(table_dts_buf));
-		len = sizeof(table_dts_buf);
 	}
+
+	table_dts_size = len + 1;
+	DDPDUMP("%s: start to parse:%s, len:%u\n",
+		__func__, func, len);
 
 	INIT_LIST_HEAD(&table->list);
 	tmp = &table_dts_buf[0];
@@ -595,7 +669,8 @@ int parse_lcm_ops_func(struct device_node *np,
 		LCM_KZALLOC(op, sizeof(struct mtk_lcm_ops_data), GFP_KERNEL);
 		if (op == NULL) {
 			DDPPR_ERR("%s, %d, failed to allocate op\n", __func__, __LINE__);
-			return -ENOMEM;
+			ret = -ENOMEM;
+			goto end;
 		}
 
 		op->func = panel_type;
@@ -615,28 +690,33 @@ int parse_lcm_ops_func(struct device_node *np,
 		if (phase_skip_flag == 0 &&
 		    op->type != MTK_LCM_PHASE_TYPE_START &&
 		    op->type != MTK_LCM_PHASE_TYPE_END) {
-			ret = parse_lcm_ops_basic(op, tmp, cust, len);
+			ret = parse_lcm_ops_basic(op, tmp, cust, len, flag_len);
 #if MTK_LCM_DEBUG_DUMP
-			DDPMSG(
-				"[%s+%d] >>>func:%u,type:%u,size:%u,dts:%u,op:%u,ret:%d,phase:0x%x,skip:%d\n",
-				func, i, op->func, op->type,
-				op->size, len, tmp_len, ret,
-				phase, phase_skip_flag);
+			if (op->type > MTK_LCM_CUST_TYPE_START &&
+			    op->type < MTK_LCM_CUST_TYPE_END)
+				DDPMSG(
+					"[%s+%d] >>>func:%u,type:%u,size:%u,dts:%u,op:%u,ret:%d,phase:0x%x,skip:%d\n",
+					func, i, op->func, op->type,
+					op->size, len, tmp_len, ret,
+					phase, phase_skip_flag);
 #endif
 			if (ret < 0) {
-				DDPMSG("[%s+%d] >>>func:%u,type:%u,size:%u,dts:%u,fail:%d\n",
+				DDPMSG(
+					"[%s+%d] >>>func:%u,type:%u,size:%u,dts:%u,fail:%d,flag:%u\n",
 					func, i, op->func, op->type,
-					op->size, len, ret);
+					op->size, len, ret, flag_len);
 				LCM_KFREE(op, sizeof(struct mtk_lcm_ops_data));
-				return ret;
+				goto end;
 			}
 			list_add_tail(&op->node, &table->list);
 			table->size++;
 		} else {
 #if MTK_LCM_DEBUG_DUMP
-			DDPMSG("[%s+%d] >>>func:%u,type:%u skipped:0x%x,phase:0x%x\n",
-				func, i, op->func, op->type,
-				phase_skip_flag, phase);
+			if (op->type > MTK_LCM_CUST_TYPE_START &&
+			    op->type < MTK_LCM_CUST_TYPE_END)
+				DDPMSG("[%s+%d] >>>func:%u,type:%u skipped:0x%x,phase:0x%x\n",
+					func, i, op->func, op->type,
+					phase_skip_flag, phase);
 #endif
 			LCM_KFREE(op, sizeof(struct mtk_lcm_ops_data));
 			skip_count++;
@@ -657,14 +737,106 @@ int parse_lcm_ops_func(struct device_node *np,
 		DDPMSG("%s:%d: %s, total:%u,parsing:%u,skip:%u,last_dts:%u,last_ops%u\n",
 			__func__, __LINE__, func, i, table->size,
 			skip_count, len, tmp_len);
+	ret = table->size;
 
-	return table->size;
+end:
+	LCM_KFREE(table_dts_buf, table_dts_size);
+	table_dts_buf = NULL;
+	return ret;
 }
 EXPORT_SYMBOL(parse_lcm_ops_func);
 
+int parse_lcm_common_ops_func(struct device_node *np,
+		void **list, unsigned int *list_len, char *list_name,
+		struct mtk_lcm_ops_table *table, char *func,
+		unsigned int flag_len, unsigned int panel_type,
+		const struct mtk_panel_cust *cust, unsigned int phase,
+		unsigned int list_unit)
+{
+	int ret = 0;
+
+	if (np == NULL || list_name == NULL ||
+		table == NULL || func == NULL ||
+		list == NULL || list_len == NULL ||
+		list_unit == 0)
+		return -EINVAL;
+
+	/* parse mode list */
+	switch (list_unit) {
+	case 1:
+	{
+		ret = mtk_lcm_dts_read_u8_pointer(np, list_name,
+				(u8 **)list);
+		if (ret < 0) {
+			DDPMSG("%s, %d, failed to parse %s, %u\n",
+				__func__, __LINE__, list_name, ret);
+			*list_len = 0;
+			return -EFAULT;
+		}
+		*list_len = ret;
+		break;
+	}
+	case 4:
+	{
+		ret = mtk_lcm_dts_read_u32_pointer(np, list_name,
+				(u32 **)list);
+		if (ret < 0) {
+			DDPMSG("%s, %d, failed to parse %s, %u\n",
+				__func__, __LINE__, list_name, ret);
+			*list_len = 0;
+			return -EFAULT;
+		}
+		*list_len = ret;
+		break;
+	}
+	default:
+		DDPMSG("%s, %d, not support unit:%u\n",
+			__func__, __LINE__, list_unit);
+		ret = -EINVAL;
+		break;
+	}
+
+	/* parse ops table*/
+	ret = parse_lcm_ops_func(np, table,
+			func, flag_len, MTK_LCM_FUNC_DSI,
+			cust, MTK_LCM_PHASE_KERNEL);
+	if (ret < 0)
+		DDPPR_ERR("%s, %d invalid %s,ret:%d\n",
+			__func__, __LINE__, func, ret);
+	DDPDUMP("%s, %d, func:%s-%u,list:%s-%u\n",
+		__func__, __LINE__,
+		func, ret, list_name, *list_len);
+
+	return 0;
+}
+
+int parse_lcm_common_ops_func_u8(struct device_node *np,
+		u8 **list, unsigned int *list_len, char *list_name,
+		struct mtk_lcm_ops_table *table, char *func,
+		unsigned int flag_len, unsigned int panel_type,
+		const struct mtk_panel_cust *cust, unsigned int phase)
+{
+	return parse_lcm_common_ops_func(np, (void **)list,
+				list_len, list_name, table, func, flag_len,
+				panel_type, cust, phase, 1);
+}
+EXPORT_SYMBOL(parse_lcm_common_ops_func_u8);
+
+int parse_lcm_common_ops_func_u32(struct device_node *np,
+		u32 **list, unsigned int *list_len, char *list_name,
+		struct mtk_lcm_ops_table *table, char *func,
+		unsigned int flag_len, unsigned int panel_type,
+		const struct mtk_panel_cust *cust, unsigned int phase)
+{
+	return parse_lcm_common_ops_func(np, (void **)list,
+				list_len, list_name, table, func, flag_len,
+				panel_type, cust, phase, 4);
+}
+EXPORT_SYMBOL(parse_lcm_common_ops_func_u32);
+
 static int parse_lcm_ops_dt_node(struct device_node *np,
 		struct mtk_lcm_ops *ops, struct mtk_lcm_params *params,
-		struct mtk_panel_cust *cust)
+		const struct mtk_panel_cust *cust)
 {
 	struct device_node *type_np = NULL;
 	int ret = 0;
@@ -676,7 +848,6 @@ static int parse_lcm_ops_dt_node(struct device_node *np,
 		return -ENOMEM;
 	}
 
-	//DDPMSG("%s ++\n", __func__);
 	switch (params->type) {
 	case MTK_LCM_FUNC_DBI:
 		for_each_available_child_of_node(np, type_np) {
@@ -684,7 +855,7 @@ static int parse_lcm_ops_dt_node(struct device_node *np,
 					"mediatek,lcm-ops-dbi")) {
 				LCM_KZALLOC(ops->dbi_ops,
 					sizeof(struct mtk_lcm_ops_dbi), GFP_KERNEL);
-				if (IS_ERR_OR_NULL(ops->dbi_ops)) {
+				if (ops->dbi_ops == NULL) {
 					DDPMSG("%s, %d, failed\n", __func__, __LINE__);
 					return -ENOMEM;
 				}
@@ -692,7 +863,7 @@ static int parse_lcm_ops_dt_node(struct device_node *np,
 				DDPMSG("%s, LCM parse dbi params\n", __func__);
 				ret = parse_lcm_ops_dbi(type_np,
 						ops->dbi_ops, &params->dbi_params, cust);
-				if (ret >= 0)
+				if (ret != 0)
 					dump_lcm_ops_dbi(ops->dbi_ops, &params->dbi_params, NULL);
 			}
 		}
@@ -703,14 +874,14 @@ static int parse_lcm_ops_dt_node(struct device_node *np,
 					"mediatek,lcm-ops-dpi")) {
 				LCM_KZALLOC(ops->dpi_ops,
 					sizeof(struct mtk_lcm_ops_dpi), GFP_KERNEL);
-				if (IS_ERR_OR_NULL(ops->dpi_ops)) {
+				if (ops->dpi_ops == NULL) {
 					DDPMSG("%s, %d, failed\n", __func__, __LINE__);
 					return -ENOMEM;
 				}
 				DDPMSG("%s, LCM parse dpi params\n", __func__);
 				ret = parse_lcm_ops_dpi(type_np,
 						ops->dpi_ops, &params->dpi_params, cust);
-				if (ret >= 0)
+				if (ret != 0)
 					dump_lcm_ops_dpi(ops->dpi_ops, &params->dpi_params, NULL);
 			}
 		}
@@ -721,13 +892,13 @@ static int parse_lcm_ops_dt_node(struct device_node *np,
 					"mediatek,lcm-ops-dsi")) {
 				LCM_KZALLOC(ops->dsi_ops,
 					sizeof(struct mtk_lcm_ops_dsi), GFP_KERNEL);
-				if (IS_ERR_OR_NULL(ops->dsi_ops)) {
+				if (ops->dsi_ops == NULL) {
 					DDPMSG("%s, %d, failed\n", __func__, __LINE__);
 					return -ENOMEM;
 				}
 				ret = parse_lcm_ops_dsi(type_np,
 						ops->dsi_ops, &params->dsi_params, cust);
-				if (ret >= 0)
+				if (ret != 0)
 					dump_lcm_ops_dsi(ops->dsi_ops, &params->dsi_params, NULL);
 			}
 		}
@@ -766,12 +937,12 @@ int load_panel_resource_from_dts(struct device_node *lcm_np,
 			DDPMSG("%s: parsing lcm-params, total_size:%lluByte\n",
 				__func__, mtk_lcm_total_size);
 
-			if (atomic_read(&data->cust.cust_enabled) == 1 &&
-			    data->cust.parse_params != NULL) {
-				DDPMSG("%s: parsing cust settings, enable:%d, func:0x%lx\n",
-					__func__, atomic_read(&data->cust.cust_enabled),
-					(unsigned long)data->cust.parse_params);
-				ret = data->cust.parse_params(np);
+			if (data->cust != NULL &&
+			    data->cust->parse_params != NULL) {
+				DDPMSG("%s: parsing cust params, func:0x%lx\n",
+					__func__,
+					(unsigned long)data->cust->parse_params);
+				ret = data->cust->parse_params(np);
 				if (ret < 0)
 					DDPMSG("%s, failed at cust parsing, %d\n",
 						__func__, ret);
@@ -785,16 +956,43 @@ int load_panel_resource_from_dts(struct device_node *lcm_np,
 	for_each_available_child_of_node(lcm_np, np) {
 		if (of_device_is_compatible(np, "mediatek,lcm-ops")) {
 			ret = parse_lcm_ops_dt_node(np, &data->ops,
-				&data->params, &data->cust);
+				&data->params, data->cust);
 			if (ret < 0) {
 				DDPMSG("%s, failed to parse operations, %d\n", __func__, ret);
 				return ret;
 			}
+
+			if (data->cust != NULL &&
+				data->cust->parse_ops_table != NULL) {
+				DDPMSG("%s: parsing cust ops table, func:0x%lx\n",
+					__func__,
+					(unsigned long)data->cust->parse_ops_table);
+				switch (data->params.type) {
+				case MTK_LCM_FUNC_DBI:
+					data->cust->parse_ops_table(np,
+						data->ops.dbi_ops->flag_len);
+					break;
+				case MTK_LCM_FUNC_DPI:
+					data->cust->parse_ops_table(np,
+						data->ops.dpi_ops->flag_len);
+					break;
+				case MTK_LCM_FUNC_DSI:
+					data->cust->parse_ops_table(np,
+						data->ops.dsi_ops->flag_len);
+					break;
+				default:
+					break;
+				}
+			}
+
 			DDPMSG("%s: parsing lcm-ops, total_size:%lluByte\n",
 				__func__, mtk_lcm_total_size);
 		}
 	}
 
+#if MTK_LCM_DEBUG_DUMP
+	mtk_lcm_dump_all(MTK_LCM_FUNC_DSI, data);
+#endif
 	return 0;
 }
 EXPORT_SYMBOL(load_panel_resource_from_dts);
@@ -826,7 +1024,7 @@ static void mtk_get_func_name(char func, char *out)
 	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
 		DDPMSG("%s, %d, snprintf failed\n", __func__, __LINE__);
 
-	ret = snprintf(out, MTK_LCM_NAME_LENGTH - 1, &name[0]);
+	ret = snprintf(out, MTK_LCM_NAME_LENGTH - 1, "%s", &name[0]);
 	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
 		DDPMSG("%s, %d, snprintf failed\n", __func__, __LINE__);
 }
@@ -881,15 +1079,6 @@ static void mtk_get_type_name(unsigned int type, char *out)
 	case MTK_LCM_CMD_TYPE_READ_CMD:
 		ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1, "READ_CMD");
 		break;
-	case MTK_LCM_CB_TYPE_RUNTIME:
-		ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1, "CB_RUNTIME");
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT:
-		ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1, "CB_RUNTIME_INOUT");
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT_MULTIPLE:
-		ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1, "CB_RUNTIME_INOUT_MUL");
-		break;
 	case MTK_LCM_GPIO_TYPE_MODE:
 		ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1, "GPIO_MODE");
 		break;
@@ -943,17 +1132,82 @@ static void mtk_get_type_name(unsigned int type, char *out)
 		    type < MTK_LCM_CUST_TYPE_END)
 			ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1,
 				"CUST-%d", type);
-		ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1,
+		else
+			ret = snprintf(name, MTK_LCM_NAME_LENGTH - 1,
 				"unknown");
 		break;
 	}
 	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
 		DDPMSG("%s, %d, snprintf failed\n", __func__, __LINE__);
 
-	ret = snprintf(out, MTK_LCM_NAME_LENGTH - 1, &name[0]);
+	ret = snprintf(out, MTK_LCM_NAME_LENGTH - 1, "%s", &name[0]);
 	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
 		DDPMSG("%s, %d, snprintf failed\n", __func__, __LINE__);
 }
+
+void mtk_lcm_dump_u8_array(u8 *buf, unsigned int size, const char *name)
+{
+	unsigned int i = 0;
+	int remain = 0;
+
+	if (size == 0 || IS_ERR_OR_NULL(buf) ||
+		name == NULL)
+		return;
+
+	if (size >= 8) {
+		for (i = 0; i <= size - 8; i += 8)
+			DDPDUMP("%s[%u], 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x\n",
+				name, i, buf[i], buf[i + 1], buf[i + 2], buf[i + 3],
+				buf[i + 4], buf[i + 5], buf[i + 6], buf[i + 7]);
+	}
+
+	remain = size - i;
+	if (remain == 0)
+		return;
+
+	DDPDUMP("    %s[%u], 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x\n",
+		name, i, remain > 0 ? buf[i] : 0x0,
+		remain > 1 ? buf[i + 1] : 0x0,
+		remain > 2 ? buf[i + 2] : 0x0,
+		remain > 3 ? buf[i + 3] : 0x0,
+		remain > 4 ? buf[i + 4] : 0x0,
+		remain > 5 ? buf[i + 5] : 0x0,
+		remain > 6 ? buf[i + 6] : 0x0,
+		remain > 7 ? buf[i + 7] : 0x0);
+}
+EXPORT_SYMBOL(mtk_lcm_dump_u8_array);
+
+void mtk_lcm_dump_u32_array(u32 *buf, unsigned int size, const char *name)
+{
+	unsigned int i = 0;
+	int remain = 0;
+
+	if (size == 0 || IS_ERR_OR_NULL(buf) ||
+		name == NULL)
+		return;
+
+	if (size >= 8) {
+		for (i = 0; i <= size - 8; i += 8)
+			DDPDUMP("%s[%u], 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x\n",
+				name, i, buf[i], buf[i + 1], buf[i + 2], buf[i + 3],
+				buf[i + 4], buf[i + 5], buf[i + 6], buf[i + 7]);
+	}
+
+	remain = size - i;
+	if (remain == 0)
+		return;
+
+	DDPDUMP("%s[%u], 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x\n",
+		name, i, remain > 0 ? buf[i] : 0x0,
+		remain > 1 ? buf[i + 1] : 0x0,
+		remain > 2 ? buf[i + 2] : 0x0,
+		remain > 3 ? buf[i + 3] : 0x0,
+		remain > 4 ? buf[i + 4] : 0x0,
+		remain > 5 ? buf[i + 5] : 0x0,
+		remain > 6 ? buf[i + 6] : 0x0,
+		remain > 7 ? buf[i + 7] : 0x0);
+}
+EXPORT_SYMBOL(mtk_lcm_dump_u32_array);
 
 static void dump_lcm_ops_func_util(struct mtk_lcm_ops_data *lcm_op,
 	const char *owner, unsigned int id)
@@ -990,7 +1244,6 @@ static void dump_lcm_ops_func_cmd(struct mtk_lcm_ops_data *lcm_op,
 {
 	char func_name[MTK_LCM_NAME_LENGTH] = { 0 };
 	char type_name[MTK_LCM_NAME_LENGTH] = { 0 };
-	unsigned int i = 0;
 
 	if (IS_ERR_OR_NULL(lcm_op) || IS_ERR_OR_NULL(owner))
 		return;
@@ -999,153 +1252,60 @@ static void dump_lcm_ops_func_cmd(struct mtk_lcm_ops_data *lcm_op,
 	mtk_get_type_name(lcm_op->type, &type_name[0]);
 	switch (lcm_op->type) {
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER:
-		DDPDUMP("[%s-%u]: func:%s, type:%s, dts_size:%u, para_count:%u\n",
-			owner, id, func_name, type_name,
-			lcm_op->size,
-			lcm_op->size);
-		for (i = 0; i < lcm_op->size; i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.buffer_data[i],
-				lcm_op->param.buffer_data[i + 1],
-				lcm_op->param.buffer_data[i + 2],
-				lcm_op->param.buffer_data[i + 3]);
-		}
+		DDPDUMP("[%s-%u]:%s,%s,dts:%u,cnt:%u,flag:0x%x\n",
+			owner, id, func_name, type_name, lcm_op->size,
+			(unsigned int)lcm_op->param.buf_data.data_len,
+			lcm_op->param.buf_data.flag);
+		mtk_lcm_dump_u8_array(lcm_op->param.buf_data.data,
+				lcm_op->size, "   data");
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION:
-		DDPDUMP("[%s-%u]:%s,%s,name:0x%x,con:0x%x,dts_size:%u,para_count:%u\n",
-			owner, id, func_name, type_name,
+		DDPDUMP("[%s-%u]:%s,%s,dts:%u,name:0x%x,con:0x%x,cnt:%u,flag:0x%x\n",
+			owner, id, func_name, type_name, lcm_op->size,
 			lcm_op->param.buf_con_data.name,
 			lcm_op->param.buf_con_data.condition,
-			lcm_op->size,
-			(unsigned int)lcm_op->param.buf_con_data.data_len);
-		for (i = 0; i < (unsigned int)lcm_op->param.buf_con_data.data_len; i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.buf_con_data.data[i],
-				lcm_op->param.buf_con_data.data[i + 1],
-				lcm_op->param.buf_con_data.data[i + 2],
-				lcm_op->param.buf_con_data.data[i + 3]);
-		}
+			(unsigned int)lcm_op->param.buf_con_data.data_len,
+			lcm_op->param.buf_con_data.flag);
+		mtk_lcm_dump_u8_array(lcm_op->param.buf_con_data.data,
+				lcm_op->param.buf_con_data.data_len, "   data");
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT:
-		DDPDUMP("[%s-%u]:%s,%s,name:0x%x,id:0x%x,dts_size:%u,para_count:%u\n",
+		DDPDUMP("[%s-%u]:%s,%s, dts:%u,id_cnt:%lu,data_cnt:%lu,flag:0x%x\n",
 			owner, id, func_name, type_name,
-			lcm_op->param.buf_runtime_data.name,
-			lcm_op->param.buf_runtime_data.id,
-			lcm_op->size,
-			(unsigned int)lcm_op->param.buf_runtime_data.data_len);
-		for (i = 0; i < (unsigned int)lcm_op->param.buf_runtime_data.data_len; i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.buf_runtime_data.data[i],
-				lcm_op->param.buf_runtime_data.data[i + 1],
-				lcm_op->param.buf_runtime_data.data[i + 2],
-				lcm_op->param.buf_runtime_data.data[i + 3]);
-		}
+			lcm_op->size, lcm_op->param.buf_runtime_data.id_len,
+			lcm_op->param.buf_runtime_data.data_len,
+			lcm_op->param.buf_runtime_data.flag);
+		mtk_lcm_dump_u8_array(lcm_op->param.buf_runtime_data.id,
+				lcm_op->param.buf_runtime_data.id_len, "   data");
+		mtk_lcm_dump_u8_array(lcm_op->param.buf_runtime_data.data,
+				lcm_op->param.buf_runtime_data.data_len, "   data");
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_CMD:
-		DDPDUMP("[%s-%u]:%s,%s,dts:%u,cmd:0x%x,data_len:%u,startid:%u\n",
+		DDPDUMP("[%s-%u]:%s,%s,dts:%u,cmd:0x%x,cnt:%u,flag:0x%x\n",
 			owner, id, func_name, type_name, lcm_op->size,
 			lcm_op->param.cmd_data.cmd,
-			(unsigned int)lcm_op->param.cmd_data.data_len,
-			lcm_op->param.cmd_data.start_id);
-		for (i = 0; i < (unsigned int)lcm_op->param.cmd_data.data_len; i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.cmd_data.data[i],
-				lcm_op->param.cmd_data.data[i + 1],
-				lcm_op->param.cmd_data.data[i + 2],
-				lcm_op->param.cmd_data.data[i + 3]);
-		}
+			(unsigned int)lcm_op->param.cmd_data.tx_len,
+			lcm_op->param.cmd_data.flag);
+			mtk_lcm_dump_u8_array(lcm_op->param.cmd_data.tx_data,
+					lcm_op->param.cmd_data.tx_len, "   data");
 		break;
 	case MTK_LCM_CMD_TYPE_READ_BUFFER:
-		DDPDUMP("[%s-%u]:%s,%s,dts:%u,data_len:%u,startid:%u\n",
+		DDPDUMP("[%s-%u]:%s,%s,dts:%u,cnt:%u,startid:%u,rx:%lu,flag:0x%x\n",
 			owner, id, func_name, type_name, lcm_op->size,
-			(unsigned int)lcm_op->param.cmd_data.data_len,
-			lcm_op->param.cmd_data.start_id);
-		for (i = 0; i < (unsigned int)lcm_op->param.cmd_data.data_len; i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.cmd_data.data[i],
-				lcm_op->param.cmd_data.data[i + 1],
-				lcm_op->param.cmd_data.data[i + 2],
-				lcm_op->param.cmd_data.data[i + 3]);
-		}
+			(unsigned int)lcm_op->param.cmd_data.tx_len,
+			lcm_op->param.cmd_data.rx_off,
+			lcm_op->param.cmd_data.rx_len,
+			lcm_op->param.cmd_data.flag);
+			mtk_lcm_dump_u8_array(lcm_op->param.cmd_data.tx_data,
+					lcm_op->param.cmd_data.tx_len, "   data");
 		break;
 	case MTK_LCM_CMD_TYPE_READ_CMD:
-		DDPDUMP("[%s-%u]:%s,%s,dts:%u,cmd:0x%x,data_len:%u,startid:%u\n",
+		DDPDUMP("[%s-%u]:%s,%s,dts:%u,cmd:0x%x,cnt:%u,startid:%u,flag:0x%x\n",
 			owner, id, func_name, type_name, lcm_op->size,
 			lcm_op->param.cmd_data.cmd,
-			(unsigned int)lcm_op->param.cmd_data.data_len,
-			lcm_op->param.cmd_data.start_id);
-		break;
-	default:
-		DDPDUMP("%s: [%s-%u]: invalid type:%u\n",
-			__func__, owner, id, lcm_op->type);
-		break;
-	}
-}
-
-static void dump_lcm_ops_func_cb(struct mtk_lcm_ops_data *lcm_op,
-		const char *owner, unsigned int id)
-{
-	char func_name[MTK_LCM_NAME_LENGTH] = { 0 };
-	char type_name[MTK_LCM_NAME_LENGTH] = { 0 };
-	unsigned int i = 0;
-
-	if (IS_ERR_OR_NULL(lcm_op) || IS_ERR_OR_NULL(owner))
-		return;
-
-	mtk_get_func_name(lcm_op->func, &func_name[0]);
-	mtk_get_type_name(lcm_op->type, &type_name[0]);
-	switch (lcm_op->type) {
-	case MTK_LCM_CB_TYPE_RUNTIME:
-		DDPDUMP("[%s-%u]: func:%s, type:%s, dts_size:%u\n",
-			owner, id, func_name, type_name, lcm_op->size);
-		for (i = 0; i < roundup(lcm_op->size, 4); i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.cb_id_data.buffer_data[i],
-				lcm_op->param.cb_id_data.buffer_data[i + 1],
-				lcm_op->param.cb_id_data.buffer_data[i + 2],
-				lcm_op->param.cb_id_data.buffer_data[i + 3]);
-		}
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT:
-		DDPDUMP("[%s-%u]: func:%s, type:%s, dts_size:%u, id:%u\n",
-			owner, id, func_name, type_name,
-			lcm_op->size, lcm_op->param.cb_id_data.id[0]);
-		for (i = 0; i < roundup(lcm_op->size - 1, 4); i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.cb_id_data.buffer_data[i],
-				lcm_op->param.cb_id_data.buffer_data[i + 1],
-				lcm_op->param.cb_id_data.buffer_data[i + 2],
-				lcm_op->param.cb_id_data.buffer_data[i + 3]);
-		}
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT_MULTIPLE:
-		DDPDUMP("[%s-%u]: func:%s, type:%s, dts_size:%u, id_count:%u, data_count:%u\n",
-			owner, id, func_name, type_name,
-			lcm_op->size, lcm_op->param.cb_id_data.id_count,
-			lcm_op->param.cb_id_data.data_count);
-		for (i = 0; i < roundup(lcm_op->param.cb_id_data.id_count, 4); i += 4) {
-			DDPDUMP("[%s-%u][input_id%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.cb_id_data.id[i],
-				lcm_op->param.cb_id_data.id[i + 1],
-				lcm_op->param.cb_id_data.id[i + 2],
-				lcm_op->param.cb_id_data.id[i + 3]);
-		}
-		for (i = 0; i < roundup(lcm_op->param.cb_id_data.data_count, 4); i += 4) {
-			DDPDUMP("[%s-%u][data%u~%u]>>> 0x%x 0x%x 0x%x 0x%x\n",
-				owner, id, i, i + 3,
-				lcm_op->param.cb_id_data.buffer_data[i],
-				lcm_op->param.cb_id_data.buffer_data[i + 1],
-				lcm_op->param.cb_id_data.buffer_data[i + 2],
-				lcm_op->param.cb_id_data.buffer_data[i + 3]);
-		}
+			(unsigned int)lcm_op->param.cmd_data.rx_len,
+			lcm_op->param.cmd_data.rx_off,
+			lcm_op->param.cmd_data.flag);
 		break;
 	default:
 		DDPDUMP("%s: [%s-%u]: invalid type:%u\n",
@@ -1182,8 +1342,35 @@ static void dump_lcm_ops_func_gpio(struct mtk_lcm_ops_data *lcm_op,
 	}
 }
 
-void dump_lcm_ops_func(struct mtk_lcm_ops_table *table,
-		struct mtk_panel_cust *cust,
+int dump_lcm_ops_func(struct mtk_lcm_ops_data *lcm_op,
+		const struct mtk_panel_cust *cust, unsigned int id, const char *owner)
+{
+	if (IS_ERR_OR_NULL(lcm_op))
+		return -EINVAL;
+
+	if (lcm_op->type > MTK_LCM_UTIL_TYPE_START &&
+	    lcm_op->type < MTK_LCM_UTIL_TYPE_END)
+		dump_lcm_ops_func_util(lcm_op, owner, id);
+	else if (lcm_op->type > MTK_LCM_CMD_TYPE_START &&
+	    lcm_op->type < MTK_LCM_CMD_TYPE_END)
+		dump_lcm_ops_func_cmd(lcm_op, owner, id);
+	else if (lcm_op->type > MTK_LCM_GPIO_TYPE_START &&
+	    lcm_op->type < MTK_LCM_GPIO_TYPE_END)
+		dump_lcm_ops_func_gpio(lcm_op, owner, id);
+	else if (lcm_op->type > MTK_LCM_CUST_TYPE_START &&
+	    lcm_op->type < MTK_LCM_CUST_TYPE_END) {
+		if (cust != NULL &&
+		    cust->dump_ops != NULL)
+			cust->dump_ops(lcm_op, owner, id);
+	} else
+		return -EINVAL;
+
+	return 0;
+}
+EXPORT_SYMBOL(dump_lcm_ops_func);
+
+void dump_lcm_ops_table(struct mtk_lcm_ops_table *table,
+		const struct mtk_panel_cust *cust,
 		const char *owner)
 {
 	struct mtk_lcm_ops_data *lcm_op = NULL;
@@ -1194,43 +1381,27 @@ void dump_lcm_ops_func(struct mtk_lcm_ops_table *table,
 	if (IS_ERR_OR_NULL(owner))
 		ret = snprintf(&owner_tmp[0], MTK_LCM_NAME_LENGTH - 1, "unknown");
 	else
-		ret = snprintf(&owner_tmp[0], MTK_LCM_NAME_LENGTH - 1, owner);
+		ret = snprintf(&owner_tmp[0], MTK_LCM_NAME_LENGTH - 1, "%s", owner);
 	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
 		DDPMSG("%s, %d, snprintf failed\n", __func__, __LINE__);
 
 	if (IS_ERR_OR_NULL(table) || table->size == 0) {
-		DDPDUMP("%s: \"%s\" is empty\n", __func__, owner_tmp);
+		DDPDUMP("%s: \"%s\" is empty, size:%u\n",
+			__func__, owner_tmp, table->size);
 		return;
 	}
 
 	DDPDUMP("-------------%s(%u): 0x%lx-----------\n",
 		owner_tmp, table->size, (unsigned long)table);
 	list_for_each_entry(lcm_op, &table->list, node) {
-		if (lcm_op->type > MTK_LCM_UTIL_TYPE_START &&
-		    lcm_op->type < MTK_LCM_UTIL_TYPE_END)
-			dump_lcm_ops_func_util(lcm_op, owner_tmp, i);
-		else if (lcm_op->type > MTK_LCM_CMD_TYPE_START &&
-		    lcm_op->type < MTK_LCM_CMD_TYPE_END)
-			dump_lcm_ops_func_cmd(lcm_op, owner_tmp, i);
-		else if (lcm_op->type > MTK_LCM_CB_TYPE_START &&
-		    lcm_op->type < MTK_LCM_CB_TYPE_END)
-			dump_lcm_ops_func_cb(lcm_op, owner_tmp, i);
-		else if (lcm_op->type > MTK_LCM_GPIO_TYPE_START &&
-		    lcm_op->type < MTK_LCM_GPIO_TYPE_END)
-			dump_lcm_ops_func_gpio(lcm_op, owner_tmp, i);
-		else if (lcm_op->type > MTK_LCM_CUST_TYPE_START &&
-		    lcm_op->type < MTK_LCM_CUST_TYPE_END) {
-			if (cust != NULL &&
-			    atomic_read(&cust->cust_enabled) != 0 &&
-			    cust->dump_ops != NULL)
-				cust->dump_ops(lcm_op, owner, i);
-		} else
+		ret = dump_lcm_ops_func(lcm_op, cust, i, owner);
+		if (ret < 0)
 			DDPDUMP("[%s-%d]: invalid func:%u\n",
 				owner, i, lcm_op->func);
 		i++;
 	}
 }
-EXPORT_SYMBOL(dump_lcm_ops_func);
+EXPORT_SYMBOL(dump_lcm_ops_table);
 
 int mtk_lcm_create_input_packet(struct mtk_lcm_ops_input_packet *input,
 		unsigned int data_count, unsigned int condition_count)
@@ -1242,7 +1413,7 @@ int mtk_lcm_create_input_packet(struct mtk_lcm_ops_input_packet *input,
 		LCM_KZALLOC(input->condition,
 			sizeof(struct mtk_lcm_ops_input) *
 			condition_count, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(input->condition)) {
+		if (input->condition == NULL) {
 			DDPMSG("%s, %d, failed to allocate condition\n",
 				__func__, __LINE__);
 			return -ENOMEM;
@@ -1256,7 +1427,7 @@ int mtk_lcm_create_input_packet(struct mtk_lcm_ops_input_packet *input,
 		LCM_KZALLOC(input->data,
 			sizeof(struct mtk_lcm_ops_input) *
 			data_count, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(input->data)) {
+		if (input->data == NULL) {
 			DDPMSG("%s, %d, failed to allocate data\n",
 				__func__, __LINE__);
 			if (condition_count > 0) {
@@ -1278,7 +1449,7 @@ EXPORT_SYMBOL(mtk_lcm_create_input_packet);
 
 void mtk_lcm_destroy_input_packet(struct mtk_lcm_ops_input_packet *input)
 {
-	if (IS_ERR_OR_NULL(input))
+	if (input == NULL)
 		return;
 
 	if (input->data_count > 0) {
@@ -1308,7 +1479,7 @@ int mtk_lcm_create_input(struct mtk_lcm_ops_input *input,
 		return -EINVAL;
 
 	LCM_KZALLOC(input->data, data_len, GFP_KERNEL);
-	if (IS_ERR_OR_NULL(input->data)) {
+	if (input->data == NULL) {
 		DDPMSG("%s, %d, failed to allocate input data\n",
 			__func__, __LINE__);
 		return -ENOMEM;
@@ -1322,7 +1493,7 @@ EXPORT_SYMBOL(mtk_lcm_create_input);
 
 void mtk_lcm_destroy_input(struct mtk_lcm_ops_input *input)
 {
-	if (IS_ERR_OR_NULL(input) || input->length == 0)
+	if (input == NULL || input->length == 0)
 		return;
 
 	LCM_KFREE(input->data, input->length);
@@ -1365,14 +1536,64 @@ static inline int mtk_lcm_get_input_condition(
 	return -EFAULT;
 }
 
+static int mtk_lcm_update_runtime_input(
+	struct mtk_lcm_ops_input_packet *input,
+	struct mtk_lcm_ops_data *op, u8 *data_out)
+{
+	size_t count = 0, size = 0;
+	int index = 0, i = 0, id = 0;
+	u8 *data = NULL;
+
+	if (IS_ERR_OR_NULL(op) || IS_ERR_OR_NULL(input) ||
+	    IS_ERR_OR_NULL(data_out)) {
+		DDPPR_ERR("%s:invalid params\n", __func__);
+		return -EINVAL;
+	}
+
+	count = op->param.buf_runtime_data.id_len;
+	data = op->param.buf_runtime_data.data;
+	size = op->param.buf_runtime_data.data_len;
+	index = mtk_lcm_get_input_data(input,
+			op->param.buf_runtime_data.name);
+	if (index < 0 || size <= 0 ||
+	    IS_ERR_OR_NULL(data)) {
+		DDPPR_ERR("%s, %d, input:%u invalid id:%d, size:%lu or data\n",
+			__func__, __LINE__,
+			op->param.buf_runtime_data.name,
+			index, size);
+		return -EINVAL;
+	}
+
+	if (count <= 0 || count > size) {
+		DDPPR_ERR("%s:invalid func:%u of count:%lu\n",
+			__func__, op->type, count);
+		return -EINVAL;
+	}
+
+	memcpy(data_out, data, size);
+	for (i = 0; i < count; i++) {
+		id = op->param.buf_runtime_data.id[i];
+		if (id >= size) {
+			DDPPR_ERR("%s:invalid id:%u of table:%lu\n",
+				__func__, id, size);
+			return -EINVAL;
+		}
+		data_out[id] = *((u8 *)(input->data[index].data) + i);
+		DDPDUMP("%s, %d, name:%u i:%u, id:%u, value:0x%x\n",
+			__func__, __LINE__, index, i, id, data_out[id]);
+	}
+
+	return 0;
+}
+
 static int mtk_lcm_create_operation_group(struct mtk_panel_para_table *group,
-	u8 *input_data, unsigned int input_count,
+	struct mtk_lcm_ops_input_packet *input,
 	struct mtk_lcm_ops_table *table)
 {
 	struct mtk_lcm_ops_data *op = NULL;
-	size_t size = 0, count = 0;
-	u8 *data = NULL;
-	unsigned int id = 0, j = 0, index = 0;
+	size_t size = 0;
+	unsigned int id = 0;
+	int index = 0;
 
 	if (IS_ERR_OR_NULL(group)) {
 		DDPMSG("%s, %d, invalid group\n",
@@ -1380,218 +1601,232 @@ static int mtk_lcm_create_operation_group(struct mtk_panel_para_table *group,
 		return -EINVAL;
 	}
 	if (IS_ERR_OR_NULL(table) ||
-	    table->size == 0 || table->size >= MTK_PANEL_TABLE_OPS_COUNT) {
+	    table->size == 0) {
 		DDPMSG("%s, %d, invalid table\n",
 			__func__, __LINE__);
 		return -EINVAL;
 	}
 
 	list_for_each_entry(op, &table->list, node) {
-		count = op->param.cb_id_data.id_count;
-		data = op->param.cb_id_data.buffer_data;
-		size = op->param.cb_id_data.data_count;
-		if (size > ARRAY_SIZE(group[id].para_list)) {
-			DDPPR_ERR("%s: invalid size:%u\n",
-				__func__, size);
+		switch (op->type) {
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER:
+			size = op->param.buf_data.data_len;
+			if (IS_ERR_OR_NULL(op->param.buf_data.data) ||
+			    size <= 0 || size > ARRAY_SIZE(group[id].para_list)) {
+				DDPPR_ERR("%s,%d, len:%lu, array size:%lu\n",
+					__func__, __LINE__, size,
+					ARRAY_SIZE(group[id].para_list));
+				return -EINVAL;
+			}
+			group[id].count = size;
+			memcpy(group[id].para_list, op->param.buf_data.data,
+				op->param.buf_data.data_len);
+			break;
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION:
+			if (IS_ERR_OR_NULL(op->param.buf_con_data.data) ||
+			    IS_ERR_OR_NULL(input) ||
+			    IS_ERR_OR_NULL(input->condition))
+				return -EINVAL;
+			index = mtk_lcm_get_input_condition(input,
+					op->param.buf_con_data.name);
+			if (index < 0 || index >= input->condition_count) {
+				DDPPR_ERR("%s, %d, failed to get input, %d\n",
+					__func__, __LINE__, index);
+				return -EINVAL;
+			}
+			if (op->param.buf_con_data.condition ==
+			    *(u8 *)input->condition[index].data) {
+				size = op->param.buf_con_data.data_len;
+				DDPDUMP("%s,%d, name:0x%x, condition:%u, %u\n", __func__, __LINE__,
+					op->param.buf_con_data.name,
+					op->param.buf_con_data.condition,
+					*(u8 *)input->condition[index].data);
+				if (size > ARRAY_SIZE(group[id].para_list)) {
+					DDPPR_ERR("%s, %d, invalid size, %lu\n",
+						__func__, __LINE__, size);
+					return -EINVAL;
+				}
+				group[id].count = size;
+				memcpy(group[id].para_list, op->param.buf_con_data.data,
+					op->param.buf_con_data.data_len);
+			}
+			break;
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT:
+			size = op->param.buf_runtime_data.data_len;
+			if (size > ARRAY_SIZE(group[id].para_list)) {
+				DDPPR_ERR("%s, %d, invalid size, %lu\n",
+					__func__, __LINE__, size);
+				return -EINVAL;
+			}
+			if (mtk_lcm_update_runtime_input(input,
+					op, group[id].para_list) < 0) {
+				DDPPR_ERR("%s,%d: failed to update input\n",
+					__func__, __LINE__);
+				return -EFAULT;
+			}
+			group[id].count = size;
+			break;
+		case MTK_LCM_CMD_TYPE_READ_BUFFER:
+		case MTK_LCM_CMD_TYPE_READ_CMD:
+		case MTK_LCM_CMD_TYPE_WRITE_CMD:
+		default:
+			group[id].count = 0;
+			DDPMSG("%s: not support func:%u\n", __func__, op->func);
 			return -EINVAL;
 		}
 
-		switch (op->type) {
-		case MTK_LCM_CB_TYPE_RUNTIME:
-			group[id].count = size;
-			memcpy(group[id].para_list, data, size);
-			break;
-		case MTK_LCM_CB_TYPE_RUNTIME_INPUT:
-		case MTK_LCM_CB_TYPE_RUNTIME_INPUT_MULTIPLE:
-			if (count == 0) {
-				DDPPR_ERR("%s:invalid func:%u of count:%u\n",
-					__func__, op->type, count);
-				break;
-			} else if (count != input_count) {
-				DDPMSG("%s, %d, invalid count:%u, expect:%u\n",
-					__func__, __LINE__, count, input_count);
-				break;
-			} else if (IS_ERR_OR_NULL(input_data)) {
-				DDPMSG("%s, %d, invalid data\n", __func__, __LINE__);
-				return -EINVAL;
-			}
-
-			group[id].count = size;
-			memcpy(group[id].para_list, data, size);
-			for (j = 0; j < count; j++) {
-				index = op->param.cb_id_data.id[j];
-				if (index >= size) {
-					DDPPR_ERR("%s:invalid id:%u of table:%u\n",
-						__func__, index, size);
-					return -EINVAL;
-				}
-				group[id].para_list[index] &= input_data[j];
-#if MTK_LCM_DEBUG_DUMP
-				DDPMSG("%s, %d, j:%u, index:%u, para:0x%x\n",
-					__func__, __LINE__, j, index,
-					group[id].para_list[index]);
-#endif
-			}
-			break;
-		default:
-			DDPMSG("%s: invalid cmd:%u\n", __func__, op->type);
-			break;
-		}
+		if (group[id].count > 0)
+			id++;
 	}
 
-	return 0;
+	return id;
 }
 
 int mtk_panel_execute_callback(void *dsi, dcs_write_gce cb,
-	void *handle, u8 *input_data, unsigned int input_count,
-	struct mtk_lcm_ops_table *table, const char *master)
+	void *handle, struct mtk_lcm_ops_table *table,
+	struct mtk_lcm_ops_input_packet *input, const char *master)
 {
-	u8 *data = NULL;
+	u8 *buf = NULL;
 	struct mtk_lcm_ops_data *op = NULL;
-	unsigned int id = -1, j = 0;
-	size_t size = 0, count = 0;
-	unsigned int *mask = NULL;
+	size_t size = 0;
 	char owner[MTK_LCM_NAME_LENGTH] = { 0 };
-	int ret = 0;
-
-	if (IS_ERR_OR_NULL(table) ||
-	    table->size == 0 || table->size >= MTK_PANEL_TABLE_OPS_COUNT) {
-		DDPMSG("%s, %d, invalid table\n",
-			__func__, __LINE__);
-		return -EINVAL;
-	}
+	int ret = 0, index = 0;
 
 	if (IS_ERR_OR_NULL(master))
-		snprintf(owner, MTK_LCM_NAME_LENGTH - 1, "unknown");
+		ret = snprintf(owner, MTK_LCM_NAME_LENGTH - 1, "unknown");
 	else
-		snprintf(owner, MTK_LCM_NAME_LENGTH - 1, master);
+		ret = snprintf(owner, MTK_LCM_NAME_LENGTH - 1, "%s", master);
 	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
 		DDPMSG("%s, failed at snprintf, %d", __func__, ret);
 	ret = 0;
 
-	if (input_count > 0) {
-		LCM_KZALLOC(mask, input_count, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(mask)) {
-			DDPPR_ERR("%s:failed to allocate mask buffer, count:%u\n",
-				__func__, input_count);
-			return -ENOMEM;
-		}
+	if (IS_ERR_OR_NULL(table) ||
+	    table->size == 0) {
+		DDPMSG("%s, %d, owner:%s invalid table\n",
+			__func__, __LINE__, owner);
+		return -EINVAL;
 	}
 
 	list_for_each_entry(op, &table->list, node) {
-		count = op->param.cb_id_data.id_count;
-		data = op->param.cb_id_data.buffer_data;
-		size = op->param.cb_id_data.data_count;
 		switch (op->type) {
-		case MTK_LCM_CB_TYPE_RUNTIME:
-			cb(dsi, handle, data, size);
-			break;
-		case MTK_LCM_CB_TYPE_RUNTIME_INPUT:
-		case MTK_LCM_CB_TYPE_RUNTIME_INPUT_MULTIPLE:
-			if (count == 0) {
-				DDPPR_ERR("%s:invalid func:%u of count:%u\n",
-					__func__, op->type, count);
-				break;
-			} else if (count != input_count) {
-				DDPMSG("%s, %d, func:%s, invalid count:%u, expect:%u\n",
-					__func__, __LINE__, owner, count, input_count);
-				cb(dsi, handle, data, size);
-				break;
-			} else if (IS_ERR_OR_NULL(input_data)) {
-				DDPMSG("%s, %d, func:%s, invalid data\n",
-					__func__, __LINE__, owner);
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER:
+			if (IS_ERR_OR_NULL(op->param.buf_data.data) ||
+			    op->param.buf_data.data_len <= 0) {
 				ret = -EINVAL;
 				goto out;
 			}
-
-			for (j = 0; j < count; j++) {
-				id = op->param.cb_id_data.id[j];
-				if (id >= size) {
-					DDPPR_ERR("%s: func:%s, invalid id:%u of table:%u\n",
-						__func__, owner, id, size);
-					LCM_KFREE(mask, count);
-					ret = -EINVAL;
-					goto out;
-				}
-
-				mask[j] = data[id]; //backup backlight mask
-				data[id] &= input_data[j];
-#if MTK_LCM_DEBUG_DUMP
-				DDPMSG("%s, %d, i:%u, mask:0x%x, data:0x%x, id:%u\n",
-					__func__, __LINE__, j, mask[j], data[id], id);
-#endif
+			cb(dsi, handle, op->param.buf_data.data,
+				op->param.buf_data.data_len);
+			break;
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION:
+			if (IS_ERR_OR_NULL(op->param.buf_con_data.data) ||
+			    IS_ERR_OR_NULL(input) ||
+			    IS_ERR_OR_NULL(input->condition)) {
+				ret = -EINVAL;
+				goto out;
 			}
-
-			cb(dsi, handle, data, size);
-
-			/* restore backlight mask*/
-			for (j = 0; j < count; j++) {
-				id = op->param.cb_id_data.id[j];
-				if (id >= size)
-					continue;
-				data[id] = mask[j];
+			index = mtk_lcm_get_input_condition(input,
+					op->param.buf_con_data.name);
+			if (index < 0 || (unsigned int)index >= input->condition_count) {
+				DDPPR_ERR("%s, %d, owner:%s failed to get input, %d\n",
+					__func__, __LINE__, owner, index);
+				ret = -EINVAL;
+				goto out;
+			}
+			if (op->param.buf_con_data.condition ==
+			    *(u8 *)input->condition[index].data) {
+				DDPPR_ERR("%s,%d, owner:%s name:0x%x, condition:%u, %u\n",
+					__func__, __LINE__, owner,
+					op->param.buf_con_data.name,
+					op->param.buf_con_data.condition,
+					*(u8 *)input->condition[index].data);
+				cb(dsi, handle, op->param.buf_con_data.data,
+					op->param.buf_con_data.data_len);
 			}
 			break;
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT:
+			size = op->param.buf_runtime_data.data_len;
+			LCM_KZALLOC(buf, size, GFP_KERNEL);
+			if (buf == NULL) {
+				DDPPR_ERR("%s,%d: owner:%s failed to allocate buf\n",
+					__func__, __LINE__, owner);
+				ret = -ENOMEM;
+				goto out;
+			}
+
+			if (mtk_lcm_update_runtime_input(input,
+					op, buf) < 0) {
+				LCM_KFREE(buf, size);
+				DDPPR_ERR("%s,%d: owner:%s failed to update input\n",
+					__func__, __LINE__, owner);
+				ret = -EFAULT;
+				goto out;
+			}
+
+			cb(dsi, handle, buf, size);
+			LCM_KFREE(buf, size);
+			break;
+		case MTK_LCM_CMD_TYPE_READ_BUFFER:
+		case MTK_LCM_CMD_TYPE_READ_CMD:
+		case MTK_LCM_CMD_TYPE_WRITE_CMD:
 		default:
-			DDPMSG("%s: func:%s, invalid cmd:%u\n",
-				__func__, owner, op->type);
+			ret = -EINVAL;
+			DDPMSG("%s: not support func:%u from owner:%s\n",
+				__func__, op->func, owner);
 			break;
 		}
 	}
 
 out:
 #if MTK_LCM_DEBUG_DUMP
-	DDPMSG("%s, %d, func:%s, count:%u, ret:%d\n",
-		__func__, __LINE__, owner, input_count, ret);
+	DDPMSG("%s, %d, owner:%s, ret:%d\n",
+		__func__, __LINE__, owner, ret);
 #endif
-	if (input_count > 0)
-		LCM_KFREE(mask, input_count);
-
 	return ret;
 }
 EXPORT_SYMBOL(mtk_panel_execute_callback);
 
 int mtk_panel_execute_callback_group(void *dsi, dcs_grp_write_gce cb,
-	void *handle, u8 *input_data, unsigned int input_count,
-	struct mtk_lcm_ops_table *table, const char *master)
+	void *handle, struct mtk_lcm_ops_table *table,
+	struct mtk_lcm_ops_input_packet *input, const char *master)
 {
 	struct mtk_panel_para_table *group = NULL;
 	char owner[MTK_LCM_NAME_LENGTH] = { 0 };
-	int ret = 0;
-
-	if (IS_ERR_OR_NULL(table) ||
-	    table->size == 0 || table->size >= MTK_PANEL_TABLE_OPS_COUNT) {
-		DDPMSG("%s, %d, invalid table\n",
-			__func__, __LINE__);
-		return -EINVAL;
-	}
+	int ret = 0, group_size = 0;
 
 	if (IS_ERR_OR_NULL(master))
 		ret = snprintf(owner, MTK_LCM_NAME_LENGTH - 1, "unknown");
 	else
-		ret = snprintf(owner, MTK_LCM_NAME_LENGTH - 1, master);
+		ret = snprintf(owner, MTK_LCM_NAME_LENGTH - 1, "%s", master);
 	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
 		DDPMSG("%s, failed at snprintf, %d", __func__, ret);
 	ret = 0;
 
+	if (IS_ERR_OR_NULL(table) ||
+	    table->size == 0) {
+		DDPPR_ERR("%s, %d, owner:%s invalid table\n",
+			__func__, __LINE__, owner);
+		return -EINVAL;
+	}
+
 	LCM_KZALLOC(group, sizeof(struct mtk_panel_para_table) *
 		table->size, GFP_KERNEL);
-	if (IS_ERR_OR_NULL(group)) {
-		DDPPR_ERR("%s:failed to allocate group, count:%u\n",
-			__func__, table->size);
+	if (group == NULL) {
+		DDPPR_ERR("%s:owner:%s failed to allocate group, count:%u\n",
+			__func__, owner, table->size);
 		return -ENOMEM;
 	}
 
-	ret = mtk_lcm_create_operation_group(group,
-		input_data, input_count, table);
-	if (ret < 0) {
-		DDPPR_ERR("%s:failed to create group, ret:%d\n",
-			__func__, ret);
+	group_size = mtk_lcm_create_operation_group(group,
+		input, table);
+	if (group_size <= 0) {
+		DDPPR_ERR("%s:owner:%s failed to create group, ret:%d\n",
+			__func__, owner, group_size);
 		ret = -ENOMEM;
 		goto out;
 	}
 
-	cb(dsi, handle, group, table->size);
+	cb(dsi, handle, group, group_size);
 
 out:
 	LCM_KFREE(group, sizeof(struct mtk_panel_para_table) *
@@ -1600,12 +1835,453 @@ out:
 }
 EXPORT_SYMBOL(mtk_panel_execute_callback_group);
 
-int mtk_execute_func_cmd(void *dev,
+static int mtk_lcm_init_ddic_msg(struct mipi_dsi_msg *msg, unsigned int cmd,
+		unsigned int flag, unsigned int channel)
+{
+	int ret = 0;
+
+	if (IS_ERR_OR_NULL(msg))
+		return -EINVAL;
+
+	if (msg->rx_len > 0) {
+		if (cmd == MTK_LCM_CMD_TYPE_READ_CMD) {
+			msg->type = MIPI_DSI_DCS_READ;
+		} else if (cmd == MTK_LCM_CMD_TYPE_READ_BUFFER) {
+			switch (msg->tx_len) {
+			case 0:
+				msg->type = MIPI_DSI_GENERIC_READ_REQUEST_0_PARAM;
+				break;
+			case 1:
+				msg->type = MIPI_DSI_GENERIC_READ_REQUEST_1_PARAM;
+				break;
+			case 2:
+				msg->type = MIPI_DSI_GENERIC_READ_REQUEST_2_PARAM;
+				break;
+			default:
+				DDPPR_ERR("%s, %d, invalid read type, rx:%lu, tx:%lu\n",
+						__func__, __LINE__, msg->rx_len, msg->tx_len);
+				ret = -EINVAL;
+				break;
+			}
+		}
+	} else if (msg->tx_buf == NULL) {
+		DDPPR_ERR("%s, %d, invalid write buffer, rx:%lu, tx:%lu\n",
+			__func__, __LINE__, msg->rx_len, msg->tx_len);
+		ret = -EINVAL;
+	} else if (*((unsigned char *)msg->tx_buf) < 0xB0) {
+		switch (msg->tx_len) {
+		case 0:
+			DDPPR_ERR("%s, %d, invalid dcs type, rx:%lu, tx:%lu\n",
+				__func__, __LINE__, msg->rx_len, msg->tx_len);
+			ret = -EINVAL;
+			break;
+		case 1:
+			msg->type = MIPI_DSI_DCS_SHORT_WRITE;
+			break;
+		case 2:
+			msg->type = MIPI_DSI_DCS_SHORT_WRITE_PARAM;
+			break;
+		default:
+			msg->type = MIPI_DSI_DCS_LONG_WRITE;
+			break;
+		}
+	} else {
+		switch (msg->tx_len) {
+		case 0:
+			msg->type = MIPI_DSI_GENERIC_SHORT_WRITE_0_PARAM;
+			break;
+		case 1:
+			msg->type = MIPI_DSI_GENERIC_SHORT_WRITE_1_PARAM;
+			break;
+		case 2:
+			msg->type = MIPI_DSI_GENERIC_SHORT_WRITE_2_PARAM;
+			break;
+		default:
+			msg->type = MIPI_DSI_GENERIC_LONG_WRITE;
+			break;
+		}
+	}
+
+	msg->channel = channel;
+	if ((flag & MTK_LCM_DDIC_FLAG_HIGH_SPEED) == 0)
+		msg->flags |= MIPI_DSI_MSG_USE_LPM;
+
+	return ret;
+}
+
+static int mtk_lcm_init_ddic_packet(struct mtk_lcm_dsi_cmd_packet *packet,
+	struct mtk_lcm_ops_input_packet *input,
+	struct mtk_lcm_ops_table *table, struct mtk_lcm_ops_data **op_start,
+	struct mtk_lcm_ops_data **op_end)
+{
+	struct mtk_lcm_ops_data *op = NULL;
+	unsigned int prop = 0, len = 0;
+	unsigned int cmd_size = 0, cmdq_size = 0, cmdq_size_cur = 0;
+	int ret = 0, index = 0;
+
+	if (IS_ERR_OR_NULL(packet)) {
+		DDPMSG("%s, %d, invalid packet\n",
+			__func__, __LINE__);
+		return -EINVAL;
+	}
+
+	prop = packet->prop;
+	if (*op_start == NULL) {
+		op = list_first_entry(&table->list,
+				struct mtk_lcm_ops_data, node);
+	} else
+		op = *op_start;
+
+	list_for_each_entry_from(op, &table->list, node) {
+		struct mtk_lcm_dsi_cmd *cmd = NULL;
+		unsigned char *buf = NULL;
+
+		LCM_KZALLOC(cmd, sizeof(struct mtk_lcm_dsi_cmd), GFP_KERNEL);
+		if (cmd == NULL) {
+			DDPMSG("%s,%d: failed to allocate cmd\n",
+				__func__, __LINE__);
+			return -ENOMEM;
+		}
+		cmd->msg.rx_len = 0;
+		cmd->msg.tx_len = 0;
+		cmd->msg.flags = 0;
+		cmd->tx_free = false;
+		cmd->rx_free = false;
+
+		switch (op->type) {
+		case MTK_LCM_CMD_TYPE_READ_BUFFER:
+		{
+			unsigned int offset = op->param.cmd_data.rx_off;
+			unsigned int len = op->param.cmd_data.rx_len;
+
+			if (cmd_size > 0 &&
+			    (prop & MTK_LCM_DSI_CMD_PROP_PACK) != 0) {
+#if MTK_LCM_DEBUG_DUMP
+				DDPMSG("%s, %d: pack end at read cmd:%u, sz:%u\n",
+					__func__, __LINE__, op->type, cmd_size);
+#endif
+				break;
+			}
+
+			if (IS_ERR_OR_NULL(input) ||
+				IS_ERR_OR_NULL(input->data)) {
+				DDPPR_ERR("%s, %d: err input\n", __func__, __LINE__);
+				ret = -EINVAL;
+				break;
+			}
+
+			index = mtk_lcm_get_input_data(input,
+					MTK_LCM_INPUT_TYPE_READBACK);
+			if (index < 0 || index >= input->data_count) {
+				DDPPR_ERR("%s, %d, failed to get input, %d\n",
+					__func__, __LINE__, index);
+				ret = -EINVAL;
+				break;
+			}
+			if (input->data[index].length < offset + len) {
+				DDPPR_ERR("%s: err, data_count:%u,off:%u,len:%u\n",
+					__func__, input->data_count, offset, len);
+				ret = -ENOMEM;
+				break;
+			}
+
+			cmd->msg.tx_len = op->param.cmd_data.tx_len;
+			cmd->msg.tx_buf = op->param.cmd_data.tx_data;
+			cmd->msg.rx_len = len;
+			cmd->msg.rx_buf = &input->data[index].data[offset];
+			ret = mtk_lcm_init_ddic_msg(&cmd->msg, op->type,
+					op->param.cmd_data.flag, packet->channel);
+
+			packet->prop &= ~MTK_LCM_DSI_CMD_PROP_PACK;
+			packet->prop |= MTK_LCM_DSI_CMD_PROP_READ;
+			break;
+		}
+		case MTK_LCM_CMD_TYPE_READ_CMD:
+		{
+			unsigned int offset = op->param.cmd_data.rx_off;
+			unsigned int len = op->param.cmd_data.rx_len;
+
+			if (cmd_size > 0 &&
+			    (prop & MTK_LCM_DSI_CMD_PROP_PACK) != 0) {
+#if MTK_LCM_DEBUG_DUMP
+				DDPMSG("%s, %d: pack end at read cmd:%u, sz:%u\n",
+					__func__, __LINE__, op->type, cmd_size);
+#endif
+				break;
+			}
+
+			if (IS_ERR_OR_NULL(input) ||
+				IS_ERR_OR_NULL(input->data)) {
+				DDPPR_ERR("%s, %d: err input\n", __func__, __LINE__);
+				ret = -EINVAL;
+				break;
+			}
+
+			index = mtk_lcm_get_input_data(input,
+					MTK_LCM_INPUT_TYPE_READBACK);
+			if (index < 0 || index >= input->data_count) {
+				DDPPR_ERR("%s, %d, failed to get input, %d\n",
+					__func__, __LINE__, index);
+				ret = -EINVAL;
+				break;
+			}
+			if (input->data[index].length < offset + len) {
+				DDPPR_ERR("%s: err, data_count:%u,off:%u,len:%u\n",
+					__func__, input->data_count, offset, len);
+				ret = -ENOMEM;
+				break;
+			}
+
+			LCM_KZALLOC(buf, 1, GFP_KERNEL);
+			if (buf == NULL) {
+				DDPPR_ERR("%s,%d: failed to allocate buf\n",
+					__func__, __LINE__);
+				ret = -ENOMEM;
+				break;
+			}
+			buf[0] = op->param.cmd_data.cmd;
+
+			cmd->msg.tx_len = 1;
+			cmd->msg.tx_buf = buf;
+			cmd->msg.rx_len = len;
+			cmd->msg.rx_buf = &input->data[index].data[offset];
+			cmd->tx_free = true;
+			ret = mtk_lcm_init_ddic_msg(&cmd->msg, op->type,
+					op->param.cmd_data.flag, packet->channel);
+			packet->prop &= ~MTK_LCM_DSI_CMD_PROP_PACK;
+			packet->prop |= MTK_LCM_DSI_CMD_PROP_READ;
+			break;
+		}
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER:
+			cmd->msg.tx_len = op->param.buf_data.data_len;
+			cmd->msg.tx_buf = op->param.buf_data.data;
+			ret = mtk_lcm_init_ddic_msg(&cmd->msg, op->type,
+					op->param.buf_data.flag, packet->channel);
+			break;
+		case MTK_LCM_CMD_TYPE_WRITE_CMD:
+		{
+			cmd->msg.tx_len = op->param.cmd_data.tx_len + 1;
+			LCM_KZALLOC(buf, cmd->msg.tx_len, GFP_KERNEL);
+			if (buf == NULL) {
+				DDPPR_ERR("%s,%d: failed to allocate buf\n",
+					__func__, __LINE__);
+				ret = -ENOMEM;
+				break;
+			}
+
+			buf[0] = op->param.cmd_data.cmd;
+			memcpy(&buf[1], op->param.cmd_data.tx_data,
+					op->param.cmd_data.tx_len);
+			cmd->msg.tx_buf = buf;
+			cmd->tx_free = true;
+			ret = mtk_lcm_init_ddic_msg(&cmd->msg, op->type,
+					op->param.buf_data.flag, packet->channel);
+			break;
+		}
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION:
+		{
+			if (IS_ERR_OR_NULL(input) ||
+				IS_ERR_OR_NULL(input->condition)) {
+				DDPPR_ERR("%s, %d: err input\n", __func__, __LINE__);
+				ret = -EINVAL;
+				break;
+			}
+
+			index = mtk_lcm_get_input_condition(input,
+					op->param.buf_con_data.name);
+			if (index < 0 || index >= input->condition_count) {
+				DDPPR_ERR("%s, %d, failed to get input, %d\n",
+					__func__, __LINE__, index);
+				ret = -EINVAL;
+				break;
+			}
+			if (op->param.buf_con_data.condition ==
+			    *(u8 *)input->condition[index].data) {
+				DDPDBG("%s,%d, name:0x%x, condition:%u, %u\n",
+					__func__, __LINE__,
+					op->param.buf_con_data.name,
+					op->param.buf_con_data.condition,
+					*(u8 *)input->condition[index].data);
+				cmd->msg.tx_len = op->param.buf_con_data.data_len;
+				cmd->msg.tx_buf = op->param.buf_con_data.data;
+				ret = mtk_lcm_init_ddic_msg(&cmd->msg, op->type,
+						op->param.buf_con_data.flag, packet->channel);
+			} else
+				*op_end = op;
+
+			break;
+		}
+		case MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT:
+		{
+			len = op->param.buf_runtime_data.data_len;
+			LCM_KZALLOC(buf, len, GFP_KERNEL);
+			if (buf == NULL) {
+				DDPPR_ERR("%s,%d: failed to allocate buf\n",
+					__func__, __LINE__);
+				ret = -ENOMEM;
+				break;
+			}
+
+			if (mtk_lcm_update_runtime_input(input,
+					op, buf) < 0) {
+				LCM_KFREE(buf, len);
+				DDPPR_ERR("%s,%d: failed to update input\n",
+					__func__, __LINE__);
+				ret = -EFAULT;
+				break;
+			}
+
+			cmd->msg.tx_len = len;
+			cmd->msg.tx_buf = buf;
+			cmd->tx_free = true;
+			ret = mtk_lcm_init_ddic_msg(&cmd->msg, op->type,
+					op->param.buf_runtime_data.flag, packet->channel);
+			break;
+		}
+		default:
+			DDPDBG("%s, %d: not a valid ddic cmd:%u\n",
+				__func__, __LINE__, op->type);
+			break;
+		}
+
+		if ((prop & MTK_LCM_DSI_CMD_PROP_PACK) != 0) {
+			if (cmd->msg.tx_len > 2)
+				cmdq_size_cur = 1 + ((cmd->msg.tx_len + 3) / 4);
+			else
+				cmdq_size_cur = 1;
+		}
+
+		/* per package max support 512 cmdq settings*/
+		if ((cmd->msg.tx_len == 0 &&
+		    cmd->msg.rx_len == 0) || ret < 0 ||
+		    cmdq_size_cur > (128 - cmdq_size)) {
+#if MTK_LCM_DEBUG_DUMP
+			DDPMSG(
+				"%s/%d: stop packet tx:%u,rx:%u,ret:%d,sz:%u,cmdqsz:%u,tx_free:%d\n",
+				__func__, __LINE__, cmd->msg.tx_len, cmd->msg.rx_len,
+				ret, cmd_size, cmdq_size, cmd->tx_free);
+#endif
+			if (cmd->tx_free == true &&
+				cmd->msg.tx_buf != NULL)
+				LCM_KFREE(cmd->msg.tx_buf, cmd->msg.tx_len);
+			LCM_KFREE(cmd, sizeof(struct mtk_lcm_dsi_cmd));
+			cmd = NULL;
+			break;
+		}
+
+#if MTK_LCM_DEBUG_DUMP
+		DDPMSG("%s, %d, op:0x%x cmd:0x%x t:0x%x f:0x%x added, id:%u cmdqs:%u\n",
+			__func__, __LINE__, (unsigned long)op, op->type, cmd->msg.type,
+			cmd->msg.flags, cmd_size, cmdq_size_cur);
+#endif
+		list_add_tail(&cmd->list, &packet->cmd_list);
+		*op_end = op;
+		cmd_size++;
+		cmdq_size += cmdq_size_cur;
+	}
+
+	if (ret == 0)
+		ret = cmd_size;
+
+	return ret;
+}
+
+void mtk_lcm_destroy_ddic_packet(struct mtk_lcm_dsi_cmd_packet *packet)
+{
+	struct mtk_lcm_dsi_cmd *cmd = NULL, *tmp = NULL;
+
+	if (IS_ERR_OR_NULL(packet))
+		return;
+
+	list_for_each_entry_safe(cmd, tmp, &packet->cmd_list, list) {
+		list_del(&cmd->list);
+		if (cmd->tx_free == true && cmd->msg.tx_len > 0) {
+			LCM_KFREE(cmd->msg.tx_buf, cmd->msg.tx_len);
+			cmd->msg.tx_len = 0;
+		}
+
+		if (cmd->rx_free == true && cmd->msg.rx_len > 0) {
+			LCM_KFREE(cmd->msg.rx_buf, cmd->msg.rx_len);
+			cmd->msg.rx_len = 0;
+		}
+		LCM_KFREE(cmd, sizeof(struct mtk_lcm_dsi_cmd));
+	}
+	LCM_KFREE(packet, sizeof(struct mtk_lcm_dsi_cmd_packet));
+}
+EXPORT_SYMBOL(mtk_lcm_destroy_ddic_packet);
+
+/* output: return the ddic cmd count has been executed */
+int mtk_execute_func_ddic_package(struct mipi_dsi_device *dsi,
+	void *handle, struct mtk_lcm_ops_table *table,
+	struct mtk_lcm_ops_input_packet *input,
+	mtk_dsi_ddic_handler_cb handler_cb,
+	unsigned int prop,
+	struct mtk_lcm_ops_data **op_start,
+	struct mtk_lcm_ops_data **op_end)
+{
+	struct mtk_lcm_dsi_cmd_packet *packet = NULL;
+	int ret = 0, size = 0;
+
+	if (IS_ERR_OR_NULL(table) ||
+	    table->size == 0) {
+		DDPPR_ERR("%s, %d, invalid table\n",
+			__func__, __LINE__);
+		return -EINVAL;
+	}
+
+	LCM_KZALLOC(packet, sizeof(struct mtk_lcm_dsi_cmd_packet),
+			GFP_KERNEL);
+	if (packet == NULL) {
+		DDPPR_ERR("%s,%d: failed to allocate buf\n",
+			__func__, __LINE__);
+		return -ENOMEM;
+	}
+
+	packet->channel = dsi->channel;
+	packet->prop = prop;
+	INIT_LIST_HEAD(&packet->cmd_list);
+	size = mtk_lcm_init_ddic_packet(packet, input,
+				table, op_start, op_end);
+	if (size < 0) {
+		DDPPR_ERR("%s:failed to init packet, ret:%d\n",
+			__func__, ret);
+		ret = size;
+		goto out;
+	}
+
+	if (size == 0 || list_empty(&packet->cmd_list)) {
+		DDPDBG("%s, %d, cmd list is null, size:%u, list:0x%lx\n",
+			__func__, __LINE__, size, (unsigned long)&packet->cmd_list);
+		ret = 0; //it is ok when write may miss condition
+		goto out;
+	}
+
+	ret = mtk_lcm_dsi_ddic_handler(dsi, handle,
+				handler_cb, packet);
+	if (ret < 0)
+		DDPPR_ERR("%s:failed to handle packet, %d\n",
+			__func__, ret);
+
+out:
+	if (packet != NULL && (ret < 0 ||
+	    (packet->prop & MTK_LCM_DSI_CMD_PROP_ASYNC) == 0)) {
+		mtk_lcm_destroy_ddic_packet(packet);
+		packet = NULL;
+	}
+
+	if (ret >= 0)
+		return size;
+
+	return ret;
+}
+
+int mtk_execute_func_ddic_cmd(void *dev,
 		struct mtk_lcm_ops_data *lcm_op,
 		struct mtk_lcm_ops_input_packet *input)
 {
 	int ret = 0, index = 0;
-	unsigned int rid = 0;
+	unsigned int size = 0;
+	u8 *buf = NULL;
 
 	if (IS_ERR_OR_NULL(lcm_op)) {
 		DDPPR_ERR("%s %d: invalid cmd\n", __func__, __LINE__);
@@ -1614,13 +2290,13 @@ int mtk_execute_func_cmd(void *dev,
 
 	switch (lcm_op->type) {
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER:
-		if (IS_ERR_OR_NULL(lcm_op->param.buffer_data) ||
-		    lcm_op->size <= 0)
+		if (IS_ERR_OR_NULL(lcm_op->param.buf_data.data) ||
+		    lcm_op->param.buf_data.data_len <= 0)
 			return -EINVAL;
 		ret = mtk_panel_dsi_dcs_write_buffer(
 					(struct mipi_dsi_device *)dev,
-					lcm_op->param.buffer_data,
-					lcm_op->size);
+					lcm_op->param.buf_data.data,
+					lcm_op->param.buf_data.data_len);
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION:
 		if (IS_ERR_OR_NULL(lcm_op->param.buf_con_data.data) ||
@@ -1647,37 +2323,35 @@ int mtk_execute_func_cmd(void *dev,
 		}
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT:
-		if (IS_ERR_OR_NULL(lcm_op->param.buf_runtime_data.data) ||
-		    IS_ERR_OR_NULL(input) ||
-		    IS_ERR_OR_NULL(input->data))
-			return -EINVAL;
-
-		rid = lcm_op->param.buf_runtime_data.id;
-		index = mtk_lcm_get_input_data(input,
-				lcm_op->param.buf_runtime_data.name);
-		if (index < 0 || index >= input->data_count) {
-			DDPMSG("%s, %d, failed to get input, %d\n",
-				__func__, __LINE__, index);
-			return -EINVAL;
+		size = lcm_op->param.buf_runtime_data.data_len;
+		LCM_KZALLOC(buf, size, GFP_KERNEL);
+		if (buf == NULL) {
+			DDPPR_ERR("%s,%d: failed to allocate buf\n",
+				__func__, __LINE__);
+			return -ENOMEM;
 		}
-		DDPMSG("%s,%d, name:0x%x, id:%u, value:0x%x\n", __func__, __LINE__,
-			lcm_op->param.buf_runtime_data.name, rid,
-			*(u8 *)input->data[index].data);
-		lcm_op->param.buf_runtime_data.data[rid] =
-			*(u8 *)input->data[index].data;
+
+		if (mtk_lcm_update_runtime_input(input,
+				lcm_op, buf) < 0) {
+			LCM_KFREE(buf, size);
+			DDPPR_ERR("%s,%d: failed to update input\n",
+				__func__, __LINE__);
+			return -EFAULT;
+		}
+
 		ret = mtk_panel_dsi_dcs_write_buffer(
 				(struct mipi_dsi_device *)dev,
-				lcm_op->param.buf_runtime_data.data,
-				lcm_op->param.buf_runtime_data.data_len);
+				buf, size);
+		LCM_KFREE(buf, size);
 		break;
 	case MTK_LCM_CMD_TYPE_READ_BUFFER:
 	{
-		unsigned int offset = lcm_op->param.cmd_data.start_id;
-		unsigned int len = lcm_op->param.cmd_data.data_len;
+		unsigned int offset = lcm_op->param.cmd_data.rx_off;
+		unsigned int len = lcm_op->param.cmd_data.rx_len;
 
 		if (IS_ERR_OR_NULL(input) ||
 		    IS_ERR_OR_NULL(input->data)) {
-			DDPMSG("%s: err input\n", __func__, __LINE__);
+			DDPMSG("%s, %d: err input\n", __func__, __LINE__);
 			return -EINVAL;
 		}
 
@@ -1695,26 +2369,26 @@ int mtk_execute_func_cmd(void *dev,
 		}
 		ret = mtk_panel_dsi_dcs_read_buffer(
 					(struct mipi_dsi_device *)dev,
-					lcm_op->param.cmd_data.data,
-					lcm_op->size,
-					&input->data[index].data[lcm_op->param.cmd_data.start_id],
-					lcm_op->param.cmd_data.data_len);
+					lcm_op->param.cmd_data.tx_data,
+					lcm_op->param.cmd_data.tx_len,
+					&input->data[index].data[offset],
+					len);
 		break;
 	}
 	case MTK_LCM_CMD_TYPE_WRITE_CMD:
-		if (IS_ERR_OR_NULL(lcm_op->param.cmd_data.data) ||
-		    lcm_op->param.cmd_data.data_len <= 0)
+		if (IS_ERR_OR_NULL(lcm_op->param.cmd_data.tx_data) ||
+		    lcm_op->param.cmd_data.tx_len <= 0)
 			return -EINVAL;
 		ret = mtk_panel_dsi_dcs_write(
 					(struct mipi_dsi_device *)dev,
 					lcm_op->param.cmd_data.cmd,
-					lcm_op->param.cmd_data.data,
-					lcm_op->param.cmd_data.data_len);
+					lcm_op->param.cmd_data.tx_data,
+					lcm_op->param.cmd_data.tx_len);
 		break;
 	case MTK_LCM_CMD_TYPE_READ_CMD:
 	{
-		unsigned int offset = lcm_op->param.cmd_data.start_id;
-		unsigned int len = lcm_op->param.cmd_data.data_len;
+		unsigned int offset = lcm_op->param.cmd_data.rx_off;
+		unsigned int len = lcm_op->param.cmd_data.rx_len;
 
 		if (IS_ERR_OR_NULL(input) ||
 		    IS_ERR_OR_NULL(input->data)) {
@@ -1734,17 +2408,12 @@ int mtk_execute_func_cmd(void *dev,
 				__func__, input->data_count, offset, len);
 			return -ENOMEM;
 		}
-		LCM_KZALLOC(lcm_op->param.cmd_data.data, len + 1, GFP_KERNEL);
-		if (IS_ERR_OR_NULL(lcm_op->param.cmd_data.data)) {
-			DDPMSG("%s,%d: failed to allocate data, len:%u\n",
-				__func__, __LINE__, len);
-			return -ENOMEM;
-		}
+
 		ret = mtk_panel_dsi_dcs_read(
 					(struct mipi_dsi_device *)dev,
 					lcm_op->param.cmd_data.cmd,
-					&input->data[index].data[lcm_op->param.cmd_data.start_id],
-					lcm_op->param.cmd_data.data_len);
+					&input->data[index].data[lcm_op->param.cmd_data.rx_off],
+					len);
 		break;
 	}
 	default:
@@ -1863,7 +2532,7 @@ int mtk_execute_func_gpio(struct mtk_lcm_ops_data *lcm_op,
 		break;
 	case MTK_LCM_GPIO_TYPE_DIR_OUTPUT:
 		gpiod = devm_gpiod_get_index(&dev,
-			"lcm_gpio_list", id, GPIOD_OUT_HIGH);
+			"lcm-gpio-list", id, GPIOD_OUT_HIGH);
 		if (IS_ERR_OR_NULL(gpiod)) {
 			DDPPR_ERR("%s: invalid gpiod:%u\n", __func__, id);
 			return PTR_ERR(gpiod);
@@ -1874,7 +2543,7 @@ int mtk_execute_func_gpio(struct mtk_lcm_ops_data *lcm_op,
 		break;
 	case MTK_LCM_GPIO_TYPE_DIR_INPUT:
 		gpiod = devm_gpiod_get_index(&dev,
-			"lcm_gpio_list", id, GPIOD_OUT_HIGH);
+			"lcm-gpio-list", id, GPIOD_OUT_HIGH);
 		if (IS_ERR_OR_NULL(gpiod)) {
 			DDPPR_ERR("%s: invalid gpiod:%u\n", __func__, id);
 			return PTR_ERR(gpiod);
@@ -1885,7 +2554,7 @@ int mtk_execute_func_gpio(struct mtk_lcm_ops_data *lcm_op,
 		break;
 	case MTK_LCM_GPIO_TYPE_OUT:
 		gpiod = devm_gpiod_get_index(&dev,
-			"lcm_gpio_list", id, GPIOD_OUT_HIGH);
+			"lcm-gpio-list", id, GPIOD_OUT_HIGH);
 		if (IS_ERR_OR_NULL(gpiod)) {
 			DDPPR_ERR("%s: invalid gpiod:%u\n", __func__, id);
 			return PTR_ERR(gpiod);
@@ -1914,91 +2583,141 @@ int mtk_is_lcm_read_ops(unsigned int type)
 }
 EXPORT_SYMBOL(mtk_is_lcm_read_ops);
 
-int mtk_panel_execute_operation(void *dev,
+#define MTK_LCM_DDIC_LEGACY_FLOW (0)
+int mtk_panel_execute_operation(struct mipi_dsi_device *dev,
 		struct mtk_lcm_ops_table *table,
 		const struct mtk_panel_resource *panel_resource,
 		struct mtk_lcm_ops_input_packet *input,
-		const char *owner)
+		void *handle, mtk_dsi_ddic_handler_cb handler_cb,
+		unsigned int prop, const char *master)
 {
-	struct mtk_lcm_ops_data *op = NULL;
-	unsigned int i = 0;
-	char owner_tmp[MTK_LCM_NAME_LENGTH] = { 0 };
-	char func_name[MTK_LCM_NAME_LENGTH] = { 0 };
-	char type_name[MTK_LCM_NAME_LENGTH] = { 0 };
-	int ret = 0;
-
-	if (IS_ERR_OR_NULL(owner))
-		ret = snprintf(&owner_tmp[0], MTK_LCM_NAME_LENGTH - 1, "unknown");
-	else
-		ret = snprintf(&owner_tmp[0], MTK_LCM_NAME_LENGTH - 1, owner);
-	if (ret < 0 || ret >= MTK_LCM_NAME_LENGTH)
-		DDPMSG("%s, %d, snprintf failed\n", __func__, __LINE__);
-	ret = 0;
+	struct mtk_lcm_ops_data *op = NULL, *op_end = NULL;
+	int ret = 0, i = 0;
 
 	if (IS_ERR_OR_NULL(dev) || IS_ERR_OR_NULL(table) ||
-	    table->size == 0 || table->size >= MTK_PANEL_TABLE_OPS_COUNT) {
-		DDPINFO("%s: \"%s\" is empty, size:%u\n",
-			__func__, owner_tmp, table->size);
+	    table->size == 0) {
+		DDPINFO("%s: \"%s\" is empty, size:%u\n", __func__,
+			master == NULL ? "unknown" : master,
+			table->size);
 		return 0;
 	}
 
+#if MTK_LCM_DEBUG_DUMP
+	DDPMSG("%s, %d, master:%s, size:%u\n",
+		__func__, __LINE__,
+		master == NULL ? "unknown" : master, table->size);
+#endif
 	list_for_each_entry(op, &table->list, node) {
 		if (IS_ERR_OR_NULL(op)) {
-			DDPMSG("%s: owner:%s, invalid op\n",
-				__func__, owner_tmp);
+			DDPMSG("%s: invalid %s-op[%d]\n", __func__,
+				master == NULL ? "unknown" : master, i);
 			ret = -EINVAL;
 			break;
 		}
 
-		mtk_get_func_name(op->func, &func_name[0]);
 		if (op->func != MTK_LCM_FUNC_DSI) {
-			DDPMSG("%s, %d, not support:%s-%d\n",
-				__func__, __LINE__, func_name, op->func);
+			DDPMSG("%s, %d, not support %s-op[%d]:%d\n",
+				__func__, __LINE__,
+				master == NULL ? "unknown" : master,
+				i, op->func);
 			return -EINVAL;
 		}
 
-		mtk_get_type_name(op->type, &type_name[0]);
 #if MTK_LCM_DEBUG_DUMP
-		DDPMSG("%s: [%s+%u]: func:%s/%u, type:%s/%u\n",
-			__func__, owner_tmp, i,
-			func_name, op->func,
-			type_name, op->type);
+		if (master != NULL &&
+			strcmp(master, "msync_request_mte") == 0)
+			dump_lcm_ops_func(op, NULL, i, master);
 #endif
 
 		if (op->type > MTK_LCM_UTIL_TYPE_START &&
-		    op->type < MTK_LCM_UTIL_TYPE_END)
+		    op->type < MTK_LCM_UTIL_TYPE_END) {
 			ret = mtk_execute_func_util(op);
-		else if (op->type > MTK_LCM_CMD_TYPE_START &&
-		    op->type < MTK_LCM_CMD_TYPE_END)
-			ret = mtk_execute_func_cmd(dev, op, input);
-		else if (op->type > MTK_LCM_GPIO_TYPE_START &&
-			op->type < MTK_LCM_GPIO_TYPE_END)
+#if MTK_LCM_DEBUG_DUMP
+			DDPMSG("%s, %d, ret:%d\n", __func__, __LINE__, ret);
+#endif
+		} else if (op->type > MTK_LCM_CMD_TYPE_START &&
+		    op->type < MTK_LCM_CMD_TYPE_END) {
+			if (MTK_LCM_DDIC_LEGACY_FLOW) {
+				ret = mtk_execute_func_ddic_cmd(dev, op, input);
+			} else {
+				op_end = NULL;
+				ret = mtk_execute_func_ddic_package(dev, handle, table,
+						input, handler_cb, prop, &op, &op_end);
+				if (ret >= 0 && op_end != NULL) {
+#if MTK_LCM_DEBUG_DUMP
+					DDPMSG("%s/%d, do %s[%d:0x%lx-%d:0x%lx],end:0x%x\n",
+						__func__, __LINE__,
+						master == NULL ? "unknown" : master, i,
+						(unsigned long)op, i + ret - 1,
+						(unsigned long)op_end, op_end->type);
+#endif
+					i = i + ret - 1;
+					ret = 0;
+					op = op_end;
+				} else if (op_end == NULL) {
+					DDPPR_ERR("%s, %d, not support %s-op[%d] cmd:0x%x\n",
+						__func__, __LINE__,
+						master == NULL ? "unknown" : master, i, op->type);
+					ret = -EFAULT;
+				} else if (ret < 0) {
+					DDPPR_ERR(
+						"%s, %d, failed to execute %s-op[%d] cmd:0x%x, ret:%d\n",
+						__func__, __LINE__,
+						master == NULL ? "unknown" : master, i,
+						op->type, ret);
+				}
+			}
+		} else if (op->type > MTK_LCM_GPIO_TYPE_START &&
+			op->type < MTK_LCM_GPIO_TYPE_END) {
+#if MTK_LCM_DEBUG_DUMP
+			DDPMSG("%s-op%d, func:%u, type:%u, execute cust ops\n",
+				master == NULL ? "unknown" : master, i,
+				op->func, op->type);
+#endif
 			mtk_execute_func_gpio(op,
 					&panel_resource->params.dsi_params.lcm_gpio_dev,
 					panel_resource->params.dsi_params.lcm_pinctrl_name,
 					panel_resource->params.dsi_params.lcm_pinctrl_count);
-		else if (op->type > MTK_LCM_CUST_TYPE_START &&
+		} else if (op->type > MTK_LCM_CUST_TYPE_START &&
 			op->type < MTK_LCM_CUST_TYPE_END) {
-			if (atomic_read(
-					&panel_resource->cust.cust_enabled) == 0 ||
-				IS_ERR_OR_NULL(panel_resource->cust.func))
+			if (IS_ERR_OR_NULL(panel_resource->cust)) {
+				DDPPR_ERR("%s, %d, no cust for cmd:%u\n",
+					__func__, __LINE__, op->type);
 				return -EINVAL;
+			}
+			if (IS_ERR_OR_NULL(panel_resource->cust->execute_ops)) {
+				DDPPR_ERR("%s, %d, no cust ops for cmd:%u\n",
+					__func__, __LINE__, op->type);
+				return -EINVAL;
+			}
 
-			ret = panel_resource->cust.func(op, input);
+#if MTK_LCM_DEBUG_DUMP
+			DDPMSG("%s-op%d, func:%u, type:%u, execute cust ops\n",
+				master == NULL ? "unknown" : master,
+				i, op->func, op->type);
+#endif
+			ret = panel_resource->cust->execute_ops(op, input);
 		} else {
+			DDPMSG("%s, %d, invalid op:0x%x\n", __func__, __LINE__, op->type);
 			ret = -EINVAL;
 		}
 
 		if (ret < 0) {
-			DDPMSG("%s: [%s+%u] func:%s/%u, type:%s/%u, failed:%d\n",
-				__func__, owner_tmp, i,
-				func_name, op->func,
-				type_name, op->type, ret);
+			DDPPR_ERR("%s: %s-op[%d] func:%u, type:%u, failed:%d, total:%u\n",
+				__func__, master == NULL ? "unknown" : master,
+				i, op->func, op->type, ret, table->size);
+			dump_lcm_ops_func(op, NULL, i, __func__);
 			break;
 		}
 		i++;
 	}
 
+#if MTK_LCM_DEBUG_DUMP
+	DDPMSG("%s, %d, finished %s, i:%u, total:%u, ret:%d\n",
+		__func__, __LINE__,
+		master == NULL ? "unknown" : master,
+		i, table->size, ret);
+#endif
 	return ret;
 }
 EXPORT_SYMBOL(mtk_panel_execute_operation);
@@ -2019,26 +2738,25 @@ void dump_lcm_params_basic(struct mtk_lcm_params *params)
 	DDPDUMP("================================================\n");
 }
 
-void mtk_lcm_dump_all(char func, struct mtk_panel_resource *resource,
-		struct mtk_panel_cust *cust)
+void mtk_lcm_dump_all(char func, struct mtk_panel_resource *resource)
 {
 	dump_lcm_params_basic(&resource->params);
 
 	switch (func) {
 	case MTK_LCM_FUNC_DBI:
-		dump_lcm_params_dbi(&resource->params.dbi_params, &resource->cust);
+		dump_lcm_params_dbi(&resource->params.dbi_params, resource->cust);
 		dump_lcm_ops_dbi(resource->ops.dbi_ops,
-				&resource->params.dbi_params, &resource->cust);
+				&resource->params.dbi_params, resource->cust);
 		break;
 	case MTK_LCM_FUNC_DPI:
-		dump_lcm_params_dpi(&resource->params.dpi_params, &resource->cust);
+		dump_lcm_params_dpi(&resource->params.dpi_params, resource->cust);
 		dump_lcm_ops_dpi(resource->ops.dpi_ops,
-				&resource->params.dpi_params, &resource->cust);
+				&resource->params.dpi_params, resource->cust);
 		break;
 	case MTK_LCM_FUNC_DSI:
-		dump_lcm_params_dsi(&resource->params.dsi_params, &resource->cust);
+		dump_lcm_params_dsi(&resource->params.dsi_params, resource->cust);
 		dump_lcm_ops_dsi(resource->ops.dsi_ops,
-				&resource->params.dsi_params, &resource->cust);
+				&resource->params.dsi_params, resource->cust);
 		break;
 	default:
 		DDPDUMP("%s, invalid func:%d\n", __func__, func);
@@ -2046,18 +2764,28 @@ void mtk_lcm_dump_all(char func, struct mtk_panel_resource *resource,
 	}
 }
 
-static void free_lcm_ops_data(struct mtk_lcm_ops_data *lcm_op)
+static void free_lcm_ops_data(struct mtk_lcm_ops_data *lcm_op,
+	const struct mtk_panel_cust *cust)
 {
 	if (IS_ERR_OR_NULL(lcm_op))
 		return;
 
+	if (lcm_op->type > MTK_LCM_CUST_TYPE_START &&
+	    lcm_op->type < MTK_LCM_CUST_TYPE_END) {
+		if (IS_ERR_OR_NULL(cust) ||
+		    IS_ERR_OR_NULL(cust->free_ops))
+			return;
+		cust->free_ops(lcm_op);
+		return;
+	}
+
 	switch (lcm_op->type) {
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER:
-		if (lcm_op->param.buffer_data != NULL &&
-			lcm_op->size > 0) {
-			LCM_KFREE(lcm_op->param.buffer_data,
-				lcm_op->size + 1);
-			lcm_op->size = 0;
+		if (lcm_op->param.buf_data.data != NULL &&
+			lcm_op->param.buf_data.data_len > 0) {
+			LCM_KFREE(lcm_op->param.buf_data.data,
+				lcm_op->param.buf_data.data_len + 1);
+			lcm_op->param.buf_data.data_len = 0;
 		}
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION:
@@ -2069,6 +2797,12 @@ static void free_lcm_ops_data(struct mtk_lcm_ops_data *lcm_op)
 		}
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT:
+		if (lcm_op->param.buf_runtime_data.id != NULL &&
+			lcm_op->param.buf_runtime_data.id_len > 0) {
+			LCM_KFREE(lcm_op->param.buf_runtime_data.id,
+				lcm_op->param.buf_runtime_data.id_len + 1);
+			lcm_op->param.buf_runtime_data.id_len = 0;
+		}
 		if (lcm_op->param.buf_runtime_data.data != NULL &&
 			lcm_op->param.buf_runtime_data.data_len > 0) {
 			LCM_KFREE(lcm_op->param.buf_runtime_data.data,
@@ -2077,43 +2811,19 @@ static void free_lcm_ops_data(struct mtk_lcm_ops_data *lcm_op)
 		}
 		break;
 	case MTK_LCM_CMD_TYPE_WRITE_CMD:
-		if (lcm_op->param.cmd_data.data != NULL &&
+		if (lcm_op->param.cmd_data.tx_data != NULL &&
 			lcm_op->size > 0) {
-			LCM_KFREE(lcm_op->param.cmd_data.data,
-				lcm_op->size);
+			LCM_KFREE(lcm_op->param.cmd_data.tx_data,
+				lcm_op->param.cmd_data.tx_len + 1);
 			lcm_op->size = 0;
 		}
 		break;
 	case MTK_LCM_CMD_TYPE_READ_BUFFER:
 	case MTK_LCM_CMD_TYPE_READ_CMD:
-		if (lcm_op->param.cmd_data.data != NULL &&
-		    lcm_op->param.cmd_data.data_len > 0) {
-			LCM_KFREE(lcm_op->param.cmd_data.data,
-				lcm_op->param.cmd_data.data_len + 1);
-			lcm_op->param.cmd_data.data_len = 0;
-		}
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME:
-		if (lcm_op->param.cb_id_data.buffer_data != NULL &&
-			lcm_op->size > 0) {
-			LCM_KFREE(lcm_op->param.cb_id_data.buffer_data,
-				lcm_op->size + 1);
-			lcm_op->size = 0;
-		}
-		break;
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT:
-	case MTK_LCM_CB_TYPE_RUNTIME_INPUT_MULTIPLE:
-		if (lcm_op->param.cb_id_data.id != NULL &&
-			lcm_op->param.cb_id_data.id_count > 0) {
-			LCM_KFREE(lcm_op->param.cb_id_data.id,
-				lcm_op->param.cb_id_data.id_count + 1);
-			lcm_op->param.cb_id_data.id_count = 0;
-		}
-		if (lcm_op->param.cb_id_data.buffer_data != NULL &&
-			lcm_op->param.cb_id_data.data_count > 0) {
-			LCM_KFREE(lcm_op->param.cb_id_data.buffer_data,
-				lcm_op->param.cb_id_data.data_count + 1);
-			lcm_op->param.cb_id_data.data_count = 0;
+		if (lcm_op->param.cmd_data.tx_data != NULL) {
+			LCM_KFREE(lcm_op->param.cmd_data.tx_data,
+				lcm_op->param.cmd_data.tx_len + 1);
+			lcm_op->param.cmd_data.tx_len = 0;
 		}
 		break;
 	default:
@@ -2121,7 +2831,8 @@ static void free_lcm_ops_data(struct mtk_lcm_ops_data *lcm_op)
 	}
 }
 
-void free_lcm_ops_table(struct mtk_lcm_ops_table *table)
+void free_lcm_ops_table(struct mtk_lcm_ops_table *table,
+	const struct mtk_panel_cust *cust)
 {
 	struct mtk_lcm_ops_data *op = NULL, *tmp = NULL;
 
@@ -2130,48 +2841,51 @@ void free_lcm_ops_table(struct mtk_lcm_ops_table *table)
 
 	list_for_each_entry_safe(op, tmp, &table->list, node) {
 		list_del(&op->node);
-		free_lcm_ops_data(op);
+		free_lcm_ops_data(op, cust);
 		LCM_KFREE(op, sizeof(struct mtk_lcm_ops_data));
 	}
 	table->size = 0;
 }
+EXPORT_SYMBOL(free_lcm_ops_table);
 
-static void free_lcm_params(char func, struct mtk_lcm_params *params)
+static void free_lcm_params(char func, struct mtk_lcm_params *params,
+	const struct mtk_panel_cust *cust)
 {
 	if (IS_ERR_OR_NULL(params))
 		return;
 
 	switch (func) {
 	case MTK_LCM_FUNC_DBI:
-		free_lcm_params_dbi(&params->dbi_params);
+		free_lcm_params_dbi(&params->dbi_params, cust);
 		break;
 	case MTK_LCM_FUNC_DPI:
-		free_lcm_params_dpi(&params->dpi_params);
+		free_lcm_params_dpi(&params->dpi_params, cust);
 		break;
 	case MTK_LCM_FUNC_DSI:
-		free_lcm_params_dsi(&params->dsi_params);
+		free_lcm_params_dsi(&params->dsi_params, cust);
 		break;
 	default:
 		break;
 	}
 }
 
-static void free_lcm_ops(char func, struct mtk_lcm_ops *ops)
+static void free_lcm_ops(char func, struct mtk_lcm_ops *ops,
+	const struct mtk_panel_cust *cust)
 {
 	if (ops == NULL)
 		return;
 
 	switch (func) {
 	case MTK_LCM_FUNC_DBI:
-		free_lcm_ops_dbi(ops->dbi_ops);
+		free_lcm_ops_dbi(ops->dbi_ops, cust);
 		ops->dbi_ops = NULL;
 		break;
 	case MTK_LCM_FUNC_DPI:
-		free_lcm_ops_dpi(ops->dpi_ops);
+		free_lcm_ops_dpi(ops->dpi_ops, cust);
 		ops->dpi_ops = NULL;
 		break;
 	case MTK_LCM_FUNC_DSI:
-		free_lcm_ops_dsi(ops->dsi_ops);
+		free_lcm_ops_dsi(ops->dsi_ops, cust);
 		ops->dsi_ops = NULL;
 		break;
 	default:
@@ -2181,18 +2895,15 @@ static void free_lcm_ops(char func, struct mtk_lcm_ops *ops)
 
 void free_lcm_resource(char func, struct mtk_panel_resource *data)
 {
+	const struct mtk_panel_cust *cust = data->cust;
 	if (IS_ERR_OR_NULL(data))
 		return;
 
 	DDPMSG("%s, %d\n", __func__, __LINE__);
-	free_lcm_ops(func, &data->ops);
-	free_lcm_params(func, &data->params);
+	free_lcm_ops(func, &data->ops, cust);
+	free_lcm_params(func, &data->params, cust);
 
-	if (atomic_read(&data->cust.cust_enabled) == 1) {
-		if (data->cust.free_ops != NULL)
-			data->cust.free_ops(func);
-		if (data->cust.free_params != NULL)
-			data->cust.free_params(func);
-	}
+	if (cust != NULL && cust->free_params != NULL)
+		cust->free_params(func);
 	LCM_KFREE(data, sizeof(struct mtk_panel_resource));
 }

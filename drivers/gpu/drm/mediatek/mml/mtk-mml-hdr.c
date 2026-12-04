@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+// SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2021 MediaTek Inc.
  */
@@ -19,132 +19,15 @@
 #include "tile_driver.h"
 #include "mtk-mml-tile.h"
 #include "tile_mdp_func.h"
+#include <soc/mediatek/smi.h>
 
 #undef pr_fmt
 #define pr_fmt(fmt) "[mml_pq_hdr]" fmt
 
-#define HDR_TOP			0x000
-#define HDR_RELAY		0x004
-#define HDR_INTERR		0x008
-#define HDR_INTSTA		0x00c
-#define HDR_ENGSTA		0x010
-#define HDR_SIZE_0		0x014
-#define HDR_SIZE_1		0x018
-#define HDR_SIZE_2		0x01c
-#define HDR_HIST_CTRL_0		0x020
-#define HDR_HIST_CTRL_1		0x024
-#define HDR_HIST_CTRL_2		0x028
-#define HDR_DEMO_CTRL_0		0x02c
-#define HDR_DEMO_CTRL_1		0x030
-#define HDR_DEMO_CTRL_2		0x034
-#define HDR_3x3_COEF_00		0x038
-#define HDR_3x3_COEF_01		0x03c
-#define HDR_3x3_COEF_02		0x040
-#define HDR_3x3_COEF_03		0x044
-#define HDR_3x3_COEF_04		0x048
-#define HDR_3x3_COEF_05		0x04c
-#define HDR_3x3_COEF_06		0x050
-#define HDR_3x3_COEF_07		0x054
-#define HDR_3x3_COEF_08		0x058
-#define HDR_3x3_COEF_09		0x05c
-#define HDR_3x3_COEF_10		0x060
-#define HDR_3x3_COEF_11		0x064
-#define HDR_3x3_COEF_12		0x068
-#define HDR_3x3_COEF_13		0x06c
-#define HDR_3x3_COEF_14		0x070
-#define HDR_3x3_COEF_15		0x074
-#define HDR_TONE_MAP_P01	0x078
-#define HDR_TONE_MAP_P02	0x07c
-#define HDR_TONE_MAP_P03	0x080
-#define HDR_TONE_MAP_P04	0x084
-#define HDR_TONE_MAP_P05	0x088
-#define HDR_TONE_MAP_P06	0x08c
-#define HDR_TONE_MAP_P07	0x090
-#define HDR_TONE_MAP_P08	0x094
-#define HDR_TONE_MAP_S00	0x098
-#define HDR_TONE_MAP_S01	0x09c
-#define HDR_TONE_MAP_S02	0x0a0
-#define HDR_TONE_MAP_S03	0x0a4
-#define HDR_TONE_MAP_S04	0x0a8
-#define HDR_TONE_MAP_S05	0x0ac
-#define HDR_TONE_MAP_S06	0x0b0
-#define HDR_TONE_MAP_S07	0x0b4
-#define HDR_TONE_MAP_S08	0x0b8
-#define HDR_TONE_MAP_S09	0x0bc
-#define HDR_TONE_MAP_S10	0x0c0
-#define HDR_TONE_MAP_S11	0x0c4
-#define HDR_TONE_MAP_S12	0x0c8
-#define HDR_TONE_MAP_S13	0x0cc
-#define HDR_TONE_MAP_S14	0x0d0
-#define HDR_TONE_MAP_S15	0x0d4
-#define HDR_B_CHANNEL_NR	0x0d8
-#define HDR_HIST_ADDR		0x0dc
-#define HDR_HIST_DATA		0x0e0
-#define HDR_A_LUMINANCE		0x0e4
-#define HDR_GAIN_TABLE_0	0x0e8
-#define HDR_GAIN_TABLE_1	0x0ec
-#define HDR_GAIN_TABLE_2	0x0f0
-#define HDR_LBOX_DET_1		0x0f8
-#define HDR_LBOX_DET_2		0x0fc
-#define HDR_LBOX_DET_3		0x100
-#define HDR_LBOX_DET_4		0x104
-#define HDR_LBOX_DET_5		0x108
-#define HDR_CURSOR_CTRL		0x10c
-#define HDR_CURSOR_POS		0x110
-#define HDR_CURSOR_COLOR	0x114
-#define HDR_TILE_POS		0x118
-#define HDR_CURSOR_BUF0		0x11c
-#define HDR_CURSOR_BUF1		0x120
-#define HDR_CURSOR_BUF2		0x124
-#define HDR_R2Y_00		0x128
-#define HDR_R2Y_01		0x12c
-#define HDR_R2Y_02		0x130
-#define HDR_R2Y_03		0x134
-#define HDR_R2Y_04		0x138
-#define HDR_R2Y_05		0x13c
-#define HDR_R2Y_06		0x140
-#define HDR_R2Y_07		0x144
-#define HDR_R2Y_08		0x148
-#define HDR_R2Y_09		0x14c
-#define HDR_Y2R_00		0x150
-#define HDR_Y2R_01		0x154
-#define HDR_Y2R_02		0x15c
-#define HDR_Y2R_03		0x160
-#define HDR_Y2R_04		0x164
-#define HDR_Y2R_05		0x168
-#define HDR_Y2R_06		0x16c
-#define HDR_Y2R_07		0x170
-#define HDR_Y2R_08		0x174
-#define HDR_Y2R_09		0x178
-#define HDR_Y2R_10		0x17c
-#define HDR_PROG_EOTF_0		0x180
-#define HDR_PROG_EOTF_1		0x184
-#define HDR_PROG_EOTF_2		0x188
-#define HDR_PROG_EOTF_3		0x18c
-#define HDR_PROG_EOTF_4		0x190
-#define HDR_PROG_EOTF_5		0x194
-#define HDR_EOTF_TABLE_0	0x19c
-#define HDR_EOTF_TABLE_1	0x1a0
-#define HDR_EOTF_TABLE_2	0x1a4
-#define HDR_OETF_TABLE_0	0x1a8
-#define HDR_OETF_TABLE_1	0x1ac
-#define TONE_MAP_TOP		0x1b0
-#define HDR_EOTF_ACCURACY_0	0x1b4
-#define HDR_EOTF_ACCURACY_1	0x1b8
-#define HDR_EOTF_ACCURACY_2	0x1bc
-#define HDR_L_MIX_0		0x1c0
-#define HDR_L_MIX_1		0x1c4
-#define HDR_L_MIX_2		0x1c8
-#define HDR_Y_GAIN_IDX_0	0x1cc
-#define HDR_Y_GAIN_IDX_1	0x1d0
-#define HDR_DUMMY0		0x1d4
-#define HDR_DUMMY1		0x1d8
-#define HDR_DUMMY2		0x1dc
-#define HDR_HLG_SG		0x1e0
-
 #define HDR_WAIT_TIMEOUT_MS (50)
 #define HDR_REG_NUM (70)
 #define HDR_HIST_CNT (57)
+#define HDR_HIST_128_CNT (128)
 /* count of reserved cross page anchor label count
  * min count would be
  *	((HDR_CURVE_NUM * 2 + HDR_REG_NUM * 3) / CMDQ_NUM_CMD(CMDQ_CMD_BUFFER_SIZE) + 3)
@@ -152,53 +35,550 @@
  */
 #define HDR_LABEL_CNT_REG	6
 #define HDR_LABEL_CNT_CURVE	7
-#define HDR_LABEL_CNT		(HDR_LABEL_CNT_REG + HDR_LABEL_CNT_CURVE)
+#define HDR_LABEL_CNT_OOTF	4
+#define HDR_LABEL_CNT_OETF	4
+
+#define call_hw_op(_comp, op, ...) \
+	(_comp->hw_ops->op ? _comp->hw_ops->op(_comp, ##__VA_ARGS__) : 0)
+#define REG_NOT_SUPPORT 0xfff
+
+#define DEFAULT_PANEL_NITS (400)
+
+enum mml_hdr_reg_index {
+	HDR_TOP,
+	HDR_RELAY,
+	HDR_INTSTA,
+	HDR_ENGSTA,
+	HDR_SIZE_0,
+	HDR_SIZE_1,
+	HDR_SIZE_2,
+	HDR_HIST_CTRL_0,
+	HDR_HIST_CTRL_1,
+	HDR_HIST_CTRL_2,
+	HDR_HIST_ADDR,
+	HDR_HIST_DATA,
+	HDR_GAIN_TABLE_0,
+	HDR_GAIN_TABLE_1,
+	HDR_GAIN_TABLE_2,
+	HDR_LBOX_DET_4,
+	HDR_CURSOR_CTRL,
+	HDR_CURSOR_POS,
+	HDR_CURSOR_COLOR,
+	HDR_TILE_POS,
+	HDR_CURSOR_BUF0,
+	HDR_CURSOR_BUF1,
+	HDR_CURSOR_BUF2,
+	HDR_R2Y_00,
+	HDR_R2Y_01,
+	HDR_R2Y_02,
+	HDR_R2Y_03,
+	HDR_R2Y_04,
+	HDR_R2Y_05,
+	HDR_R2Y_06,
+	HDR_R2Y_07,
+	HDR_R2Y_08,
+	HDR_R2Y_09,
+	HDR_Y2R_00,
+	HDR_Y2R_01,
+	HDR_Y2R_13,
+	HDR_Y2R_02,
+	HDR_Y2R_03,
+	HDR_Y2R_04,
+	HDR_Y2R_05,
+	HDR_Y2R_06,
+	HDR_Y2R_07,
+	HDR_Y2R_08,
+	HDR_Y2R_09,
+	HDR_Y2R_10,
+	HDR_Y2R_11,
+	HDR_Y2R_12,
+	HDR_TONE_MAP_TOP,
+	HDR_3x3_COEF_00,
+	HDR_3x3_COEF_01,
+	HDR_3x3_COEF_02,
+	HDR_3x3_COEF_03,
+	HDR_3x3_COEF_04,
+	HDR_3x3_COEF_05,
+	HDR_3x3_COEF_06,
+	HDR_3x3_COEF_07,
+	HDR_3x3_COEF_08,
+	HDR_3x3_COEF_09,
+	HDR_3x3_COEF_10,
+	HDR_3x3_COEF_11,
+	HDR_3x3_COEF_12,
+	HDR_3x3_COEF_13,
+	HDR_3x3_COEF_14,
+	HDR_3x3_COEF_15,
+	HDR_B_CHANNEL_NR,
+	HDR_A_LUMINANCE,
+	HDR_DEBUG,
+	HDR_DUMMY0,
+	HDR_DUMMY1,
+	HDR_DUMMY2,
+	HDR_EOTF_CTRL,
+	HDR_SHADOW_CTRL,
+	HDR_LUT_CTRL_0,
+	HDR_LUT_CTRL_1,
+	HDR_LUT_CTRL_2,
+	HDR_LUT_CTRL_3,
+	HDR_LUT_CTRL_4,
+	HDR_LUT_CTRL_5,
+	HDR_LUT_CTRL_6,
+	HDR_HIST_REPORT_0,
+	HDR_HIST_REPORT_1,
+	HDR_HIST_REPORT_2,
+	HDR_HIST_REPORT_3,
+	HDR_HIST_READ_0,
+	HDR_HIST_READ_1,
+	HDR_OOTF_CTRL_0,
+	HDR_OOTF_CTRL_1,
+	HDR_OOTF_CTRL_2,
+	HDR_REG_MAX_COUNT
+};
+
+static u32 region_pq_default_ootf_table_mt6993[HDR_OOTF_NUM] = {
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192,
+	8192, 8192, 8192
+};
+
+static u32 hdr_default_oetf_table_mt6993[HDR_OETF_NUM] = {
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+	3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4,
+	4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 7, 7,
+	8, 8, 8, 9, 9, 10, 10, 10, 11, 11, 12, 12, 13,
+	13, 14, 15, 15, 16, 17, 18, 19, 19, 20, 21, 22, 23,
+	23, 24, 25, 26, 27, 29, 31, 32, 34, 36, 37, 39, 40,
+	42, 44, 45, 47, 48, 50, 52, 55, 58, 61, 65, 68, 71,
+	74, 78, 81, 84, 87, 90, 94, 97, 100, 103, 110, 116, 123,
+	129, 136, 142, 149, 155, 162, 168, 174, 181, 187, 194, 200, 207,
+	220, 233, 245, 258, 271, 284, 297, 310, 323, 336, 349, 362, 375,
+	388, 401, 413, 439, 465, 491, 517, 543, 568, 594, 620, 646, 672,
+	698, 724, 749, 775, 801, 827, 879, 930, 982, 1034, 1085, 1137, 1189,
+	1240, 1292, 1344, 1395, 1447, 1499, 1550, 1602, 1654, 1757, 1860, 1964, 2067,
+	2171, 2274, 2377, 2481, 2584, 2687, 2786, 2884, 2979, 3073, 3165, 3255, 3430,
+	3600, 3764, 3923, 4077, 4228, 4374, 4517, 4656, 4792, 4925, 5055, 5183, 5307,
+	5430, 5550, 5784, 6011, 6230, 6442, 6648, 6849, 7044, 7235, 7420, 7602, 7780,
+	7953, 8124, 8290, 8454, 8615, 8927, 9229, 9521, 9805, 10080, 10348, 10609, 10863,
+	11111, 11353, 11590, 11822, 12049, 12272, 12490, 12705, 13122, 13525, 13915, 14293, 14661,
+	15018, 15366, 15706, 16037, 16361, 16677, 16987, 17290, 17587, 17878, 18165, 18721, 19259,
+	19780, 20285, 20776, 21253, 21718, 22171, 22613, 23045, 23467, 23880, 24285, 24682, 25071,
+	25452, 25827, 26196, 26558, 26914, 27264, 27609, 27949, 28283, 28613, 28938, 29259, 29575,
+	29887, 30195, 30499, 30800, 31097, 31390, 31680, 31967, 32250, 32530, 32808, 33082, 33353,
+	33622, 33888, 34152, 34413, 34671, 34927, 35181, 35681, 36173, 36656, 37131, 37599, 38059,
+	38513, 38959, 39400, 39834, 40261, 40684, 41100, 41511, 41918, 42319, 42715, 43106, 43493,
+	43876, 44254, 44628, 44999, 45365, 45727, 46086, 46441, 46793, 47141, 47486, 47828, 48166,
+	48834, 49491, 50136, 50770, 51395, 52009, 52614, 53210, 53798, 54377, 54948, 55512, 56068,
+	56617, 57159, 57694, 58223, 58746, 59262, 59773, 60278, 60778, 61272, 61760, 62244, 62723,
+	63197, 63667, 64132, 64592, 65048, 456
+};
+
+static u32 region_pq_default_oetf_table_mt6993[HDR_OETF_NUM] = {
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3,
+	3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5,
+	5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 9, 9,
+	10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16,
+	17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+	30, 31, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52,
+	54, 56, 58, 60, 62, 64, 68, 72, 76, 80, 84, 88, 92,
+	96, 100, 104, 108, 112, 116, 120, 124, 128, 136, 144, 152, 160,
+	168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272,
+	288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480,
+	496, 512, 544, 576, 608, 640, 672, 704, 736, 768, 800, 832, 864,
+	896, 928, 960, 992, 1024, 1088, 1152, 1216, 1280, 1344, 1408, 1472, 1536,
+	1600, 1664, 1728, 1792, 1856, 1920, 1984, 2048, 2176, 2304, 2432, 2560, 2688,
+	2816, 2944, 3072, 3200, 3328, 3456, 3584, 3712, 3840, 3968, 4096, 4352, 4608,
+	4864, 5120, 5376, 5632, 5888, 6144, 6400, 6656, 6912, 7168, 7424, 7680, 7936,
+	8192, 8448, 8704, 8960, 9216, 9472, 9728, 9984, 10240, 10496, 10752, 11008, 11264,
+	11520, 11776, 12032, 12288, 12544, 12800, 13056, 13312, 13568, 13824, 14080, 14336, 14592,
+	14848, 15104, 15360, 15616, 15872, 16128, 16384, 16896, 17408, 17920, 18432, 18944, 19456,
+	19968, 20480, 20992, 21504, 22016, 22528, 23040, 23552, 24064, 24576, 25088, 25600, 26112,
+	26624, 27136, 27648, 28160, 28672, 29184, 29696, 30208, 30720, 31232, 31744, 32256, 32768,
+	33792, 34816, 35840, 36864, 37888, 38912, 39936, 40960, 41984, 43008, 44032, 45056, 46080,
+	47104, 48128, 49152, 50176, 51200, 52224, 53248, 54272, 55296, 56320, 57344, 58368, 59392,
+	60416, 61440, 62464, 63488, 64512, 1024
+};
+
+
+static u16 hdr_reg_table_mt6983[HDR_REG_MAX_COUNT] = {
+	[HDR_TOP] = 0x000,
+	[HDR_RELAY] = 0x004,
+	[HDR_INTSTA] = 0x00c,
+	[HDR_ENGSTA] = 0x010,
+	[HDR_SIZE_0] = 0x014,
+	[HDR_SIZE_1] = 0x018,
+	[HDR_SIZE_2] = 0x01c,
+	[HDR_HIST_CTRL_0] = 0x020,
+	[HDR_HIST_CTRL_1] = 0x024,
+	[HDR_HIST_CTRL_2] = 0x028,
+	[HDR_3x3_COEF_00] = 0x038,
+	[HDR_3x3_COEF_01] = 0x03c,
+	[HDR_3x3_COEF_02] = 0x040,
+	[HDR_3x3_COEF_03] = 0x044,
+	[HDR_3x3_COEF_04] = 0x048,
+	[HDR_3x3_COEF_05] = 0x04c,
+	[HDR_3x3_COEF_06] = 0x050,
+	[HDR_3x3_COEF_07] = 0x054,
+	[HDR_3x3_COEF_08] = 0x058,
+	[HDR_3x3_COEF_09] = 0x05c,
+	[HDR_3x3_COEF_10] = 0x060,
+	[HDR_3x3_COEF_11] = 0x064,
+	[HDR_3x3_COEF_12] = 0x068,
+	[HDR_3x3_COEF_13] = 0x06c,
+	[HDR_3x3_COEF_14] = 0x070,
+	[HDR_3x3_COEF_15] = 0x074,
+	[HDR_B_CHANNEL_NR] = 0x0D8,
+	[HDR_HIST_ADDR] = 0x0dc,
+	[HDR_HIST_DATA] = 0x0e0,
+	[HDR_A_LUMINANCE] = 0x0e4,
+	[HDR_GAIN_TABLE_0] = 0x0e8,
+	[HDR_GAIN_TABLE_1] = 0x0ec,
+	[HDR_GAIN_TABLE_2] = 0x0f0,
+	[HDR_LBOX_DET_4] = 0x104,
+	[HDR_CURSOR_CTRL] = 0x10c,
+	[HDR_CURSOR_POS] = 0x110,
+	[HDR_CURSOR_COLOR] = 0x114,
+	[HDR_TILE_POS] = 0x118,
+	[HDR_CURSOR_BUF0] = 0x11c,
+	[HDR_CURSOR_BUF1] = 0x120,
+	[HDR_CURSOR_BUF2] = 0x124,
+	[HDR_R2Y_00] = 0x128,
+	[HDR_R2Y_01] = 0x12c,
+	[HDR_R2Y_02] = 0x130,
+	[HDR_R2Y_03] = 0x134,
+	[HDR_R2Y_04] = 0x138,
+	[HDR_R2Y_05] = 0x13c,
+	[HDR_R2Y_06] = 0x140,
+	[HDR_R2Y_07] = 0x144,
+	[HDR_R2Y_08] = 0x148,
+	[HDR_R2Y_09] = 0x14c,
+	[HDR_Y2R_00] = 0x150,
+	[HDR_Y2R_01] = 0x154,
+	[HDR_Y2R_13] = REG_NOT_SUPPORT,
+	[HDR_Y2R_02] = 0x15c,
+	[HDR_Y2R_03] = 0x160,
+	[HDR_Y2R_04] = 0x164,
+	[HDR_Y2R_05] = 0x168,
+	[HDR_Y2R_06] = 0x16c,
+	[HDR_Y2R_07] = 0x170,
+	[HDR_Y2R_08] = 0x174,
+	[HDR_Y2R_09] = 0x178,
+	[HDR_Y2R_10] = 0x17c,
+	[HDR_Y2R_11] = REG_NOT_SUPPORT,
+	[HDR_Y2R_12] = REG_NOT_SUPPORT,
+	[HDR_TONE_MAP_TOP] = 0x1b0,
+	[HDR_DEBUG] = REG_NOT_SUPPORT,
+	[HDR_DUMMY0] = 0x1d4,
+	[HDR_DUMMY1] = 0x1d8,
+	[HDR_DUMMY2] = 0x1dc,
+	[HDR_EOTF_CTRL] = REG_NOT_SUPPORT,
+	[HDR_SHADOW_CTRL] = REG_NOT_SUPPORT,
+	[HDR_LUT_CTRL_0] = REG_NOT_SUPPORT,
+	[HDR_LUT_CTRL_1] = REG_NOT_SUPPORT,
+	[HDR_LUT_CTRL_2] = REG_NOT_SUPPORT,
+	[HDR_LUT_CTRL_3] = REG_NOT_SUPPORT,
+	[HDR_LUT_CTRL_4] = REG_NOT_SUPPORT,
+	[HDR_LUT_CTRL_5] = REG_NOT_SUPPORT,
+	[HDR_LUT_CTRL_6] = REG_NOT_SUPPORT,
+	[HDR_HIST_REPORT_0] = REG_NOT_SUPPORT,
+	[HDR_HIST_REPORT_1] = REG_NOT_SUPPORT,
+	[HDR_HIST_REPORT_2] = REG_NOT_SUPPORT,
+	[HDR_HIST_REPORT_3] = REG_NOT_SUPPORT,
+	[HDR_HIST_READ_0] = REG_NOT_SUPPORT,
+	[HDR_HIST_READ_1] = REG_NOT_SUPPORT,
+	[HDR_OOTF_CTRL_0] = REG_NOT_SUPPORT,
+	[HDR_OOTF_CTRL_1] = REG_NOT_SUPPORT,
+	[HDR_OOTF_CTRL_2] = REG_NOT_SUPPORT,
+};
+
+static const u16 hdr_reg_table_mt6993[HDR_REG_MAX_COUNT] = {
+	[HDR_TOP] = 0x000,
+	[HDR_RELAY] = 0x004,
+	[HDR_INTSTA] = 0x00c,
+	[HDR_ENGSTA] = 0x010,
+	[HDR_SIZE_0] = 0x014,
+	[HDR_SIZE_1] = 0x018,
+	[HDR_SIZE_2] = 0x01c,
+	[HDR_HIST_CTRL_0] = 0x020,
+	[HDR_HIST_CTRL_1] = 0x024,
+	[HDR_HIST_CTRL_2] = 0x028,
+	[HDR_3x3_COEF_00] = 0x038,
+	[HDR_3x3_COEF_01] = 0x03c,
+	[HDR_3x3_COEF_02] = 0x040,
+	[HDR_3x3_COEF_03] = 0x044,
+	[HDR_3x3_COEF_04] = 0x048,
+	[HDR_3x3_COEF_05] = 0x04c,
+	[HDR_3x3_COEF_06] = 0x050,
+	[HDR_3x3_COEF_07] = 0x054,
+	[HDR_3x3_COEF_08] = 0x058,
+	[HDR_3x3_COEF_09] = 0x05c,
+	[HDR_3x3_COEF_10] = 0x060,
+	[HDR_3x3_COEF_11] = 0x064,
+	[HDR_3x3_COEF_12] = 0x068,
+	[HDR_3x3_COEF_13] = 0x06c,
+	[HDR_3x3_COEF_14] = 0x070,
+	[HDR_3x3_COEF_15] = 0x074,
+	[HDR_B_CHANNEL_NR] = 0x0D8,
+	[HDR_HIST_ADDR] = 0x0dc,
+	[HDR_HIST_DATA] = 0x0e0,
+	[HDR_A_LUMINANCE] = 0x0e4,
+	[HDR_GAIN_TABLE_0] = 0x0e8,
+	[HDR_GAIN_TABLE_1] = 0x0ec,
+	[HDR_GAIN_TABLE_2] = 0x0f0,
+	[HDR_LBOX_DET_4] = 0x104,
+	[HDR_CURSOR_CTRL] = 0x10c,
+	[HDR_CURSOR_POS] = 0x110,
+	[HDR_CURSOR_COLOR] = 0x114,
+	[HDR_TILE_POS] = 0x118,
+	[HDR_CURSOR_BUF0] = 0x11c,
+	[HDR_CURSOR_BUF1] = 0x120,
+	[HDR_CURSOR_BUF2] = 0x124,
+	[HDR_R2Y_00] = 0x128,
+	[HDR_R2Y_01] = 0x12c,
+	[HDR_R2Y_02] = 0x130,
+	[HDR_R2Y_03] = 0x134,
+	[HDR_R2Y_04] = 0x138,
+	[HDR_R2Y_05] = 0x13c,
+	[HDR_R2Y_06] = 0x140,
+	[HDR_R2Y_07] = 0x144,
+	[HDR_R2Y_08] = 0x148,
+	[HDR_R2Y_09] = 0x14c,
+	[HDR_Y2R_00] = 0x150,
+	[HDR_Y2R_01] = 0x154,
+	[HDR_Y2R_13] = 0x158,
+	[HDR_Y2R_02] = 0x15c,
+	[HDR_Y2R_03] = 0x160,
+	[HDR_Y2R_04] = 0x164,
+	[HDR_Y2R_05] = 0x168,
+	[HDR_Y2R_06] = 0x16c,
+	[HDR_Y2R_07] = 0x170,
+	[HDR_Y2R_08] = 0x174,
+	[HDR_Y2R_09] = 0x178,
+	[HDR_Y2R_10] = 0x17c,
+	[HDR_Y2R_11] = 0x180,
+	[HDR_Y2R_12] = 0x184,
+	[HDR_TONE_MAP_TOP] = 0x1b0,
+	[HDR_DEBUG] = 0x1e8,
+	[HDR_DUMMY0] = 0x1d4,
+	[HDR_DUMMY1] = 0x1d8,
+	[HDR_DUMMY2] = 0x1dc,
+	[HDR_EOTF_CTRL] = 0x0ec,
+	[HDR_SHADOW_CTRL] = 0x0f4,
+	[HDR_LUT_CTRL_0] = 0x18c,
+	[HDR_LUT_CTRL_1] = 0x190,
+	[HDR_LUT_CTRL_2] = 0x194,
+	[HDR_LUT_CTRL_3] = 0x198,
+	[HDR_LUT_CTRL_4] = 0x19c,
+	[HDR_LUT_CTRL_5] = 0x1a0,
+	[HDR_LUT_CTRL_6] = 0x1c8,
+	[HDR_HIST_REPORT_0] = 0x1b4,
+	[HDR_HIST_REPORT_1] = 0x1b8,
+	[HDR_HIST_REPORT_2] = 0x1bc,
+	[HDR_HIST_REPORT_3] = 0x1c0,
+	[HDR_HIST_READ_0] = 0x0dc,
+	[HDR_HIST_READ_1] = 0x0e0,
+	[HDR_OOTF_CTRL_0] = 0x1a4,
+	[HDR_OOTF_CTRL_1] = 0x1a8,
+	[HDR_OOTF_CTRL_2] = 0x1ac,
+};
 
 struct hdr_data {
 	u32 min_tile_width;
 	u16 cpr[MML_PIPE_CNT];
 	u16 gpr[MML_PIPE_CNT];
-	bool vcp_readback;
-};
-
-static const struct hdr_data mt6893_hdr_data = {
-	.min_tile_width = 16,
-	.cpr = {CMDQ_CPR_MML_PQ0_ADDR, CMDQ_CPR_MML_PQ1_ADDR},
-	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
-	.vcp_readback = false,
+	const u16 *reg_table;
+	u8 tile_loss;
+	u8 rb_mode;
+	bool vcp_readback;	/* WA: use vcp to replace gce readback */
+	bool enable_dummy;	/* WA: enable dummy to ignore fg out_mask */
+	bool two_curve;	/* mt6993 HW Change two curve array OOTF OETF*/
+	bool hdr_debug;	/* supported in mt6989 and afterwards */
+	u32 histogram_bin;
+	u32 *region_pq_default_ootf;
+	u32 *hdr_default_oetf;
+	u32 *region_pq_default_oetf;
 };
 
 static const struct hdr_data mt6983_hdr_data = {
 	.min_tile_width = 16,
 	.cpr = {CMDQ_CPR_MML_PQ0_ADDR, CMDQ_CPR_MML_PQ1_ADDR},
 	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
-	.vcp_readback = false,
-};
-
-static const struct hdr_data mt6879_hdr_data = {
-	.min_tile_width = 16,
-	.cpr = {CMDQ_CPR_MML_PQ0_ADDR, CMDQ_CPR_MML_PQ1_ADDR},
-	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
-	.vcp_readback = false,
+	.reg_table = hdr_reg_table_mt6983,
+	.tile_loss = 8,
+	.rb_mode = RB_EOF_MODE,
 };
 
 static const struct hdr_data mt6895_hdr_data = {
 	.min_tile_width = 16,
 	.cpr = {CMDQ_CPR_MML_PQ0_ADDR, CMDQ_CPR_MML_PQ1_ADDR},
 	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
-	.vcp_readback = false,
+	.reg_table = hdr_reg_table_mt6983,
+	.tile_loss = 8,
+	.rb_mode = RB_EOF_MODE,
+	.vcp_readback = true,
+};
+
+static const struct hdr_data mt6985_hdr_data = {
+	.min_tile_width = 16,
+	.cpr = {CMDQ_CPR_MML_PQ0_ADDR, CMDQ_CPR_MML_PQ1_ADDR},
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.reg_table = hdr_reg_table_mt6983,
+	.rb_mode = RB_EOF_MODE,
+};
+
+static const struct hdr_data mt6899_mmlt_hdr_data = {
+	.min_tile_width = 16,
+	.cpr = {CMDQ_CPR_MML0_PQ0_ADDR, CMDQ_CPR_MML0_PQ1_ADDR},
+	.gpr = {CMDQ_GPR_R12, CMDQ_GPR_R14},
+	.reg_table = hdr_reg_table_mt6983,
+	.rb_mode = RB_EOF_MODE,
+	.hdr_debug = true,
+};
+
+static const struct hdr_data mt6991_mmlt_hdr_data = {
+	.min_tile_width = 16,
+	.cpr = {CMDQ_CPR_MML0_PQ0_ADDR, CMDQ_CPR_MML0_PQ1_ADDR},
+	.gpr = {CMDQ_GPR_R12, CMDQ_GPR_R14},
+	.reg_table = hdr_reg_table_mt6983,
+	.rb_mode = RB_EOF_MODE,
+	.enable_dummy = true,
+	.hdr_debug = true,
+};
+
+static const struct hdr_data mt6991_mmlf_hdr_data = {
+	.min_tile_width = 16,
+	.cpr = {CMDQ_CPR_MML_PQ0_ADDR, CMDQ_CPR_MML_PQ1_ADDR},
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.reg_table = hdr_reg_table_mt6983,
+	.rb_mode = RB_EOF_MODE,
+	.enable_dummy = true,
+	.hdr_debug = true,
+};
+
+static const struct hdr_data mt6993_mmlt_hdr_data = {
+	.min_tile_width = 16,
+	.cpr = {CMDQ_CPR_MML0_PQ0_ADDR, CMDQ_CPR_MML0_PQ1_ADDR},
+	.gpr = {CMDQ_GPR_R12, CMDQ_GPR_R14},
+	.reg_table = hdr_reg_table_mt6993,
+	.rb_mode = RB_EOF_MODE,
+	.two_curve = true,
+	.histogram_bin = 128,
+	.hdr_debug = true,
+	.region_pq_default_ootf = region_pq_default_ootf_table_mt6993,
+	.hdr_default_oetf = hdr_default_oetf_table_mt6993,
+	.region_pq_default_oetf = region_pq_default_oetf_table_mt6993,
+};
+
+static const struct hdr_data mt6993_mmlf_hdr_data = {
+	.min_tile_width = 16,
+	.cpr = {CMDQ_CPR_MML_PQ0_ADDR, CMDQ_CPR_MML_PQ1_ADDR},
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.reg_table = hdr_reg_table_mt6993,
+	.rb_mode = RB_EOF_MODE,
+	.two_curve = true,
+	.histogram_bin = 128,
+	.hdr_debug = true,
+	.region_pq_default_ootf = region_pq_default_ootf_table_mt6993,
+	.hdr_default_oetf = hdr_default_oetf_table_mt6993,
+	.region_pq_default_oetf = region_pq_default_oetf_table_mt6993,
 };
 
 struct mml_comp_hdr {
 	struct mtk_ddp_comp ddp_comp;
 	struct mml_comp comp;
+	struct mml_dev *mml;
 	const struct hdr_data *data;
 	bool ddp_bound;
+	u8 pipe;
+	u8 out_idx;
+	u32 *gain_curve;
+	u16 event_eof;
+	u16 mutex_hint;
+	u32 jobid;
+	u32 cut_pos_x;
+	u32 crop_width;
+	u32 crop_height;
+	struct mml_pq_task *pq_task;
+	struct mml_pq_task *curve_pq_task;
+	bool dual;
+	bool dpc;
+	struct mml_comp *mmlsys_comp;
+	bool hist_cmd_done;
+	struct mutex hist_cmd_lock;
+	struct mml_pq_frame_data frame_data;
+	struct mml_pq_readback_buffer *hdr_hist[MML_PIPE_CNT];
+	struct cmdq_client *clts;
+	struct cmdq_pkt *hist_pkts[MML_PIPE_CNT];
+	struct workqueue_struct *hdr_curve_wq;
+	struct work_struct hdr_curve_task;
+	struct workqueue_struct *hdr_hist_wq;
+	struct work_struct hdr_hist_task;
+	u16 event_vcp_readback_done; /* specific to mt6895 */
 };
 
 enum hdr_label_index {
-	HDR_REUSE_LABEL = 0,
-	HDR_POLLGPR_0 = HDR_LABEL_CNT,
+	HDR_POLLGPR_0,
 	HDR_POLLGPR_1,
 	HDR_LABEL_TOTAL
 };
@@ -213,11 +593,18 @@ struct hdr_frame_data {
 	u16 labels[HDR_LABEL_TOTAL];
 	struct mml_reuse_array reuse_reg;
 	struct mml_reuse_array reuse_curve;
+	struct mml_reuse_array reuse_curve_ootf;
+	struct mml_reuse_array reuse_curve_oetf;
 	struct mml_reuse_offset offs_reg[HDR_LABEL_CNT_REG];
 	struct mml_reuse_offset offs_curve[HDR_LABEL_CNT_CURVE];
+	struct mml_reuse_offset offs_ootf[HDR_LABEL_CNT_OOTF];
+	struct mml_reuse_offset offs_oetf[HDR_LABEL_CNT_OETF];
 	bool is_hdr_need_readback;
 	bool config_success;
 };
+
+#define HDR_LABEL_CNT (HDR_LABEL_TOTAL + HDR_LABEL_CNT_REG + HDR_LABEL_CNT_CURVE + \
+		       HDR_LABEL_CNT_OOTF + HDR_LABEL_CNT_OETF)
 
 static inline struct hdr_frame_data *hdr_frm_data(struct mml_comp_config *ccfg)
 {
@@ -240,7 +627,11 @@ static s32 hdr_prepare(struct mml_comp *comp, struct mml_task *task,
 	hdr_frm->reuse_reg.offs_size = ARRAY_SIZE(hdr_frm->offs_reg);
 	hdr_frm->reuse_curve.offs = hdr_frm->offs_curve;
 	hdr_frm->reuse_curve.offs_size = ARRAY_SIZE(hdr_frm->offs_curve);
-	return 0;
+	hdr_frm->reuse_curve_ootf.offs = hdr_frm->offs_ootf;
+	hdr_frm->reuse_curve_ootf.offs_size = ARRAY_SIZE(hdr_frm->offs_ootf);
+	hdr_frm->reuse_curve_oetf.offs = hdr_frm->offs_oetf;
+	hdr_frm->reuse_curve_oetf.offs_size = ARRAY_SIZE(hdr_frm->offs_oetf);
+	return (s32)sizeof(*hdr_frm);
 }
 
 static s32 hdr_buf_prepare(struct mml_comp *comp, struct mml_task *task,
@@ -250,9 +641,11 @@ static s32 hdr_buf_prepare(struct mml_comp *comp, struct mml_task *task,
 	struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
 	s32 ret = 0;
 
-	mml_pq_msg("%s pipe_id[%d] engine_id[%d]", __func__,
-		   ccfg->pipe, comp->id);
-	mml_pq_trace_ex_begin("%s", __func__);
+	mml_pq_msg("%s pipe_id[%d] engine_id[%d] en_hdr[%d]", __func__,
+		   ccfg->pipe, comp->id,
+		   dest->pq_config.en_hdr);
+
+	mml_pq_trace_ex_begin("%s_%u", __func__, ccfg->pipe);
 	if (dest->pq_config.en_hdr)
 		ret = mml_pq_set_comp_config(task);
 	mml_pq_trace_ex_end();
@@ -265,41 +658,32 @@ static s32 hdr_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 			    struct tile_func_block *func,
 			    union mml_tile_data *data)
 {
-	struct mml_frame_config *cfg = task->config;
-	struct mml_frame_data *src = &cfg->info.src;
-	struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
-	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+	const struct mml_frame_config *cfg = task->config;
+	const struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
+	const struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+	bool relay_mode = !dest->pq_config.en_hdr;
 
-	data->hdr.relay_mode = dest->pq_config.en_hdr ? false : true;
-	data->hdr.min_width = hdr->data->min_tile_width;
-	func->init_func = tile_hdr_init;
-	func->for_func = tile_hdr_for;
-	func->data = data;
-
+	func->for_func = tile_crop_for;
 	func->enable_flag = dest->pq_config.en_hdr;
 
-	if ((cfg->info.dest_cnt == 1 ||
-	     !memcmp(&cfg->info.dest[0].crop,
-		     &cfg->info.dest[1].crop,
-		     sizeof(struct mml_crop))) &&
-	    (dest->crop.r.width != src->width ||
-	    dest->crop.r.height != src->height)) {
-		u32 in_crop_w, in_crop_h;
-
-		in_crop_w = dest->crop.r.width;
-		in_crop_h = dest->crop.r.height;
-		if (in_crop_w + dest->crop.r.left > src->width)
-			in_crop_w = src->width - dest->crop.r.left;
-		if (in_crop_h + dest->crop.r.top > src->height)
-			in_crop_h = src->height - dest->crop.r.top;
-		func->full_size_x_in = in_crop_w;
-		func->full_size_y_in = in_crop_h;
-	} else {
-		func->full_size_x_in = src->width;
-		func->full_size_y_in = src->height;
-	}
+	func->full_size_x_in = cfg->frame_in_hdr.width;
+	func->full_size_y_in = cfg->frame_in_hdr.height;
 	func->full_size_x_out = func->full_size_x_in;
 	func->full_size_y_out = func->full_size_y_in;
+
+	func->in_tile_width = 8191;
+	func->out_tile_width = 8191;
+	func->in_tile_height = 65535;
+	func->out_tile_height = 65535;
+
+	if (!relay_mode || cfg->info.dest_cnt > 1) {
+		func->type |= TILE_TYPE_CROP_EN;
+		if (hdr->data->tile_loss) {
+			func->l_tile_loss = hdr->data->tile_loss;
+			func->r_tile_loss = hdr->data->tile_loss;
+		}
+		func->in_min_width = hdr->data->min_tile_width;
+	}
 
 	return 0;
 }
@@ -320,19 +704,395 @@ static u32 hdr_get_label_count(struct mml_comp *comp, struct mml_task *task,
 	if (!dest->pq_config.en_hdr)
 		return 0;
 
-	return HDR_LABEL_TOTAL;
+	return HDR_LABEL_CNT;
 }
 
-static void hdr_init(struct cmdq_pkt *pkt, const phys_addr_t base_pa)
+static void hdr_init(struct mml_comp *comp, struct cmdq_pkt *pkt, const phys_addr_t base_pa)
 {
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+
 	/* Enable engine and shadow */
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_TOP, 0x100001, 0x00308001);
+	if (hdr->data->two_curve)
+		cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_TOP], 0x1, 0x1);
+	else
+		cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_TOP], 0x100001, 0x00308001);
 }
 
-static void hdr_relay(struct cmdq_pkt *pkt, const phys_addr_t base_pa,
-		      u32 relay)
+static void hdr_relay(struct mml_comp *comp, struct cmdq_pkt *pkt, const phys_addr_t base_pa,
+		      struct mml_frame_data *src, u32 relay, u32 is_timeout, bool is_sdr_path,
+		      struct mml_pq_param *pq_param , const struct mml_frame_dest *dest)
 {
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_RELAY, relay, U32_MAX);
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+	if (hdr->data->two_curve) {
+		if (is_timeout) {
+			if (is_sdr_path) {
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_TOP],
+					1 << 27 | 1 << 26 | 1 << 19 | 3 << 16  | 0 << 9 | 0 << 8 | 0 << 1 | 1 << 0,
+					0x0C0B0303);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_OOTF_CTRL_0],
+					3 << 7 | 0 << 2 | 1 << 1 | 1 << 0,
+					0x3FF);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_OOTF_CTRL_1],
+					11718 << 16 | 3483 << 0,
+					0xFFFFFFFF);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_OOTF_CTRL_2],
+					1183 << 0,
+					0xFFFF);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_EOTF_CTRL],
+					1 << 18 | 2 << 16 | 1024 << 0,
+					0x7FFFF);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_TONE_MAP_TOP],
+					0 << 0,
+					0x1);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_3x3_COEF_00],
+					0 << 2 | 1 << 1 | 0 << 0,
+					0xF);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_RELAY],
+					0,
+					0x1);
+				/* Y2R R2Y setting */
+				if (MML_FMT_IS_YUV(src->format)) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_00],
+						2508 << 16 | 746 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_01],
+						65126 << 16 | 253 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_02],
+						1794 << 16 | 64152 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_03],
+						63906 << 16 | 1794 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_04],
+						65372 << 0,
+						0xFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_05],
+						16384 << 16 | 2048 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_06],
+						0 << 16 | 16384 << 0,
+						0x7FFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_07],
+						0 << 16 | 0 << 0,
+						0x7FFF7FFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_08],
+						32767 << 16 | 32767 << 0,
+						0x7FFF7FFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_09],
+						32767 << 16 | 1 << 5 | 1 << 4 | 0 << 2 | 1 << 1 | 1 << 0,
+						0x7FFF007F);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_00],
+						0 << 16 | 9567 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_01],
+						9567 << 16 | 14728 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_02],
+						61159 << 16 | 63996 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_03],
+						17354 << 16 | 9567 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_04],
+						17354 << 0,
+						0xFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_05],
+						122809221 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_06],
+						122809221 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_07],
+						4248393744 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_08],
+						0 << 24 | 65536 << 0,
+						0x10FFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						128 << 8 | 1 << 6 | 1 << 5 | 2 << 2 | 1 << 1 | 1 << 0,
+						0xFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_10],
+						0 << 16 | 0 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_11],
+						9796608 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_12],
+						9796608 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_13],
+						65535 << 16 | 0 << 0,
+						0xFFFFFFFF);
+				} else {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_09],
+						0 << 0,
+						0x1);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						0 << 0,
+						0x1);
+				}
+				mml_pq_err("%s:%s, %s CSC setting and linear effect",
+					__func__,"sdr case timeout" ,
+					MML_FMT_IS_YUV(src->format) ? "YUV input" : "RGB input");
+			} else {
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_RELAY],
+					0 << 0,
+					0x1);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_TOP],
+					src->color.gamma == MML_GAMMA_SMPTEST2084 ?
+					1 << 27 | 1 << 19 | 0 << 16 | 0 << 1 | 1 << 0 :
+					0 << 27 | 0 << 19 | 1 << 16 | 0 << 1 | 1 << 0,
+					0x080b0003);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_OOTF_CTRL_0],
+					0 << 0,
+					0x1);
+				/* make HDR Fixed Linear effect with panel nist 400 from ALG*/
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_EOTF_CTRL],
+					1 << 18 | 2 << 16 |
+					(pq_param->current_panel_lum ?
+					(10000 * 1024) / (pq_param->current_panel_lum) * 1000 :
+					(10000 * 1024 / DEFAULT_PANEL_NITS)),
+					0x7FFFF);
+				cmdq_pkt_write(pkt,NULL,
+					base_pa + hdr->data->reg_table[HDR_TONE_MAP_TOP],
+					0,
+					0x1);
+				/* 3x3 coeff matrix */
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_3x3_COEF_00],
+					0,
+					0x1);
+				/* Y2R setting */
+				if ((src->color.ycbcr_enc == MML_YCBCR_ENC_BT709 ||
+					src->color.ycbcr_enc == MML_YCBCR_ENC_BT601 ||
+					src->color.ycbcr_enc == MML_YCBCR_ENC_BT2020) &&
+					src->color.color_range == MML_COLOR_RANGE_FULL &&
+					MML_FMT_IS_RGB(src->format)) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						1 << 1 | 0 << 0,
+						0x3);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_08],
+						0,
+						0x1000000);
+				} else if ((src->color.ycbcr_enc == MML_YCBCR_ENC_BT709 ||
+					src->color.ycbcr_enc == MML_YCBCR_ENC_BT601 ||
+					src->color.ycbcr_enc == MML_YCBCR_ENC_BT2020) &&
+					src->color.color_range == MML_COLOR_RANGE_LIMITED &&
+					MML_FMT_IS_RGB(src->format)) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_00],
+						0 << 16 | 9567 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_01],
+						0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_02],
+						0 << 16 | 9567 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_03],
+						0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_04],
+						9567,
+						0xFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_05],
+						9796608 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_06],
+						9796608 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_07],
+						9796608 << 0,
+						0xFFFFFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_08],
+						0 << 24 | 65536 << 0,
+						0x10FFFFF);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						0 << 5 | 1 << 1 | 1 << 0,
+						0x23);
+				} else if (
+					src->color.ycbcr_enc == MML_YCBCR_ENC_BT709 &&
+					src->color.color_range == MML_COLOR_RANGE_LIMITED &&
+					MML_FMT_IS_YUV(src->format)) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						1 << 5 | 2 << 2 | 1 << 1 | 1 << 0,
+						0x3F);
+				} else if (src->color.ycbcr_enc == MML_YCBCR_ENC_BT601 &&
+					src->color.color_range == MML_COLOR_RANGE_LIMITED &&
+					MML_FMT_IS_YUV(src->format)) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						1 << 5 | 3 << 2 | 1 << 1 | 1 << 0,
+						0x3F);
+				} else if (src->color.ycbcr_enc == MML_YCBCR_ENC_BT2020 &&
+					src->color.color_range == MML_COLOR_RANGE_LIMITED &&
+					MML_FMT_IS_YUV(src->format)) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						1 << 5 | 0 << 2 | 1 << 1 | 1 << 0,
+						0x3F);
+				} else if (src->color.ycbcr_enc == MML_YCBCR_ENC_BT2020_CON &&
+					src->color.color_range == MML_COLOR_RANGE_LIMITED &&
+					MML_FMT_IS_YUV(src->format)) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_Y2R_09],
+						1 << 5 | 1 << 2 | 1 << 1 | 1 << 0,
+						0x3F);
+				} else {
+					mml_pq_err("%s:%s, unexpected color space for Y2R setting",
+						__func__, "hdr case timeout");
+				}
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_Y2R_13],
+					65535 << 16 | 0 << 0,
+					0xFFFFFFFF);
+				/* R2Y setting */
+				if (dest->data.color.ycbcr_enc == MML_YCBCR_ENC_BT601) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_09],
+						1 << 4 | 2 << 2 | 1 << 1 | 1 << 0,
+						0x1F);
+				} else if (dest->data.color.ycbcr_enc == MML_YCBCR_ENC_BT709) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_09],
+						1 << 4 | 0 << 2 | 1 << 1 | 1 << 0,
+						0x1F);
+				} else if (dest->data.color.ycbcr_enc == MML_YCBCR_ENC_BT2020) {
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_R2Y_09],
+						1 << 4 | 1 << 2 | 1 << 1 | 1 << 0,
+						0x1F);
+				} else {
+					mml_pq_err("%s:%s, unexpected color space for R2Y setting",
+						__func__, "hdr case timeout");
+				}
+
+				mml_pq_err("%s:%s, %s CSC setting and linear effect",
+					__func__, "hdr case timeout",
+					MML_FMT_IS_YUV(src->format) ? "YUV input" : "RGB input");
+				mml_pq_err("%s:%s, panel nits %u hdr_video_mode %u",
+					__func__, "hdr case timeout",
+					pq_param->current_panel_lum,
+					pq_param->src_hdr_video_mode);
+				mml_pq_err("%s:%s, src gamut %u ycbcr_enc %u color_range %u gamma %u",
+					__func__, "hdr case timeout",
+					src->color.gamut,
+					src->color.ycbcr_enc,
+					src->color.color_range,
+					src->color.gamma);
+				mml_pq_err("%s:%s, dest gamut %u ycbcr_enc %u color_range %u gamma %u",
+					__func__, "hdr case timeout",
+					dest->data.color.gamut,
+					dest->data.color.ycbcr_enc,
+					dest->data.color.color_range,
+					dest->data.color.gamma);
+			}
+		} else {
+			if(relay) {
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_TOP],
+					1 << 1,
+					0x2);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_RELAY],
+					0,
+					0x1);
+			} else {
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_TOP],
+					0 << 1,
+					0x2);
+				cmdq_pkt_write(pkt, NULL,
+					base_pa + hdr->data->reg_table[HDR_RELAY],
+					0,
+					0x1);
+			}
+		}
+	} else
+		cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_RELAY], relay, U32_MAX);
+	mml_pq_msg("%s: relay = %d, timeout = %d\n", __func__, relay, is_timeout);
+}
+
+static void hdr_disable_curve(struct mml_comp *comp, struct cmdq_pkt *pkt,
+	struct mml_frame_data *src, const phys_addr_t base_pa)
+{
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+
+	cmdq_pkt_write(pkt, NULL,
+		base_pa + hdr->data->reg_table[HDR_TONE_MAP_TOP], 0x0, 0x1);
+	cmdq_pkt_write(pkt, NULL,
+		base_pa + hdr->data->reg_table[HDR_TOP], 0x0, 0x08080000);
+	cmdq_pkt_write(pkt, NULL,
+		base_pa + hdr->data->reg_table[HDR_3x3_COEF_00], 0x0, 0x1);
+	if (hdr->data->two_curve) {
+		/* disable ootf curve  */
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_OOTF_CTRL_0], 0x0, 0x1);
+	} else {
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_B_CHANNEL_NR], 0x0, 0x1);
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_A_LUMINANCE], 0x0, 0x1);
+	}
+	// RGB In, enable R2Y, disable Y2R
+	//TODO: Add R2Y matrix detail setting
+	if(MML_FMT_IS_RGB(src->format)) {
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_R2Y_09], 0x1, 0x1);
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_Y2R_09], 0x0, 0x1);
+	}
 }
 
 static s32 hdr_config_init(struct mml_comp *comp, struct mml_task *task,
@@ -340,7 +1100,7 @@ static s32 hdr_config_init(struct mml_comp *comp, struct mml_task *task,
 {
 	mml_pq_msg("%s pipe_id[%d] engine_id[%d]", __func__, ccfg->pipe, comp->id);
 
-	hdr_init(task->pkts[ccfg->pipe], comp->base_pa);
+	hdr_init(comp, task->pkts[ccfg->pipe], comp->base_pa);
 
 	return 0;
 }
@@ -351,6 +1111,166 @@ static struct mml_pq_comp_config_result *get_hdr_comp_config_result(
 	return task->pq_task->comp_config.result;
 }
 
+static s32 hdr_hist_ctrl(struct mml_comp *comp, struct mml_task *task,
+			    struct mml_comp_config *ccfg,
+			    struct mml_pq_comp_config_result *result)
+{
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+	struct mml_frame_config *cfg = task->config;
+
+	if (IS_ERR_OR_NULL(task) || IS_ERR_OR_NULL(task->pq_task)) {
+		mml_err("%s task or pq_task is NULL", __func__);
+		return 0;
+	}
+
+	mml_pq_ir_log("%s jobid[%d] pipe_id[%d] engine_id[%d]",
+		__func__, task->job.jobid, ccfg->pipe, comp->id);
+
+	mml_pq_set_hdr_status(task->pq_task, ccfg->node->out_idx);
+
+	if (result->is_hdr_need_readback &&
+		task->pq_task->read_status.hdr_comp == MML_PQ_HIST_IDLE) {
+		if (hdr->hist_pkts[ccfg->pipe]) {
+
+			hdr->pq_task = task->pq_task;
+			mml_pq_get_pq_task(hdr->pq_task);
+
+			hdr->frame_data.size_info.out_rotate[ccfg->node->out_idx] =
+				cfg->out_rotate[ccfg->node->out_idx];
+			memcpy(&hdr->frame_data.pq_param, task->pq_param,
+				MML_MAX_OUTPUTS * sizeof(struct mml_pq_param));
+			memcpy(&hdr->frame_data.info, &task->config->info,
+				sizeof(struct mml_frame_info));
+			memcpy(&hdr->frame_data.frame_out, &task->config->frame_out,
+				MML_MAX_OUTPUTS * sizeof(struct mml_frame_size));
+			memcpy(&hdr->frame_data.size_info.frame_in_crop_s[0],
+				&cfg->frame_in_crop[0],	MML_MAX_OUTPUTS * sizeof(struct mml_crop));
+
+			hdr->frame_data.size_info.crop_size_s.width =
+				cfg->frame_in_hdr.width;
+			hdr->frame_data.size_info.crop_size_s.height=
+				cfg->frame_in_hdr.height;
+			hdr->frame_data.size_info.frame_size_s.width = cfg->frame_in.width;
+			hdr->frame_data.size_info.frame_size_s.height = cfg->frame_in.height;
+			hdr->jobid = task->job.jobid;
+
+			if (task->config->dual)
+				hdr->cut_pos_x = cfg->hist_div[ccfg->tile_eng_idx];
+			else
+				hdr->cut_pos_x = task->config->frame_in_hdr.width;
+
+			hdr->crop_height = task->config->frame_in_hdr.height;
+			hdr->crop_width = task->config->frame_in_hdr.width;
+			hdr->pipe = ccfg->pipe;
+			hdr->out_idx = ccfg->node->out_idx;
+
+			if (!(hdr->hdr_hist[ccfg->pipe]))
+				mml_pq_get_readback_buffer(task, ccfg->pipe,
+					&(hdr->hdr_hist[ccfg->pipe]));
+			hdr->hist_pkts[ccfg->pipe]->no_irq = task->config->dpc;
+
+			if (hdr->data->rb_mode == RB_EOF_MODE) {
+				mml_clock_lock(task->config->mml);
+				call_hw_op(task->config->path[0]->mmlsys,
+					mminfra_pw_enable);
+				call_hw_op(task->config->path[0]->mmlsys,
+					pw_enable, task->config->info.mode, false);
+				mml_msg_dpc("%s dpc exception flow on", __func__);
+				mml_dpc_exc_keep(task->config->mml, comp->sysid);
+				call_hw_op(comp, clk_enable);
+				mml_clock_unlock(task->config->mml);
+				mml_lock_wake_lock(hdr->mml, true);
+				hdr->dpc = task->config->dpc;
+				hdr->mmlsys_comp =
+					task->config->path[0]->mmlsys;
+			}
+
+			queue_work(hdr->hdr_hist_wq, &hdr->hdr_hist_task);
+		}
+	}
+	mml_pq_ir_log("%s end jobid[%d] pipe_id[%d] engine_id[%d]",
+		__func__, task->job.jobid, ccfg->pipe, comp->id);
+	return 0;
+}
+
+static s32 hdr_write_two_curve(struct mml_comp *comp, struct mml_task *task,
+			    struct mml_comp_config *ccfg, u32 *ootf_curve, u32 *oetf_curve, u32 update_curve)
+{
+	struct mml_frame_config *cfg = task->config;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct hdr_frame_data *hdr_frm = hdr_frm_data(ccfg);
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+	const phys_addr_t base_pa = comp->base_pa;
+	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
+	struct mml_pipe_cache *cache = &cfg->cache[ccfg->pipe];
+	u32 i = 0;
+	/* disable ping-pong (reg_lut_ping_pong_en) so not care reg_lut_update*/
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_6], 1 << 0, 0x1);
+	/* set HDR_LUT_CTRL_0 reg_lut_init_addr = 0, reg_lut_load_en = 1, and reg_lut_fast_md = 1*/
+	/* reg_lut_sel = 0 reg_lut_wd_dup_md = 0 need to check*/
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_0],
+			(0 << 8) | (0 << 5) | (0 << 3) | (1 << 2) | (1 << 0), U32_MAX);
+	if (update_curve & 1) {
+		for (i = 0; i < HDR_OOTF_NUM - 1; i+=8) {
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_1],
+				(ootf_curve[i + 7] << 16) | (ootf_curve[i + 6]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_ootf);
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_2],
+				(ootf_curve[i + 5] << 16) | (ootf_curve[i + 4]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_ootf);
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_3],
+				(ootf_curve[i + 3] << 16) | (ootf_curve[i + 2]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_ootf);
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_4],
+				(ootf_curve[i + 1] << 16) | (ootf_curve[i + 0]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_ootf);
+		}
+		mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_4],
+			ootf_curve[512], U32_MAX, reuse, cache, &hdr_frm->reuse_curve_ootf);
+	}
+	/* set lut_load_en = 0*/
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_0], 0 << 0, 0x1);
+	/* set HDR_LUT_CTRL_0 reg_lut_init_addr = 0, reg_lut_load_en = 1, and reg_lut_fast_md = 1*/
+	/* reg_lut_sel = 1*/
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_0],
+		(0 << 8) | (1 << 5) | (1 << 3) | (1 << 2) | (1 << 0), U32_MAX);
+	if (update_curve & 2) {
+		for (i = 0; i < HDR_OETF_NUM - 1; i+=8) {
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_1],
+				(oetf_curve[i + 7] << 16) | (oetf_curve[i + 6]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_oetf);
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_2],
+				(oetf_curve[i + 5] << 16) | (oetf_curve[i + 4]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_oetf);
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_3],
+				(oetf_curve[i + 3] << 16) | (oetf_curve[i + 2]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_oetf);
+			mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_4],
+				(oetf_curve[i + 1] << 16) | (oetf_curve[i + 0]), U32_MAX, reuse, cache,
+				&hdr_frm->reuse_curve_oetf);
+		}
+		mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_4],
+			oetf_curve[512], U32_MAX, reuse, cache, &hdr_frm->reuse_curve_oetf);
+	}
+	/* set lut_load_en = 0*/
+	//cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_0], 0 << 0, 0x1);
+	/* reg_lut_update = 1*/
+	//cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_6], 1 << 1, 0x2);
+	return 0;
+}
+
+static inline void hdr_print_reuse_array(struct mml_reuse_array *reuse_array, const char *name)
+{
+	u32 i;
+
+	for (i = 0; i < reuse_array->idx; i++)
+		mml_msg("%s offs %u reuse label %u step %u cnt %u",
+			name, i,
+			reuse_array->offs[i].label_idx,
+			reuse_array->offs[i].offset,
+			reuse_array->offs[i].cnt);
+}
+
 static s32 hdr_config_frame(struct mml_comp *comp, struct mml_task *task,
 			    struct mml_comp_config *ccfg)
 {
@@ -358,89 +1278,221 @@ static s32 hdr_config_frame(struct mml_comp *comp, struct mml_task *task,
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
 
 	struct hdr_frame_data *hdr_frm = hdr_frm_data(ccfg);
-	struct mml_frame_data *src = &cfg->info.src;
 	const struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
 	const phys_addr_t base_pa = comp->base_pa;
+	struct mml_frame_data *src = &cfg->info.src;
 	struct mml_pq_comp_config_result *result;
 	struct mml_pq_reg *regs;
 	u32 *curve;
+	u32 *ootf_curve;
+	u32 *oetf_curve;
+	u32 update_curve;
 	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
 	struct mml_pipe_cache *cache = &cfg->cache[ccfg->pipe];
-	s32 ret;
+	s32 ret = 0;
 	u32 i;
+	s8 mode = task->config->info.mode;
+	bool is_sdr_path = dest->pq_config.en_region_pq || dest->pq_config.en_cv_based_sdr;
 
-	mml_pq_msg("%s pipe_id[%d] engine_id[%d] en_hdr[%d]", __func__,
-		ccfg->pipe, comp->id, dest->pq_config.en_hdr);
+	mml_pq_msg("%s pipe_id[%d] engine_id[%d] en_hdr[%d] mode[%d] pkt[%p] is_sdr_path[%d]",
+		__func__, ccfg->pipe, comp->id, dest->pq_config.en_hdr, mode, pkt, is_sdr_path);
 
-	if (MML_FMT_10BIT(src->format) || MML_FMT_10BIT(dest->data.format))
-		cmdq_pkt_write(pkt, NULL, base_pa + HDR_TOP,
-			3 << 28, 0x30000000);
-	else
-		cmdq_pkt_write(pkt, NULL, base_pa + HDR_TOP,
-			1 << 28, 0x30000000);
+	/* clear event */
+	if (hdr->event_eof)
+		cmdq_pkt_clear_event(pkt, hdr->event_eof);
+
+	/* Enable 10-bit output by default
+	 * cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_TOP], 3 << 28, 0x30000000);
+	 */
+
+	if (hdr->data->enable_dummy && !dest->pq_config.en_fg) {
+		cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_DUMMY1],
+			1, U32_MAX);
+	}
 
 	if (!dest->pq_config.en_hdr) {
 		/* relay mode */
-		hdr_relay(pkt, base_pa, 0x1);
+		hdr_relay(comp, pkt, base_pa, src, 0x1, 0x0, is_sdr_path,
+			&task->pq_param[ccfg->node->out_idx], dest);
 		return 0;
 	}
-	hdr_relay(pkt, base_pa, 0x0);
 
-	ret = mml_pq_get_comp_config_result(task, CONFIG_FRAME_WAIT_TIME_MS);
+	hdr_relay(comp, pkt, base_pa, src, 0x0, 0x0, is_sdr_path,
+		&task->pq_param[ccfg->node->out_idx], dest);
 
-	if (ret) {
-		mml_pq_comp_config_clear(task);
-		mml_pq_err("%s get hdr param timeout: %d in %dms",
-			__func__, ret, CONFIG_FRAME_WAIT_TIME_MS);
-		ret = -ETIMEDOUT;
-	}
+	do {
+		if ((mml_pq_debug_mode & MML_PQ_FORCE_TIMEOUT_DBG) ||
+			mml_pq_get_comp_config_result(task, HDR_WAIT_TIMEOUT_MS)) {
+			mml_pq_comp_config_clear(task);
+			hdr_frm->config_success = false;
+			if (!hdr->data->tile_loss) {
+				hdr_relay(comp, pkt, base_pa, src, 0x1, 0x1, is_sdr_path,
+					&task->pq_param[ccfg->node->out_idx], dest);
+				if (hdr->data->two_curve && mml_isdc(mode)) {
+					if (is_sdr_path) {
+						hdr_write_two_curve(comp, task, ccfg,
+							hdr->data->region_pq_default_ootf,
+							hdr->data->region_pq_default_oetf, 3);
+					} else {
+						hdr_write_two_curve(comp, task, ccfg,
+							NULL,
+							hdr->data->hdr_default_oetf, 2);
+					}
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_LUT_CTRL_0],
+						0 << 0, 0x1);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_LUT_CTRL_6],
+						1 << 1, 1 << 1);
+				}
+			} else {
+				hdr_disable_curve(comp, pkt, src, base_pa);
+			}
+			ret = -ETIMEDOUT;
+			mml_pq_err("%s: %s hdr param timeout: %d in %dms", __func__,
+				(mml_pq_debug_mode & MML_PQ_FORCE_TIMEOUT_DBG) ? "simulate" : "get",
+				ret, HDR_WAIT_TIMEOUT_MS);
+			goto exit;
+		}
 
-	result = get_hdr_comp_config_result(task);
-	if (!result) {
-		mml_pq_err("%s: not get result from user lib", __func__);
-		ret = -EBUSY;
-		hdr_frm->config_success = false;
-		goto err;
-	}
-
-	if (!result->hdr_reg_cnt) {
-		hdr_frm->config_success = false;
-		mml_pq_err("%s: not get correct reg count", __func__);
-		hdr_relay(pkt, base_pa, 0x1);
-		goto err;
-	}
+		result = get_hdr_comp_config_result(task);
+		if (!result) {
+			hdr_frm->config_success = false;
+			if (!hdr->data->tile_loss) {
+				hdr_relay(comp, pkt, base_pa, src, 0x1, 0x1, is_sdr_path,
+					&task->pq_param[ccfg->node->out_idx], dest);
+				if (hdr->data->two_curve && mml_isdc(mode)) {
+					if (is_sdr_path) {
+						hdr_write_two_curve(comp, task, ccfg,
+							hdr->data->region_pq_default_ootf,
+							hdr->data->region_pq_default_oetf, 3);
+					} else {
+						hdr_write_two_curve(comp, task, ccfg,
+							NULL,
+							hdr->data->hdr_default_oetf, 2);
+					}
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_LUT_CTRL_0],
+						0 << 0, 0x1);
+					cmdq_pkt_write(pkt, NULL,
+						base_pa + hdr->data->reg_table[HDR_LUT_CTRL_6],
+						1 << 1, 1 << 1);
+				}
+			} else {
+				hdr_disable_curve(comp, pkt, src, base_pa);
+			}
+			mml_pq_err("%s: not get result from user lib", __func__);
+			ret = -EBUSY;
+			goto exit;
+		}
+	} while ((mml_pq_debug_mode & MML_PQ_SET_TEST) && result->is_set_test);
 
 	regs = result->hdr_regs;
 	curve = result->hdr_curve;
+	ootf_curve = result->hdr_ootf;
+	oetf_curve = result->hdr_oetf;
+	update_curve = result->update_curve;
 
 	/* TODO: use different regs */
 	mml_pq_msg("%s:config hdr regs, count: %d", __func__, result->hdr_reg_cnt);
 	for (i = 0; i < result->hdr_reg_cnt; i++) {
-		mml_write_array(pkt, base_pa + regs[i].offset, regs[i].value,
+		mml_write_array(comp->id, pkt, base_pa + regs[i].offset, regs[i].value,
 			regs[i].mask, reuse, cache, &hdr_frm->reuse_reg);
 		mml_pq_msg("[hdr][config][%x] = %#x mask(%#x)",
 			regs[i].offset, regs[i].value, regs[i].mask);
 	}
+	hdr_print_reuse_array(&hdr_frm->reuse_reg, "regs");
 
-	for (i = 0; i < HDR_CURVE_NUM; i += 2) {
-		mml_write_array(pkt, base_pa + HDR_GAIN_TABLE_1, curve[i],
-			U32_MAX, reuse, cache, &hdr_frm->reuse_curve);
-		mml_write_array(pkt, base_pa + HDR_GAIN_TABLE_2, curve[i + 1],
-			U32_MAX, reuse, cache, &hdr_frm->reuse_curve);
+	if (mml_isdc(mode)) {
+		if (hdr->data->two_curve) {
+			hdr_write_two_curve(comp, task, ccfg, ootf_curve, oetf_curve, update_curve);
+			hdr_print_reuse_array(&hdr_frm->reuse_curve_ootf, "ootf");
+			hdr_print_reuse_array(&hdr_frm->reuse_curve_oetf, "oetf");
+		} else {
+			for (i = 0; i < HDR_CURVE_NUM; i += 2) {
+				mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_GAIN_TABLE_1],
+					curve[i], U32_MAX, reuse, cache, &hdr_frm->reuse_curve);
+				mml_write_array(comp->id, pkt, base_pa + hdr->data->reg_table[HDR_GAIN_TABLE_2],
+					curve[i + 1], U32_MAX, reuse, cache, &hdr_frm->reuse_curve);
+			}
+			hdr_print_reuse_array(&hdr_frm->reuse_curve, "curves");
+		}
+	} else if (mode == MML_MODE_DDP_ADDON || mode == MML_MODE_DIRECT_LINK) {
+		hdr->curve_pq_task = task->pq_task;
+		hdr->dual = cfg->dual;
+		hdr->pipe = ccfg->pipe;
+		memcpy(hdr->gain_curve, &curve[0], sizeof(u32)*HDR_CURVE_NUM);
+
+		if (!hdr->clts) {
+			hdr->clts = mml_get_cmdq_clt(cfg->mml,
+				ccfg->pipe + GCE_THREAD_START);
+			if (!hdr->clts)
+				mml_pq_err("%s cmdq client get failed", __func__);
+		}
+
+		if ((!hdr->hist_pkts[ccfg->pipe] && hdr->clts))
+			hdr->hist_pkts[ccfg->pipe] = cmdq_pkt_create(hdr->clts);
+
+		if (!hdr->hist_pkts[ccfg->pipe] || !hdr->clts) {
+			mml_pq_err("%s pkt or clits get failed", __func__);
+			complete_all(&hdr->curve_pq_task->hdr_curve_ready[hdr->pipe]);
+			goto jump_cmd;
+		}
+
+		if (!hdr->hist_pkts[ccfg->pipe]->dev) {
+			mml_pq_err("%s pkt dev get failed", __func__);
+			complete_all(&hdr->curve_pq_task->hdr_curve_ready[hdr->pipe]);
+			goto jump_cmd;
+		}
+
+		queue_work(hdr->hdr_curve_wq, &hdr->hdr_curve_task);
+		hdr_hist_ctrl(comp, task, ccfg, result);
 	}
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_HIST_ADDR, 1 << 8, 1 << 8);
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_HIST_CTRL_2, 1 << 31, 1 << 31);
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_GAIN_TABLE_0, 1 << 11, 1 << 11);
+
+	/* check mml reuse array for safe */
+	if (hdr_frm->reuse_reg.idx + hdr_frm->reuse_curve.idx +
+		hdr_frm->reuse_curve_ootf.idx + hdr_frm->reuse_curve_oetf.idx >
+		HDR_LABEL_CNT)
+		mml_pq_err("%s reuse count reuse_reg %u reuse_curve %u ootf %u oetf %u overflow",
+			__func__, hdr_frm->reuse_reg.idx, hdr_frm->reuse_curve.idx,
+			hdr_frm->reuse_curve_ootf.idx, hdr_frm->reuse_curve_oetf.idx);
+
+	if (hdr->data->two_curve) {
+		/* userspace already setted*/
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_CTRL_2], 1 << 26, 1 << 26);
+	} else {
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_ADDR], 1 << 8, 1 << 8);
+	}
+	cmdq_pkt_write(pkt, NULL,
+		base_pa + hdr->data->reg_table[HDR_HIST_CTRL_2], 1 << 31, 1 << 31);
+
+	if (mml_isdc(mode)) {
+		if (hdr->data->two_curve) {
+			/* set lut_load_en = 0*/
+			cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_LUT_CTRL_0], 0 << 0, 0x1);
+			cmdq_pkt_write(pkt, NULL,
+				base_pa + hdr->data->reg_table[HDR_LUT_CTRL_6], 1 << 1, 1 << 1);
+		} else {
+			cmdq_pkt_write(pkt, NULL,
+				base_pa + hdr->data->reg_table[HDR_GAIN_TABLE_0], 1 << 11, 1 << 11);
+		}
+	}
+
 	mml_pq_msg("%s is_hdr_need_readback[%d] reuses count %u %u",
 		__func__, result->is_hdr_need_readback,
 		hdr_frm->reuse_reg.idx,
 		hdr_frm->reuse_curve.idx);
+
+jump_cmd:
 	hdr_frm->is_hdr_need_readback = result->is_hdr_need_readback;
 	hdr_frm->config_success = true;
 
 	return 0;
 
-err:
+exit:
 	return ret;
 }
 
@@ -451,10 +1503,11 @@ static s32 hdr_config_tile(struct mml_comp *comp, struct mml_task *task,
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
 	const phys_addr_t base_pa = comp->base_pa;
 	struct hdr_frame_data *hdr_frm = hdr_frm_data(ccfg);
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
 
 	const struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
 	struct mml_tile_engine *tile = config_get_tile(cfg, ccfg, idx);
-	u16 tile_cnt = cfg->tile_output[ccfg->pipe]->tile_cnt;
+	u16 tile_cnt = cfg->frame_tile[ccfg->pipe]->tile_cnt;
 	u32 hdr_input_w;
 	u32 hdr_input_h;
 	u32 hdr_crop_xs;
@@ -477,29 +1530,37 @@ static s32 hdr_config_tile(struct mml_comp *comp, struct mml_task *task,
 	hdr_crop_ys = tile->out.ys - tile->in.ys;
 	hdr_crop_ye = tile->out.ye - tile->in.ys;
 
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_TILE_POS,
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_TILE_POS],
 		(tile->out.ys << 16) + tile->out.xs, U32_MAX);
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_SIZE_0,
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_SIZE_0],
 		(hdr_input_h << 16) + hdr_input_w, U32_MAX);
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_SIZE_1,
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_SIZE_1],
 		(hdr_crop_xe << 16) + hdr_crop_xs, U32_MAX);
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_SIZE_2,
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_SIZE_2],
 		(hdr_crop_ye << 16) + hdr_crop_ys, U32_MAX);
 
-	mml_pq_msg("%s %d: [input] [xs, xe] = [%d, %d], [ys, ye] = [%d, %d]",
-			__func__, idx, tile->in.xs, tile->in.xe, tile->in.ys, tile->in.ye);
+
+	mml_pq_msg("%s %d: [input] jobid[%d] [xs, xe] = [%d, %d], [ys, ye] = [%d, %d]",
+			__func__, idx, task->job.jobid, tile->in.xs, tile->in.xe,
+			tile->in.ys, tile->in.ye);
+
 	mml_pq_msg("%s %d: [output] [xs, xe] = [%d, %d], [ys, ye] = [%d, %d]",
 			__func__, idx, tile->out.xs, tile->out.xe, tile->out.ys,
 			tile->out.ye);
+
+	mml_pq_msg("%s %d: jobid[%d] en_hdr[%d], hist_div[%d] out_hist_xs[%d] pipe[%d]",
+			__func__, idx, task->job.jobid, dest->pq_config.en_hdr,
+			cfg->hist_div[ccfg->tile_eng_idx], hdr_frm->out_hist_xs,
+			ccfg->pipe);
 
 	if (!dest->pq_config.en_hdr)
 		return 0;
 
 	if (!idx) {
 		if (task->config->dual)
-			hdr_frm->cut_pos_x = dest->crop.r.width / 2;
+			hdr_frm->cut_pos_x = cfg->hist_div[ccfg->tile_eng_idx];
 		else
-			hdr_frm->cut_pos_x = dest->crop.r.width;
+			hdr_frm->cut_pos_x = task->config->frame_in_hdr.width;
 		if (ccfg->pipe)
 			hdr_frm->out_hist_xs = hdr_frm->cut_pos_x;
 	}
@@ -513,14 +1574,28 @@ static s32 hdr_config_tile(struct mml_comp *comp, struct mml_task *task,
 	else
 		hdr_hist_end_x = tile->out.xe - tile->in.xs;
 
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_HIST_CTRL_0, hdr_hist_begin_x, 0x0000ffff);
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_HIST_CTRL_1, hdr_hist_end_x, 0x0000ffff);
+	if (tile->in.xs + hdr_hist_begin_x > tile->in.xe)
+		hdr_hist_begin_x = tile->in.xe - tile->in.xs;
+	if (hdr_hist_end_x < hdr_hist_begin_x)
+		hdr_hist_end_x = hdr_hist_begin_x;
 
+	if (hdr->data->two_curve) {
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_CTRL_0],
+			((hdr_crop_ye * 1/8) << 16) + hdr_hist_begin_x, U32_MAX);
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_CTRL_1],
+			((hdr_crop_ye * 7/8) << 16) + hdr_hist_end_x, U32_MAX);
+	} else {
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_CTRL_0], hdr_hist_begin_x, 0x0000ffff);
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_CTRL_1], hdr_hist_end_x, 0x0000ffff);
+	}
+
+	/* for n+1 tile*/
 	if (tile_cnt == 1) {
-		if (task->config->dual && ccfg->pipe)
-			hdr_frm->out_hist_xs = tile->in.xs + hdr_hist_end_x + 1;
-		else
-			hdr_frm->out_hist_xs = tile->out.xe + 1;
+		hdr_frm->out_hist_xs = 0;
 		hdr_first_tile = 1;
 		hdr_last_tile = 1;
 	} else if (!idx) {
@@ -543,16 +1618,24 @@ static s32 hdr_config_tile(struct mml_comp *comp, struct mml_task *task,
 		hdr_last_tile = 0;
 	}
 
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_TOP,
-		      (hdr_first_tile << 5) | (hdr_last_tile << 6), 0x00000060);
-	cmdq_pkt_write(pkt, NULL, base_pa + HDR_HIST_ADDR, (hdr_first_tile << 9), 0x00000200);
+	task->pq_task->hdr_readback.readback_data.cut_pos_x =
+		hdr_frm->cut_pos_x;
 
-	mml_pq_msg("%s %d: hdr_hist_begin_x[%d] hdr_hist_end_x[%d] out_hist_xs[%d]",
-		__func__, idx, hdr_hist_begin_x, hdr_hist_end_x,
+	cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_TOP],
+		(hdr_first_tile << 5) | (hdr_last_tile << 6), 0x00000060);
+	if (!hdr->data->two_curve)
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_ADDR], (hdr_first_tile << 9), 0x00000200);
+
+	mml_pq_msg("%s %d: jobid[%d] hdr_hist_begin_x[%d] hdr_hist_end_x[%d] out_hist_xs[%d]",
+		__func__, idx, task->job.jobid, hdr_hist_begin_x, hdr_hist_end_x,
 		hdr_frm->out_hist_xs);
-	mml_pq_msg("%s %d: hdr_first_tile[%d] hdr_last_tile[%d] out_hist_xs[%d] cut_pos_x[%d]",
-		__func__, idx, hdr_first_tile, hdr_last_tile,
-		hdr_frm->out_hist_xs, hdr_frm->cut_pos_x);
+	mml_pq_msg("%s %d: jobid[%d] hdr_first_tile[%d] hdr_last_tile[%d]",
+		__func__, idx, task->job.jobid, hdr_first_tile, hdr_last_tile);
+
+	mml_pq_msg("%s %d: jobid[%d] out_hist_xs[%d] cut_pos_x[%d]",
+		__func__, idx, task->job.jobid,	hdr_frm->out_hist_xs,
+		hdr_frm->cut_pos_x);
 
 	return 0;
 }
@@ -585,22 +1668,24 @@ static void hdr_readback_vcp(struct mml_comp *comp, struct mml_task *task,
 		task->pq_task->hdr_hist[pipe]->va =
 			cmdq_get_vcp_buf(engine, &(task->pq_task->hdr_hist[pipe]->pa));
 
-		mml_pq_rb_msg("%s hdr_hist[%p] pipe[%d] hdr_hist_va[%p] hdr_hist_pa[%llx]",
+		mml_pq_rb_msg("%s hdr_hist[%p] pipe[%d] hdr_hist_va[%p] hdr_hist_pa[%pad]",
 			__func__, task->pq_task->hdr_hist[pipe], pipe,
 			task->pq_task->hdr_hist[pipe]->va,
-			task->pq_task->hdr_hist[pipe]->pa);
+			&task->pq_task->hdr_hist[pipe]->pa);
 	}
 
 	mml_pq_get_vcp_buf_offset(task, MML_PQ_HDR0+pipe, task->pq_task->hdr_hist[pipe]);
 
 	cmdq_vcp_enable(true);
 
+	cmdq_pkt_acquire_event(pkt, hdr->event_vcp_readback_done);
 	cmdq_pkt_readback(pkt, engine, task->pq_task->hdr_hist[pipe]->va_offset,
 		HDR_HIST_NUM, gpr,
 		&reuse->labels[reuse->label_idx],
 		&hdr_frm->polling_reuse);
+	cmdq_pkt_clear_event(pkt, hdr->event_vcp_readback_done);
 
-	add_reuse_label(reuse, &hdr_frm->labels[HDR_POLLGPR_0],
+	mml_add_reuse_label(comp->id, reuse, &hdr_frm->labels[HDR_POLLGPR_0],
 		task->pq_task->hdr_hist[pipe]->va_offset);
 }
 
@@ -634,13 +1719,23 @@ static void hdr_readback_cmdq(struct mml_comp *comp, struct mml_task *task,
 		return;
 	}
 
+	/* reg_hdr_hist_rb_en = 1, reg_hdr_hist_fast_md = 1, reg_hdr_hist_sram_ini_addr = 0 */
+	if (hdr->data->two_curve) {
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_READ_0], (0 << 5) | (1 << 3) | (1 << 2) |
+				(0 << 1), 0xFEE);
+	}
+
 	pa = task->pq_task->hdr_hist[pipe]->pa;
 
 	/* readback to this pa */
-	mml_assign(pkt, idx_out, (u32)pa,
+	mml_assign(comp->id, pkt, idx_out, (u32)pa,
 		reuse, cache, &hdr_frm->labels[HDR_POLLGPR_0]);
-	mml_assign(pkt, idx_out + 1, (u32)(pa >> 32),
+	mml_assign(comp->id, pkt, idx_out + 1, (u32)DO_SHIFT_RIGHT(pa, 32),
 		reuse, cache, &hdr_frm->labels[HDR_POLLGPR_1]);
+
+	if (hdr->event_eof)
+		cmdq_pkt_wfe(pkt, hdr->event_eof);
 
 	/* counter init to 0 */
 	cmdq_pkt_assign_command(pkt, idx_counter, 0);
@@ -650,11 +1745,14 @@ static void hdr_readback_cmdq(struct mml_comp *comp, struct mml_task *task,
 	begin_pa = cmdq_pkt_get_pa_by_offset(pkt, hdr_frm->begin_offset);
 
 	/* read to value cpr */
-	cmdq_pkt_read_addr(pkt, base_pa + HDR_HIST_DATA, idx_val);
+	if (hdr->data->two_curve)
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_READ_1], idx_val);
+	else
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_DATA], idx_val);
 	/* write value spr to dst cpr */
 	cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
 
-	/* jump forward end if match, if spr1 >= 57 - 1	*/
+	/* jump forward end if match, if spr1 >= 57 - 1	or 128 - 1*/
 	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
 	hdr_frm->condi_offset = pkt->cmd_buf_size - CMDQ_INST_SIZE;
 
@@ -675,7 +1773,10 @@ static void hdr_readback_cmdq(struct mml_comp *comp, struct mml_task *task,
 	lop.reg = true;
 	lop.idx = idx_counter;
 	rop.reg = false;
-	rop.value =  HDR_HIST_CNT - 1;
+	if (hdr->data->two_curve)
+		rop.value = HDR_HIST_128_CNT - 1;
+	else
+		rop.value = HDR_HIST_CNT - 1;
 	cmdq_pkt_cond_jump_abs(pkt, CMDQ_THR_SPR_IDX0, &lop, &rop,
 		CMDQ_LESS_THAN_AND_EQUAL);
 	condi_inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt, hdr_frm->condi_offset);
@@ -685,17 +1786,116 @@ static void hdr_readback_cmdq(struct mml_comp *comp, struct mml_task *task,
 	*condi_inst = (u32)CMDQ_REG_SHIFT_ADDR(begin_pa);
 
 	/* read to value cpr */
-	cmdq_pkt_read_addr(pkt, base_pa + HDR_LBOX_DET_4, idx_val);
+	cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_LBOX_DET_4], idx_val);
 	/* write value spr to dst cpr */
 	cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
 
-	mml_pq_rb_msg("%s end job_id[%d] engine_id[%d] va[%p] pa[%08x] pkt[%p]",
-		__func__, task->job.jobid, comp->id, task->pq_task->hdr_hist[pipe]->va,
-		task->pq_task->hdr_hist[pipe]->pa, pkt);
+	if (hdr->data->two_curve) {
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
 
-	mml_pq_rb_msg("%s end job_id[%d] condi:offset[%u] inst[%p], begin:offset[%u] pa[%08x]",
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_EOTF_CTRL], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_TOP], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_CTRL_2], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_REPORT_0], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_REPORT_1], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_REPORT_2], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_REPORT_3], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+	}
+
+	if ((mml_pq_debug_mode & MML_PQ_HIST_CHECK)) {
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_CTRL_0], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_CTRL_1], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+	}
+
+	if (hdr->data->two_curve) {
+		cmdq_pkt_write(pkt, NULL,
+			base_pa + hdr->data->reg_table[HDR_HIST_READ_0], 0 << 2, 1 << 2);
+	}
+
+	mml_pq_rb_msg("%s end job_id[%d] engine_id[%d] va[%p] pa[%pad] pkt[%p]",
+		__func__, task->job.jobid, comp->id, task->pq_task->hdr_hist[pipe]->va,
+		&task->pq_task->hdr_hist[pipe]->pa, pkt);
+
+	mml_pq_rb_msg("%s end job_id[%d] condi:offset[%u] inst[%p], begin:offset[%u] pa[%pad]",
 		__func__, task->job.jobid, hdr_frm->condi_offset, condi_inst,
-		hdr_frm->begin_offset, begin_pa);
+		hdr_frm->begin_offset, &begin_pa);
 }
 
 
@@ -705,21 +1905,102 @@ static s32 hdr_config_post(struct mml_comp *comp, struct mml_task *task,
 	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
 	struct mml_frame_dest *dest = &task->config->info.dest[ccfg->node->out_idx];
 	bool vcp = hdr->data->vcp_readback;
-
-	mml_pq_msg("%s vcp[%d] en_hdr[%d]", __func__,
-		vcp, dest->pq_config.en_hdr);
+	s8 mode = task->config->info.mode;
 
 	if (!dest->pq_config.en_hdr)
 		goto exit;
+
+	if (!mml_isdc(mode))
+		goto comp_config_put;
 
 	if (vcp)
 		hdr_readback_vcp(comp, task, ccfg);
 	else
 		hdr_readback_cmdq(comp, task, ccfg);
 
+comp_config_put:
+	mml_pq_put_comp_config_result(task);
 exit:
 	return 0;
 
+}
+
+static s32 reconfig_frame_ootf(struct mml_comp *comp, struct mml_task *task,
+			      struct mml_comp_config *ccfg, u32 *ootf_curve)
+{
+	struct hdr_frame_data *hdr_frm = hdr_frm_data(ccfg);
+	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
+	int i = 0, j = 0, cnt = 0, val_idx = 0;
+
+	for (i = 0; i < hdr_frm->reuse_curve_ootf.idx; i++)
+		cnt += hdr_frm->reuse_curve_ootf.offs[i].cnt;
+
+	for (i = 0; i < cnt && val_idx < 512; i += 4, val_idx += 8) {
+		for (j = 0; j < 4; j++) {
+			if (i + j < hdr_frm->reuse_curve_ootf.offs[0].cnt)
+				mml_update_array(comp->id, reuse,
+					&hdr_frm->reuse_curve_ootf, 0, i + j,
+					(ootf_curve[val_idx + 7 - 2 * j] << 16) |
+					(ootf_curve[val_idx + 6 - 2 * j]));
+			else
+				mml_update_array(comp->id, reuse,
+					&hdr_frm->reuse_curve_ootf, 1,
+					i + j - hdr_frm->reuse_curve_ootf.offs[0].cnt,
+					(ootf_curve[val_idx + 7 - 2 * j] << 16) |
+					(ootf_curve[val_idx + 6 - 2 * j]));
+		}
+	}
+
+	if (hdr_frm->reuse_curve_ootf.idx) {
+		u32 offs_idx = hdr_frm->reuse_curve_ootf.idx - 1;
+
+		mml_update_array(comp->id, reuse,
+			&hdr_frm->reuse_curve_ootf,
+			offs_idx,
+			hdr_frm->reuse_curve_ootf.offs[offs_idx].cnt - 1,
+			ootf_curve[val_idx]);
+	}
+	return 0;
+}
+
+static s32 reconfig_frame_oetf(struct mml_comp *comp, struct mml_task *task,
+			      struct mml_comp_config *ccfg, u32 *oetf_curve)
+{
+	struct hdr_frame_data *hdr_frm = hdr_frm_data(ccfg);
+	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
+	int i = 0, j = 0, cnt = 0, val_idx = 0;
+
+	for (i = 0; i < hdr_frm->reuse_curve_oetf.idx; i++)
+		cnt += hdr_frm->reuse_curve_oetf.offs[i].cnt;
+
+	for (i = 0; i < cnt && val_idx < 512; i += 4, val_idx += 8) {
+		for (j = 0; j < 4; j++) {
+			if (i + j < hdr_frm->reuse_curve_oetf.offs[0].cnt)
+				mml_update_array(comp->id, reuse,
+					&hdr_frm->reuse_curve_oetf, 0, i + j,
+					(oetf_curve[val_idx + 7 - 2 * j] << 16) |
+					(oetf_curve[val_idx + 6 - 2 * j]));
+			else {
+				mml_update_array(comp->id, reuse,
+					&hdr_frm->reuse_curve_oetf, 1,
+					i + j - hdr_frm->reuse_curve_oetf.offs[0].cnt,
+					(oetf_curve[val_idx + 7 - 2 * j] << 16) |
+					(oetf_curve[val_idx + 6 - 2 * j]));
+			}
+		}
+	}
+
+	if (cnt && hdr_frm->reuse_curve_oetf.idx) {
+		u32 offs_idx = hdr_frm->reuse_curve_oetf.idx - 1;
+
+		mml_update_array(comp->id, reuse,
+			&hdr_frm->reuse_curve_oetf,
+			offs_idx,
+			hdr_frm->reuse_curve_oetf.offs[offs_idx].cnt - 1,
+			oetf_curve[val_idx]);
+	}
+
+	return 0;
 }
 
 static s32 hdr_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
@@ -731,50 +2012,85 @@ static s32 hdr_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
 	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
 	struct mml_pq_comp_config_result *result;
 	struct mml_pq_reg *regs;
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
 	u32 *curve;
+	u32 *ootf_curve;
+	u32 *oetf_curve;
+	u32 update_curve;
 	u32 i, j, val_idx;
 	s32 ret;
+	s8 mode = task->config->info.mode;
 
 	mml_pq_msg("%s pipe_id[%d] engine_id[%d] en_hdr[%d] config_success[%d]", __func__,
 		ccfg->pipe, comp->id, dest->pq_config.en_hdr,
 		hdr_frm->config_success);
-	if (!dest->pq_config.en_hdr)
+	if (!dest->pq_config.en_hdr || !hdr_frm->config_success)
 		return 0;
 
-	ret = mml_pq_get_comp_config_result(task, HDR_WAIT_TIMEOUT_MS);
-	if (ret) {
-		mml_pq_comp_config_clear(task);
-		mml_pq_err("get hdr param timeout: %d in %dms",
-			ret, HDR_WAIT_TIMEOUT_MS);
-		ret = -ETIMEDOUT;
-	}
+	do {
+		ret = mml_pq_get_comp_config_result(task, HDR_WAIT_TIMEOUT_MS);
+		if (ret) {
+			mml_pq_comp_config_clear(task);
+			mml_pq_err("get hdr param timeout: %d in %dms",
+				ret, HDR_WAIT_TIMEOUT_MS);
+			ret = -ETIMEDOUT;
+			goto exit;
+		}
 
-	result = get_hdr_comp_config_result(task);
-	if (!result || !hdr_frm->config_success) {
-		mml_pq_err("%s: not get result from user lib", __func__);
-		ret = -EBUSY;
-		goto err;
-	}
+		result = get_hdr_comp_config_result(task);
+		if (!result || !hdr_frm->config_success || !result->hdr_reg_cnt) {
+			mml_pq_err("%s: not get result from user lib", __func__);
+			ret = -EBUSY;
+			goto exit;
+		}
+	} while ((mml_pq_debug_mode & MML_PQ_SET_TEST) && result->is_set_test);
 
 	regs = result->hdr_regs;
 	curve = result->hdr_curve;
-	val_idx = 0;
-	for (i = 0; i < hdr_frm->reuse_reg.idx; i++)
-		for (j = 0; j < hdr_frm->reuse_reg.offs[i].cnt; j++, val_idx++)
-			mml_update_array(reuse, &hdr_frm->reuse_reg, i, j,
-				regs[val_idx].value);
+	ootf_curve = result->hdr_ootf;
+	oetf_curve = result->hdr_oetf;
+	update_curve = result->update_curve;
 
-	val_idx = 0;
-	for (i = 0; i < hdr_frm->reuse_curve.idx; i++)
-		for (j = 0; j < hdr_frm->reuse_curve.offs[i].cnt; j++, val_idx++)
-			mml_update_array(reuse, &hdr_frm->reuse_curve, i, j,
-				curve[val_idx]);
+	if (mml_isdc(mode)) {
+		val_idx = 0;
+		for (i = 0; i < hdr_frm->reuse_reg.idx; i++)
+			for (j = 0; j < hdr_frm->reuse_reg.offs[i].cnt; j++, val_idx++)
+				mml_update_array(comp->id, reuse, &hdr_frm->reuse_reg, i, j,
+					regs[val_idx].value);
+
+		if (hdr->data->two_curve) {
+			if (update_curve & 1)
+				reconfig_frame_ootf(comp, task, ccfg, ootf_curve);
+
+			if (update_curve & 2)
+				reconfig_frame_oetf(comp, task, ccfg, oetf_curve);
+
+		} else {
+			val_idx = 0;
+			for (i = 0; i < hdr_frm->reuse_curve.idx; i++)
+				for (j = 0; j < hdr_frm->reuse_curve.offs[i].cnt; j++, val_idx++)
+					mml_update_array(comp->id, reuse,
+						&hdr_frm->reuse_curve, i, j, curve[val_idx]);
+		}
+	} else if (mode == MML_MODE_DIRECT_LINK) {
+		hdr->curve_pq_task = task->pq_task;
+		hdr->dual = cfg->dual;
+		hdr->pipe = ccfg->pipe;
+		memcpy(hdr->gain_curve, &curve[0], sizeof(u32)*HDR_CURVE_NUM);
+		queue_work(hdr->hdr_curve_wq, &hdr->hdr_curve_task);
+		hdr_hist_ctrl(comp, task, ccfg, result);
+	}
 
 	mml_pq_msg("%s is_hdr_need_readback[%d]",
 		__func__, result->is_hdr_need_readback);
 	hdr_frm->is_hdr_need_readback = result->is_hdr_need_readback;
+	task->pq_task->hdr_readback.readback_data.cut_pos_x =
+		hdr_frm->cut_pos_x;
+	hdr->cut_pos_x = hdr_frm->cut_pos_x;
 
-err:
+	return 0;
+
+exit:
 	return ret;
 }
 
@@ -791,9 +2107,13 @@ static s32 hdr_config_repost(struct mml_comp *comp, struct mml_task *task,
 	u32 *condi_inst;
 	u8 pipe = ccfg->pipe;
 	u32 engine = CMDQ_VCP_ENG_MML_HDR0 + pipe;
+	s8 mode = task->config->info.mode;
 
 	if (!dest->pq_config.en_hdr)
 		goto exit;
+
+	if (!mml_isdc(mode))
+		goto comp_config_put;
 
 	if (vcp) {
 		if (!(task->pq_task->hdr_hist[pipe])) {
@@ -811,7 +2131,7 @@ static s32 hdr_config_repost(struct mml_comp *comp, struct mml_task *task,
 		cmdq_vcp_enable(true);
 		mml_pq_get_vcp_buf_offset(task, MML_PQ_HDR0 + pipe,
 			task->pq_task->hdr_hist[pipe]);
-		mml_update(reuse, hdr_frm->labels[HDR_POLLGPR_0],
+		mml_update(comp->id, reuse, hdr_frm->labels[HDR_POLLGPR_0],
 			cmdq_pkt_vcp_reuse_val(engine,
 			task->pq_task->hdr_hist[pipe]->va_offset,
 			HDR_HIST_NUM));
@@ -821,31 +2141,30 @@ static s32 hdr_config_repost(struct mml_comp *comp, struct mml_task *task,
 	} else {
 		mml_pq_get_readback_buffer(task, pipe, &(task->pq_task->hdr_hist[pipe]));
 
+		begin_pa = cmdq_pkt_get_pa_by_offset(pkt, hdr_frm->begin_offset);
+		condi_inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt, hdr_frm->condi_offset);
+		if (unlikely(!condi_inst))
+			mml_pq_err("%s wrong offset %u", __func__, hdr_frm->condi_offset);
+		*condi_inst = (u32)CMDQ_REG_SHIFT_ADDR(begin_pa);
+
 		if (unlikely(!task->pq_task->hdr_hist[pipe])) {
 			mml_pq_err("%s job_id[%d] hdr_hist is null", __func__,
 				task->job.jobid);
 			goto comp_config_put;
 		}
 
-		mml_update(reuse, hdr_frm->labels[HDR_POLLGPR_0],
+		mml_update(comp->id, reuse, hdr_frm->labels[HDR_POLLGPR_0],
 			(u32)task->pq_task->hdr_hist[pipe]->pa);
-		mml_update(reuse, hdr_frm->labels[HDR_POLLGPR_1],
-			(u32)(task->pq_task->hdr_hist[pipe]->pa >> 32));
+		mml_update(comp->id, reuse, hdr_frm->labels[HDR_POLLGPR_1],
+			(u32)DO_SHIFT_RIGHT(task->pq_task->hdr_hist[pipe]->pa, 32));
 
-		begin_pa = cmdq_pkt_get_pa_by_offset(pkt, hdr_frm->begin_offset);
-		condi_inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt, hdr_frm->condi_offset);
-		if (unlikely(!condi_inst))
-			mml_pq_err("%s wrong offset %u\n", __func__, hdr_frm->condi_offset);
-
-		*condi_inst = (u32)CMDQ_REG_SHIFT_ADDR(begin_pa);
-
-		mml_pq_rb_msg("%s end job_id[%d] engine_id[%d] va[%p] pa[%08x] pkt[%p] ",
+		mml_pq_rb_msg("%s end job_id[%d] engine_id[%d] va[%p] pa[%pad] pkt[%p] ",
 			__func__, task->job.jobid, comp->id, task->pq_task->hdr_hist[pipe]->va,
-			task->pq_task->hdr_hist[pipe]->pa, pkt);
+			&task->pq_task->hdr_hist[pipe]->pa, pkt);
 
-		mml_pq_rb_msg("%s end job_id[%d]condi:offset[%u]inst[%p],begin:offset[%u]pa[%08x]",
+		mml_pq_rb_msg("%s end job_id[%d]condi:offset[%u]inst[%p],begin:offset[%u]pa[%pad]",
 			__func__, task->job.jobid, hdr_frm->condi_offset, condi_inst,
-			hdr_frm->begin_offset, begin_pa);
+			hdr_frm->begin_offset, &begin_pa);
 	}
 
 comp_config_put:
@@ -866,6 +2185,148 @@ static const struct mml_comp_config_ops hdr_cfg_ops = {
 	.repost = hdr_config_repost,
 };
 
+static void hdr_histogram_check(struct mml_comp *comp, struct mml_task *task, u32 offset,
+				struct mml_comp_config *ccfg)
+{
+	struct hdr_frame_data *hdr_frm = hdr_frm_data(ccfg);
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+	u8 pipe = ccfg->pipe;
+	void __iomem *base = comp->base;
+
+	u32 i = 0, sum = 0;
+	u32 expect_value_letter = 0, expect_value_crop = 0, expect_value_hist = 0;
+	u32 expect_value_letter_1 = 0;
+	u32 letter_up = 0, letter_down = 0, letter_height = 0;
+	u32 crop_width =
+		task->config->frame_in_hdr.width;
+	u32 crop_height =
+		task->config->frame_in_hdr.height;
+	bool vcp = hdr->data->vcp_readback;
+	u32 hist_up = 0, hist_down = 0, hist_height = 0;
+
+	if (hdr->data->two_curve) {
+		for (i = 0; i < HDR_HIST_128_CNT; i++)
+			sum = sum + task->pq_task->hdr_hist[pipe]->va[offset/4+i];
+
+		letter_up = ((task->pq_task->hdr_hist[pipe]->va[128] &
+			0x0000FFFF) >> 0);
+		letter_down = ((task->pq_task->hdr_hist[pipe]->va[128] &
+			0xFFFF0000) >> 16);
+		letter_height = letter_down - letter_up + 1;
+
+		hist_up = ((task->pq_task->hdr_hist[pipe]->va[129] &
+			0xFFFF0000) >> 16);
+		hist_down = ((task->pq_task->hdr_hist[pipe]->va[130] &
+			0xFFFF0000) >> 16);
+
+	} else {
+		for (i = 0; i < HDR_HIST_CNT; i++)
+			sum = sum + task->pq_task->hdr_hist[pipe]->va[offset/4+i];
+
+		letter_up = ((task->pq_task->hdr_hist[pipe]->va[57] &
+			0x0000FFFF) >> 0);
+		letter_down = ((task->pq_task->hdr_hist[pipe]->va[57] &
+			0xFFFF0000) >> 16);
+		letter_height = letter_down - letter_up + 1;
+
+		if (vcp) {
+			hist_up = ((readl(base + hdr->data->reg_table[HDR_HIST_CTRL_0]) &
+				0xFFFF0000) >> 16);
+			hist_down = ((readl(base + hdr->data->reg_table[HDR_HIST_CTRL_1]) &
+				0xFFFF0000) >> 16);
+		} else {
+			hist_up = ((task->pq_task->hdr_hist[pipe]->va[58] &
+				0xFFFF0000) >> 16);
+			hist_down = ((task->pq_task->hdr_hist[pipe]->va[59] &
+				0xFFFF0000) >> 16);
+		}
+	}
+	hist_height = hist_down - hist_up + 1;
+
+	if (task->config->dual) {
+		if (pipe) {
+			expect_value_hist = (hist_height) *
+				(crop_width - hdr_frm->cut_pos_x) * 8;
+			expect_value_letter = (letter_height) *
+				(crop_width - hdr_frm->cut_pos_x) * 8;
+			expect_value_letter_1 = (letter_height) *
+				(crop_width - hdr_frm->cut_pos_x + 1) * 8;
+			expect_value_crop = crop_height *
+				(crop_width - hdr_frm->cut_pos_x) * 8;
+		} else {
+			expect_value_hist =
+				(hist_height) * hdr_frm->cut_pos_x * 8;
+			expect_value_letter =
+				(letter_height) * hdr_frm->cut_pos_x * 8;
+			expect_value_letter_1 =
+				(letter_height) * (hdr_frm->cut_pos_x + 1) * 8;
+			expect_value_crop =
+				crop_height * hdr_frm->cut_pos_x * 8;
+		}
+	} else {
+		expect_value_hist = hist_height * crop_width * 8;
+		expect_value_letter = letter_height * crop_width * 8;
+		expect_value_letter_1 = letter_height * (crop_width + 1) * 8;
+		expect_value_crop = crop_height * crop_width * 8;
+	}
+
+	/* get histogram total pixel from readback */
+	if (hdr->data->two_curve)
+		expect_value_hist = task->pq_task->hdr_hist[pipe]->va[132];
+
+	mml_pq_rb_msg("%s sum[%u] expect_value[%u %u %u] job_id[%d] pipe[%d]",
+		__func__, sum, expect_value_letter, expect_value_crop, expect_value_hist,
+		task->job.jobid, pipe);
+	mml_pq_rb_msg("%s job_id[%d] pipe[%d] letter_height[%d] down[%d] up[%d]",
+		__func__, task->job.jobid, pipe, letter_height, letter_down,
+		letter_up);
+
+	/* histogram sum should be equal to the following two value:
+	 * 1. hist_height * crop_width * 8
+	 * 2. hist_height * (crop_width + 1) * 8
+	 *    -> if the n tile is in the n-1 tile
+	 */
+	if (sum != expect_value_hist &&
+		sum != expect_value_hist + hist_height * 8) {
+		mml_pq_err("%s sum[%u] job_id[%d] pipe[%d]",
+			__func__, sum, task->job.jobid, pipe);
+		mml_pq_err("%s expect_value_letter[%u] expect_value_crop[%u] expect_value_hist[%u]",
+			__func__, expect_value_letter, expect_value_crop, expect_value_hist);
+		mml_pq_err("%s expect_value_letter_1[%u]",
+			__func__, expect_value_letter_1);
+
+		if (hdr->data->two_curve) {
+			for (i = 0; i < HDR_HIST_128_CNT-1; i += 4)
+				mml_pq_err("%s hist[%d - %d] = [%d, %d, %d, %d]",
+					__func__, i, i+3,
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i],
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i+1],
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i+2],
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i+3]);
+		} else {
+			for (i = 0; i < HDR_HIST_CNT-1; i += 4)
+				mml_pq_err("%s hist[%d - %d] = [%d, %d, %d, %d]",
+					__func__, i, i+3,
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i],
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i+1],
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i+2],
+					task->pq_task->hdr_hist[pipe]->va[offset/4+i+3]);
+		}
+
+		mml_pq_err("%s job_id[%d] pipe[%d] letter_height[%d] down[%d] up[%d]",
+			__func__, task->job.jobid, pipe, letter_height, letter_down, letter_up);
+		mml_pq_err("%s crop_height[%d] crop_width[%d]",
+			__func__, crop_height, crop_width);
+		mml_pq_err("%s hist_height[%d] hdr_frm->cut_pos_x[%d]",
+			__func__, hist_height, hdr_frm->cut_pos_x);
+
+		if (mml_pq_debug_mode & MML_PQ_HIST_CHECK)
+			mml_pq_util_aee("MML_PQ_HDR_Histogram Error",
+				"HDR Histogram error need to check jobid:%d",
+				task->job.jobid);
+	}
+}
+
 static void hdr_task_done_readback(struct mml_comp *comp, struct mml_task *task,
 					 struct mml_comp_config *ccfg)
 {
@@ -877,38 +2338,25 @@ static void hdr_task_done_readback(struct mml_comp *comp, struct mml_task *task,
 	u32 engine = MML_PQ_HDR0 + pipe;
 	bool vcp = hdr->data->vcp_readback;
 	u32 offset = 0;
+	s8 mode = cfg->info.mode;
 
 
 	mml_pq_trace_ex_begin("%s", __func__);
-	mml_pq_msg("%s is_hdr_need_readback[%d] id[%d] en_hdr[%d]", __func__,
-			hdr_frm->is_hdr_need_readback, comp->id, dest->pq_config.en_hdr);
+	mml_pq_msg("%s is_hdr_need_readback[%d] id[%d] en_hdr[%d] mode[%d]",
+		__func__, hdr_frm->is_hdr_need_readback, comp->id,
+		dest->pq_config.en_hdr, mode);
 
 	if (!dest->pq_config.en_hdr || !task->pq_task->hdr_hist[pipe])
 		goto exit;
 
-	if (!dest->pq_config.en_hdr) {
-		s32 i;
-		u32 *phist = kmalloc(HDR_HIST_NUM*sizeof(u32), GFP_KERNEL);
-		void __iomem *base = comp->base;
-
-		for (i = 0; i < HDR_HIST_NUM; i++) {
-			if (i == 57) {
-				phist[i] = readl(base + HDR_LBOX_DET_4);
-				continue;
-			}
-			phist[i] = readl(base + HDR_HIST_DATA);
-		}
-		mml_pq_hdr_readback(task, ccfg->pipe, phist);
-	}
-
 	offset = vcp ? task->pq_task->hdr_hist[pipe]->va_offset : 0;
 
-	mml_pq_msg("%s job_id[%d] id[%d] pipe[%d] en_hdr[%d] va[%p] pa[%08x]",
+	mml_pq_msg("%s job_id[%d] id[%d] pipe[%d] en_hdr[%d] va[%p] pa[%pad]",
 		__func__, task->job.jobid, comp->id, ccfg->pipe,
 		dest->pq_config.en_hdr, task->pq_task->hdr_hist[pipe]->va,
-		task->pq_task->hdr_hist[pipe]->pa);
+		&task->pq_task->hdr_hist[pipe]->pa);
 
-	mml_pq_rb_msg("%s job_id[%d] hist[0~4]={%08x, %08x, %08x, %08x, %08x} hist[57]=[%08x]",
+	mml_pq_ir_log("%s jobid[%d] hist[0~4]={%08x, %08x, %08x, %08x, %08x} hist[57]=[%08x]",
 		__func__, task->job.jobid,
 		task->pq_task->hdr_hist[pipe]->va[offset/4+0],
 		task->pq_task->hdr_hist[pipe]->va[offset/4+1],
@@ -918,85 +2366,106 @@ static void hdr_task_done_readback(struct mml_comp *comp, struct mml_task *task,
 		task->pq_task->hdr_hist[pipe]->va[offset/4+57]);
 
 	if (hdr_frm->is_hdr_need_readback) {
-		mml_pq_hdr_readback(task, ccfg->pipe,
+		mml_pq_dc_hdr_readback(task, ccfg->pipe,
 			&(task->pq_task->hdr_hist[pipe]->va[offset/4]));
-		if (mml_pq_rb_msg) {
-			u32 i = 0, sum = 0;
-			u32 expect_value = 0;
-			u32 letter_up = 0, letter_down = 0, letter_height = 0;
-
-			for (i = 0; i < HDR_HIST_CNT; i++)
-				sum = sum + task->pq_task->hdr_hist[pipe]->va[offset/4+i];
-
-			letter_up = ((task->pq_task->hdr_hist[pipe]->va[57] &
-				0x0000FFFF) >> 0);
-			letter_down = ((task->pq_task->hdr_hist[pipe]->va[57] &
-				0xFFFF0000) >> 16);
-			letter_height = letter_down - letter_up;
-			if (task->config->dual) {
-				if (pipe)
-					expect_value = (letter_height+1) *
-						(task->config->info.dest[0].crop.r.width -
-						hdr_frm->cut_pos_x) * 8;
-				else
-					expect_value = (letter_height+1) * hdr_frm->cut_pos_x * 8;
-			} else
-				expect_value =
-					(letter_height+1) *
-					task->config->info.dest[0].crop.r.width * 8;
-			mml_pq_rb_msg("%s sum[%u] expect_value[%u] job_id[%d] pipe[%d]", __func__,
-				sum, expect_value, task->job.jobid, pipe);
-			mml_pq_rb_msg("%s job_id[%d] pipe[%d] letter_height[%d] down[%d] up[%d]",
-				__func__, task->job.jobid, pipe, letter_height, letter_down,
-				letter_up);
+		if (mml_pq_debug_mode & MML_PQ_HIST_CHECK) {
+			hdr_histogram_check(comp, task, offset, ccfg);
 		}
 	}
+
 	if (vcp) {
 		mml_pq_put_vcp_buf_offset(task, engine, task->pq_task->hdr_hist[pipe]);
 		cmdq_vcp_enable(false);
-		kfree(task->pq_task->hdr_hist[pipe]);
-		task->pq_task->hdr_hist[pipe] = NULL;
 	} else
-		mml_pq_put_readback_buffer(task, pipe, task->pq_task->hdr_hist[pipe]);
+		mml_pq_put_readback_buffer(task, pipe, &(task->pq_task->hdr_hist[pipe]));
 exit:
 	mml_pq_trace_ex_end();
 }
 
+static void hdr_init_frame_done_event(struct mml_comp *comp, u32 event)
+{
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+
+	if (!hdr->event_eof)
+		hdr->event_eof = event;
+}
+
 static const struct mml_comp_hw_ops hdr_hw_ops = {
+	.init_frame_done_event = &hdr_init_frame_done_event,
 	.clk_enable = &mml_comp_clk_enable,
 	.clk_disable = &mml_comp_clk_disable,
 	.task_done = hdr_task_done_readback,
 };
 
-static void hdr_debug_dump(struct mml_comp *comp)
+static const struct mml_comp_hw_ops hdr_auto_hw_ops = {
+	.init_frame_done_event = &hdr_init_frame_done_event,
+	.clk_enable = &mml_auto_clk_enable,
+	.clk_disable = &mml_auto_clk_disable,
+	.task_done = hdr_task_done_readback,
+};
+
+static u32 read_reg_value(struct mml_comp *comp, u16 reg)
 {
 	void __iomem *base = comp->base;
-	u32 value[16];
-	u32 hdr_top;
+
+	if (reg == REG_NOT_SUPPORT) {
+		mml_err("%s hdr reg is not support", __func__);
+		return 0xFFFFFFFF;
+	}
+
+	return readl(base + reg);
+}
+
+static void hdr_debug_dump(struct mml_comp *comp)
+{
+	struct mml_comp_hdr *hdr = comp_to_hdr(comp);
+	void __iomem *base = comp->base;
+	u32 value[30];
+	u32 hdr_top, shadow_ctrl;
 
 	mml_err("hdr component %u dump:", comp->id);
 
 	/* Enable shadow read working */
-	hdr_top = readl(base + HDR_TOP);
-	hdr_top |= 0x8000;
-	writel(hdr_top, base + HDR_TOP);
+	if (hdr->data->two_curve) {
+		shadow_ctrl = read_reg_value(comp, hdr->data->reg_table[HDR_SHADOW_CTRL]);
+		shadow_ctrl |= 0x1;
+		writel(shadow_ctrl, base + hdr->data->reg_table[HDR_SHADOW_CTRL]);
+	} else {
+		hdr_top = read_reg_value(comp, hdr->data->reg_table[HDR_TOP]);
+		hdr_top |= 0x8000;
+		writel(hdr_top, base + hdr->data->reg_table[HDR_TOP]);
+	}
 
-	value[0] = readl(base + HDR_TOP);
-	value[1] = readl(base + HDR_RELAY);
-	value[2] = readl(base + HDR_INTSTA);
-	value[3] = readl(base + HDR_ENGSTA);
-	value[4] = readl(base + HDR_SIZE_0);
-	value[5] = readl(base + HDR_SIZE_1);
-	value[6] = readl(base + HDR_SIZE_2);
-	value[7] = readl(base + HDR_HIST_CTRL_0);
-	value[8] = readl(base + HDR_HIST_CTRL_1);
-	value[9] = readl(base + HDR_CURSOR_CTRL);
-	value[10] = readl(base + HDR_CURSOR_POS);
-	value[11] = readl(base + HDR_CURSOR_COLOR);
-	value[12] = readl(base + HDR_TILE_POS);
-	value[13] = readl(base + HDR_CURSOR_BUF0);
-	value[14] = readl(base + HDR_CURSOR_BUF1);
-	value[15] = readl(base + HDR_CURSOR_BUF2);
+	value[0] = read_reg_value(comp, hdr->data->reg_table[HDR_TOP]);
+	value[1] = read_reg_value(comp, hdr->data->reg_table[HDR_RELAY]);
+	value[2] = read_reg_value(comp, hdr->data->reg_table[HDR_INTSTA]);
+	value[3] = read_reg_value(comp, hdr->data->reg_table[HDR_ENGSTA]);
+	value[4] = read_reg_value(comp, hdr->data->reg_table[HDR_SIZE_0]);
+	value[5] = read_reg_value(comp, hdr->data->reg_table[HDR_SIZE_1]);
+	value[6] = read_reg_value(comp, hdr->data->reg_table[HDR_SIZE_2]);
+	value[7] = read_reg_value(comp, hdr->data->reg_table[HDR_HIST_CTRL_0]);
+	value[8] = read_reg_value(comp, hdr->data->reg_table[HDR_HIST_CTRL_1]);
+	value[9] = read_reg_value(comp, hdr->data->reg_table[HDR_CURSOR_CTRL]);
+	value[10] = read_reg_value(comp, hdr->data->reg_table[HDR_CURSOR_POS]);
+	value[11] = read_reg_value(comp, hdr->data->reg_table[HDR_CURSOR_COLOR]);
+	value[12] = read_reg_value(comp, hdr->data->reg_table[HDR_TILE_POS]);
+	value[13] = read_reg_value(comp, hdr->data->reg_table[HDR_CURSOR_BUF0]);
+	value[14] = read_reg_value(comp, hdr->data->reg_table[HDR_CURSOR_BUF1]);
+	value[15] = read_reg_value(comp, hdr->data->reg_table[HDR_CURSOR_BUF2]);
+	value[17] = read_reg_value(comp, hdr->data->reg_table[HDR_DUMMY0]);
+	value[18] = read_reg_value(comp, hdr->data->reg_table[HDR_DUMMY1]);
+	value[19] = read_reg_value(comp, hdr->data->reg_table[HDR_HIST_ADDR]);
+	value[20] = read_reg_value(comp, hdr->data->reg_table[HDR_HIST_CTRL_2]);
+	value[21] = read_reg_value(comp, hdr->data->reg_table[HDR_DUMMY2]);
+	value[22] = read_reg_value(comp, hdr->data->reg_table[HDR_Y2R_09]);
+	value[23] = read_reg_value(comp, hdr->data->reg_table[HDR_R2Y_09]);
+	value[24] = read_reg_value(comp, hdr->data->reg_table[HDR_OOTF_CTRL_0]);
+	value[25] = read_reg_value(comp, hdr->data->reg_table[HDR_EOTF_CTRL]);
+	value[26] = read_reg_value(comp, hdr->data->reg_table[HDR_TONE_MAP_TOP]);
+	value[27] = read_reg_value(comp, hdr->data->reg_table[HDR_3x3_COEF_00]);
+	value[28] = read_reg_value(comp, hdr->data->reg_table[HDR_LUT_CTRL_0]);
+	value[29] = read_reg_value(comp, hdr->data->reg_table[HDR_LUT_CTRL_5]);
+
 
 	mml_err("HDR_TOP %#010x HDR_RELAY %#010x HDR_INTSTA %#010x HDR_ENGSTA %#010x",
 		value[0], value[1], value[2], value[3]);
@@ -1009,6 +2478,20 @@ static void hdr_debug_dump(struct mml_comp *comp)
 	mml_err("HDR_TILE_POS %#010x", value[12]);
 	mml_err("HDR_CURSOR_BUF0 %#010x HDR_CURSOR_BUF1 %#010x HDR_CURSOR_BUF2 %#010x",
 		value[13], value[14], value[15]);
+
+	if (hdr->data->hdr_debug) {
+		value[16] = read_reg_value(comp, hdr->data->reg_table[HDR_DEBUG]);
+		mml_err("HDR_DEBUG %#010x",
+			value[16]);
+	}
+
+	mml_err("HDR_DUMMY0 %#010x HDR_DUMMY1 %#010x HDR_DUMMY2 %#010x",
+		value[17], value[18], value[21]);
+	mml_err("HDR_HIST_ADDR %#010x HDR_HIST_CTRL_2 %#010x", value[19], value[20]);
+	mml_err("HDR_Y2R_09 %#010x HDR_R2Y_09 %#010x", value[22], value[23]);
+	mml_err("HDR_OOTF_CTRL_0 %#010x HDR_EOTF_CTRL %#010x", value[24], value[25]);
+	mml_err("HDR_TONE_MAP_TOP %#010x HDR_3x3_COEF_00 %#010x", value[26], value[27]);
+	mml_err("HDR_LUT_CTRL_0 %#010x HDR_LUT_CTRL_5 %#010x", value[28], value[29]);
 }
 
 static const struct mml_comp_debug_ops hdr_debug_ops = {
@@ -1026,6 +2509,7 @@ static int mml_bind(struct device *dev, struct device *master, void *data)
 		if (ret)
 			dev_err(dev, "Failed to register mml component %s: %d\n",
 				dev->of_node->full_name, ret);
+		hdr->mml = dev_get_drvdata(master);
 	} else {
 		ret = mml_ddp_comp_register(drm_dev, &hdr->ddp_comp);
 		if (ret)
@@ -1055,18 +2539,420 @@ static const struct component_ops mml_comp_ops = {
 	.unbind = mml_unbind,
 };
 
-static const struct mtk_ddp_comp_funcs ddp_comp_funcs = {
-};
-
 static struct mml_comp_hdr *dbg_probed_components[2];
 static int dbg_probed_count;
+
+static void hdr_curve_work(struct work_struct *work_item)
+{
+	struct mml_comp_hdr *hdr = NULL;
+	struct mml_comp *comp = NULL;
+	void __iomem *base = NULL;
+	u32 *curve = NULL;
+	struct cmdq_pkt *pkt = NULL;
+	phys_addr_t base_pa = 0;
+	u32 i = 0;
+	u32 gpr = 0;
+
+	hdr = container_of(work_item, struct mml_comp_hdr, hdr_curve_task);
+
+	if (IS_ERR_OR_NULL(hdr) || IS_ERR_OR_NULL(&hdr->comp) || IS_ERR_OR_NULL(&hdr->comp.base)
+		|| IS_ERR_OR_NULL(hdr->gain_curve)) {
+		mml_pq_log("%s Has NULL hdr[%p] comp[%p] base[%p] curve[%p]",
+			__func__, hdr, &hdr->comp, &hdr->comp.base, hdr->gain_curve);
+		complete_all(&hdr->curve_pq_task->hdr_curve_ready[hdr->pipe]);
+		return;
+	}
+
+	comp = &hdr->comp;
+	base = comp->base;
+	curve = hdr->gain_curve;
+	pkt = cmdq_pkt_create(hdr->clts);
+	base_pa = comp->base_pa;
+	gpr = hdr->data->gpr[hdr->pipe];
+
+	cmdq_pkt_poll(pkt, NULL, (0x0 << 11),
+		base_pa + hdr->data->reg_table[HDR_GAIN_TABLE_0],
+		(0x0 << 11), gpr);
+
+	for (i = 0; i < HDR_CURVE_NUM; i += 2) {
+		cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_GAIN_TABLE_1],
+			curve[i], U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + hdr->data->reg_table[HDR_GAIN_TABLE_2],
+			curve[i+1], U32_MAX);
+	}
+
+	cmdq_pkt_write(pkt, NULL,
+		base_pa + hdr->data->reg_table[HDR_GAIN_TABLE_0], 1 << 11, 1 << 11);
+
+	cmdq_pkt_flush(pkt);
+	cmdq_pkt_destroy(pkt);
+
+	complete_all(&hdr->curve_pq_task->hdr_curve_ready[hdr->pipe]);
+	mml_pq_ir_log("%s end jobid[%d] hdr[%p] comp[%p] base[%p] curve[%p] pipe[%d]",
+			__func__, hdr->jobid, hdr, comp, base, curve, hdr->pipe);
+}
+
+#if !IS_ENABLED(CONFIG_MTK_MML_LEGACY)
+static void hdr_ir_histogram_check(struct mml_comp_hdr *hdr)
+{
+	u8 pipe = hdr->pipe;
+
+	u32 i = 0, sum = 0;
+	u32 expect_value_letter = 0, expect_value_crop = 0, expect_value_hist = 0;
+	u32 letter_up = 0, letter_down = 0, letter_height = 0;
+	u32 crop_width = hdr->crop_width;
+	u32 crop_height = hdr->crop_height;
+	u32 hist_up = 0, hist_down = 0, hist_height = 0;
+
+	for (i = 0; i < HDR_HIST_CNT; i++)
+		sum = sum + hdr->hdr_hist[pipe]->va[i];
+
+	letter_up = ((hdr->hdr_hist[pipe]->va[57] &
+		0x0000FFFF) >> 0);
+	letter_down = ((hdr->hdr_hist[pipe]->va[57] &
+		0xFFFF0000) >> 16);
+	letter_height = letter_down - letter_up;
+
+	hist_up = ((hdr->hdr_hist[pipe]->va[58] &
+		0xFFFF0000) >> 16);
+	hist_down = ((hdr->hdr_hist[pipe]->va[59] &
+		0xFFFF0000) >> 16);
+
+	hist_height = hist_down - hist_up;
+
+	if (hdr->dual) {
+		if (pipe) {
+			expect_value_hist = (hist_height+1) *
+				(crop_width - hdr->cut_pos_x) * 8;
+			expect_value_letter = (letter_height+1) *
+				(crop_width - hdr->cut_pos_x) * 8;
+			expect_value_crop = crop_height *
+				(crop_width - hdr->cut_pos_x) * 8;
+		} else {
+			expect_value_hist =
+				(hist_height+1) * hdr->cut_pos_x * 8;
+			expect_value_letter =
+				(letter_height+1) * hdr->cut_pos_x * 8;
+			expect_value_crop =
+				crop_height * hdr->cut_pos_x * 8;
+		}
+	} else {
+		expect_value_letter =
+			(letter_height+1) * crop_width * 8;
+		expect_value_crop = crop_height * crop_width * 8;
+	}
+
+	mml_pq_rb_msg("%s job_id[%d] pipe[%d] sum[%u] expect_value[%u %u %u]",
+		__func__, hdr->jobid, pipe, sum, expect_value_letter,
+		expect_value_crop, expect_value_hist);
+	mml_pq_rb_msg("%s job_id[%d] pipe[%d] letter_height[%d] down[%d] up[%d]",
+		__func__, hdr->jobid, pipe, letter_height, letter_down,
+		letter_up);
+
+	if (sum != expect_value_letter &&
+		sum != expect_value_crop &&
+		sum != expect_value_hist) {
+		mml_pq_err("%s sum[%u] expect_value_letter[%u] job_id[%d] pipe[%d] cut_pos_x[%d]",
+			__func__, sum, expect_value_letter, hdr->jobid, pipe,
+			hdr->cut_pos_x);
+		for (i = 0; i < HDR_HIST_CNT-1; i += 4)
+			mml_pq_err("%s hist[%d - %d] = [%d, %d, %d, %d]",
+				__func__, i, i+3,
+				hdr->hdr_hist[pipe]->va[i],
+				hdr->hdr_hist[pipe]->va[i+1],
+				hdr->hdr_hist[pipe]->va[i+2],
+				hdr->hdr_hist[pipe]->va[i+3]);
+
+			mml_pq_err("%s hist[56-57] = [%d, %x]",
+				__func__, hdr->hdr_hist[pipe]->va[56],
+				hdr->hdr_hist[pipe]->va[57]);
+
+			if (mml_pq_debug_mode & MML_PQ_HIST_CHECK)
+				mml_pq_util_aee("MML_PQ_HDR_Histogram Error",
+					"HDR Histogram error need to check jobid:%d",
+					hdr->jobid);
+	}
+}
+
+static void hdr_histdone_cb(struct cmdq_cb_data data)
+{
+	struct cmdq_pkt *pkt = (struct cmdq_pkt *)data.data;
+	struct mml_comp_hdr *hdr = (struct mml_comp_hdr *)pkt->user_data;
+	struct mml_comp *comp = &hdr->comp;
+	u32 pipe;
+	u32 offset = 0;
+	u32 sum = 0;
+	u32 i = 0;
+
+
+	mml_pq_ir_log("%s jobid[%d] hdr->hist_pkts[0] = [%p] hdr->hist_pkts[1] = [%p]",
+		__func__, hdr->jobid, hdr->hist_pkts[0], hdr->hist_pkts[1]);
+
+	if (mml_pq_hdr_hist_reading(hdr->pq_task, hdr->out_idx, hdr->pipe))
+		return;
+
+	if (pkt == hdr->hist_pkts[0]) {
+		pipe = 0;
+	} else if (pkt == hdr->hist_pkts[1]) {
+		pipe = 1;
+	} else {
+		mml_err("%s task %p pkt %p not match both pipe (%p and %p)",
+			__func__, hdr, pkt, hdr->hist_pkts[0], hdr->hist_pkts[1]);
+		return;
+	}
+
+	for (i = 0; i < HDR_HIST_CNT; i++)
+		sum = sum + hdr->hdr_hist[pipe]->va[offset/4+i];
+
+	mml_pq_ir_log("%s hist[0~4]={%08x, %08x, %08x, %08x, %08x} hist[57]=[%08x]",
+		__func__,
+		hdr->hdr_hist[pipe]->va[offset/4+0],
+		hdr->hdr_hist[pipe]->va[offset/4+1],
+		hdr->hdr_hist[pipe]->va[offset/4+2],
+		hdr->hdr_hist[pipe]->va[offset/4+3],
+		hdr->hdr_hist[pipe]->va[offset/4+4],
+		hdr->hdr_hist[pipe]->va[offset/4+57]);
+
+	mml_pq_ir_log("%s hist[10~14]={%08x, %08x, %08x, %08x, %08x} sum =[%d]",
+		__func__,
+		hdr->hdr_hist[pipe]->va[offset/4+10],
+		hdr->hdr_hist[pipe]->va[offset/4+11],
+		hdr->hdr_hist[pipe]->va[offset/4+12],
+		hdr->hdr_hist[pipe]->va[offset/4+13],
+		hdr->hdr_hist[pipe]->va[offset/4+14],
+		sum);
+
+
+	mml_pq_ir_log("%s jobid[%d] task[%p] pq_task[%p] pq_ref[%d] pipe[%d]", __func__,
+		hdr->jobid, hdr->pq_task->task, hdr->pq_task,
+		kref_read(&hdr->pq_task->ref),
+		hdr->pipe);
+
+	if ((mml_pq_debug_mode & MML_PQ_HIST_CHECK))
+		hdr_ir_histogram_check(hdr);
+
+#if !IS_ENABLED(CONFIG_MTK_MML_LEGACY)
+	mml_pq_ir_hdr_readback(hdr->pq_task, hdr->frame_data, hdr->pipe,
+			&(hdr->hdr_hist[pipe]->va[offset/4]), hdr->jobid,
+			hdr->dual);
+#endif
+
+	if (hdr->jobid == 1) {
+		mml_pq_err("%s sum[%u] job_id[%d] pipe[%d] cut_pos_x[%d]",
+			__func__, sum, hdr->jobid, pipe,
+			hdr->cut_pos_x);
+		for (i = 0; i < HDR_HIST_CNT-1; i += 4)
+			mml_pq_err("%s hist[%d - %d] = [%d, %d, %d, %d]",
+				__func__, i, i+3,
+				hdr->hdr_hist[pipe]->va[i],
+				hdr->hdr_hist[pipe]->va[i+1],
+				hdr->hdr_hist[pipe]->va[i+2],
+				hdr->hdr_hist[pipe]->va[i+3]);
+
+			mml_pq_err("%s hist[56-57] = [%d, %x]",
+				__func__, hdr->hdr_hist[pipe]->va[56],
+				hdr->hdr_hist[pipe]->va[57]);
+	}
+
+	if (hdr->data->rb_mode == RB_EOF_MODE) {
+		mml_clock_lock(hdr->mml);
+		call_hw_op(comp, clk_disable, hdr->dpc);
+		/* dpc exception flow off */
+		mml_msg_dpc("%s dpc exception flow off", __func__);
+		mml_dpc_exc_release(hdr->mml, comp->sysid);
+		/* ccf power off */
+		call_hw_op(hdr->mmlsys_comp, pw_disable,
+			hdr->pq_task->task->config->info.mode, false);
+		call_hw_op(hdr->mmlsys_comp, mminfra_pw_disable);
+		mml_clock_unlock(hdr->mml);
+		mml_lock_wake_lock(hdr->mml, false);
+	}
+
+	mml_pq_put_pq_task(hdr->pq_task);
+
+	mml_pq_hdr_flag_check(hdr->dual, hdr->out_idx);
+
+
+	mml_pq_ir_log("%s end jobid[%d] pkt[%p] hdr[%p] pipe[%d] pa[%pad] va[%p]",
+		__func__, hdr->jobid, pkt, hdr, pipe,
+		&hdr->hdr_hist[pipe]->pa,
+		hdr->hdr_hist[pipe]->va);
+
+	mml_trace_end();
+}
+#endif
+
+static void hdr_hist_work(struct work_struct *work_item)
+{
+	struct mml_comp_hdr *hdr = NULL;
+	struct mml_comp *comp = NULL;
+	struct cmdq_pkt *pkt = NULL;
+	struct cmdq_operand lop, rop;
+
+	const u16 idx_counter = CMDQ_THR_SPR_IDX1;
+	const u16 idx_val = CMDQ_THR_SPR_IDX2;
+	u16 idx_out = 0;
+	u16 idx_out64 = 0;
+
+	u32 begin_offset = 0;
+	u32 condi_offset = 0;
+	u8 pipe = 0;
+	phys_addr_t base_pa = 0;
+	u32 *condi_inst = NULL;
+	dma_addr_t begin_pa = 0;
+	dma_addr_t pa = 0;
+
+	hdr = container_of(work_item, struct mml_comp_hdr, hdr_hist_task);
+
+	if (!hdr) {
+		mml_pq_err("%s comp_hdr is null", __func__);
+		return;
+	}
+
+	pipe = hdr->pipe;
+	comp = &hdr->comp;
+	base_pa = comp->base_pa;
+	pkt = hdr->hist_pkts[pipe];
+	idx_out = hdr->data->cpr[hdr->pipe];
+
+	mml_pq_ir_log("%s jobid[%d] pkt[%p] hdr[%p] pipe[%d] pa[%pad] va[%p]",
+		__func__, hdr->jobid, pkt, hdr, pipe, &hdr->hdr_hist[pipe]->pa,
+		hdr->hdr_hist[pipe]->va);
+
+	mml_pq_ir_log("%s job_id[%d] eng_id[%d] cmd_buf_size[%zu] hist_cmd_done[%d] pipe[%d]",
+		__func__, hdr->jobid, comp->id,
+		pkt->cmd_buf_size, hdr->hist_cmd_done,
+		pipe);
+
+	idx_out64 = CMDQ_CPR_TO_CPR64(idx_out);
+
+	if (unlikely(!hdr->hdr_hist[pipe])) {
+		mml_pq_err("%s job_id[%d] eng_id[%d] pipe[%d] pkt[%p] hdr_hist is null",
+			__func__, hdr->jobid, comp->id, pipe,
+			hdr->hist_pkts[pipe]);
+		return;
+	}
+
+	mutex_lock(&hdr->hist_cmd_lock);
+	if (hdr->hist_cmd_done) {
+		mutex_unlock(&hdr->hist_cmd_lock);
+		goto hdr_hist_cmd_done;
+	}
+
+	if (hdr->event_eof)
+		cmdq_pkt_wfe(pkt, hdr->event_eof);
+
+	pa = hdr->hdr_hist[pipe]->pa;
+
+	/* readback to this pa */
+	cmdq_pkt_assign_command(pkt, idx_out, (u32)pa);
+	cmdq_pkt_assign_command(pkt, idx_out + 1, (u32)DO_SHIFT_RIGHT(pa, 32));
+
+	/* counter init to 0 */
+	cmdq_pkt_assign_command(pkt, idx_counter, 0);
+
+	/* loop again here */
+	begin_offset = pkt->cmd_buf_size;
+	begin_pa = cmdq_pkt_get_pa_by_offset(pkt, begin_offset);
+
+	/* read to value cpr */
+	cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_DATA], idx_val);
+	/* write value spr to dst cpr */
+	cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+	/* jump forward end if match, if spr1 >= 57 - 1	*/
+	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
+	condi_offset = pkt->cmd_buf_size - CMDQ_INST_SIZE;
+
+	/* inc counter */
+	lop.reg = true;
+	lop.idx = idx_counter;
+	rop.reg = false;
+	rop.value = 1;
+	cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_counter, &lop, &rop);
+	/* inc outut pa */
+	lop.reg = true;
+	lop.idx = idx_out;
+	rop.reg = false;
+	rop.value = 4;
+	cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+
+	lop.reg = true;
+	lop.idx = idx_counter;
+	rop.reg = false;
+	rop.value =  HDR_HIST_CNT - 1;
+	cmdq_pkt_cond_jump_abs(pkt, CMDQ_THR_SPR_IDX0, &lop, &rop,
+		CMDQ_LESS_THAN_AND_EQUAL);
+	condi_inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt, condi_offset);
+	if (unlikely(!condi_inst))
+		mml_pq_err("%s wrong offset %u\n", __func__, condi_offset);
+
+	*condi_inst = (u32)CMDQ_REG_SHIFT_ADDR(begin_pa);
+
+	/* read to value cpr */
+	cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_LBOX_DET_4], idx_val);
+	/* write value spr to dst cpr */
+	cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+	if ((mml_pq_debug_mode & MML_PQ_HIST_CHECK)) {
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_CTRL_0], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+
+		lop.reg = true;
+		lop.idx = idx_out;
+		rop.reg = false;
+		rop.value = 4;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, idx_out, &lop, &rop);
+
+		cmdq_pkt_read_addr(pkt, base_pa + hdr->data->reg_table[HDR_HIST_CTRL_1], idx_val);
+		/* write value spr to dst cpr */
+		cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
+	}
+	hdr->hist_cmd_done = true;
+
+	mml_pq_rb_msg("%s end engine_id[%d] va[%p] pa[%pad] pkt[%p]",
+		__func__, comp->id, hdr->hdr_hist[pipe]->va,
+		&hdr->hdr_hist[pipe]->pa, pkt);
+
+	mml_pq_rb_msg("%s end condi:offset[%u] inst[%p], begin:offset[%u] pa[%pad]",
+		__func__, condi_offset, condi_inst,
+		begin_offset, &begin_pa);
+
+	pkt->user_data = hdr;
+
+	mutex_unlock(&hdr->hist_cmd_lock);
+
+hdr_hist_cmd_done:
+
+	wait_for_completion(&hdr->pq_task->hdr_curve_ready[hdr->pipe]);
+
+	cmdq_pkt_refinalize(pkt);
+#if !IS_ENABLED(CONFIG_MTK_MML_LEGACY)
+	cmdq_pkt_flush_threaded(pkt, hdr_histdone_cb, (void *)hdr->hist_pkts[pipe]);
+#endif
+
+	mml_pq_ir_log("%s job_id[%d] hist_pkts[%p %p] id[%d] buf_size[%zu] hist_cmd_done[%d]",
+		__func__, hdr->jobid,
+		hdr->hist_pkts[0], hdr->hist_pkts[1], comp->id,
+		pkt->cmd_buf_size, hdr->hist_cmd_done);
+
+}
+
 
 static int probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mml_comp_hdr *priv;
 	s32 ret;
-	bool add_ddp = true;
+	struct mml_dev *mml = auto_get_mml_dev();
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
@@ -1080,35 +2966,56 @@ static int probe(struct platform_device *pdev)
 		dev_err(dev, "Failed to init mml component: %d\n", ret);
 		return ret;
 	}
+
 	/* assign ops */
 	priv->comp.tile_ops = &hdr_tile_ops;
 	priv->comp.config_ops = &hdr_cfg_ops;
-	priv->comp.hw_ops = &hdr_hw_ops;
+	if (mml_drv_auto_guest_support(mml))
+		priv->comp.hw_ops = &hdr_auto_hw_ops;
+	else
+		priv->comp.hw_ops = &hdr_hw_ops;
 	priv->comp.debug_ops = &hdr_debug_ops;
 
-	ret = mml_ddp_comp_init(dev, &priv->ddp_comp, &priv->comp,
-				&ddp_comp_funcs);
-	if (ret) {
-		mml_log("failed to init ddp component: %d", ret);
-		add_ddp = false;
+	priv->hdr_curve_wq = create_singlethread_workqueue("hdr_curve_write");
+	INIT_WORK(&priv->hdr_curve_task, hdr_curve_work);
+
+	priv->hdr_hist_wq = create_singlethread_workqueue("hdr_hist_read");
+	INIT_WORK(&priv->hdr_hist_task, hdr_hist_work);
+
+	priv->gain_curve = kmalloc_array(HDR_CURVE_NUM, sizeof(u32),
+				  GFP_KERNEL);
+
+	mutex_init(&priv->hist_cmd_lock);
+
+	if (of_property_read_u16(dev->of_node, "event-frame-done",
+				 &priv->event_eof))
+		dev_err(dev, "read event frame_done fail\n");
+
+	if (of_property_read_u16(dev->of_node, "event-mutex-hint",
+				 &priv->mutex_hint))
+		dev_err(dev, "read event mutex_hint fail\n");
+
+	if (priv->data->vcp_readback) {
+		if (of_property_read_u16(dev->of_node, "event-vcp-readback-done",
+				&priv->event_vcp_readback_done)) {
+			dev_err(dev, "read event-vcp-readback-done fail\n");
+			return -ENOENT;
+		}
 	}
+
+	mml_pq_set_hdr_histogram_bin(priv->data->histogram_bin);
 
 	dbg_probed_components[dbg_probed_count++] = priv;
 
-	ret = component_add(dev, &mml_comp_ops);
-	if (add_ddp)
-		ret = component_add(dev, &mml_comp_ops);
-	if (ret)
-		dev_err(dev, "Failed to add component: %d\n", ret);
+	ret = mml_comp_add(priv->comp.id, dev, &mml_comp_ops);
 
 	return ret;
 }
 
-static int remove(struct platform_device *pdev)
+static void remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &mml_comp_ops);
 	component_del(&pdev->dev, &mml_comp_ops);
-	return 0;
 }
 
 const struct of_device_id mml_hdr_driver_dt_match[] = {
@@ -1118,15 +3025,63 @@ const struct of_device_id mml_hdr_driver_dt_match[] = {
 	},
 	{
 		.compatible = "mediatek,mt6893-mml_hdr",
-		.data = &mt6893_hdr_data,
+		.data = &mt6983_hdr_data,
 	},
 	{
 		.compatible = "mediatek,mt6879-mml_hdr",
-		.data = &mt6879_hdr_data,
+		.data = &mt6983_hdr_data,
 	},
 	{
 		.compatible = "mediatek,mt6895-mml_hdr",
 		.data = &mt6895_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6985-mml_hdr",
+		.data = &mt6985_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6886-mml_hdr",
+		.data = &mt6983_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6897-mml_hdr",
+		.data = &mt6985_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml0_hdr",
+		.data = &mt6899_mmlt_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml1_hdr",
+		.data = &mt6991_mmlf_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6989-mml_hdr",
+		.data = &mt6985_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6878-mml_hdr",
+		.data = &mt6983_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6881-mml_hdr",
+		.data = &mt6983_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml0_hdr",
+		.data = &mt6991_mmlt_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml1_hdr",
+		.data = &mt6991_mmlf_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mml0_hdr",
+		.data = &mt6993_mmlt_hdr_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mml1_hdr",
+		.data = &mt6993_mmlf_hdr_data,
 	},
 	{},
 };
@@ -1176,12 +3131,12 @@ static s32 dbg_get(char *buf, const struct kernel_param *kp)
 			struct mml_comp *comp = &dbg_probed_components[i]->comp;
 
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  - [%d] mml comp_id: %d.%d @%08x name: %s bound: %d\n", i,
-				comp->id, comp->sub_idx, comp->base_pa,
+				"  - [%d] mml comp_id: %d.%d @%pa name: %s bound: %d\n", i,
+				comp->id, comp->sub_idx, &comp->base_pa,
 				comp->name ? comp->name : "(null)", comp->bound);
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  -         larb_port: %d @%08x pw: %d clk: %d\n",
-				comp->larb_port, comp->larb_base,
+				"  -         larb_port: %d @%pa pw: %d clk: %d\n",
+				comp->larb_port, &comp->larb_base,
 				comp->pw_cnt, comp->clk_cnt);
 			length += snprintf(buf + length, PAGE_SIZE - length,
 				"  -     ddp comp_id: %d bound: %d\n",

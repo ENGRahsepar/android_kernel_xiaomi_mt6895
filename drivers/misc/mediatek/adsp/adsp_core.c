@@ -10,15 +10,24 @@
 #include <linux/interrupt.h>
 #include <linux/suspend.h>
 #include <linux/arm-smccc.h>    /* for Kernel Native SMC API */
+#include <linux/pm_domain.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h> /* for SMC ID table */
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC)
+#include <linux/soc/mediatek/devapc_public.h>
+#endif
+#include <mt-plat/mtk_irq_mon.h>
 #include "adsp_clk.h"
 #include "adsp_timesync.h"
 #include "adsp_semaphore.h"
-#include "adsp_platform.h"
+#include "adsp_platform_interface.h"
 #include "adsp_platform_driver.h"
 #include "adsp_excep.h"
 #include "adsp_mbox.h"
 #include "adsp_core.h"
+#include "adsp_dbg_dump.h"
+#include "adsp_dbg.h"
+
+#define ADSP_MAGIC_PATTERN        (0xAD5BAD5B)
 
 #define adsp_smc_send(_opid, _val1, _val2)                   \
 ({                                                           \
@@ -40,6 +49,7 @@ struct adspsys_priv *adspsys;
 
 const struct attribute_group *adspsys_attr_groups[] = {
 	&adsp_excep_attr_group,
+	&adsp_sysinfo_attr_group,
 	NULL,
 };
 
@@ -102,6 +112,27 @@ bool is_adsp_system_running(void)
 	return false;
 }
 
+bool has_system_l2sram(void)
+{
+	unsigned int id;
+	struct adsp_priv *pdata = NULL;
+
+	if (unlikely(!adspsys))
+		return false;
+
+	if (!adspsys->system_l2sram)
+		return false;
+
+	for (id = 0; id < get_adsp_core_total(); id++) {
+		pdata = get_adsp_core_by_id(id);
+		if ((!pdata->l2sram) || (!pdata->l2sram_size))
+			return false;
+	}
+
+	return true;
+}
+EXPORT_SYMBOL(has_system_l2sram);
+
 int adsp_copy_to_sharedmem(struct adsp_priv *pdata, int id, const void *src,
 			   int count)
 {
@@ -112,8 +143,14 @@ int adsp_copy_to_sharedmem(struct adsp_priv *pdata, int id, const void *src,
 		return 0;
 
 	item = pdata->mapping_table + id;
-	if (item->offset)
-		dst = pdata->dtcm + pdata->dtcm_size - item->offset;
+
+	if (has_system_l2sram()) {
+		if (item->offset && item->offset <= pdata->l2sram_size)
+			dst = pdata->l2sram + pdata->l2sram_size - item->offset;
+	} else {
+		if (item->offset)
+			dst = pdata->dtcm + pdata->dtcm_size - item->offset;
+	}
 
 	if (unlikely(!dst || !src))
 		return 0;
@@ -137,9 +174,13 @@ int adsp_copy_from_sharedmem(struct adsp_priv *pdata, int id, void *dst,
 		return 0;
 
 	item = pdata->mapping_table + id;
-	if (item->offset)
-		src = pdata->dtcm + pdata->dtcm_size - item->offset;
-
+	if (has_system_l2sram()) {
+		if (item->offset && item->offset <= pdata->l2sram_size)
+			src = pdata->l2sram + pdata->l2sram_size - item->offset;
+	} else {
+		if (item->offset)
+			src = pdata->dtcm + pdata->dtcm_size - item->offset;
+	}
 	if (unlikely(!dst || !src))
 		return 0;
 
@@ -180,7 +221,7 @@ enum adsp_ipi_status adsp_push_message(enum adsp_ipi_id id, void *buf,
 	if (ipi_queue_send_msg_handler)
 		ret = ipi_queue_send_msg_handler(core_id, id, buf, len, wait_ms);
 	else
-		ret = adsp_send_message(id, buf, len, wait_ms, core_id);
+		return adsp_send_message(id, buf, len, wait_ms, core_id);
 
 	return (ret == 0) ? ADSP_IPI_DONE : ADSP_IPI_ERROR;
 }
@@ -192,6 +233,7 @@ enum adsp_ipi_status adsp_send_message(enum adsp_ipi_id id, void *buf,
 {
 	struct adsp_priv *pdata = NULL;
 	struct mtk_ipi_msg msg;
+	int ret = 0, retval = ADSP_IPI_DONE;
 
 	if (core_id >= get_adsp_core_total() || !buf)
 		return ADSP_IPI_ERROR;
@@ -213,23 +255,61 @@ enum adsp_ipi_status adsp_send_message(enum adsp_ipi_id id, void *buf,
 	msg.ipihd.reserved = 0xdeadbeef;
 	msg.data = buf;
 
-	return adsp_mbox_send(pdata->send_mbox, &msg, wait);
+	ret = adsp_mbox_send(pdata->send_mbox, &msg, wait);
+
+	if ((id == ADSP_IPI_DVFS_SUSPEND) && (ret != MBOX_DONE))
+		set_adsp_state(pdata, ADSP_RUNNING);
+
+	if (ret == MBOX_DONE)
+		retval = ADSP_IPI_DONE;
+	else if (ret == MBOX_PIN_BUSY)
+		retval = ADSP_IPI_BUSY;
+	else
+		retval = ADSP_IPI_ERROR;
+
+	return retval;
 }
 EXPORT_SYMBOL(adsp_send_message);
+
+enum adsp_ipi_status adsp_send_vp_irq(unsigned int busy_wait)
+{
+	struct mtk_mbox_pin_send *pin_send = NULL;
+
+	if (get_adsp_core_total() == 0)
+		return ADSP_IPI_ERROR;
+
+	if (!is_adsp_ready(ADSP_A_ID)) {
+		pr_info_ratelimited("%s, adsp is not active", __func__);
+		return ADSP_IPI_ERROR;
+	}
+
+	pin_send = get_adsp_mbox_pin_send(ADSP_MBOX1_CH_ID);
+	if (IS_ERR(pin_send))
+		return ADSP_IPI_ERROR;
+
+	return adsp_mbox_send_irq(pin_send, busy_wait);
+}
+EXPORT_SYMBOL(adsp_send_vp_irq);
 
 static irqreturn_t adsp_irq_top_handler(int irq, void *data)
 {
 	struct irq_t *pdata = (struct irq_t *)data;
 
-	adsp_mt_clr_spm(pdata->cid);
+	adsp_clear_spm(pdata->cid);
 	if (!pdata->clear_irq)
 		return IRQ_NONE;
 
 	pdata->clear_irq(pdata->cid);
 
+#ifndef CFG_FPGA
+	irq_log_store();
+#endif
 	if (pdata->irq_cb)
 		pdata->irq_cb(irq, pdata->data, pdata->cid);
 
+#ifndef CFG_FPGA
+	irq_log_store();
+#endif
 	/* wake up bottom half if necessary */
 	return pdata->thread_fn ? IRQ_WAKE_THREAD : IRQ_HANDLED;
 }
@@ -353,8 +433,6 @@ static int adsp_pm_suspend_prepare(void)
 	if (is_adsp_system_running()) {
 		adsp_timesync_suspend(APTIME_FREEZE);
 		pr_info("%s, time sync freeze", __func__);
-
-		adsp_smc_send(MTK_ADSP_KERNEL_OP_ENTER_LP, 0, 0);
 	}
 
 	return NOTIFY_DONE;
@@ -365,8 +443,6 @@ static int adsp_pm_post_suspend(void)
 	if (is_adsp_system_running()) {
 		adsp_timesync_resume();
 		pr_info("%s, time sync unfreeze", __func__);
-
-		adsp_smc_send(MTK_ADSP_KERNEL_OP_LEAVE_LP, 0, 0);
 	}
 
 	return NOTIFY_DONE;
@@ -377,8 +453,7 @@ static int adsp_pm_event(struct notifier_block *notifier,
 {
 	switch (pm_event) {
 	case PM_POST_HIBERNATION:
-		pr_notice("[ADSP] %s: reboot\n", __func__);
-		adsp_reset();
+		pr_notice("[ADSP] %s: PM_POST_HIBERNATION\n", __func__);
 		return NOTIFY_DONE;
 	case PM_SUSPEND_PREPARE:
 		return adsp_pm_suspend_prepare();
@@ -394,21 +469,103 @@ static struct notifier_block adsp_pm_notifier_block = {
 };
 #endif
 
+void adsp_pow_clk_dump(void)
+{
+	adsp_smc_send(MTK_ADSP_KERNEL_OP_DUMP_PWR_CLK, 0, 0);
+}
+
+void adsp_set_slp_prot(bool en, enum ADSP_PD domain)
+{
+	if ((domain >= ADSP_PD_NUM) || (domain < 0)) {
+		pr_info("[ADSP] %s: invalid domain %u", __func__, domain);
+		return;
+	}
+
+	if (en)
+		adsp_smc_send(MTK_ADSP_KERNEL_OP_SET_SLP_PROT, SET_BUS_PROTECT, domain);
+	else
+		adsp_smc_send(MTK_ADSP_KERNEL_OP_SET_SLP_PROT, RELEASE_BUS_PROTECT, domain);
+
+}
+EXPORT_SYMBOL(adsp_set_slp_prot);
+
+void adsp_set_clock_mux(bool en)
+{
+	adsp_smc_send(MTK_ADSP_KERNEL_OP_SET_CLOCK_MUX, ADSP_MAGIC_PATTERN, en);
+}
+EXPORT_SYMBOL(adsp_set_clock_mux);
+
+void adsp_set_sram_sleep_mode(bool en)
+{
+	adsp_smc_send(MTK_ADSP_KERNEL_OP_SET_SRAM_SLEEP_MODE, ADSP_MAGIC_PATTERN, en);
+}
+
+static int adsp_pd_event(struct notifier_block *nb,
+				  unsigned long flags , void *data)
+{
+	switch (flags) {
+	case GENPD_NOTIFY_ON:
+		if (adspsys && adspsys->sram_sleep_mode_ctrl)
+			adsp_set_sram_sleep_mode(false);
+
+		if (adspsys && adspsys->slp_prot_ctrl)
+			adsp_set_slp_prot(false, ADSP_TOP);
+
+		pr_info("%s() pwr on\n", __func__);
+		adsp_smc_send(MTK_ADSP_KERNEL_OP_DUMP_PWR_CLK, flags, 0);
+		break;
+	case GENPD_NOTIFY_PRE_OFF:
+		pr_info("%s() pwr pre off\n", __func__);
+		adsp_smc_send(MTK_ADSP_KERNEL_OP_DUMP_PWR_CLK, flags, 0);
+
+		if (adspsys && adspsys->slp_prot_ctrl)
+			adsp_set_slp_prot(true, ADSP_TOP);
+
+		if (adspsys && adspsys->sram_sleep_mode_ctrl)
+			adsp_set_sram_sleep_mode(true);
+		break;
+	default:
+		break;
+	}
+
+	return NOTIFY_OK;
+}
+
+static struct notifier_block adsp_pd_notifier_block = {
+	.notifier_call = adsp_pd_event,
+	.priority = 0,
+};
+
 void adsp_select_clock_mode(enum adsp_clk_mode mode)
 {
-	if (adspsys)
+	if (adspsys && adspsys->clk_ops.select)
 		adspsys->clk_ops.select(mode);
 }
 
 int adsp_enable_clock(void)
 {
-	return adspsys ? adspsys->clk_ops.enable() : 0;
+	if (adspsys && adspsys->clk_ops.enable)
+		return adspsys->clk_ops.enable();
+	else
+		return 0;
 }
 
 void adsp_disable_clock(void)
 {
-	if (adspsys)
+	if (adspsys && adspsys->clk_ops.disable)
 		adspsys->clk_ops.disable();
+}
+
+void adsp_enable_pd(void)
+{
+	if (adspsys && adspsys->clk_ops.enable_pd)
+		adspsys->clk_ops.enable_pd();
+}
+
+void adsp_disable_pd(void)
+{
+	if (adspsys && adspsys->clk_ops.disable_pd)
+		adspsys->clk_ops.disable_pd();
 }
 
 void switch_adsp_power(bool on)
@@ -421,6 +578,7 @@ void switch_adsp_power(bool on)
 		adsp_disable_clock();
 	}
 }
+EXPORT_SYMBOL(switch_adsp_power);
 
 void adsp_latch_dump_region(bool en)
 {
@@ -449,33 +607,44 @@ void adsp_core_stop(u32 cid)
 int adsp_reset(void)
 {
 #ifdef CFG_RECOVERY_SUPPORT
-	int ret = 0, cid = 0;
+	int ret = 0;
+	unsigned int cid = 0;
 	struct adsp_priv *pdata;
 
-	if (!is_adsp_axibus_idle()) {
-		pr_info("%s, adsp_axibus busy try again", __func__);
+	if (!is_adsp_axibus_idle(&ret)) {
+		pr_info("%s, adsp_axibus busy:0x%x, try again", __func__, ret);
 		return -EAGAIN;
 	}
 
 	/* clear adsp cfg */
-	adsp_smc_send(MTK_ADSP_KERNEL_OP_SYS_CLEAR, 0, 0);
+	adsp_smc_send(MTK_ADSP_KERNEL_OP_SYS_CLEAR, ADSP_MAGIC_PATTERN, 0);
 
 	/* choose default clk mux */
 	adsp_select_clock_mode(CLK_LOW_POWER);
 	adsp_select_clock_mode(CLK_DEFAULT_INIT);
 
 	/* reload adsp */
-	adsp_smc_send(MTK_ADSP_KERNEL_OP_RELOAD, 0, 0);
+	ret = adsp_smc_send(MTK_ADSP_KERNEL_OP_RELOAD, ADSP_MAGIC_PATTERN, 0);
+	if (ret < 0) {
+		pr_info("%s, adsp reload fail\n", __func__);
+		return ret;
+	}
 
 	/* restart adsp */
 	for (cid = 0; cid < get_adsp_core_total(); cid++) {
 		pdata = adsp_cores[cid];
+		set_adsp_state(pdata, ADSP_RESET);
+
+		/* v1: adsp mpu info reinit */
+		if (adspsys->desc->version == 1)
+			adsp_update_mpu_memory_info(pdata);
 
 		reinit_completion(&pdata->done);
 		adsp_core_start(cid);
 		ret = wait_for_completion_timeout(&pdata->done, HZ);
 
 		if (unlikely(ret == 0)) {
+			adsp_mbox_dump();
 			adsp_core_stop(cid);
 			pr_warn("%s, core %d reset timeout\n", __func__, cid);
 			return -ETIME;
@@ -519,14 +688,28 @@ static void adsp_suspend_ipi_handler(int id, void *data, unsigned int len)
 	complete(&pdata->done);
 }
 
+static void adsp_dpsw_ack_timeout_ipi_handler(int id, void *data, unsigned int len)
+{
+	pr_info("%s(), ADSP system wait dpsw ack timeout\n", __func__);
+	BUG_ON(1);
+}
+
+static void adsp_dpsw_ack_switch_800m(int id, void *data, unsigned int len)
+{
+	pr_info("%s(), ADSP system switch to 800M\n", __func__);
+}
+
+static void adsp_dpsw_ack_switch_400m(int id, void *data, unsigned int len)
+{
+	pr_info("%s(), ADSP system switch to 400M\n", __func__);
+}
+
 static int adsp_system_init(void)
 {
 	int ret = 0;
 
 	if (!adspsys)
 		return -EFAULT;
-
-	adsp_hardware_init(adspsys);
 
 	/* ipi of ready/suspend ack */
 	adsp_ipi_registration(ADSP_IPI_ADSP_A_READY,
@@ -535,7 +718,18 @@ static int adsp_system_init(void)
 	adsp_ipi_registration(ADSP_IPI_DVFS_SUSPEND,
 			      adsp_suspend_ipi_handler,
 			      "adsp_suspend_ack");
-
+	/* ipi of dpsw ack timeout */
+	adsp_ipi_registration(ADSP_IPI_DPSW_ACK_TIMEOUT,
+			      adsp_dpsw_ack_timeout_ipi_handler,
+			      "adsp_dpsw_ack_timeout");
+	/* ipi of dpsw ack timeout */
+	adsp_ipi_registration(ADSP_IPI_DPSW_SWICH_800M,
+			      adsp_dpsw_ack_switch_800m,
+			      "adsp_dpsw_switch_800m");
+	/* ipi of dpsw ack timeout */
+	adsp_ipi_registration(ADSP_IPI_DPSW_SWICH_400M,
+			      adsp_dpsw_ack_switch_400m,
+			      "adsp_dpsw_switch_400m");
 	/* time sync with adsp */
 	adsp_timesync_init();
 
@@ -549,11 +743,20 @@ static int adsp_system_init(void)
 	init_waitqueue_head(&adspsys->waitq);
 	init_adsp_exception_control(adspsys->dev, adspsys->workq, &adspsys->waitq);
 
+	/* debug file node init */
+	adsp_dbg_init(adspsys);
+
 #if IS_ENABLED(CONFIG_PM)
 	ret = register_pm_notifier(&adsp_pm_notifier_block);
 	if (ret)
 		pr_warn("[ADSP] failed to register PM notifier %d\n", ret);
 #endif
+	if (likely(adspsys->dev) && adspsys->dev->pm_domain) {
+		ret = dev_pm_genpd_add_notifier(adspsys->dev, &adsp_pd_notifier_block);
+		if (ret)
+			pr_warn("[ADSP] failed to register pd notifier %d\n", ret);
+	} else
+		pr_warn("[ADSP] dev null, cannot register pd notifier\n");
 	/* register misc device */
 	adspsys->mdev.minor = MISC_DYNAMIC_MINOR;
 	adspsys->mdev.name = "adsp";
@@ -570,17 +773,30 @@ static int adsp_system_init(void)
 	return ret;
 }
 
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC)
+static bool devapc_power_cb(void)
+{
+	adsp_check_adsppll_freq(ADSPPLLDIV);
+	return adsp_smc_send(MTK_ADSP_KERNEL_OP_QUERY_STATE, 0, 0);
+}
+
+static struct devapc_power_callbacks devapc_power_handle = {
+	.type = DEVAPC_TYPE_ADSP,
+	.query_power = devapc_power_cb,
+};
+#endif
+
 int adsp_system_bootup(void)
 {
-	int ret = 0, cid = 0;
+	int ret = 0;
+	unsigned int cid = 0;
 	struct adsp_priv *pdata;
 
 	ret = adsp_system_init();
 	if (ret)
 		goto ERROR;
 
-	switch_adsp_power(true);
-	adsp_smc_send(MTK_ADSP_KERNEL_OP_SYS_CLEAR, 0, 0);
+	adsp_smc_send(MTK_ADSP_KERNEL_OP_SYS_CLEAR, ADSP_MAGIC_PATTERN, 0);
 
 	for (cid = 0; cid < get_adsp_core_total(); cid++) {
 		pdata = adsp_cores[cid];
@@ -617,7 +833,12 @@ int adsp_system_bootup(void)
 	}
 
 	adsp_deregister_feature(SYSTEM_FEATURE_ID);
-	pr_info("%s done\n", __func__);
+
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC)
+	register_devapc_power_callback(&devapc_power_handle);
+#endif
+
+	pr_info("%s done, dsp_type:%d\n", __func__, get_adsp_type());
 	return 0;
 
 ERROR:

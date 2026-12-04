@@ -19,6 +19,9 @@
 #include "cmdq-util.h"
 #include "cmdq-sec.h"
 #include "cmdq-sec-mailbox.h"
+#if IS_ENABLED(CONFIG_VHOST_CMDQ)
+#include "host_cmdq.h"
+#endif
 
 #define CMDQ_THR_SPR3(base, id)		((base) + (0x80 * (id)) + 0x16c)
 #define CMDQ_GPR_R32(base, id)		((base) + (0x4 * (id)) + 0x80)
@@ -31,11 +34,28 @@
 #define CMDQ_GPR_DEBUG_TIMER		CMDQ_GPR_R14
 #define CMDQ_GPR_DEBUG_DUMMY		CMDQ_GPR_R15
 
+#define GCE_BUS_GCTL	0x40
+#define GCE_PC_HIGH		0xd4
+
+#define CMDQ_FAST_MTCMOS_TEST_CNT	10
+
 enum {
 	CMDQ_TEST_SUBSYS_GCE,
 	CMDQ_TEST_SUBSYS_MMSYS,
 	CMDQ_TEST_SUBSYS_NR,
 	CMDQ_TEST_SUBSYS_ERR = 99
+};
+
+enum CMDQ_SECURE_STATE_ENUM {
+	CMDQ_MTEE_STATE = -1,
+	CMDQ_NORMAL_STATE = 0,
+	CMDQ_TEE_STATE = 1,
+};
+
+enum CMDQ_POLL_TYPE {
+	CMDQ_POLL_TIMEOUT,
+	CMDQ_POLL,
+	CMDQ_POLL_SLEEP,
 };
 
 struct test_node {
@@ -52,6 +72,7 @@ struct cmdq_test {
 	struct test_node	gce;
 	struct test_node	mmsys;
 	struct cmdq_client	*clt;
+	struct cmdq_client	*clt2;
 	struct cmdq_client	*loop;
 	struct cmdq_client	*sec;
 	u32			iter;
@@ -62,10 +83,14 @@ struct cmdq_test {
 	struct timer_list	timer;
 
 	u16			token_user0;
-	u16			token_gpr_set4;
+	u16			token_for_ut;
 };
 
 static struct cmdq_test		*gtest;
+static u32	*gdma_va;
+static dma_addr_t gdma_pa;
+static bool g_stop;
+static bool fast_mtcmos_stop;
 
 static void cmdq_test_mbox_cb(struct cmdq_cb_data data)
 {
@@ -85,7 +110,7 @@ static void cmdq_test_mbox_cb_destroy(struct cmdq_cb_data data)
 		cmdq_err("pkt:%p err:%d", pkt, data.err);
 	cmdq_dump_pkt(pkt, 0, true);
 	cmdq_pkt_destroy(pkt);
-	cmdq_msg("%s: pkt:%#lx", __func__, pkt);
+	cmdq_msg("%s: pkt:%#lx", __func__, (unsigned long)pkt);
 }
 
 static void cmdq_test_mbox_cb_dump(struct cmdq_cb_data data)
@@ -128,10 +153,12 @@ static void cmdq_test_mbox_err_dump(struct cmdq_test *test, const bool sec, cons
 
 	if (!aee)
 		pkt->aee_cb = cmdq_test_no_aee;
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 	if (sec)
 		cmdq_sec_pkt_set_data(pkt, 0, 0, CMDQ_SEC_DEBUG,
 			CMDQ_METAEX_NONE);
+#endif
 #endif
 
 	cmdq_pkt_wfe(pkt, test->token_user0);
@@ -174,8 +201,6 @@ static void cmdq_test_mbox_err_dump(struct cmdq_test *test, const bool sec, cons
 	cmdq_pkt_destroy(pkt);
 
 	clk_disable_unprepare(test->gce.clk);
-
-	cmdq_msg("%s done", __func__);
 }
 
 static void cmdq_test_mbox_gpr_sleep(struct cmdq_test *test, const bool sleep)
@@ -210,7 +235,7 @@ static void cmdq_test_mbox_gpr_sleep(struct cmdq_test *test, const bool sleep)
 			1 << CMDQ_GPR_DEBUG_TIMER, 1 << CMDQ_GPR_DEBUG_TIMER);
 		cmdq_pkt_clear_event(pkt, event);
 	} else
-		cmdq_pkt_wfe(pkt, test->token_gpr_set4);
+		cmdq_pkt_wfe(pkt, test->token_for_ut);
 
 	buf = list_last_entry(&pkt->buf, typeof(*buf), list_entry);
 	out_pa = CMDQ_BUF_ADDR(buf) + 3096;
@@ -229,7 +254,7 @@ static void cmdq_test_mbox_gpr_sleep(struct cmdq_test *test, const bool sleep)
 		cmdq_pkt_write_indriect(pkt, NULL, out_pa, CMDQ_TPR_ID, ~0);
 		cmdq_pkt_sleep(pkt, 100, CMDQ_GPR_DEBUG_TIMER);
 		cmdq_pkt_write_indriect(pkt, NULL, out_pa + 4, CMDQ_TPR_ID, ~0);
-		cmdq_pkt_set_event(pkt, test->token_gpr_set4);
+		cmdq_pkt_set_event(pkt, test->token_for_ut);
 		cmdq_pkt_write_indriect(pkt, NULL, out_pa + 8,
 			CMDQ_GPR_CNT_ID + CMDQ_GPR_DEBUG_TIMER, ~0);
 	}
@@ -309,7 +334,6 @@ static void cmdq_test_mbox_cpr(struct cmdq_test *test)
 	cmdq_pkt_destroy(pkt);
 	clk_disable_unprepare(test->gce.clk);
 
-	cmdq_msg("%s end", __func__);
 }
 
 u32 *cmdq_test_mbox_polling_timeout_unit(struct cmdq_pkt *pkt,
@@ -318,7 +342,13 @@ u32 *cmdq_test_mbox_polling_timeout_unit(struct cmdq_pkt *pkt,
 	struct cmdq_pkt_buffer	*buf;
 	u32			*out_va;
 	dma_addr_t		out_pa;
+	struct cmdq_client *cl = pkt->cl;
+	unsigned long long gce_mminfra;
 
+	if (!cl)
+		return 0;
+
+	gce_mminfra = cmdq_get_hw_flags(cl->chan, GCE_MMINFRA);
 	buf = list_last_entry(&pkt->buf, typeof(*buf), list_entry);
 	// last 1k as output buffer
 	out_pa = CMDQ_BUF_ADDR(buf) + 3096 + gce_mminfra;
@@ -335,7 +365,7 @@ u32 *cmdq_test_mbox_polling_timeout_unit(struct cmdq_pkt *pkt,
 }
 
 void cmdq_test_mbox_polling(
-	struct cmdq_test *test, const bool secure, const bool timeout,
+	struct cmdq_test *test, const bool secure, enum CMDQ_POLL_TYPE timeout,
 	const bool aee)
 {
 	unsigned long	va = (unsigned long)(secure ?
@@ -369,37 +399,53 @@ void cmdq_test_mbox_polling(
 	writel(0, (void *)va);
 
 	for (i = 0; i < CMDQ_TEST_CNT && pttn[i]; i++) {
-		if (timeout)
+		if (timeout > 0)
 			writel(0x80000000, (void *)CMDQ_TPR_MASK(test->gce.va));
 
 		pkt[i] = cmdq_pkt_create(clt);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 		if (secure)
 			cmdq_sec_pkt_set_data(pkt[i], 0, 0, CMDQ_SEC_DEBUG,
 				CMDQ_METAEX_NONE);
 #endif
+#endif
 
-		cmdq_pkt_wfe(pkt[i], test->token_gpr_set4);
-		if (timeout)
+		cmdq_pkt_wfe(pkt[i], test->token_for_ut);
+		switch (timeout) {
+		case CMDQ_POLL_TIMEOUT:
 			out_va = cmdq_test_mbox_polling_timeout_unit(
 				pkt[i], pa, pttn[i], mask[i], aee);
-		else
+			if (!out_va) {
+				cmdq_err("out_va is null");
+				return;
+			}
+			break;
+		case CMDQ_POLL:
 			cmdq_pkt_poll(pkt[i], NULL, pttn[i] & mask[i], pa,
 				mask[i], CMDQ_GPR_DEBUG_TIMER);
+			break;
+		case CMDQ_POLL_SLEEP:
+			cmdq_pkt_poll_sleep(pkt[i], pttn[i] & mask[i], pa, mask[i]);
+			break;
+		default:
+			cmdq_err("append poll instr fail, timeout:%d", timeout);
+			break;
+		}
 
-		cmdq_pkt_set_event(pkt[i], test->token_gpr_set4);
+		cmdq_pkt_set_event(pkt[i], test->token_for_ut);
 
 		cpu_time = sched_clock();
 		cmdq_pkt_flush_async(pkt[i], NULL, NULL);
 
-		if (!timeout) {
+		if (timeout != CMDQ_POLL_TIMEOUT) {
 			writel(pttn[i] & mask[i], (void *)va);
 			val = readl((void *)va);
 		}
 		cmdq_pkt_wait_complete(pkt[i]);
 		cpu_time = div_u64(sched_clock() - cpu_time, 1000000);
 
-		if (!timeout)
+		if (timeout != CMDQ_POLL_TIMEOUT)
 			gce_time = 0;
 		else if (*out_va <= *(out_va + 1))
 			gce_time = *(out_va + 1) - *out_va;
@@ -411,14 +457,12 @@ void cmdq_test_mbox_polling(
 		cmdq_pkt_dump_buf(pkt[i], 0);
 		cmdq_pkt_destroy(pkt[i]);
 
-		if (timeout)
+		if (timeout > 0)
 			writel(0, (void *)CMDQ_TPR_MASK(test->gce.va));
 	}
 
 	clk_disable_unprepare(test->gce.clk_timer);
 	clk_disable_unprepare(test->gce.clk);
-
-	cmdq_msg("%s end", __func__);
 }
 
 static void cmdq_test_mbox_large_cmd(struct cmdq_test *test, const u32 count)
@@ -509,6 +553,9 @@ static void cmdq_test_mbox_loop(struct cmdq_test *test)
 		(void *)CMDQ_SYNC_TOKEN_UPD(test->gce.va));
 
 	ret = cmdq_pkt_flush_async(pkt, NULL, 0);
+	if (ret < 0)
+		cmdq_err("flush task fail: %d", ret);
+
 	while (test->iter < CMDQ_TEST_CNT) {
 		cmdq_msg("loop thrd-idx:%u pkt:%p iter:%u",
 			thread->idx, pkt, test->iter);
@@ -555,10 +602,12 @@ static void cmdq_test_mbox_dma_access(struct cmdq_test *test, const bool secure)
 	writel(pttn[2], (void *)va);
 
 	pkt = cmdq_pkt_create(clt);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 	if (secure)
 		cmdq_sec_pkt_set_data(pkt, 0, 0, CMDQ_SEC_DEBUG,
 			CMDQ_METAEX_NONE);
+#endif
 #endif
 
 	cmdq_pkt_mem_move(pkt, NULL, pa, dma_pa, CMDQ_THR_SPR_IDX1);
@@ -580,10 +629,12 @@ static void cmdq_test_mbox_dma_access(struct cmdq_test *test, const bool secure)
 			dma_va[2], val, pttn[2]);
 
 	pkt = cmdq_pkt_create(clt);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 	if (secure)
 		cmdq_sec_pkt_set_data(pkt, 0, 0, CMDQ_SEC_DEBUG,
 			CMDQ_METAEX_NONE);
+#endif
 #endif
 
 	cmdq_pkt_jump(pkt, 8);
@@ -602,7 +653,6 @@ static void cmdq_test_mbox_dma_access(struct cmdq_test *test, const bool secure)
 
 	clk_disable_unprepare(test->gce.clk);
 	cmdq_mbox_buf_free(clt, dma_va, dma_pa);
-	cmdq_msg("%s done", __func__);
 }
 
 static void cmdq_test_mbox_write_dma(
@@ -614,7 +664,6 @@ static void cmdq_test_mbox_write_dma(
 	dma_addr_t	dma_pa;
 	s32 i;
 
-	cmdq_msg("%s in", __func__);
 	dma_va = cmdq_mbox_buf_alloc(clt, &dma_pa);
 	pkt = cmdq_pkt_create(clt);
 	for (i = 0; i < cnt; i++)
@@ -622,7 +671,7 @@ static void cmdq_test_mbox_write_dma(
 
 	cmdq_pkt_flush(pkt);
 	cmdq_pkt_destroy(pkt);
-	cmdq_msg("%s end", __func__);
+	cmdq_mbox_buf_free(clt, dma_va, dma_pa);
 }
 
 static void cmdq_test_mbox_write_dma_cpr(
@@ -635,14 +684,14 @@ static void cmdq_test_mbox_write_dma_cpr(
 	s32 i;
 	const u32 pattern = 0xbeef0000;
 
-	cmdq_msg("%s in", __func__);
 	dma_va = cmdq_mbox_buf_alloc(clt, &dma_pa);
 	cmdq_msg("dma pa %#lx", (unsigned long)dma_pa);
 	pkt = cmdq_pkt_create(clt);
 	for (i = 0; i < cnt; i++) {
 		cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX3, pattern + i);
 		cmdq_pkt_assign_command(pkt, CMDQ_CPR_STRAT_ID + i * 2, (u32)dma_pa + i * 4);
-		cmdq_pkt_assign_command(pkt, CMDQ_CPR_STRAT_ID + i * 2 + 1, (u32)(dma_pa >> 32));
+		cmdq_pkt_assign_command(pkt, CMDQ_CPR_STRAT_ID + i * 2 + 1,
+			(u32)DO_SHIFT_RIGHT(dma_pa, 32));
 		cmdq_pkt_write_reg_indriect(pkt, CMDQ_CPR_STRAT_ID + CMDQ_CPR64 + i,
 			CMDQ_THR_SPR_IDX3, U32_MAX);
 		*(dma_va + i) = 0xdead0000 + i;
@@ -659,7 +708,6 @@ static void cmdq_test_mbox_write_dma_cpr(
 	}
 
 	cmdq_mbox_buf_free(test->clt, dma_va, dma_pa);
-	cmdq_msg("%s end", __func__);
 }
 
 static void cmdq_test_mbox_sync_token_flush(struct timer_list *t)
@@ -702,6 +750,7 @@ void cmdq_test_mbox_flush(
 
 	for (i = 0; i < CMDQ_TEST_CNT; i++) {
 		pkt[i] = cmdq_pkt_create(clt);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 		if (secure) {
 			cmdq_sec_pkt_set_data(pkt[i], 0, 0, CMDQ_SEC_DEBUG,
@@ -711,6 +760,7 @@ void cmdq_test_mbox_flush(
 				cmdq_sec_pkt_set_mtee(pkt[i], true);
 #endif
 		}
+#endif
 #endif
 
 		cmdq_pkt_wfe(pkt[i], test->token_user0);
@@ -744,8 +794,6 @@ void cmdq_test_mbox_flush(
 
 	test->tick = false;
 	del_timer(&test->timer);
-
-	cmdq_msg("%s end", __func__);
 }
 
 static void cmdq_test_mbox_write(
@@ -766,14 +814,17 @@ static void cmdq_test_mbox_write(
 	cmdq_msg("sec:%d va:%#lx pa:%#lx pttn:%#x mask:%#x clt:%p",
 		secure, va, pa, pttn, mask, clt);
 
+#if !IS_ENABLED(CONFIG_VIRTIO_CMDQ)
 	if (clk_prepare_enable(test->gce.clk)) {
 		cmdq_err("clk fail");
 		return;
 	}
+#endif
 
 	writel(0, (void *)va);
 
 	pkt = cmdq_pkt_create(clt);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 	if (secure) {
 		cmdq_sec_pkt_set_data(pkt, 0, 0, CMDQ_SEC_DEBUG,
@@ -783,6 +834,7 @@ static void cmdq_test_mbox_write(
 			cmdq_sec_pkt_set_mtee(pkt, true);
 #endif
 	}
+#endif
 #endif
 
 	cmdq_pkt_write(pkt, NULL, pa, pttn, mask);
@@ -798,9 +850,9 @@ static void cmdq_test_mbox_write(
 
 	cmdq_pkt_destroy(pkt);
 
+#if !IS_ENABLED(CONFIG_VIRTIO_CMDQ)
 	clk_disable_unprepare(test->gce.clk);
-
-	cmdq_msg("%s end", __func__);
+#endif
 }
 
 static void cmdq_test_mbox_handshake_event(struct cmdq_test *test)
@@ -831,22 +883,20 @@ static void cmdq_test_mbox_handshake_event(struct cmdq_test *test)
 	if (ret < 0)
 		cmdq_err("shake event fail:%d", ret);
 
-	cmdq_msg("%s end", __func__);
 }
 
 static void cmdq_access_sub_impl(struct cmdq_test *test,
 	struct cmdq_client *clt, const char *tag)
 {
 	struct cmdq_pkt *pkt;
-	u32 *regs, count, *va, i;
+	u32 *regs, *va, i;
+	s8 count;
 	dma_addr_t pa;
 	u8 swap_reg = CMDQ_THR_SPR_IDX1;
 	u32 pat = 0xadceabce, pat_init = 0xdeaddead, pat_src = 0xbeefbeef;
 	void __iomem	*va_base;
 	u32 val = 0;
 	u32 pa_base;
-
-	cmdq_msg("%s in", __func__);
 
 	count = cmdq_util_test_get_subsys_list(&regs);
 	if (count <= 0) {
@@ -863,7 +913,7 @@ static void cmdq_access_sub_impl(struct cmdq_test *test,
 	for (i = 0; i < count; i++) {
 		va[0] = pat_init;
 
-		cmdq_msg("%s idx:%d, addr:%#x = %#x ", __func__, i, regs[i]);
+		//cmdq_msg("%s idx:%d, addr:%#x = %#x ", __func__, i, regs[i]);
 		pa_base = regs[i];
 		va_base = ioremap(pa_base, 0x1000);
 		writel(pat, va_base);
@@ -886,8 +936,7 @@ static void cmdq_access_sub_impl(struct cmdq_test *test,
 		cmdq_pkt_destroy(pkt);
 	}
 
-	cmdq_mbox_buf_free(test->clt, va, pa);
-	cmdq_msg("%s end", __func__);
+	cmdq_mbox_buf_free(clt, va, pa);
 }
 
 static void cmdq_test_mbox_subsys_access(struct cmdq_test *test)
@@ -911,19 +960,16 @@ static void cmdq_test_err_irq(struct cmdq_test *test)
 
 	cmdq_pkt_flush(pkt);
 	cmdq_pkt_destroy(pkt);
-
-	cmdq_msg("%s end", __func__);
 }
 
-static void cmdq_test_devapc_vio(struct cmdq_test *test)
+static void cmdq_test_devapc_vio(struct cmdq_test *test, const u32 address)
 {
 	struct cmdq_pkt *pkt;
 	int ret;
 
-	cmdq_msg("%s", __func__);
-
 	pkt = cmdq_pkt_create(test->clt);
-	cmdq_pkt_read(pkt, NULL, 0x14000000, CMDQ_THR_SPR_IDX3);
+	cmdq_pkt_read(pkt, NULL, address, CMDQ_THR_SPR_IDX3);
+	cmdq_dump_pkt(pkt, 0, true);
 	ret = cmdq_pkt_flush(pkt);
 	cmdq_pkt_destroy(pkt);
 
@@ -934,8 +980,6 @@ static void cmdq_test_mbox_stop(struct cmdq_test *test)
 {
 	struct cmdq_pkt *pkt[3];
 	int i;
-
-	cmdq_msg("%s", __func__);
 
 	for (i = 0; i < ARRAY_SIZE(pkt); i++) {
 		pkt[i] = cmdq_pkt_create(test->clt);
@@ -951,8 +995,6 @@ static void cmdq_test_mbox_stop(struct cmdq_test *test)
 		cmdq_pkt_wait_complete(pkt[i]);
 		cmdq_pkt_destroy(pkt[i]);
 	}
-
-	cmdq_msg("%s end", __func__);
 }
 
 static void cmdq_test_show_events(struct cmdq_test *test)
@@ -966,7 +1008,6 @@ static void cmdq_test_show_events(struct cmdq_test *test)
 		if (cmdq_get_event(test->clt->chan, i))
 			cmdq_msg("event set:%u", i);
 	cmdq_mbox_disable(test->clt->chan);
-	cmdq_msg("%s end", __func__);
 }
 
 static void cmdq_test_mbox_reuse_buf_va(struct cmdq_test *test)
@@ -1022,6 +1063,230 @@ static void cmdq_test_mbox_reuse_buf_va(struct cmdq_test *test)
 		cmdq_msg("val:%#x equals to ans:%#x", val, ans);
 }
 
+struct cmdq_test_mbox_routine {
+	struct cmdq_pkt *pkt;
+	u16 mod;
+	u16 pipe;
+	u32 pa;
+	u32 pas;
+	u16 spr;
+	const u32 *reg;
+	size_t sz;
+	const u32 *ext_reg;
+	size_t ext_sz;
+	u64 *inst;
+	s32 mark;
+	u32 aid_sel;
+	bool secure;
+};
+
+static void cmdq_test_mbox_prebuilt_routine(struct cmdq_test_mbox_routine r)
+{
+	s32 i;
+
+	if (r.inst)
+		*r.inst |= CMDQ_REG_SHIFT_ADDR(
+			(s32)r.pkt->cmd_buf_size - r.mark - CMDQ_INST_SIZE);
+
+	cmdq_pkt_write_value_addr(r.pkt, r.pa + 0x000, 0x1, 0x00000001);
+	if (r.mod == CMDQ_PREBUILT_MML)
+		cmdq_pkt_write_value_addr(r.pkt, r.pa + 0x024, 0x1, UINT_MAX);
+	for (i = 0; i < r.sz; i++)
+		cmdq_pkt_write_reg_addr(r.pkt, r.pa + r.reg[i],
+			CMDQ_CPR_PREBUILT(r.mod, r.pipe, i), UINT_MAX);
+	for (i = 0; i < r.ext_sz; i++) {
+		if (r.ext_reg[i] == 0x000 || r.ext_reg[i] == 0x024)
+			continue;
+		cmdq_pkt_write_reg_addr(r.pkt, r.pa + r.ext_reg[i],
+			CMDQ_CPR_PREBUILT_EXT(r.mod, r.pipe, i), UINT_MAX);
+	}
+	cmdq_pkt_write_value_addr(r.pkt, r.pa + 0x038,
+				  r.secure ? (1 << 18) : 0, 1 << 18);
+	cmdq_pkt_write_value_addr(r.pkt, r.pas + 0xfa8,
+				  r.secure ? r.aid_sel : 0, r.aid_sel);
+}
+
+static void cmdq_test_mbox_prebuilt_instr_ext_table(struct cmdq_test *test,
+	struct cmdq_test_mbox_routine r, const u16 event,
+	const u32 pa0, const u32 pa1, const u32 pas, const bool secure)
+{
+	struct cmdq_pkt *pkt;
+	struct cmdq_pkt_buffer *buf;
+	struct cmdq_operand lop, rop;
+	u64 *inst[6];
+	s32 mark[6], i;
+
+	cmdq_msg("%s: mod:%hu event:%hu pa0:%#x pa1:%#x pas:%#x",
+		__func__, r.mod, event, pa0, pa1, pas);
+
+	pkt = cmdq_pkt_create(test->clt);
+	cmdq_pkt_wfe(pkt, event);
+
+	/* conditional jumps */
+	lop.reg = true;
+	lop.idx = CMDQ_CPR_PREBUILT_PIPE(r.mod);
+	rop.reg = false;
+	if (pa0 && pa1) {
+		rop.value = 1;
+		mark[0] = pkt->cmd_buf_size;
+		inst[0] = cmdq_pkt_get_curr_buf_va(pkt);
+		cmdq_pkt_assign_command(pkt, r.spr, 0);
+		cmdq_pkt_cond_jump(pkt, r.spr, &lop, &rop, CMDQ_EQUAL);
+	}
+	if (pa0 && secure) {
+		rop.value = 2;
+		mark[1] = pkt->cmd_buf_size;
+		inst[1] = cmdq_pkt_get_curr_buf_va(pkt);
+		cmdq_pkt_assign_command(pkt, r.spr, 0);
+		cmdq_pkt_cond_jump(pkt, r.spr, &lop, &rop, CMDQ_EQUAL);
+	}
+	if (pa1 && secure) {
+		rop.value = 3;
+		mark[2] = pkt->cmd_buf_size;
+		inst[2] = cmdq_pkt_get_curr_buf_va(pkt);
+		cmdq_pkt_assign_command(pkt, r.spr, 0);
+		cmdq_pkt_cond_jump(pkt, r.spr, &lop, &rop, CMDQ_EQUAL);
+	}
+
+	/* routines */
+	r.pkt = pkt;
+	r.pas = pas;
+	if (pa0) {
+		/* case 0: normal pipe 0 */
+		r.pa = pa0;
+		r.aid_sel = 0x15;
+		cmdq_test_mbox_prebuilt_routine(r);
+
+		if (pa1 || secure) {
+			mark[3] = pkt->cmd_buf_size;
+			inst[3] = cmdq_pkt_get_curr_buf_va(pkt);
+			cmdq_pkt_jump(pkt, 0);
+		}
+	}
+	if (pa1) {
+		/* case 1: normal pipe 1 */
+		r.pipe = 1;
+		r.pa = pa1;
+		r.inst = inst[0];
+		r.mark = mark[0];
+		r.aid_sel = 0x2a;
+		cmdq_test_mbox_prebuilt_routine(r);
+
+		if (secure) {
+			mark[4] = pkt->cmd_buf_size;
+			inst[4] = cmdq_pkt_get_curr_buf_va(pkt);
+			cmdq_pkt_jump(pkt, 0);
+		}
+	}
+	if (pa1 && secure) {
+		/* case 3: secure pipe 1 */
+		r.inst = inst[2];
+		r.mark = mark[2];
+		r.secure = true;
+		cmdq_test_mbox_prebuilt_routine(r);
+
+		if (pa0) {
+			mark[5] = pkt->cmd_buf_size;
+			inst[5] = cmdq_pkt_get_curr_buf_va(pkt);
+			cmdq_pkt_jump(pkt, 0);
+		}
+	}
+	if (pa0 && secure) {
+		/* case 2: secure pipe 0 */
+		r.pipe = 0;
+		r.pa = pa0;
+		r.inst = inst[1];
+		r.mark = mark[1];
+		r.aid_sel = 0x15;
+		r.secure = true;
+		cmdq_test_mbox_prebuilt_routine(r);
+	}
+
+	if (inst[3])
+		*inst[3] |= CMDQ_REG_SHIFT_ADDR((s32)pkt->cmd_buf_size - mark[3]);
+	if (inst[4])
+		*inst[4] |= CMDQ_REG_SHIFT_ADDR((s32)pkt->cmd_buf_size - mark[4]);
+	if (inst[5])
+		*inst[5] |= CMDQ_REG_SHIFT_ADDR((s32)pkt->cmd_buf_size - mark[5]);
+	cmdq_pkt_set_event(pkt, event + 1);
+	cmdq_pkt_finalize_loop(pkt);
+	cmdq_dump_pkt(pkt, 0, true);
+
+	buf = list_first_entry_or_null(&pkt->buf, typeof(*buf), list_entry);
+	if (!buf) {
+		cmdq_pkt_destroy(pkt);
+		return;
+	}
+
+	cmdq_msg("%s: pkt:%p pa:%#lx cmd_buf_size:%#lx pc:%#lx end:%#lx",
+		__func__, pkt, (unsigned long)buf->pa_base, (unsigned long)pkt->cmd_buf_size,
+		(unsigned long)CMDQ_REG_SHIFT_ADDR(buf->pa_base),
+		(unsigned long)CMDQ_REG_SHIFT_ADDR(buf->pa_base +
+			(unsigned long)pkt->cmd_buf_size));
+
+	for (i = 0; i < pkt->cmd_buf_size / CMDQ_INST_SIZE; i++)
+		cmdq_msg(",%d,%#llx,", i, *((u64 *)buf->va_base + i));
+
+	cmdq_pkt_destroy(pkt);
+}
+
+static void cmdq_test_mbox_prebuilt_instr_ext(struct cmdq_test *test,
+	const u16 mod, const u16 event)
+{
+	/* configure */
+	const u16 spr = CMDQ_THR_SPR_IDX3;
+	static const u32 reg[] = {
+		0x118, 0x120, 0x128, 0x148, 0x150, 0x200,
+		0xf00, 0xf08, 0xf10, 0xf20, 0xf28, 0xf30, 0xf34,
+		0xf38, 0xf3c, 0xf40, 0xf44, 0xf48, 0xf4c, 0xf50};
+	static const u32 mdp_reg[] = {
+		0x000, 0x020, 0x024, 0x028, 0x030, 0x038,
+		0x060, 0x068, 0x070, 0x078, 0x080, 0x090, 0x098,
+		0x240, 0x244, 0x248, 0x250, 0x254, 0x258, 0x260, 0x264,
+		0x268, 0x270, 0x274, 0x278, 0x280, 0x284, 0x288, 0x290, 0x2a0};
+	static const u32 mml_reg[] = {
+		0x020, 0x028, 0x030, 0x038,
+		0x060, 0x068, 0x070, 0x078, 0x080, 0x090, 0x098,
+		0x240, 0x244, 0x248, 0x250, 0x254, 0x258, 0x260, 0x264,
+		0x268, 0x270, 0x274, 0x278, 0x280, 0x284, 0x288, 0x290, 0x2a0};
+	struct cmdq_test_mbox_routine r = {0};
+
+	r.mod = mod;
+	r.spr = spr;
+	r.reg = reg;
+	r.sz = ARRAY_SIZE(reg);
+
+	if (mod == CMDQ_PREBUILT_MDP) {
+		r.ext_reg = mdp_reg;
+		r.ext_sz = ARRAY_SIZE(mdp_reg);
+
+		cmdq_test_mbox_prebuilt_instr_ext_table(test, r, event,
+			0x1f003000,
+			0x1f004000,
+			0x1f000000, true);
+		cmdq_test_mbox_prebuilt_instr_ext_table(test, r, event,
+			0,
+			0x1f004000,
+			0x1f000000, true);
+		cmdq_test_mbox_prebuilt_instr_ext_table(test, r, event,
+			0x1f003000,
+			0,
+			0x1f000000, false);
+	} else if (mod == CMDQ_PREBUILT_MML) {
+		r.ext_reg = mml_reg;
+		r.ext_sz = ARRAY_SIZE(mml_reg);
+
+		cmdq_test_mbox_prebuilt_instr_ext_table(test, r, event,
+			0x1f803000,
+			0x1f804000,
+			0x1f800000, true);
+		cmdq_test_mbox_prebuilt_instr_ext_table(test, r, event,
+			0x1f003000,
+			0,
+			0x1f000000, true);
+	}
+}
+
 static void cmdq_test_mbox_prebuilt_instr(struct cmdq_test *test,
 	const u16 mod, const u16 event)
 {
@@ -1032,7 +1297,7 @@ static void cmdq_test_mbox_prebuilt_instr(struct cmdq_test *test,
 	s32 mark, mark2, i;
 	/* configure */
 	const u16 spr = CMDQ_THR_SPR_IDX3;
-	unsigned long pa0, pa1, reg[20] = {
+	unsigned long pa0, pa1, reg[] = {
 		0x118, 0x120, 0x128, 0x148, 0x150, 0x200,
 		0xf00, 0xf08, 0xf10, 0xf20, 0xf28, 0xf30, 0xf34,
 		0xf38, 0xf3c, 0xf40, 0xf44, 0xf48, 0xf4c, 0xf50};
@@ -1049,8 +1314,7 @@ static void cmdq_test_mbox_prebuilt_instr(struct cmdq_test *test,
 	} else {
 		pa0 = CMDQ_GPR_R32(test->gce.pa, CMDQ_GPR_DEBUG_TIMER);
 		pa1 = CMDQ_GPR_R32(test->gce.pa, CMDQ_GPR_DEBUG_DUMMY);
-		for (i = 0; i < 20; i++)
-			reg[i] = 0;
+		memset(reg, 0, sizeof(reg));
 	}
 	cmdq_msg("%s: mod:%hu event:%hu pa0:%#lx pa1:%#lx",
 		__func__, mod, event, pa0, pa1);
@@ -1070,7 +1334,7 @@ static void cmdq_test_mbox_prebuilt_instr(struct cmdq_test *test,
 	cmdq_pkt_cond_jump(pkt, spr, &lop, &rop, CMDQ_EQUAL);
 
 	/* pipe 0 */
-	for (i = 0; i < 20; i++)
+	for (i = 0; i < ARRAY_SIZE(reg); i++)
 		cmdq_pkt_write_reg_addr(pkt, pa0 + reg[i],
 			CMDQ_CPR_PREBUILT(mod, 0, i), UINT_MAX);
 
@@ -1081,7 +1345,7 @@ static void cmdq_test_mbox_prebuilt_instr(struct cmdq_test *test,
 	/* pipe 1 */
 	*inst |= CMDQ_REG_SHIFT_ADDR(
 		(s32)pkt->cmd_buf_size - mark - CMDQ_INST_SIZE);
-	for (i = 0; i < 20; i++)
+	for (i = 0; i < ARRAY_SIZE(reg); i++)
 		cmdq_pkt_write_reg_addr(pkt, pa1 + reg[i],
 			CMDQ_CPR_PREBUILT(mod, 1, i), UINT_MAX);
 
@@ -1097,10 +1361,10 @@ static void cmdq_test_mbox_prebuilt_instr(struct cmdq_test *test,
 	}
 
 	cmdq_msg("%s: pkt:%p pa:%#lx cmd_buf_size:%#lx pc:%#lx end:%#lx",
-		__func__, pkt, (unsigned long)buf->pa_base, pkt->cmd_buf_size,
-		CMDQ_REG_SHIFT_ADDR((unsigned long)buf->pa_base),
-		CMDQ_REG_SHIFT_ADDR((unsigned long)buf->pa_base +
-			pkt->cmd_buf_size));
+		__func__, pkt, (unsigned long)buf->pa_base, (unsigned long)pkt->cmd_buf_size,
+		(unsigned long)CMDQ_REG_SHIFT_ADDR(buf->pa_base),
+		(unsigned long)CMDQ_REG_SHIFT_ADDR(buf->pa_base +
+			(unsigned long)pkt->cmd_buf_size));
 
 	for (i = 0; i < pkt->cmd_buf_size / CMDQ_INST_SIZE; i++)
 		cmdq_msg(",%d,%#llx,", i, *((u64 *)buf->va_base + i));
@@ -1164,7 +1428,7 @@ static void cmdq_test_mbox_tzmp(struct cmdq_test *test, const s32 secure,
 		CMDQ_GPR_R32(test->gce.va, CMDQ_GPR_DEBUG_DUMMY);
 	unsigned long	pa =
 		CMDQ_GPR_R32(test->gce.pa, CMDQ_GPR_DEBUG_DUMMY);
-	const u32	ans = 0xbeafdead, event = 678;
+	const u32	ans = 0xbeafdead, event = 657;
 	struct cmdq_client	*clt = test->clt, *sec = test->sec;
 	struct cmdq_pkt		*pkt, *pkt2;
 	s32			val, i;
@@ -1176,6 +1440,7 @@ static void cmdq_test_mbox_tzmp(struct cmdq_test *test, const s32 secure,
 
 	/* trigger secure loop */
 	pkt2 = cmdq_pkt_create(sec);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 	if (secure) {
 		cmdq_sec_pkt_set_data(pkt2, 0, 0, CMDQ_SEC_DEBUG,
@@ -1185,6 +1450,7 @@ static void cmdq_test_mbox_tzmp(struct cmdq_test *test, const s32 secure,
 			cmdq_sec_pkt_set_mtee(pkt2, true);
 #endif
 	}
+#endif
 #endif
 	cmdq_pkt_finalize_loop(pkt2);
 	cmdq_pkt_flush_threaded(pkt2, NULL, (void *)pkt2);
@@ -1206,8 +1472,10 @@ static void cmdq_test_mbox_tzmp(struct cmdq_test *test, const s32 secure,
 		cmdq_pkt_dump_buf(pkt, 0);
 		cmdq_pkt_destroy(pkt);
 	}
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
 	cmdq_sec_mbox_stop(sec);
+#endif
 #endif
 	clk_disable_unprepare(test->gce.clk);
 }
@@ -1292,23 +1560,188 @@ static void cmdq_test_mbox_vcp(struct cmdq_test *test, const bool reuse)
 		__func__, val[0], val[1], val[2], val[3]);
 }
 
-static void
-cmdq_test_trigger(struct cmdq_test *test, const s32 sec, const s32 id)
+static void cmdq_test_tf(struct cmdq_test *test)
 {
-	struct cmdq_thread	*thread =
-		(struct cmdq_thread *)test->loop->chan->con_priv;
-	s32 backup = cmdq_thread_timeout_backup(thread, CMDQ_NO_TIMEOUT);
+	struct cmdq_client	*clt = test->clt;
+	struct cmdq_pkt		*pkt;
+	unsigned long long gce_mminfra;
 
+	if (!clt)
+		return;
+
+	gce_mminfra = cmdq_get_hw_flags(clt->chan, GCE_MMINFRA);
+	pkt = cmdq_pkt_create(clt);
+	cmdq_pkt_write(pkt, NULL, gce_mminfra + 0, ~0, ~0);
+
+	cmdq_pkt_flush(pkt);
+	cmdq_pkt_destroy(pkt);
+}
+
+static void cmdq_test_mbox_access_illegal(struct cmdq_test *test)
+{
+	struct cmdq_pkt *pkt;
+	s32 i, count = 5;
+
+	pkt = cmdq_pkt_create(test->clt);
+	for (i = 0; i < count; i++)
+		cmdq_pkt_write(pkt, NULL, 0x1f800400, i, ~0);
+	cmdq_pkt_flush(pkt);
+	cmdq_dump_pkt(pkt, 0, true);
+	cmdq_pkt_destroy(pkt);
+}
+
+static void cmdq_test_sec_reg(struct cmdq_test *test)
+{
+	writel(0x1 << 4, (void *)(test->gce.va + GCE_BUS_GCTL));
+	cmdq_msg("%s GCE_BUS_GCTL = %#x", __func__,
+		readl((void *)(test->gce.va + GCE_BUS_GCTL)));
+
+	writel(0x1, (void *)(test->gce.va + GCE_PC_HIGH));
+	cmdq_msg("%s GCE_PC_HIGH = %#x", __func__,
+		readl((void *)(test->gce.va + GCE_PC_HIGH)));
+}
+
+
+static int cmdq_test_fast_mtcmos_event_task(void *unused)
+{
+	while (!fast_mtcmos_stop) {
+		cmdq_set_event(gtest->clt->chan, gtest->token_user0);
+		msleep(1);
+		cmdq_clear_event(gtest->clt->chan, gtest->token_user0);
+		msleep(1);
+	}
+	return 0;
+}
+
+static void cmdq_test_fast_mtcmos_destroy(struct cmdq_cb_data data)
+{
+	struct cmdq_pkt *pkt = (struct cmdq_pkt *)data.data;
+
+	pkt->rec_irq = 0;
+}
+
+static int cmdq_test_fast_mtcmos_flush(void *unused)
+{
+	struct cmdq_pkt *pkt[CMDQ_FAST_MTCMOS_TEST_CNT] = {0};
+	const u32	mask = ~0;
+	const u32	pttn = (1 << 0) | (1 << 2) | (1 << 16);
+	unsigned long	pa = CMDQ_GPR_R32(gtest->gce.pa, CMDQ_GPR_DEBUG_DUMMY);
+	u32 i, j;
+
+	for (i = 0; i < CMDQ_FAST_MTCMOS_TEST_CNT; i++) {
+		pkt[i] = cmdq_pkt_create(gtest->clt);
+		for (j = 0; j < sched_clock()%100; j++)
+			cmdq_pkt_write(pkt[i], NULL, pa, pttn, mask);
+		cmdq_pkt_wfe(pkt[i], gtest->token_user0);
+	}
+
+	fast_mtcmos_stop = false;
+	while (!g_stop) {
+		cmdq_mbox_enable(gtest->clt->chan);
+		for (i = 0; i < CMDQ_FAST_MTCMOS_TEST_CNT; i++) {
+			if (!(pkt[i] && pkt[i]->task_alloc && !pkt[i]->rec_irq)) {
+				// cmdq_msg("%s exec pkt:%p", __func__, pkt[i]);
+				cmdq_pkt_refinalize(pkt[i]);
+				cmdq_pkt_flush_async(pkt[i],
+					cmdq_test_fast_mtcmos_destroy, (void *)pkt[i]);
+			}
+		}
+
+		for(i = 0; i < CMDQ_FAST_MTCMOS_TEST_CNT; i++) {
+			cmdq_pkt_wait_complete(pkt[i]);
+		}
+
+		cmdq_mbox_disable(gtest->clt->chan);
+	}
+	fast_mtcmos_stop = true;
+	return 0;
+}
+
+static int cmdq_test_fast_mtcmos_alloc(void *unused)
+{
+	u32 *va;
+	dma_addr_t pa;
+
+	while (!g_stop) {
+		va = cmdq_mbox_buf_alloc(gtest->clt, &pa);
+		msleep(2);
+		cmdq_mbox_buf_free(gtest->clt, va, pa);
+		msleep(2);
+	}
+
+	return 0;
+}
+
+static void cmdq_test_fast_mtcmos_stress(void)
+{
+	struct task_struct *mbox_task0;
+	struct task_struct *mbox_task1;
+	struct task_struct *mbox_event_task;
+
+	if (!g_stop) {
+		g_stop = true;
+		return;
+	} else
+		g_stop = false;
+
+	if (!gdma_va || !gdma_pa) {
+		gdma_va = cmdq_mbox_buf_alloc(gtest->clt, &gdma_pa);
+		cmdq_msg("%s dma allcate va:%p pa:%pa", __func__, gdma_va, &gdma_pa);
+		if (!gdma_va || !gdma_pa) {
+			cmdq_err("cmdq_mbox_buf_alloc failed");
+			return;
+		}
+	}
+
+	fast_mtcmos_stop = false;
+
+	mbox_task0 = kthread_create(cmdq_test_fast_mtcmos_flush, NULL , "cmdq_kthrd_task0");
+	if (!IS_ERR(mbox_task0))
+		wake_up_process(mbox_task0);
+	mbox_task1 = kthread_create(cmdq_test_fast_mtcmos_alloc, NULL , "cmdq_kthrd_task1");
+	if (!IS_ERR(mbox_task1))
+		wake_up_process(mbox_task1);
+	mbox_event_task = kthread_create(cmdq_test_fast_mtcmos_event_task, NULL , "mbox_event_task");
+	if (!IS_ERR(mbox_event_task))
+		wake_up_process(mbox_event_task);
+}
+
+
+static void
+cmdq_test_trigger(struct cmdq_test *test, enum CMDQ_SECURE_STATE_ENUM sec,
+	const s32 id, const u32 address)
+{
+	if (sec < CMDQ_MTEE_STATE || sec > CMDQ_TEE_STATE) {
+		cmdq_err("invalid input");
+		return;
+	}
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifndef CMDQ_SECURE_SUPPORT
 	if (sec) {
 		cmdq_err("CMDQ_SECURE not support");
 		return;
 	}
 #endif
+#endif
+#ifndef CMDQ_GP_SUPPORT
+	if (sec == CMDQ_TEE_STATE) {
+		cmdq_err("%s sec:%d, don't support cmdq tee driver", __func__, sec);
+		return;
+	}
+#endif
+
+#if IS_ENABLED(CONFIG_VIRTIO_CMDQ)
 	cmdq_mbox_enable(test->clt->chan);
-	cmdq_mbox_enable(test->loop->chan);
+#else
+	cmdq_mbox_enable(test->clt->chan);
+	if (test->loop)
+		cmdq_mbox_enable(test->loop->chan);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
-	cmdq_sec_mbox_enable(test->sec->chan);
+	if (test->sec)
+		cmdq_sec_mbox_enable(test->sec->chan);
+#endif
+#endif
 #endif
 
 	switch (id) {
@@ -1334,8 +1767,12 @@ cmdq_test_trigger(struct cmdq_test *test, const s32 sec, const s32 id)
 		cmdq_test_mbox_flush(test, sec, true);
 		break;
 	case 3:
-		cmdq_test_mbox_polling(test, sec, false, false);
-		cmdq_test_mbox_polling(test, sec, true, false);
+		cmdq_msg("%s start pkt_poll", __func__);
+		cmdq_test_mbox_polling(test, sec, CMDQ_POLL, false);
+		cmdq_msg("%s start pkt_poll_timeout", __func__);
+		cmdq_test_mbox_polling(test, sec, CMDQ_POLL_TIMEOUT, false);
+		cmdq_msg("%s start pkt_poll_sleep", __func__);
+		cmdq_test_mbox_polling(test, sec, CMDQ_POLL_SLEEP, false);
 		break;
 	case 4:
 		cmdq_test_mbox_dma_access(test, sec);
@@ -1367,7 +1804,7 @@ cmdq_test_trigger(struct cmdq_test *test, const s32 sec, const s32 id)
 		cmdq_test_err_irq(test);
 		break;
 	case 13:
-		cmdq_test_devapc_vio(test);
+		cmdq_test_devapc_vio(test, address);
 		break;
 	case 14:
 		cmdq_test_mbox_polling(test, sec, true, true);
@@ -1382,10 +1819,12 @@ cmdq_test_trigger(struct cmdq_test *test, const s32 sec, const s32 id)
 		cmdq_test_mbox_reuse_buf_va(test);
 		break;
 	case 18:
-		cmdq_test_mbox_prebuilt_instr(test,
+		cmdq_test_mbox_prebuilt_instr_ext(test,
 			CMDQ_PREBUILT_MDP, CMDQ_TOKEN_PREBUILT_MDP_WAIT);
-		cmdq_test_mbox_prebuilt_instr(test,
+		cmdq_test_mbox_prebuilt_instr_ext(test,
 			CMDQ_PREBUILT_MML, CMDQ_TOKEN_PREBUILT_MML_WAIT);
+		cmdq_test_mbox_prebuilt_instr(test,
+			CMDQ_PREBUILT_VFMT, CMDQ_TOKEN_PREBUILT_VFMT_WAIT);
 		break;
 	case 19:
 		cmdq_test_mbox_prebuilt(test, CMDQ_PREBUILT_DISP, 0, false);
@@ -1406,16 +1845,37 @@ cmdq_test_trigger(struct cmdq_test *test, const s32 sec, const s32 id)
 	case 23:
 		cmdq_test_mbox_write_dma_cpr(test, sec, 3);
 		break;
+	case 24:
+		cmdq_test_tf(test);
+		break;
+	case 25:
+		cmdq_test_mbox_access_illegal(test);
+		break;
+	case 26:
+		cmdq_test_sec_reg(test);
+		break;
+	case 51:
+		cmdq_test_fast_mtcmos_stress();
+		break;
 	default:
 		break;
 	}
 
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
-	cmdq_sec_mbox_disable(test->sec->chan);
+	if (test->sec)
+		cmdq_sec_mbox_disable(test->sec->chan);
 #endif
-	cmdq_mbox_disable(test->loop->chan);
+#endif
 	cmdq_mbox_disable(test->clt->chan);
-	cmdq_thread_timeout_restore(thread, backup);
+	if (test->loop) {
+		struct cmdq_thread	*thread =
+			(struct cmdq_thread *)test->loop->chan->con_priv;
+		s32 backup = cmdq_thread_timeout_backup(thread, CMDQ_NO_TIMEOUT);
+
+		cmdq_mbox_disable(test->loop->chan);
+		cmdq_thread_timeout_restore(thread, backup);
+	}
 }
 
 #define MAX_SCAN 30
@@ -1426,7 +1886,7 @@ cmdq_test_write(struct file *filp, const char *buf, size_t count, loff_t *offp)
 	struct cmdq_test *test = (struct cmdq_test *)filp->f_inode->i_private;
 	char		str[MAX_SCAN] = {0};
 	s32		sec, id = 0;
-	u32		len;
+	u32		len, address;
 
 	len = (count < MAX_SCAN - 1) ? count : (MAX_SCAN - 1);
 	if (copy_from_user(str, buf, len)) {
@@ -1435,14 +1895,14 @@ cmdq_test_write(struct file *filp, const char *buf, size_t count, loff_t *offp)
 	}
 	str[len] = '\0';
 
-	if (sscanf(str, "%d %d", &sec, &id) != 2) {
+	if (sscanf(str, "%d %d %x", &sec, &id, &address) < 2) {
 		cmdq_err("sscanf failed str:%s sec:%d id:%d", str, sec, id);
 		return count;
 	}
-	cmdq_msg("test:%p len:%d sec:%d id:%d str:%s", test, len, sec, id, str);
+	cmdq_msg("test:%p len:%d sec:%d id:%d addr:%d str:%s", test, len, sec, id, address, str);
 
 	mutex_lock(&test->lock);
-	cmdq_test_trigger(test, sec, id);
+	cmdq_test_trigger(test, sec, id, address);
 	mutex_unlock(&test->lock);
 	return count;
 }
@@ -1512,22 +1972,44 @@ static int cmdq_test_probe(struct platform_device *pdev)
 		if (!test->clt)
 			return -ENXIO;
 	}
+#if IS_ENABLED(CONFIG_VHOST_CMDQ)
+	vhost_cmdq_set_client((void *)(test->clt), 0);
+#endif
 
 	test->loop = cmdq_mbox_create(&pdev->dev, 1);
+	/*
 	if (IS_ERR(test->loop) || !test->loop) {
 		if (!test->loop)
 			return -ENXIO;
 	}
+	*/
+#if IS_ENABLED(CONFIG_VHOST_CMDQ)
+	if (test->loop)
+		vhost_cmdq_set_client((void *)(test->loop), 0);
+#endif
 
+	// clt2
+	test->clt2 = cmdq_mbox_create(&pdev->dev, 2);
+	if (IS_ERR(test->clt2) || !test->clt2) {
+		if (!test->clt2)
+			cmdq_err("no test->clt2");
+	}
+#if IS_ENABLED(CONFIG_VHOST_CMDQ)
+	if (test->clt2)
+		vhost_cmdq_set_client((void *)(test->clt2), 0);
+#endif
+
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #ifdef CMDQ_SECURE_SUPPORT
-	test->sec = cmdq_mbox_create(&pdev->dev, 2);
+	test->sec = cmdq_mbox_create(&pdev->dev, 3);
 	if (IS_ERR(test->sec) || !test->sec) {
 		if (!test->sec)
 			cmdq_err("no test->sec");
 	}
 #endif
-	cmdq_msg("%s test:%p dev:%p clt:%p loop:%p sec:%p",
-		__func__, test, test->dev, test->clt, test->loop, test->sec);
+#endif
+	cmdq_msg("%s test:%p dev:%p clt:%p clt2:%p loop:%p sec:%p",
+		__func__, test, test->dev, test->clt, test->clt2, test->loop, test->sec);
 
 	// subsys
 	i = of_property_count_u32_elems(
@@ -1548,18 +2030,18 @@ static int cmdq_test_probe(struct platform_device *pdev)
 	for (i = 0; i < CMDQ_TEST_SUBSYS_NR; i++)
 		cmdq_msg("subsys[%d]:%u", i, test->subsys[i]);
 
-	ret = of_property_read_u16(pdev->dev.of_node, "token_user0",
+	ret = of_property_read_u16(pdev->dev.of_node, "token-user0",
 		&test->token_user0);
 	if (ret < 0) {
 		cmdq_err("no token_user0 err:%d", ret);
 		test->token_user0 = CMDQ_EVENT_MAX;
 	}
 
-	ret = of_property_read_u16(pdev->dev.of_node, "token_gpr_set4",
-		&test->token_gpr_set4);
+	ret = of_property_read_u16(pdev->dev.of_node, "token-for-ut",
+		&test->token_for_ut);
 	if (ret < 0) {
-		cmdq_err("no token_gpr_set4 err:%d", ret);
-		test->token_gpr_set4 = CMDQ_EVENT_MAX;
+		cmdq_err("no token-for-ut err:%d", ret);
+		test->token_for_ut = CMDQ_EVENT_MAX;
 	}
 
 	// fs
@@ -1582,17 +2064,17 @@ static int cmdq_test_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, test);
 
+	g_stop = true;
 	return 0;
 }
 
-static int cmdq_test_remove(struct platform_device *pdev)
+static void cmdq_test_remove(struct platform_device *pdev)
 {
 	struct cmdq_test *test = (struct cmdq_test *)platform_get_drvdata(pdev);
 
 	cmdq_mbox_destroy(test->clt);
 	cmdq_mbox_destroy(test->loop);
 	cmdq_mbox_destroy(test->sec);
-	return 0;
 }
 
 static const struct of_device_id cmdq_test_of_ids[] = {

@@ -9,6 +9,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/property.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 
@@ -212,6 +213,7 @@ static int mt6338_auxadc_read_raw(struct iio_dev *indio_dev,
 	int ret;
 	static DEFINE_RATELIMIT_STATE(ratelimit, 1 * HZ, 5);
 
+	ratelimit_set_flags(&ratelimit, RATELIMIT_MSG_ON_RELEASE);
 	if (chan->channel == AUXADC_CHIP_TEMP)
 		regmap_update_bits(adc_dev->regmap, MT6338_RG_TSENS_EN_ADDR,
 				   0x1 << MT6338_RG_TSENS_EN_SHIFT,
@@ -257,8 +259,8 @@ err:
 	return ret;
 }
 
-static int mt6338_auxadc_of_xlate(struct iio_dev *indio_dev,
-				  const struct of_phandle_args *iiospec)
+static int mt6338_auxadc_fwnode_xlate(struct iio_dev *indio_dev,
+				  const struct fwnode_reference_args *iiospec)
 {
 	int i;
 
@@ -272,7 +274,7 @@ static int mt6338_auxadc_of_xlate(struct iio_dev *indio_dev,
 
 static const struct iio_info mt6338_auxadc_info = {
 	.read_raw = &mt6338_auxadc_read_raw,
-	.of_xlate = &mt6338_auxadc_of_xlate,
+	.fwnode_xlate = &mt6338_auxadc_fwnode_xlate,
 };
 
 static int auxadc_get_data_from_dt(struct mt6338_auxadc_device *adc_dev,
@@ -404,7 +406,7 @@ static int mt6338_auxadc_probe(struct platform_device *pdev)
 		dev_notice(&pdev->dev, "failed to register iio device!\n");
 		return ret;
 	}
-	dev_info(&pdev->dev, "%s done\n", __func__);
+	dev_info(&pdev->dev, "%s successfully done\n", __func__);
 
 	return 0;
 }

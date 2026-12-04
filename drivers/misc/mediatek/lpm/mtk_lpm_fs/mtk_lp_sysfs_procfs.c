@@ -35,6 +35,7 @@ void *mtk_lp_sysfs_procfs_seq_start(struct seq_file *sf, loff_t *ppos)
 void *mtk_lp_sysfs_procfs_seq_next(struct seq_file *sf
 			, void *v, loff_t *ppos)
 {
+	++*ppos;
 	return NULL;
 }
 
@@ -83,7 +84,7 @@ static int mtk_lp_sysfs_procfs_open(
 
 	if (error == 0) {
 		((struct seq_file *)filp->private_data)->private
-			= PDE_DATA(inode);
+			= pde_data(inode);
 	}
 	return 0;
 }
@@ -109,6 +110,12 @@ static ssize_t mtk_lp_sysfs_procfs_write(struct file *filp,
 
 	struct mtk_lp_sysfs_op *pOp = (struct mtk_lp_sysfs_op *)
 			((struct seq_file *)filp->private_data)->private;
+
+	if (count >= MTK_LP_SYSFS_BUF_WRITESZ) {
+		pr_info("[name:mtk_lpm][P] - over MTK_LP_SYSFS_BUF_WRITESZ error (%s:%d)\n",
+			__func__, __LINE__);
+		return -EINVAL;
+	}
 
 	count = min(count, sizeof(BufFromUser));
 

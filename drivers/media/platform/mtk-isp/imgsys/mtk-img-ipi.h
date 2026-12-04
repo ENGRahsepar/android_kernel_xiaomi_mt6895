@@ -8,7 +8,7 @@
 
 #include <linux/types.h>
 #include <linux/time.h>
-#include <mtk_header_desc.h>
+#include "mtk_header_desc.h"
 
 #ifndef __KERNEL__
 #define BIT(nr)	(1UL << (nr))
@@ -35,7 +35,7 @@ typedef int64_t s64;
 
 #define IMG_MAX_HW_OUTPUTS	4
 
-#define IMG_MAX_HW_DMAS		72
+#define IMG_MAX_HW_DMAS		93
 
 #define IMG_MAX_PLANES		3
 
@@ -45,6 +45,24 @@ typedef int64_t s64;
 #define IMG_IPI_DEBUG   4
 
 #define IMG_MODULE_SET 5
+
+// Definition about supported hw engines, aligned with hw_definition.h
+enum IMGSYS_ENG {
+	IMGSYS_WPE_EIS = 0,
+	IMGSYS_WPE_TNR,
+	IMGSYS_WPE_LITE,
+	IMGSYS_ADL_A,
+	IMGSYS_ADL_B,
+	IMGSYS_TRAW,
+	IMGSYS_LTR,
+	IMGSYS_XTR,
+	IMGSYS_DIP,
+	IMGSYS_PQDIP_A,
+	IMGSYS_PQDIP_B,
+	IMGSYS_ME,
+	IMGSYS_MAX,
+};
+
 struct module_init_info {
 	uint64_t	c_wbuf;
 	uint64_t	c_wbuf_dma;
@@ -54,7 +72,7 @@ struct module_init_info {
 	uint64_t	t_wbuf_dma;
 	uint32_t	t_wbuf_sz;
 	uint32_t	t_wbuf_fd;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_init_info {
 	uint32_t	header_version;
@@ -81,18 +99,28 @@ struct img_init_info {
 	uint16_t	full_wd;
 	uint16_t	full_ht;
 	uint32_t	smvr_mode;
-} __attribute__ ((__packed__));
+} __packed;
 
-enum imgsys_tasktype {
-	IMG_TASK_NORMAL		= 0,
-	IMG_TASK_SLOW		= 1,
-	IMG_TASK_TIMESHARED	= 2
-};
+#define KFENCE_MAX 4
+struct fence_event {
+	int fence_fd;
+	uint64_t *dma_fence;
+	int gce_event;
+} __packed;
+
+struct private_data {
+	int8_t need_update_desc;
+	int8_t need_flush_tdr;
+	uint32_t buf_fd;
+	uint32_t buf_offset;
+	uint32_t desc_offset;
+	uint32_t tdr_offset;
+} __packed;
 
 struct img_swfrm_info {
 	uint32_t hw_comb;
 	int sw_ridx;
-	uint8_t task_type;
+	uint8_t is_time_shared;
 	uint8_t is_secFrm;
 	uint8_t is_earlycb;
 	uint8_t is_lastingroup;
@@ -102,7 +130,13 @@ struct img_swfrm_info {
 	void *g_swbuf;
 	void *bw_swbuf;
 	uint64_t pixel_bw;
-} __attribute__ ((__packed__));
+	int tunmeta_size;
+	int wait_fence_num;
+	struct fence_event wait_fence_list[KFENCE_MAX];
+	int notify_fence_num;
+	struct fence_event notify_fence_list[KFENCE_MAX];
+	struct private_data priv[IMGSYS_MAX];
+} __packed;
 
 struct img_addr {
 	u64	va;	/* Used by Linux OS access */
@@ -114,14 +148,14 @@ struct img_addr {
 	int	fd;
 	// } Batch mode
 #endif
-} __attribute__ ((__packed__));
+} __packed;
 
 struct tuning_addr {
 	u64	va;	/* Used by Linux OS access */
 	u64	present;
 	u32	pa;	/* Used by CM4 access */
 	u32	iova;	/* Used by IOMMU HW access */
-} __attribute__ ((__packed__));
+} __packed;
 
 
 struct img_sw_addr {
@@ -133,12 +167,12 @@ struct img_sw_addr {
 	u32	fd; /* Used by User Daemon access */
 	// } Batch mode
 #endif
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_plane_format {
 	u32	size;
 	u16	stride;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_pix_format {
 	u16		width;
@@ -146,7 +180,7 @@ struct img_pix_format {
 	u32		colorformat;	/* enum mdp_color */
 	u16		ycbcr_prof;	/* enum mdp_ycbcr_profile */
 	struct img_plane_format	plane_fmt[IMG_MAX_PLANES];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_image_buffer {
 	struct img_pix_format	format;
@@ -154,14 +188,14 @@ struct img_image_buffer {
 	/* enum mdp_buffer_usage, FD or advanced ISP usages */
 	u32		usage;
 	s32		fd[IMG_MAX_PLANES];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_rect {
 	int16_t		left;
 	int16_t		top;
 	uint16_t	width;
 	uint16_t	height;
-} __attribute__ ((__packed__));
+} __packed;
 
 #define IMG_SUBPIXEL_SHIFT	20
 
@@ -174,7 +208,7 @@ struct img_crop {
 	u32	top_subpix;
 	u32	width_subpix;
 	u32	height_subpix;
-} __attribute__ ((__packed__));
+} __packed;
 
 #define IMG_CTRL_FLAG_HFLIP	BIT(0)
 #define IMG_CTRL_FLAG_DITHER	BIT(1)
@@ -185,7 +219,7 @@ struct img_crop {
 struct img_input {
 	struct img_image_buffer	buffer;
 	u16		flags;	/* HDR, DRE, dither */
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_output {
 	struct img_image_buffer	buffer;
@@ -194,7 +228,7 @@ struct img_output {
 	s16			rotation;
 	u16		flags;	/* H-flip, sharpness, dither */
 	u8		type; /* MCRP-D1, MCRP-D2 */
-} __attribute__ ((__packed__));
+} __packed;
 
 // Batch Mode {
 #if (MTK_V4L2_BATCH_MODE_SUPPORT == 1 || MTK_V4L2_CTRL_META_SUPPORT == 1)
@@ -222,7 +256,7 @@ struct srz_config {
 	uint32_t crop_floatY; /* y float precise - 32 bit */
 	unsigned long crop_w;
 	unsigned long crop_h;
-} __attribute__ ((__packed__));
+} __packed;
 
 /* need to refine it for better memory usage.
  * See FEInfo(48B), FMInfo(32B), CrspInfo(24B), MFBConfig(...)
@@ -231,7 +265,7 @@ struct srz_config {
 struct extra_param {
 	uint32_t cmd_idx;
 	uint8_t module_struct[EXTRA_PARAM_SIZE];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct dip_param {
 	uint32_t frame_no;
@@ -255,7 +289,7 @@ struct dip_param {
 	u8 StreamTag;
 #endif
 
-} __attribute__ ((__packed__));
+} __packed;
 #endif
 // } Batch Mode
 
@@ -306,14 +340,14 @@ struct img_ipi_frameparam {
 	uint64_t framepack_buf_va;
 #endif
 
-} __attribute__ ((__packed__));
+} __packed;
 #endif
 struct img_sw_buffer {
 	u64	handle;		/* Used by APMCU access */
 	u32	scp_addr;	/* Used by CM4 access */
 	u32	fd;		/* Used by User Daemon access */
 	u32	offset;		/* Used by User Daemon access */
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_ipi_param {
 	u8	usage;
@@ -327,7 +361,7 @@ struct img_ipi_param {
 	u64	frm_param_offset;
 	// } V3 batch mode added
 #endif
-} __attribute__ ((__packed__));
+} __packed;
 
 #ifdef __KERNEL__
 struct img_frameparam {
@@ -348,21 +382,21 @@ struct img_comp_frame {
 	struct img_crop	crop;
 	u16	in_total_width;
 	u16	out_total_width;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_region {
 	s16	left;
 	s16	right;
 	s16	top;
 	s16	bottom;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_offset {
 	s16		left;
 	s16		top;
 	u32	left_subpix;
 	u32	top_subpix;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_comp_subfrm {
 	u32		tile_disable:1;
@@ -372,7 +406,7 @@ struct img_comp_subfrm {
 	struct img_offset	chroma;
 	s16			out_vertical;	/* Output vertical index */
 	s16			out_horizontal;	/* Output horizontal index */
-} __attribute__ ((__packed__));
+} __packed;
 
 #define IMG_MAX_SUBFRAMES	14
 
@@ -382,7 +416,7 @@ struct mdp_rdma_subfrm {
 	u32	src;
 	u32	clip;
 	u32	clip_ofst;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_rdma_data {
 	u32		src_ctrl;
@@ -397,13 +431,13 @@ struct mdp_rdma_data {
 	u32		ufo_dec_c;
 	u32		transform;
 	struct mdp_rdma_subfrm	subfrms[IMG_MAX_SUBFRAMES];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_rsz_subfrm {
 	u32	control2;
 	u32	src;
 	u32	clip;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_rsz_data {
 	u32		coeff_step_x;
@@ -411,7 +445,7 @@ struct mdp_rsz_data {
 	u32		control1;
 	u32		control2;
 	struct mdp_rsz_subfrm	subfrms[IMG_MAX_SUBFRAMES];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_wrot_subfrm {
 	u32	offset[IMG_MAX_PLANES];
@@ -419,7 +453,7 @@ struct mdp_wrot_subfrm {
 	u32	clip;
 	u32	clip_ofst;
 	u32	main_buf;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_wrot_data {
 	u32		iova[IMG_MAX_PLANES];
@@ -431,14 +465,14 @@ struct mdp_wrot_data {
 	u32		fifo_test;
 	u32		filter;
 	struct mdp_wrot_subfrm	subfrms[IMG_MAX_SUBFRAMES];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_wdma_subfrm {
 	u32	offset[IMG_MAX_PLANES];
 	u32	src;
 	u32	clip;
 	u32	clip_ofst;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_wdma_data {
 	u32		wdma_cfg;
@@ -446,16 +480,16 @@ struct mdp_wdma_data {
 	u32		w_in_byte;
 	u32		uv_stride;
 	struct mdp_wdma_subfrm	subfrms[IMG_MAX_SUBFRAMES];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_hdr_subfrm {
 	uint32_t	hist_left;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mdp_hdr_data {
 	uint32_t		rounding;
 	struct mdp_hdr_subfrm	subfrms[IMG_MAX_SUBFRAMES];
-} __attribute__ ((__packed__));
+} __packed;
 
 #define MAX_READ_REG_NUM 4
 
@@ -590,7 +624,7 @@ struct dip_data {
 	unsigned int dip_depi_secure_tag;
 	unsigned int dip_lcei_secure_tag;
 	unsigned int dip_ufdi_secure_tag;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct isp_data {
 	u64	dl_flags;	/* 1 << (enum mdp_comp_type) */
@@ -600,7 +634,7 @@ struct isp_data {
 	u32	tpipe_iova[IMG_MAX_SUBFRAMES];
 	u32	mfb_iova[IMG_MAX_SUBFRAMES];
 	struct dip_data	dip_data;	// TODO: declared in a platform header
-} __attribute__ ((__packed__));
+} __packed;
 
 struct img_compparam {
 	u16		type;	/* enum mdp_comp_type */
@@ -620,7 +654,7 @@ struct img_compparam {
 		struct isp_data		isp;
 		/* struct wpe_data	wpe; */
 	};
-} __attribute__ ((__packed__));
+} __packed;
 
 #define IMG_MAX_COMPONENTS	20
 
@@ -639,6 +673,7 @@ struct img_config {
 	u32		num_components;
 	struct img_mmsys_ctrl	ctrls[IMG_MAX_SUBFRAMES];
 	u32		num_subfrms;
-} __attribute__ ((__packed__));
+} __packed;
 
 #endif  /* __MTK_IMG_IPI_H__ */
+

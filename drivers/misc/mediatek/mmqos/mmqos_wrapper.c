@@ -6,15 +6,24 @@
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include "mmqos_wrapper.h"
+
 static DEFINE_MUTEX(bw_mutex);
 static u32 max_bw_bound;
 struct wrapper_data {
 	const u32 max_ostd;
 	const u32 icc_dst_id;
 };
+
+#define UT_MAX_REQUEST 6
+static s32 qos_ut_case;
+static struct list_head ut_req_list;
+static bool ut_req_init;
+struct mm_qos_request ut_req[UT_MAX_REQUEST] = {};
+
 static struct wrapper_data wrapper_data_mt6983 = {
 	.max_ostd = 40,
 	.icc_dst_id = SLAVE_COMMON(0),
@@ -27,7 +36,75 @@ static struct wrapper_data wrapper_data_mt6853 = {
 	.max_ostd = 40,
 	.icc_dst_id = SLAVE_COMMON(0),
 };
+static struct wrapper_data wrapper_data_mt6855 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6893 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6886 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
 static struct wrapper_data wrapper_data_mt6895 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6897 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6985 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6989 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6768 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6789 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6991 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6993 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6765 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6761 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6877 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6781 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6833 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6858 = {
+	.max_ostd = 40,
+	.icc_dst_id = SLAVE_COMMON(0),
+};
+static struct wrapper_data wrapper_data_mt6881 = {
 	.max_ostd = 40,
 	.icc_dst_id = SLAVE_COMMON(0),
 };
@@ -35,33 +112,35 @@ static struct wrapper_data *mmqos_wrapper;
 static struct device *dev;
 static BLOCKING_NOTIFIER_HEAD(hrt_bw_throttle_notifier);
 s32 mm_qos_add_request(struct list_head *owner_list,
-	struct mm_qos_request *req, u32 smi_master_id)
+	struct mm_qos_request *req, u32 smi_master_id, u32 dst_id)
 {
 	if (!req) {
 		pr_notice("mm_add: Invalid req pointer\n");
 		return -EINVAL;
 	}
-	if (req->init) {
+	if (req->init || !list_empty(&(req->owner_node))) {
 		pr_notice("mm_add(0x%08x) req is init\n", req->master_id);
 		return -EINVAL;
 	}
-	pr_info("[mmqos]mm_qos_add_request1\n");
+
+	dst_id = dst_id ? dst_id : mmqos_wrapper->icc_dst_id;
+	pr_info("[mmqos]mm_qos_add_request1 dst=%#x\n", dst_id);
 	req->master_id = smi_master_id;
 	pr_info("[mmqos]mm_qos_add_request2\n");
 	req->bw_value = 0;
 	req->hrt_value = 0;
 	pr_info("[mmqos]mm_qos_add_request3\n");
-	INIT_LIST_HEAD(&(req->owner_node));
+	req->icc_path = mtk_icc_get(dev, smi_master_id, dst_id);
 	pr_info("[mmqos]mm_qos_add_request4\n");
-	list_add_tail(&(req->owner_node), owner_list);
-	pr_info("[mmqos]mm_qos_add_request5\n");
-	req->icc_path = mtk_icc_get(dev, smi_master_id, mmqos_wrapper->icc_dst_id);
-	pr_info("[mmqos]mm_qos_add_request6\n");
 	if (IS_ERR_OR_NULL(req->icc_path)) {
 		pr_notice("get icc path fail: src=%#x dst=%#x\n",
-			smi_master_id, mmqos_wrapper->icc_dst_id);
+			smi_master_id, dst_id);
 		return -EINVAL;
 	}
+	pr_info("[mmqos]mm_qos_add_request5\n");
+	INIT_LIST_HEAD(&(req->owner_node));
+	pr_info("[mmqos]mm_qos_add_request6\n");
+	list_add_tail(&(req->owner_node), owner_list);
 	pr_info("[mmqos]mm_qos_add_request7\n");
 	req->init = true;
 	pr_info("[mmqos]mm_qos_add_request8\n");
@@ -87,6 +166,7 @@ s32 mm_qos_set_request(struct mm_qos_request *req, u32 bw_value,
 	if (req->hrt_value == hrt_value &&
 		req->bw_value == bw_value &&
 		req->comp_type == comp_type) {
+		pr_notice("mm_set no change\n");
 		return 0;
 	}
 	mutex_lock(&bw_mutex);
@@ -131,6 +211,8 @@ void mm_qos_update_all_request(struct list_head *owner_list)
 		if (!req->updated)
 			continue;
 		comp_bw = get_comp_value(req->bw_value, req->comp_type);
+		pr_notice("%s: set data_bw=%llu peak_bw=%d\n",
+			__func__, comp_bw, req->hrt_value);
 		mtk_icc_set_bw(req->icc_path,
 			(req->bw_value == MTK_MMQOS_MAX_BW)
 			? MTK_MMQOS_MAX_BW : MBps_to_icc(comp_bw),
@@ -149,6 +231,7 @@ void mm_qos_remove_all_request(struct list_head *owner_list)
 	list_for_each_entry_safe(req, temp, owner_list, owner_node) {
 		pr_notice("mm_del(0x%08x)\n", req->master_id);
 		list_del(&(req->owner_node));
+		INIT_LIST_HEAD(&(req->owner_node));
 		req->init = false;
 	}
 	mutex_unlock(&bw_mutex);
@@ -207,18 +290,91 @@ static const struct of_device_id of_mmqos_wrapper_match_tbl[] = {
 		.data = &wrapper_data_mt6853,
 	},
 	{
+		.compatible = "mediatek,mt6855-mmqos-wrapper",
+		.data = &wrapper_data_mt6855,
+	},
+	{
+		.compatible = "mediatek,mt6893-mmqos-wrapper",
+		.data = &wrapper_data_mt6893,
+	},
+	{
+		.compatible = "mediatek,mt6886-mmqos-wrapper",
+		.data = &wrapper_data_mt6886,
+	},
+	{
 		.compatible = "mediatek,mt6895-mmqos-wrapper",
 		.data = &wrapper_data_mt6895,
+	},
+	{
+		.compatible = "mediatek,mt6897-mmqos-wrapper",
+		.data = &wrapper_data_mt6897,
+	},
+	{
+		.compatible = "mediatek,mt6985-mmqos-wrapper",
+		.data = &wrapper_data_mt6985,
+	},
+	{
+		.compatible = "mediatek,mt6989-mmqos-wrapper",
+		.data = &wrapper_data_mt6989,
+	},
+	{
+		.compatible = "mediatek,mt6768-mmqos-wrapper",
+		.data = &wrapper_data_mt6768,
+	},
+	{
+		.compatible = "mediatek,mt6765-mmqos-wrapper",
+		.data = &wrapper_data_mt6765,
+	},
+	{
+		.compatible = "mediatek,mt6789-mmqos-wrapper",
+		.data = &wrapper_data_mt6789,
+	},
+	{
+		.compatible = "mediatek,mt6991-mmqos-wrapper",
+		.data = &wrapper_data_mt6991,
+	},
+	{
+		.compatible = "mediatek,mt6993-mmqos-wrapper",
+		.data = &wrapper_data_mt6993,
+	},
+	{
+		.compatible = "mediatek,mt6761-mmqos-wrapper",
+		.data = &wrapper_data_mt6761,
+	},
+	{
+		.compatible = "mediatek,mt6877-mmqos-wrapper",
+		.data = &wrapper_data_mt6877,
+	},
+	{
+		.compatible = "mediatek,mt6781-mmqos-wrapper",
+		.data = &wrapper_data_mt6781,
+	},
+	{
+		.compatible = "mediatek,mt6833-mmqos-wrapper",
+		.data = &wrapper_data_mt6833,
+	},
+	{
+		.compatible = "mediatek,mt6858-mmqos-wrapper",
+		.data = &wrapper_data_mt6858,
+	},
+	{
+		.compatible = "mediatek,mt6881-mmqos-wrapper",
+		.data = &wrapper_data_mt6881,
 	},
 	{}
 };
 static int mmqos_wrapper_probe(struct platform_device *pdev)
 {
+	int i;
+
 	dev = &pdev->dev;
-	mmqos_wrapper =
-		(struct wrapper_data *)of_device_get_match_data(&pdev->dev);
+	mmqos_wrapper = (struct wrapper_data *)of_device_get_match_data(&pdev->dev);
 	/* 256:Write BW, 2: HRT */
 	max_bw_bound = mmqos_wrapper->max_ostd * 256 * 2;
+
+	for (i = 0; i < UT_MAX_REQUEST; i++)
+		INIT_LIST_HEAD(&ut_req[i].owner_node);
+
 	return 0;
 }
 static struct platform_driver mmqos_wrapper_drv = {
@@ -235,9 +391,7 @@ static int __init mtk_mmqos_wrapper_init(void)
 
 	status = platform_driver_register(&mmqos_wrapper_drv);
 	if (status) {
-		pr_notice(
-			"Failed to register MMQoS wrapper driver(%d)\n",
-			status);
+		pr_notice("Failed to register MMQoS wrapper driver(%d)\n", status);
 		return -ENODEV;
 	}
 	return 0;
@@ -248,19 +402,15 @@ static void __exit mtk_mmqos_wrapper_exit(void)
 }
 module_init(mtk_mmqos_wrapper_init);
 module_exit(mtk_mmqos_wrapper_exit);
-#define UT_MAX_REQUEST 6
-static s32 qos_ut_case;
-static struct list_head ut_req_list;
-static bool ut_req_init;
-struct mm_qos_request ut_req[UT_MAX_REQUEST] = {};
+
 int mmqos_ut_set(const char *val, const struct kernel_param *kp)
 {
-	int result, value;
-	u32 req_id, master;
+	int result, value, ret;
+	u32 req_id, master, dst_id;
 
-	result = sscanf(val, "%d %d %i %d", &qos_ut_case,
-		&req_id, &master, &value);
-	if (result != 4) {
+	result = sscanf(val, "%d %d %i %d %i", &qos_ut_case,
+		&req_id, &master, &value, &dst_id);
+	if (result != 4 && result != 5) {
 		pr_notice("invalid input: %s, result(%d)\n", val, result);
 		return -EINVAL;
 	}
@@ -268,40 +418,42 @@ int mmqos_ut_set(const char *val, const struct kernel_param *kp)
 		pr_notice("invalid req_id: %u\n", req_id);
 		return -EINVAL;
 	}
-	pr_notice("ut with (case_id,req_id,master,value)=(%d,%u,%u,%d)\n",
-		qos_ut_case, req_id, master, value);
+	pr_notice("ut with (case_id,req_id,master,value,dst_id)=(%d,%u,0x%x,%d, 0x%x)\n",
+		qos_ut_case, req_id, master, value, dst_id);
 	if (!ut_req_init) {
 		INIT_LIST_HEAD(&ut_req_list);
 		ut_req_init = true;
 	}
+
+	if (qos_ut_case >= 0) {
+		ret = mm_qos_add_request(&ut_req_list, &ut_req[req_id], master, dst_id);
+		if (ret < 0) {
+			pr_notice("invalid req: %u, skip ut case, ret:%d\n", req_id, ret);
+			return -EINVAL;
+		}
+	}
 	switch (qos_ut_case) {
 	case 0:
-		mm_qos_add_request(&ut_req_list, &ut_req[req_id], master);
 		mm_qos_set_request(&ut_req[req_id], value, 0, BW_COMP_NONE);
 		mm_qos_update_all_request(&ut_req_list);
 		break;
 	case 1:
-		mm_qos_add_request(&ut_req_list, &ut_req[req_id], master);
 		mm_qos_set_request(&ut_req[req_id], value, value, BW_COMP_NONE);
 		mm_qos_update_all_request(&ut_req_list);
 		break;
 	case 2:
-		mm_qos_add_request(&ut_req_list, &ut_req[req_id], master);
 		mm_qos_set_bw_request(&ut_req[req_id], value, BW_COMP_NONE);
 		mm_qos_update_all_request(&ut_req_list);
 		break;
 	case 3:
-		mm_qos_add_request(&ut_req_list, &ut_req[req_id], master);
 		mm_qos_set_hrt_request(&ut_req[req_id], value);
 		mm_qos_update_all_request(&ut_req_list);
 		break;
 	case 4:
-		mm_qos_add_request(&ut_req_list, &ut_req[req_id], master);
 		mm_qos_set_request(&ut_req[req_id], value, 0, BW_COMP_DEFAULT);
 		mm_qos_update_all_request(&ut_req_list);
 		break;
 	case 5:
-		mm_qos_add_request(&ut_req_list, &ut_req[req_id], master);
 		mm_qos_set_request(&ut_req[req_id], value,
 			value, BW_COMP_DEFAULT);
 		mm_qos_update_all_request(&ut_req_list);

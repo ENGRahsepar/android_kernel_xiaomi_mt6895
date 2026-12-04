@@ -15,6 +15,14 @@
 #define AuxWaitReplyLpCntNum		20000
 
 
+#define ENCODER_IRQ				BIT(0)
+#define TRANS_IRQ				BIT(1)
+#define AUX_IRQ					BIT(2)
+#define ENCODER_IRQ_MSK				BIT(0)
+#define TRANS_IRQ_MSK				BIT(1)
+#define AUX_IRQ_MSK				BIT(2)
+
+
 #define MASKBIT(a)			(BIT((1 ? a) + 1) - BIT((0 ? a)))
 #define _BITMASK(loc_msb, loc_lsb) \
 	((1U << (loc_msb)) - (1U << (loc_lsb)) + (1U << (loc_msb)))
@@ -27,6 +35,12 @@ enum DPTx_LANE_NUM {
 	DPTx_LANE2 = 0x2,
 	DPTx_LANE3 = 0x3,
 	DPTx_LANE_MAX,
+};
+
+enum DPTX_LANE_COUNT{
+	DPTX_1LANE = 0x01,
+	DPTX_2LANE = 0x02,
+	DPTX_4LANE = 0x04,
 };
 
 enum DPTx_LANE_Count {
@@ -196,6 +210,12 @@ void mtk_dp_write_byte(struct mtk_dp *mtk_dp, u32 addr, u8 val, u32 mask);
 void mtk_dp_mask(struct mtk_dp *mtk_dp, u32 offset, u32 val, u32 mask);
 void mtk_dp_write(struct mtk_dp *mtk_dp, u32 offset, u32 val);
 
+
+u32 mtk_dp_phy_read(struct mtk_dp *mtk_dp, u32 offset);
+void mtk_dp_phy_write_byte(struct mtk_dp *mtk_dp, u32 addr, u8 val, u32 mask);
+void mtk_dp_phy_mask(struct mtk_dp *mtk_dp, u32 offset, u32 val, u32 mask);
+void mtk_dp_phy_write(struct mtk_dp *mtk_dp, u32 offset, u32 val);
+
 #define msReadByte(mtk_dp, u32Reg) mtk_dp_read(mtk_dp, u32Reg)
 #define msRead2Byte(mtk_dp, u32Reg) mtk_dp_read(mtk_dp, u32Reg)
 #define msRead4Byte(mtk_dp, u32Reg) mtk_dp_read(mtk_dp, u32Reg)
@@ -212,21 +232,37 @@ void mtk_dp_write(struct mtk_dp *mtk_dp, u32 offset, u32 val);
 #define msWrite4ByteMask(mtk_dp, addr, val, mask) \
 	mtk_dp_mask(mtk_dp, addr, val, mask)
 
+#define msPhyReadByte(mtk_dp, u32Reg) mtk_dp_phy_read(mtk_dp, u32Reg)
+#define msPhyRead2Byte(mtk_dp, u32Reg) mtk_dp_phy_read(mtk_dp, u32Reg)
+#define msPhyRead4Byte(mtk_dp, u32Reg) mtk_dp_phy_read(mtk_dp, u32Reg)
+#define msPhyWriteByte(mtk_dp, u32Reg, u8Val) \
+	mtk_dp_phy_write_byte(mtk_dp, u32Reg, u8Val, 0xFF)
+#define msPhyWrite2Byte(mtk_dp, u32Reg, u16Val) \
+	mtk_dp_phy_mask(mtk_dp, u32Reg, u16Val, 0xFFFF)
+#define msPhyWrite4Byte(mtk_dp, u32Reg, u32Val) \
+	mtk_dp_phy_write(mtk_dp, u32Reg, u32Val)
+#define msPhyWriteByteMask(mtk_dp, addr, val, mask) \
+	mtk_dp_phy_write_byte(mtk_dp, addr, val, mask)
+#define msPhyWrite2ByteMask(mtk_dp, addr, val, mask) \
+	mtk_dp_phy_mask(mtk_dp, addr, val, mask)
+#define msPhyWrite4ByteMask(mtk_dp, addr, val, mask) \
+	mtk_dp_phy_mask(mtk_dp, addr, val, mask)
+
 extern void mdrv_DPTx_HPD_ISREvent(struct mtk_dp *mtk_dp);
 void mhal_DPTx_USBC_HPD(struct mtk_dp *mtk_dp, bool conn);
 void mhal_DPTx_Fake_Plugin(struct mtk_dp *mtk_dp, bool conn);
-void mhal_dump_reg(struct mtk_dp *mtk_dp);
 void mhal_DPTx_Verify_Clock(struct mtk_dp *mtk_dp);
 void mhal_DPTx_ISR(struct mtk_dp *mtk_dp);
 BYTE mhal_DPTx_GetColorBpp(struct mtk_dp *mtk_dp);
-bool mhal_DPTx_AuxRead_Bytes(struct mtk_dp *mtk_dp,
+UINT8 mhal_DPTx_AuxRead_Bytes(struct mtk_dp *mtk_dp,
 	BYTE ubCmd, DWORD usDPCDADDR, size_t ubLength, BYTE *pRxBuf);
-bool mhal_DPTx_AuxWrite_Bytes(struct mtk_dp *mtk_dp,
+UINT8 mhal_DPTx_AuxWrite_Bytes(struct mtk_dp *mtk_dp,
 	BYTE ubCmd, DWORD usDPCDADDR, size_t ubLength, BYTE *pData);
 bool mhal_DPTx_SetSwingtPreEmphasis(struct mtk_dp *mtk_dp, int lane_num,
 	int swingValue, int preEmphasis);
 bool mhal_DPTx_ResetSwingtPreEmphasis(struct mtk_dp *mtk_dp);
 void mhal_DPTx_DigitalSwReset(struct mtk_dp *mtk_dp);
+void mhal_recover_safe_mode_settting(struct mtk_dp *mtk_dp);
 bool mhal_DPTx_GetHPDPinLevel(struct mtk_dp *mtk_dp);
 void mhal_DPTx_SSCOnOffSetting(struct mtk_dp *mtk_dp, bool bENABLE);
 void mhal_DPTx_SWInterruptSet(struct mtk_dp *mtk_dp, WORD bstatus);
@@ -235,12 +271,12 @@ void mhal_DPTx_SWInterruptEnable(struct mtk_dp *mtk_dp, bool enable);
 void mhal_DPTx_HPDInterruptClr(struct mtk_dp *mtk_dp, BYTE bstatus);
 void mhal_DPTx_HPDInterruptEnable(struct mtk_dp *mtk_dp, bool enable);
 void mhal_DPTx_HPDDetectSetting(struct mtk_dp *mtk_dp);
-void mhal_DPTx_PHYSetting(struct mtk_dp *mtk_dp);
+void mhal_DPTx_PHYSetting(struct mtk_dp *mtk_dp, BYTE MAX_LANECOUNT);
 void mhal_DPTx_AuxSetting(struct mtk_dp *mtk_dp);
 void mhal_DPTx_AdjustPHYSetting(struct mtk_dp *mtk_dp, BYTE c0, BYTE cp1);
 void mhal_DPTx_DigitalSetting(struct mtk_dp *mtk_dp);
 void mhal_DPTx_PSCTRL(bool AUXNHighEnable);
-void mhal_DPTx_SetTxLane(struct mtk_dp *mtk_dp, int Value);
+void mhal_DPTx_SetTxLane(struct mtk_dp *mtk_dp, const enum DPTX_LANE_COUNT lane_count);
 void mhal_DPTx_SetTxLaneToLane(struct mtk_dp *mtk_dp,
 	BYTE ucLaneNum, BYTE ucSetLaneNum);
 void mhal_DPTx_SetPGMSA(struct mtk_dp *mtk_dp, BYTE Address, WORD Data);
@@ -265,7 +301,7 @@ void mhal_DPTx_SetChunkSize(struct mtk_dp *mtk_dp,
 	BYTE remainder, BYTE lane_count,
 	BYTE hde_last_num, BYTE hde_num_even);
 void mhal_DPTx_InitialSetting(struct mtk_dp *mtk_dp);
-void mhal_DPTx_Set_Efuse_Value(struct mtk_dp *mtk_dp);
+void mhal_DPTx_Set_Efuse_Value(struct mtk_dp *mtk_dp, bool enable);
 void mhal_DPTx_VideoMuteSW(struct mtk_dp *mtk_dp, bool bENABLE);
 void mhal_DPTx_VideoMute(struct mtk_dp *mtk_dp, bool bENABLE);
 void mhal_DPTx_AudioMute(struct mtk_dp *mtk_dp, bool bENABLE);
@@ -306,16 +342,26 @@ void mhal_DPTx_SPKG_VSC_EXT_CEA(struct mtk_dp *mtk_dp, bool bEnable,
 BYTE mhal_DPTx_GetHPDIRQStatus(struct mtk_dp *mtk_dp);
 void mhal_DPTx_Audio_PG_EN(struct mtk_dp *mtk_dp, BYTE Channel, BYTE Fs,
 	BYTE bEnable);
-void mhal_DPTx_Audio_PG_EN(struct mtk_dp *mtk_dp, BYTE Channel, BYTE Fs,
+void mhal_DPTx_Audio_TDM_PG_EN(struct mtk_dp *mtk_dp, BYTE Channel, BYTE Fs,
 	BYTE bEnable);
 WORD mhal_DPTx_GetSWIRQStatus(struct mtk_dp *mtk_dp);
 void mhal_DPTx_Audio_Ch_Status_Set(struct mtk_dp *mtk_dp, BYTE Channel,
 	BYTE Fs, BYTE Wordlength);
 void mhal_DPTx_Audio_SDP_Setting(struct mtk_dp *mtk_dp, BYTE Channel);
 void mhal_DPTx_Audio_M_Divider_Setting(struct mtk_dp *mtk_dp, BYTE Div);
-void mhal_DPTx_SetTxRate(struct mtk_dp *mtk_dp, int Value);
+void mhal_DPTx_SetTxRate(struct mtk_dp *mtk_dp, u8 Value);
 void mhal_DPTx_AnalogPowerOnOff(struct mtk_dp *mtk_dp, bool enable);
 void mhal_DPTx_DataLanePNSwap(struct mtk_dp *mtk_dp, bool bENABLE);
 void mhal_DPTx_SetAuxSwap(struct mtk_dp *mtk_dp, bool enable);
+void mhal_DPTx_Set_BS2BS_Cnt(struct mtk_dp *mtk_dp, bool bEnable, DWORD uiHTT);
+void mhal_DPTx_PhyTrainingConfig(struct mtk_dp *mtk_dp, u8 ubTargetLinkRate, u8 ubTargetLaneCount);
+void mhal_DPTx_swing_pre_emp_optimized(struct mtk_dp *mtk_dp);
+void mhal_DPTx_swing_pre_emp_optimized_for_certain_linkrate(struct mtk_dp *mtk_dp, u8 ubTargetLinkRate);
+void mhal_DPTx_SafeModeSetting(struct mtk_dp *mtk_dp);
+void mhal_DPTx_reset_all(struct mtk_dp *mtk_dp);
+void mhal_dump_reg(struct mtk_dp *mtk_dp);
+void mhal_DPTx_MacVideoPatternGenEn(struct mtk_dp *mtk_dp, bool enable);
+void mhal_DPTx_MacAudioPatternGenEn(struct mtk_dp *mtk_dp, bool enable);
+void mhal_DPTx_Set_Audio_N_Half(struct mtk_dp *mtk_dp);
 
 #endif //__DRTX_HAL_H__

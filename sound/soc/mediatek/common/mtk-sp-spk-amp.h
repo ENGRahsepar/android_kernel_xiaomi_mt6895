@@ -5,6 +5,7 @@
 
 #ifndef _MTK_SP_SPK_AMP_H
 #define _MTK_SP_SPK_AMP_H
+#include <sound/soc.h>
 
 struct mtk_spk_i2c_ctrl {
 	int (*i2c_probe)(struct i2c_client *client,
@@ -20,12 +21,14 @@ struct mtk_spk_i2c_ctrl {
 #define MTK_SPK_RICHTEK_RT5509_STR "MTK_SPK_RICHTEK_RT5509"
 #define MTK_SPK_MEDIATEK_MT6660_STR "MTK_SPK_MEDIATEK_MT6660"
 #define MTK_SPK_RICHTEK_RT5512_STR "MTK_SPK_MEDIATEK_RT5512"
+#define MTK_SPK_AWINIC_AW883XX_STR "MTK_SPK_AWINIC_AW883XX"
 #define MTK_SPK_GOODIX_TFA98XX_STR "MTK_SPK_GOODIX_TFAXXXX"
-#define MTK_SPK_CS_CS35L41_STR "MTK_SPK_CS_CS35L41"
+#define MTK_SPK_AKM_AK7709_STR "MTK_SPK_AKM_AK7709"
+#define MTK_SPK_FOURSEMI_FS16XX_STR "MTK_SPK_FOURSEMI_FS16XX"
 
-#if IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX) || IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX_V11)
+//#if IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX)
 #define MTK_SPK_AW_AW882XX_STR "MTK_SPK_AW_AW882XX"
-#endif
+//#endif
 
 #define MTK_SPK_I2S_0_STR "MTK_SPK_I2S_0"
 #define MTK_SPK_I2S_1_STR "MTK_SPK_I2S_1"
@@ -37,18 +40,49 @@ struct mtk_spk_i2c_ctrl {
 #define MTK_SPK_I2S_8_STR "MTK_SPK_I2S_8"
 #define MTK_SPK_I2S_9_STR "MTK_SPK_I2S_9"
 #define MTK_SPK_TINYCONN_I2S_0_STR "MTK_SPK_TINYCONN_I2S_0"
+#define MTK_SPK_TINYCONN_I2S_1_STR "MTK_SPK_TINYCONN_I2S_1"
+#define MTK_SPK_TINYCONN_I2S_2_STR "MTK_SPK_TINYCONN_I2S_2"
+#define MTK_SPK_TINYCONN_I2S_3_STR "MTK_SPK_TINYCONN_I2S_3"
+#define MTK_SPK_TINYCONN_I2S_4_STR "MTK_SPK_TINYCONN_I2S_4"
+#define MTK_SPK_TINYCONN_I2S_5_STR "MTK_SPK_TINYCONN_I2S_5"
+#define MTK_SPK_TINYCONN_I2S_6_STR "MTK_SPK_TINYCONN_I2S_6"
+#define MTK_SPK_TINYCONN_I2S_7_STR "MTK_SPK_TINYCONN_I2S_7"
+#define MTK_SPK_TINYCONN_I2S_8_STR "MTK_SPK_TINYCONN_I2S_8"
+#define MTK_SPK_TINYCONN_I2S_9_STR "MTK_SPK_TINYCONN_I2S_9"
+#define MTK_SPK_ETDM_OUT_STR "MTK_SPK_ETDM_OUT"
+#define MTK_SPK_ETDM_IN_STR "MTK_SPK_ETDM_IN"
+#define MTK_SPK_I2S_IN0_STR "MTK_SPK_I2S_IN0"
+#define MTK_SPK_I2S_OUT0_STR "MTK_SPK_I2S_OUT0"
+#define MTK_SPK_I2S_IN1_STR "MTK_SPK_I2S_IN1"
+#define MTK_SPK_I2S_OUT1_STR "MTK_SPK_I2S_OUT1"
+#define MTK_SPK_I2S_IN4_STR "MTK_SPK_I2S_IN4"
+#define MTK_SPK_I2S_OUT4_STR "MTK_SPK_I2S_OUT4"
+#define MTK_SPK_I2S_IN5_STR "MTK_SPK_I2S_IN5"
+#define MTK_SPK_I2S_OUT5_STR "MTK_SPK_I2S_OUT5"
+#define MTK_SPK_SIA_SIA9306_STR "MTK_SPK_SIA_SIA9306"
+
 
 enum mtk_spk_type {
 	MTK_SPK_NOT_SMARTPA = 0,
 	MTK_SPK_RICHTEK_RT5509,
 	MTK_SPK_MEDIATEK_MT6660,
 	MTK_SPK_GOODIX_TFA98XX,
-	MTK_SPK_CS_CS35L41,
 	MTK_SPK_MEDIATEK_RT5512,
-#if IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX) || IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX_V11)
+	MTK_SPK_AWINIC_AW883XX,
+	MTK_SPK_AKM_AK7709,
+	MTK_SPK_FOURSEMI_FS16XX,
+//#if IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX)
 	MTK_SPK_AW_AW882XX,
-#endif
+	MTK_SPK_SIA_SIA9306,
+//#endif
 	MTK_SPK_TYPE_NUM
+};
+
+enum {
+	SMARTPA_NONE = 0,
+	SMARTPA_AW882XX,
+	SMARTPA_SIA93XX,
+	SMARTPA_MAX,
 };
 
 enum mtk_spk_i2s_type {
@@ -58,19 +92,29 @@ enum mtk_spk_i2s_type {
 	MTK_SPK_I2S_2,
 	MTK_SPK_I2S_3,
 	MTK_SPK_I2S_5,
-	MTK_SPK_I2S_6,
+	MTK_SPK_I2S_6,          /* 5 */
 	MTK_SPK_I2S_7,
 	MTK_SPK_I2S_8,
 	MTK_SPK_I2S_9,
 	MTK_SPK_TINYCONN_I2S_0,
-	MTK_SPK_TINYCONN_I2S_1,
+	MTK_SPK_TINYCONN_I2S_1, /* 10 */
 	MTK_SPK_TINYCONN_I2S_2,
 	MTK_SPK_TINYCONN_I2S_3,
 	MTK_SPK_TINYCONN_I2S_5,
 	MTK_SPK_TINYCONN_I2S_6,
-	MTK_SPK_TINYCONN_I2S_7,
+	MTK_SPK_TINYCONN_I2S_7, /* 15 */
 	MTK_SPK_TINYCONN_I2S_8,
 	MTK_SPK_TINYCONN_I2S_9,
+	MTK_SPK_ETDM_OUT,
+	MTK_SPK_ETDM_IN,
+	MTK_SPK_I2S_IN0,        /* 20 */
+	MTK_SPK_I2S_OUT0,
+	MTK_SPK_I2S_IN1,
+	MTK_SPK_I2S_OUT1,
+	MTK_SPK_I2S_IN4,
+	MTK_SPK_I2S_OUT4,       /* 25 */
+	MTK_SPK_I2S_IN5,
+	MTK_SPK_I2S_OUT5,
 	MTK_SPK_I2S_TYPE_NUM
 };
 
@@ -82,4 +126,23 @@ int mtk_ext_spk_get_status(void);
 void mtk_ext_spk_enable(int enable);
 int mtk_spk_update_info(struct snd_soc_card *card,
 			struct platform_device *pdev);
+int mtk_spk_send_ipi_buf_to_dsp(void *data_buffer, uint32_t data_size);
+int mtk_spk_recv_ipi_buf_from_dsp(int8_t *buffer,
+				  int16_t size,
+				  uint32_t *buf_len);
+
+#if IS_ENABLED(CONFIG_MTK_BATTERY_PERCENT_THROTTLING) && !defined(SKIP_SB)
+int mtk_spk_vol_thl_get(void);
+void mtk_spk_vol_thl_register(struct device *dev, void (*cb)(void));
+void mtk_spk_vol_update(struct snd_soc_card *card, const char *name);
 #endif
+
+//add for combine spk start
+extern bool check_smartpa_type(const char *name);
+extern int set_smartpa_type(const char *name, unsigned int size);
+extern int smartpa_sysfs_init(void);
+extern int get_smartpa_type(void);
+//add for combine spk end
+
+#endif
+

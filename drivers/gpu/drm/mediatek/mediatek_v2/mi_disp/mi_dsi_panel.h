@@ -14,7 +14,6 @@
 #include <linux/backlight.h>
 #include <linux/workqueue.h>
 
-//#include <drm/drmP.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_crtc_helper.h>
 #include <drm/drm_mipi_dsi.h>
@@ -33,23 +32,17 @@
 #include <linux/platform_device.h>
 #include <video/mipi_display.h>
 #include <video/videomode.h>
-#include "mtk_drm_crtc.h"
+#include <linux/soc/mediatek/mtk-cmdq-ext.h>
 
-#include <linux/soc/mediatek/mtk-cmdq.h>
 #if defined(CONFIG_MACH_MT6873)
 #include <linux/ratelimit.h>
 #endif
 
-
-#include "mtk_drm_ddp_comp.h"
-
-#include "mtk_drm_drv.h"
 #include "mtk_drm_helper.h"
-#include "mtk_mipi_tx.h"
+//#include "mtk_mipi_tx.h"
 #include "mtk_dump.h"
 #include "mtk_log.h"
 #include "mtk_drm_lowpower.h"
-#include "mtk_drm_mmp.h"
 
 #include "mi_disp_feature.h"
 #include "mi_disp_notifier.h"
@@ -63,6 +56,13 @@
 
 #define DEFAULT_FOD_OFF_DIMMING_DELAY     170
 #define DEFAULT_FOD_OFF_ENTER_AOD_DELAY   300
+
+#define mipi_dsi_host_to_dsi(h)		\
+	container_of(h, struct mtk_dsi, host);
+
+struct mtk_dsi;
+static int sCurColorMode = 0;
+static int sDolbyStatus = 0;
 
 enum bkl_dimming_state {
 	STATE_NONE,
@@ -83,56 +83,6 @@ struct dsi_cmd_desc {
 	u32  post_wait_ms;
 };
 
-/* Copy from mtk_dsi.c */
-struct t_condition_wq {
-	wait_queue_head_t wq;
-	atomic_t condition;
-};
-
-/* Copy from mtk_dsi.c */
-struct mtk_dsi_mgr {
-	struct mtk_dsi *master;
-	struct mtk_dsi *slave;
-};
-
-struct lcm {
-	struct device *dev;
-	struct drm_panel panel;
-	struct backlight_device *backlight;
-	struct gpio_desc *reset_gpio;
-	struct gpio_desc *bias_pos;
-	struct gpio_desc *dvdd_gpio;
-	struct gpio_desc *cam_gpio;
-	struct gpio_desc *leden_gpio;
-	struct gpio_desc *vddi_gpio;
-
-	bool prepared;
-	bool enabled;
-	bool hbm_en;
-	bool wqhd_en;
-	bool dc_status;
-	bool hbm_enabled;
-	bool lhbm_en;
-	bool doze_suspend;
-
-	int error;
-	const char *panel_info;
-	int dynamic_fps;
-	u32 doze_brightness_state;
-
-	struct pinctrl *pinctrl_gpios;
-	struct pinctrl_state *err_flag_irq;
-
-	u32 max_brightness_clone;
-	u32 factory_max_brightness;
-	struct mutex panel_lock;
-	int bl_max_level;
-	int gir_status;
-	int spr_status;
-	int crc_level;
-	int peak_hdr_status;
-};
-
 struct mi_dsi_panel_cfg {
 	struct mtk_dsi *dsi;
 
@@ -141,6 +91,9 @@ struct mi_dsi_panel_cfg {
 
 	/* xiaomi feature values */
 	int feature_val[DISP_FEATURE_MAX];
+
+	/* xiaomi count info values */
+	int count_info_val[DISP_COUNT_INFO_MAX];
 
 	/* bl_is_big_endian indicate brightness value
 	 * high byte to 1st parameter, low byte to 2nd parameter
@@ -188,9 +141,10 @@ struct mi_dsi_panel_cfg {
 	bool bl_enable;
 	bool bl_wait_frame;
 	bool aod_wait_frame;
+#endif
+
 #ifdef CONFIG_MI_DISP_DOZE_SUSPEND
 	bool fod_anim_flag;
-#endif
 #endif
 
 	enum crc_mode crc_state;
@@ -198,96 +152,18 @@ struct mi_dsi_panel_cfg {
 	u32 lhbm_ui_ready_delay_frame;
 	u32 lhbm_ui_ready_delay_frame_aod;
 	bool need_fod_animal_in_normal;
-
-};
-
-struct mtk_dsi {
-	/* Copy from mtk_dsi.c */
-	struct mtk_ddp_comp ddp_comp;
-	struct device *dev;
-	struct mipi_dsi_host host;
-	struct drm_encoder encoder;
-	struct drm_connector conn;
-	struct drm_panel *panel;
-	struct mtk_panel_ext *ext;
-	struct cmdq_pkt_buffer cmdq_buf;
-	struct drm_bridge *bridge;
-	struct phy *phy;
-	bool is_slave;
-	struct mtk_dsi *slave_dsi;
-	struct mtk_dsi *master_dsi;
-
-	void __iomem *regs;
-
-	struct clk *engine_clk;
-	struct clk *digital_clk;
-	struct clk *hs_clk;
-
-	u32 data_rate;
-	u32 d_rate;
-
-	unsigned long mode_flags;
-	enum mipi_dsi_pixel_format format;
-	unsigned int lanes;
-	struct videomode vm;
-	int clk_refcnt;
-	bool output_en;
-	bool doze_enabled;
-	u32 irq_data;
-	wait_queue_head_t irq_wait_queue;
-	struct mtk_dsi_driver_data *driver_data;
-
-	struct t_condition_wq enter_ulps_done;
-	struct t_condition_wq exit_ulps_done;
-	struct t_condition_wq te_rdy;
-	struct t_condition_wq frame_done;
-	unsigned int hs_trail;
-	unsigned int hs_prpr;
-	unsigned int hs_zero;
-	unsigned int lpx;
-	unsigned int ta_get;
-	unsigned int ta_sure;
-	unsigned int ta_go;
-	unsigned int da_hs_exit;
-	unsigned int cont_det;
-	unsigned int clk_zero;
-	unsigned int clk_hs_prpr;
-	unsigned int clk_hs_exit;
-	unsigned int clk_hs_post;
-
-	unsigned int vsa;
-	unsigned int vbp;
-	unsigned int vfp;
-	unsigned int hsa_byte;
-	unsigned int hbp_byte;
-	unsigned int hfp_byte;
-
-	bool mipi_hopping_sta;
-	bool panel_osc_hopping_sta;
-	unsigned int data_phy_cycle;
-	/* for Panel Master dcs read/write */
-	struct mipi_dsi_device *dev_for_PM;
-
-	/* Added by Xiaomi */
-	bool fod_backlight_flag;
-	bool fod_hbm_flag;
-	bool normal_hbm_flag;
-	bool dc_flag;
-	uint32_t dc_status;
-	struct mutex dsi_lock;
-	struct mi_dsi_panel_cfg mi_cfg;
-	int panel_event;
-	struct completion bl_wait_completion;
-	struct completion aod_wait_completion;
-	struct delayed_work gir_off_delayed_work;
-
-#ifdef CONFIG_MI_DISP_FOD_SYNC
-	struct mi_layer_state mi_layer_state;
+#ifdef CONFIG_MI_DISP_DFS_EVENT
+	u64 timestamp_panelon;
+	u64 timestamp_backlight_zero;
+	bool whether_backlight_zero;
 #endif
-	const char * display_type;
-	bool need_fod_animal_in_normal;
+	u32 is_tddi_flag;
+	bool tddi_gesture_flag;
+	bool panel_dead_flag;
+	/* lcm unset backlight */
+	bool aod_unset_backlight;
+	void (*mi_display_gesture_cb)(void);
 };
-
 
 /* Enter/Exit DC_LUT info */
 struct dc_cfg {
@@ -326,7 +202,7 @@ ssize_t dsi_panel_write_mipi_reg(char *buf, size_t count);
 ssize_t  dsi_panel_read_mipi_reg(char *buf);
 void panel_gir_off_delayed_work(struct work_struct* work);
 
-
+ssize_t  led_i2c_set_backlight(struct mtk_dsi *dsi, unsigned int level);
 ssize_t led_i2c_reg_write(struct mtk_dsi *dsi, char *buf, size_t count);
 ssize_t led_i2c_reg_read(struct mtk_dsi *dsi, char *buf);
 
@@ -355,8 +231,12 @@ int mi_dsi_panel_set_brightness(struct mtk_dsi *dsi,
 			int brightness);
 int mi_dsi_panel_get_brightness(struct mtk_dsi *dsi,
 			u32 *brightness);
+int mi_dsi_panel_set_disp_param(struct mtk_dsi *dsi, struct disp_feature_ctl *ctl);
 
 ssize_t mi_dsi_panel_write_mipi_reg(char *buf);
+
+int mi_dsi_panel_set_fp_unlock_state(struct mtk_dsi *dsi,
+			u32 fp_unlock_value);
 
 ssize_t mi_dsi_panel_enable_gir(struct mtk_dsi *dsi, char *buf);
 
@@ -385,8 +265,32 @@ ssize_t mi_dsi_panel_read_and_update_dc_param(struct mtk_dsi *dsi);
 
 int mi_dsi_panel_get_wp_info(struct mtk_dsi *dsi, char *buf, size_t size);
 
+int mi_dsi_panel_get_sn_info(struct mtk_dsi *dsi, char *buf, size_t size);
+
+
 int mi_dsi_panel_get_grayscale_info(struct mtk_dsi *dsi, char *buf, size_t size);
 
 bool is_aod_and_panel_initialized(struct mtk_dsi *dsi);
 
+int mi_dsi_panel_set_count_info(struct mtk_dsi *dsi, struct disp_count_info *count_info);
+
+void mi_dsi_panel_set_cur_color_mode(int curColorMode);
+
+int mi_dsi_panel_get_cur_color_mode(void);
+
+void mi_dsi_panel_set_cur_dolby_status(int curDolbyStatus);
+
+int mi_dsi_panel_get_cur_dolby_status(void);
+int mi_dsi_panel_set_repaint_status(struct mtk_drm_helper *helper_opt, int value);
+int mi_dsi_panel_get_ic_type(struct mtk_dsi *dsi, u32 *ic_type);
+bool mtk_drm_lcm_is_connect(struct mtk_drm_crtc *mtk_crtc);
+int mtk_drm_helper_set_opt_by_name(struct mtk_drm_helper *helper_opt,
+	const char *name, int value);
+void mtk_drm_idlemgr_kick(const char *source, struct drm_crtc *crtc,
+	int need_lock);
+void mipi_dsi_dcs_write_gce2(struct mtk_dsi *dsi, struct cmdq_pkt *dummy,
+	const void *data, size_t len);
+#if defined(CONFIG_VIS_DISPLAY_V1)
+int mi_dsi_panel_chk_tricking_status(void);
+#endif
 #endif /* _DSI_PANEL_MI_H_ */

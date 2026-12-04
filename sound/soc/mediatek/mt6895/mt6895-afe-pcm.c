@@ -17,8 +17,8 @@
 #include <linux/soc/mediatek/mtk_sip_svc.h> /* for SMC ID table */
 
 #include "../common/mtk-afe-debug.h"
-#include "../common/mtk-afe-platform-driver.h"
-#include "../common/mtk-afe-fe-dai.h"
+#include "../common/mtk-afe-platform-driver-mtk.h"
+#include "../common/mtk-afe-fe-dai-mtk.h"
 #include "../common/mtk-sp-pcm-ops.h"
 #include "../common/mtk-sram-manager.h"
 #include "../common/mtk-mmap-ion.h"
@@ -27,10 +27,10 @@
 #include "mt6895-afe-clk.h"
 #include "mt6895-afe-gpio.h"
 #include "mt6895-interconnection.h"
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) && !defined(SKIP_SB_DSP)
 #include "../audio_dsp/mtk-dsp-common.h"
 #endif
-#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY)
+#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY) && !defined(SKIP_SB_ULTRA)
 #include "../ultrasound/ultra_scp/mtk-scp-ultra-common.h"
 #endif
 /* FORCE_FPGA_ENABLE_IRQ use irq in fpga */
@@ -64,7 +64,7 @@ static int mt6895_fe_startup(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	struct snd_soc_dai *cpu_dai = asoc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	int memif_num = cpu_dai->id;
 	struct mtk_base_afe_memif *memif = &afe->memif[memif_num];
 	const struct snd_pcm_hardware *mtk_afe_hardware = afe->mtk_afe_hardware;
@@ -80,7 +80,7 @@ static int mt6895_fe_startup(struct snd_pcm_substream *substream,
 	ret = snd_pcm_hw_constraint_integer(runtime,
 					    SNDRV_PCM_HW_PARAM_PERIODS);
 	if (ret < 0)
-		dev_err(afe->dev, "snd_pcm_hw_constraint_integer failed\n");
+		dev_info(afe->dev, "snd_pcm_hw_constraint_integer failed\n");
 
 	/* dynamic allocate irq to memif */
 	if (memif->irq_usage < 0) {
@@ -90,7 +90,7 @@ static int mt6895_fe_startup(struct snd_pcm_substream *substream,
 			/* link */
 			memif->irq_usage = irq_id;
 		} else {
-			dev_err(afe->dev, "%s() error: no more asys irq\n",
+			dev_info(afe->dev, "%s() error: no more asys irq\n",
 				__func__);
 			ret = -EBUSY;
 		}
@@ -105,7 +105,7 @@ void mt6895_fe_shutdown(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
 	struct mt6895_afe_private *afe_priv = afe->platform_priv;
-	struct snd_soc_dai *cpu_dai = asoc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	int memif_num = cpu_dai->id;
 	struct mtk_base_afe_memif *memif = &afe->memif[memif_num];
 	int irq_id = memif->irq_usage;
@@ -128,7 +128,7 @@ int mt6895_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 	struct snd_pcm_runtime *const runtime = substream->runtime;
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
 	struct mt6895_afe_private *afe_priv = afe->platform_priv;
-	struct snd_soc_dai *cpu_dai = asoc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	int id = cpu_dai->id;
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
 	int irq_id = memif->irq_usage;
@@ -152,7 +152,7 @@ int mt6895_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 		if (is_afe_need_triggered(memif)) {
 			ret = mtk_memif_set_enable(afe, id);
 			if (ret) {
-				dev_err(afe->dev,
+				dev_info(afe->dev,
 					"%s(), error, id %d, memif enable, ret %d\n",
 					__func__, id, ret);
 				return ret;
@@ -196,7 +196,7 @@ int mt6895_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 				int avail = snd_pcm_capture_avail(runtime);
 
 				if (avail >= runtime->buffer_size) {
-					dev_warn(afe->dev, "%s(), id %d, xrun assert\n",
+					dev_info(afe->dev, "%s(), id %d, xrun assert\n",
 						 __func__, id);
 					AUDIO_AEE("xrun assert");
 				}
@@ -206,7 +206,7 @@ int mt6895_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 		if (is_afe_need_triggered(memif)) {
 			ret = mtk_memif_set_disable(afe, id);
 			if (ret) {
-				dev_err(afe->dev,
+				dev_info(afe->dev,
 					"%s(), error, id %d, memif enable, ret %d\n",
 					__func__, id, ret);
 			}
@@ -234,7 +234,7 @@ static int mt6895_memif_fs(struct snd_pcm_substream *substream,
 	struct snd_soc_component *component =
 		snd_soc_rtdcom_lookup(rtd, AFE_PCM_NAME);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
-	struct snd_soc_dai *cpu_dai = asoc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	int id = cpu_dai->id;
 
 	return mt6895_rate_transform(afe->dev, rate, id);
@@ -955,7 +955,7 @@ static int mt6895_vow_barge_in_irq_id_get(struct snd_kcontrol *kcontrol,
 }
 
 
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) && !defined(SKIP_SB_DSP)
 static int mt6895_adsp_ref_mem_get(struct snd_kcontrol *kcontrol,
 				   struct snd_ctl_elem_value *ucontrol)
 {
@@ -1008,11 +1008,13 @@ static int mt6895_adsp_mem_get(struct snd_kcontrol *kcontrol,
 	case AUDIO_TASK_CALL_FINAL_ID:
 	case AUDIO_TASK_KTV_ID:
 	case AUDIO_TASK_VOIP_ID:
+	case AUDIO_TASK_ECHO_REF_DL_ID:
 		memif_num = get_dsp_task_attr(task_id,
 					      ADSP_TASK_ATTR_MEMDL);
 		break;
 	case AUDIO_TASK_CAPTURE_UL1_ID:
 	case AUDIO_TASK_FM_ADSP_ID:
+	case AUDIO_TASK_ECHO_REF_ID:
 		memif_num = get_dsp_task_attr(task_id,
 					      ADSP_TASK_ATTR_MEMUL);
 		break;
@@ -1048,11 +1050,13 @@ static int mt6895_adsp_mem_set(struct snd_kcontrol *kcontrol,
 	case AUDIO_TASK_FAST_ID:
 	case AUDIO_TASK_OFFLOAD_ID:
 	case AUDIO_TASK_VOIP_ID:
+	case AUDIO_TASK_ECHO_REF_DL_ID:
 		dl_memif_num = get_dsp_task_attr(task_id,
 						 ADSP_TASK_ATTR_MEMDL);
 		break;
 	case AUDIO_TASK_CAPTURE_UL1_ID:
 	case AUDIO_TASK_FM_ADSP_ID:
+	case AUDIO_TASK_ECHO_REF_ID:
 		ul_memif_num = get_dsp_task_attr(task_id,
 						 ADSP_TASK_ATTR_MEMUL);
 		break;
@@ -1182,7 +1186,7 @@ static int mt6895_mmap_ion_set(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt);
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info(afe->dev, "%s() successfully start\n", __func__);
 	mtk_exporter_init(afe->dev);
 	return 0;
 }
@@ -1257,7 +1261,7 @@ static const struct snd_kcontrol_new mt6895_pcm_kcontrols[] = {
 		       mt6895_sram_size_get, NULL),
 	SOC_SINGLE_EXT("vow_barge_in_irq_id", SND_SOC_NOPM, 0, 0x3ffff, 0,
 		       mt6895_vow_barge_in_irq_id_get, NULL),
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) && !defined(SKIP_SB_DSP)
 	SOC_SINGLE_EXT("adsp_primary_sharemem_scenario",
 		       SND_SOC_NOPM, 0, 0x1, 0,
 		       mt6895_adsp_mem_get,
@@ -1302,10 +1306,14 @@ static const struct snd_kcontrol_new mt6895_pcm_kcontrols[] = {
 		       SND_SOC_NOPM, 0, 0x1, 0,
 		       mt6895_adsp_mem_get,
 		       mt6895_adsp_mem_set),
-	SOC_SINGLE_EXT("adsp_spatializer_sharemem_scenario",
-	           SND_SOC_NOPM, 0, 0x1, 0,
-			   mt6895_adsp_mem_get,
-			   mt6895_adsp_mem_set),
+	SOC_SINGLE_EXT("adsp_echoref_sharemem_scenario",
+		       SND_SOC_NOPM, 0, 0x1, 0,
+		       mt6895_adsp_mem_get,
+		       mt6895_adsp_mem_set),
+	SOC_SINGLE_EXT("adsp_echodl_sharemem_scenario",
+		       SND_SOC_NOPM, 0, 0x1, 0,
+		       mt6895_adsp_mem_get,
+		       mt6895_adsp_mem_set),
 #endif
 	SOC_SINGLE_EXT("mmap_play_scenario", SND_SOC_NOPM, 0, 0x1, 0,
 		       mt6895_mmap_dl_scene_get, mt6895_mmap_dl_scene_set),
@@ -1351,7 +1359,7 @@ static int ul_tinyconn_event(struct snd_soc_dapm_widget *w,
 	} else {
 		reg_shift = AWB2_USE_TINY_SFT;
 		reg_mask_shift = AWB2_USE_TINY_MASK_SFT;
-		pr_err("%s(), error widget name %s, default use UL4",
+		pr_info("%s(), error widget name %s, default use UL4",
 		       __func__, w->name);
 	}
 
@@ -1441,6 +1449,8 @@ static const struct snd_kcontrol_new memif_ul2_ch1_mix[] = {
 				    I_CONNSYS_I2S_CH1, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("SRC_1_OUT_CH1", AFE_CONN5_1,
 				    I_SRC_1_OUT_CH1, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("GAIN1_OUT_CH1", AFE_CONN5,
+				    I_GAIN1_OUT_CH1, 1, 0),
 };
 
 static const struct snd_kcontrol_new memif_ul2_ch2_mix[] = {
@@ -1472,6 +1482,8 @@ static const struct snd_kcontrol_new memif_ul2_ch2_mix[] = {
 				    I_CONNSYS_I2S_CH2, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("SRC_1_OUT_CH2", AFE_CONN6_1,
 				    I_SRC_1_OUT_CH2, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("GAIN1_OUT_CH2", AFE_CONN6,
+				    I_GAIN1_OUT_CH2, 1, 0),
 };
 
 static const struct snd_kcontrol_new memif_ul3_ch1_mix[] = {
@@ -1746,6 +1758,7 @@ static const struct snd_soc_dapm_widget mt6895_memif_widgets[] = {
 	SND_SOC_DAPM_INPUT("UL6_VIRTUAL_INPUT"),
 
 	SND_SOC_DAPM_OUTPUT("DL_TO_DSP"),
+	SND_SOC_DAPM_OUTPUT("DL6_VIRTUAL_OUTPUT"),
 };
 
 static const struct snd_soc_dapm_route mt6895_memif_routes[] = {
@@ -1800,6 +1813,8 @@ static const struct snd_soc_dapm_route mt6895_memif_routes[] = {
 	{"UL2_CH2", "PCM_1_CAP_CH1", "PCM 1 Capture"},
 	{"UL2_CH1", "PCM_2_CAP_CH1", "PCM 2 Capture"},
 	{"UL2_CH2", "PCM_2_CAP_CH1", "PCM 2 Capture"},
+	{"UL2_CH1", "GAIN1_OUT_CH1", "HW Gain 1 Out"},
+	{"UL2_CH2", "GAIN1_OUT_CH2", "HW Gain 1 Out"},
 
 	{"UL_MONO_1", NULL, "UL_MONO_1_CH1"},
 	{"UL_MONO_1_CH1", "PCM_1_CAP_CH1", "PCM 1 Capture"},
@@ -1893,6 +1908,9 @@ static const struct snd_soc_dapm_route mt6895_memif_routes[] = {
 
 	{"HW_GAIN2_IN_CH1", "ADDA_UL_CH1", "ADDA_UL_Mux"},
 	{"HW_GAIN2_IN_CH2", "ADDA_UL_CH2", "ADDA_UL_Mux"},
+
+	{"DL6_VIRTUAL_OUTPUT", NULL, "Hostless_UL2 DL"},
+	{"Hostless_UL2 DL", NULL, "DL6"},
 };
 
 static const struct mtk_base_memif_data memif_data[MT6895_MEMIF_NUM] = {
@@ -3260,7 +3278,7 @@ static irqreturn_t mt6895_afe_irq_handler(int irq_id, void *dev)
 	status_mcu = status & mcu_en & AFE_IRQ_STATUS_BITS;
 
 	if (ret || status_mcu == 0) {
-		dev_err(afe->dev, "%s(), irq status err, ret %d, status 0x%x, mcu_en 0x%x\n",
+		dev_info(afe->dev, "%s(), irq status err, ret %d, status 0x%x, mcu_en 0x%x\n",
 			__func__, ret, status, mcu_en);
 
 		goto err_irq;
@@ -3295,9 +3313,9 @@ static int mt6895_afe_runtime_suspend(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
 	unsigned int value = 0;
-	int ret;
+	int ret = 0;
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info_ratelimited(afe->dev, "%s() ready to stop\n", __func__);
 
 	if (!afe->regmap)
 		goto skip_regmap;
@@ -3312,7 +3330,7 @@ static int mt6895_afe_runtime_suspend(struct device *dev)
 				       20,
 				       1 * 1000 * 1000);
 	if (ret)
-		dev_warn(afe->dev, "%s(), ret %d\n", __func__, ret);
+		dev_info(afe->dev, "%s(), ret %d\n", __func__, ret);
 
 	/* make sure all irq status are cleared */
 	regmap_write(afe->regmap, AFE_IRQ_MCU_CLR, 0xffffffff);
@@ -3336,9 +3354,9 @@ skip_regmap:
 static int mt6895_afe_runtime_resume(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
-	int ret;
+	int ret = 0;
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info_ratelimited(afe->dev, "%s(), enable_clock ret %d\n", __func__, ret);
 
 	ret = mt6895_afe_enable_clock(afe);
 	if (ret)
@@ -3368,7 +3386,7 @@ skip_regmap:
 
 static int mt6895_afe_pcm_copy(struct snd_pcm_substream *substream,
 			       int channel, unsigned long hwoff,
-			       void *buf, unsigned long bytes,
+			       struct iov_iter *buf, unsigned long bytes,
 			       mtk_sp_copy_f sp_copy)
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
@@ -3610,13 +3628,12 @@ static int mt6895_afe_component_probe(struct snd_soc_component *component)
 	mtk_afe_add_sub_dai_control(component);
 	mt6895_add_misc_control(component);
 
-	if (component) {
-		bin_attr_afe_dump.private = (void *)afe;
-		ret = snd_card_add_dev_attr(card, &afe_bin_attr_group);
-		if (ret)
-			pr_info("snd_card_add_dev_attr fail\n");
-	}
-	return 0;
+	bin_attr_afe_dump.private = (void *)afe;
+	ret = snd_card_add_dev_attr(card, &afe_bin_attr_group);
+	if (ret)
+		pr_info("snd_card_add_dev_attr fail\n");
+
+	return ret;
 }
 
 static const struct snd_soc_component_driver mt6895_afe_component = {
@@ -3626,7 +3643,7 @@ static const struct snd_soc_component_driver mt6895_afe_component = {
 	.pcm_destruct = mtk_afe_pcm_free,
 	.open = mtk_afe_pcm_open,
 	.pointer = mtk_afe_pcm_pointer,
-	.copy_user = mtk_afe_pcm_copy_user,
+	.copy = mtk_afe_pcm_copy_user,
 };
 
 static ssize_t mt6895_debug_read_reg(char *buffer, int size, struct mtk_base_afe *afe)
@@ -6985,7 +7002,7 @@ static int mt6895_afe_pcm_dev_probe(struct platform_device *pdev)
 	/* init audio related clock */
 	ret = mt6895_init_clock(afe);
 	if (ret) {
-		dev_err(dev, "init clock error: %d\n", ret);
+		dev_info(dev, "init clock error: %d\n", ret);
 		return ret;
 	}
 
@@ -7023,7 +7040,7 @@ static int mt6895_afe_pcm_dev_probe(struct platform_device *pdev)
 	/* init gpio */
 	ret = mt6895_afe_gpio_init(afe);
 	if (ret)
-		dev_err(dev, "init gpio error\n");
+		dev_info(dev, "init gpio error\n");
 
 	/* init sram */
 	afe->sram = devm_kzalloc(&pdev->dev, sizeof(struct mtk_audio_sram),
@@ -7069,19 +7086,19 @@ static int mt6895_afe_pcm_dev_probe(struct platform_device *pdev)
 	/* request irq */
 	irq_id = platform_get_irq(pdev, 0);
 	if (irq_id <= 0) {
-		dev_err(dev, "%pOFn no irq found\n", dev->of_node);
+		dev_info(dev, "%pOFn no irq found\n", dev->of_node);
 		return irq_id < 0 ? irq_id : -ENXIO;
 	}
 	ret = devm_request_irq(dev, irq_id, mt6895_afe_irq_handler,
 			       IRQF_TRIGGER_NONE,
 			       "Afe_ISR_Handle", (void *)afe);
 	if (ret) {
-		dev_err(dev, "could not request_irq for Afe_ISR_Handle\n");
+		dev_info(dev, "could not request_irq for Afe_ISR_Handle\n");
 		return ret;
 	}
 	ret = enable_irq_wake(irq_id);
 	if (ret < 0)
-		dev_err(dev, "enable_irq_wake %d err: %d\n", irq_id, ret);
+		dev_info(dev, "enable_irq_wake %d err: %d\n", irq_id, ret);
 #endif
 
 #if !defined(SKIP_SB)
@@ -7096,7 +7113,7 @@ static int mt6895_afe_pcm_dev_probe(struct platform_device *pdev)
 	for (i = 0; i < ARRAY_SIZE(dai_register_cbs); i++) {
 		ret = dai_register_cbs[i](afe);
 		if (ret) {
-			dev_warn(afe->dev, "dai register i %d fail, ret %d\n",
+			dev_info(afe->dev, "dai register i %d fail, ret %d\n",
 				 i, ret);
 			goto err_pm_disable;
 		}
@@ -7105,7 +7122,7 @@ static int mt6895_afe_pcm_dev_probe(struct platform_device *pdev)
 	/* init dai_driver and component_driver */
 	ret = mtk_afe_combine_sub_dai(afe);
 	if (ret) {
-		dev_warn(afe->dev, "mtk_afe_combine_sub_dai fail, ret %d\n",
+		dev_info(afe->dev, "mtk_afe_combine_sub_dai fail, ret %d\n",
 			 ret);
 		goto err_pm_disable;
 	}
@@ -7138,14 +7155,14 @@ static int mt6895_afe_pcm_dev_probe(struct platform_device *pdev)
 					      afe->dai_drivers,
 					      afe->num_dai_drivers);
 	if (ret) {
-		dev_warn(dev, "afe component err: %d\n", ret);
+		dev_info(dev, "afe component err: %d\n", ret);
 		goto err_pm_disable;
 	}
 
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) && !defined(SKIP_SB_DSP)
 	audio_set_dsp_afe(afe);
 #endif
-#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY)
+#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY) && !defined(SKIP_SB_ULTRA)
 	ultra_set_dsp_afe(afe);
 #endif
 	return 0;
@@ -7156,7 +7173,7 @@ err_pm_disable:
 	return ret;
 }
 
-static int mt6895_afe_pcm_dev_remove(struct platform_device *pdev)
+static void mt6895_afe_pcm_dev_remove(struct platform_device *pdev)
 {
 	struct mtk_base_afe *afe = platform_get_drvdata(pdev);
 
@@ -7166,7 +7183,6 @@ static int mt6895_afe_pcm_dev_remove(struct platform_device *pdev)
 
 	/* disable afe clock */
 	mt6895_afe_disable_clock(afe);
-	return 0;
 }
 
 static const struct of_device_id mt6895_afe_pcm_dt_match[] = {
@@ -7196,4 +7212,4 @@ module_platform_driver(mt6895_afe_pcm_driver);
 
 MODULE_DESCRIPTION("Mediatek ALSA SoC AFE platform driver for 6895");
 MODULE_AUTHOR("Shane Chien <shane.chien@mediatek.com>");
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");

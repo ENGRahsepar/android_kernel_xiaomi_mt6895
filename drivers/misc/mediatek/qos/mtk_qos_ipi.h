@@ -41,13 +41,17 @@ enum {
 	QOS_IPI_QOS_PREFETCH_CPU_OPP,
 	QOS_IPI_QOS_PREFETCH_POWER_RATIO_UP,
 	QOS_IPI_QOS_PREFETCH_POWER_RATIO_DN,
-
+	QOS_IPI_FORCE_POLLING,
+	QOS_IPI_EVT_TRI_DEBUG,
 	NR_QOS_IPI,
 };
 
 struct qos_ipi_data {
 	unsigned int cmd;
 	union {
+		struct {
+			unsigned int dvfsrc_en;
+		} qos_init;
 		struct {
 			unsigned int dvfsrc_en;
 			unsigned int dram_type;
@@ -103,12 +107,19 @@ struct qos_ipi_data {
 			unsigned int dram_addr;
 			unsigned int dram_size;
 		} qos_share_init;
+		struct {
+			unsigned int userID;
+			unsigned int enable;
+		} qos_force_polling;
+		struct {
+			unsigned int enable;
+		} qos_evt_tri_dbg;
 	} u;
 };
 
-#if IS_ENABLED(CONFIG_MTK_QOS_MT6893)
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_V3)
 extern int qos_ipi_to_sspm_scmi_command(unsigned int cmd, unsigned int p1, unsigned int p2,
-		unsigned int p3,unsigned int p4);
+		unsigned int p3, unsigned int p4);
 #else
 extern int qos_ipi_to_sspm_command(void *buffer, int slot);
 #endif

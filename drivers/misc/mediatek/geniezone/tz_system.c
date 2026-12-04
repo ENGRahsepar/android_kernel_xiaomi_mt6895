@@ -21,6 +21,7 @@
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/kthread.h>
 #include <linux/uaccess.h>
 #include <linux/fcntl.h>
@@ -45,7 +46,7 @@
 #include <tz_cross/ta_system.h>
 #include <linux/sched.h>
 #include <uapi/linux/sched/types.h>
-#if IS_ENABLED(CONFIG_TEE)
+#if IS_ENABLED(CONFIG_TEE) && (IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT) || IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT))
 #include "tee_client_api.h"
 #endif
 
@@ -81,7 +82,6 @@
 #define RETRY_REQUIRED(cnt) (cnt <= TIPC_RETRY_MAX_COUNT)
 
 DEFINE_MUTEX(fd_mutex);
-DEFINE_MUTEX(session_mutex);
 
 /* For high performance required and do not use mutiha API user, it may have
  * some delay when run into multi HA situation. Use servicecall_lock to ensure
@@ -90,20 +90,16 @@ DEFINE_MUTEX(session_mutex);
 DEFINE_MUTEX(servicecall_lock);
 
 int perf_boost_cnt;
-EXPORT_SYMBOL(perf_boost_cnt);
 
-struct mutex perf_boost_lock;
-EXPORT_SYMBOL(perf_boost_lock);
+DEFINE_MUTEX(perf_boost_lock);
 
 struct platform_device *tz_system_dev;
 EXPORT_SYMBOL(tz_system_dev);
 
-struct completion ree_dummy_event;
 struct task_struct *ree_dummy_task;
 
 #if IS_ENABLED(CONFIG_PM_SLEEP)
 struct wakeup_source *TeeServiceCall_wake_lock; /*4.19*/
-EXPORT_SYMBOL(TeeServiceCall_wake_lock);
 #endif
 
  /* only need to open sys service once */
@@ -115,8 +111,7 @@ static char *gz_sys_service_name[] = {
 };
 
 static struct tipc_k_handle
-	_kree_session_handle_pool[KREE_SESSION_HANDLE_MAX_SIZE];
-static uint32_t _kree_session_handle_idx;
+		_kree_session_handle_pool[KREE_SESSION_HANDLE_MAX_SIZE];
 
 #define debugFg 0
 
@@ -144,7 +139,7 @@ static ssize_t _tipc_k_read_retry(struct tipc_k_handle *h, void *buf,
 	int retry = 0;
 
 	do {
-		rc = tipc_k_read(h, (void *)buf, buf_len, flags);
+		rc = gz_tipc_k_read(h, (void *)buf, buf_len, flags);
 		retry++;
 	} while (_tipc_retry_check_and_wait(rc, retry, 0));
 
@@ -158,7 +153,7 @@ static ssize_t _tipc_k_write_retry(struct tipc_k_handle *h, void *buf,
 	int retry = 0;
 
 	do {
-		rc = tipc_k_write(h, (void *)buf, buf_len, flags);
+		rc = gz_tipc_k_write(h, (void *)buf, buf_len, flags);
 		retry++;
 	} while (_tipc_retry_check_and_wait(rc, retry, 1));
 
@@ -200,51 +195,60 @@ static int _tipc_k_connect_retry(struct tipc_k_handle *h, const char *port_name)
 				return 0;
 			}
 			KREE_DEBUG("%s: disconnect and retry!\n", __func__);
-			tipc_k_disconnect(h);
+			gz_tipc_k_disconnect(h);
 		}
-		rc = tipc_k_connect(h, port_name);
+		rc = gz_tipc_k_connect(h, port_name);
 		retry++;
 	} while (_tipc_retry_check_and_wait(rc, retry, 2));
 
 	if (rc != 0 && h)
-		tipc_k_disconnect(h);
+		gz_tipc_k_disconnect(h);
 
 	return rc;
 }
 
-int32_t _setSessionHandle(struct tipc_k_handle h)
+int32_t _setSessionHandle(const struct tipc_k_handle h)
 {
-	int32_t session;
-	int32_t i;
+	static uint32_t handle_idx;
+	int32_t __maybe_unused session = -1;
+	size_t i = 0UL;
 
 	mutex_lock(&fd_mutex);
-	for (i = 0; i < KREE_SESSION_HANDLE_MAX_SIZE; i++) {
-		if (_kree_session_handle_pool[_kree_session_handle_idx].dn == 0)
-			break;
-		_kree_session_handle_idx = (_kree_session_handle_idx + 1)
-					   % KREE_SESSION_HANDLE_MAX_SIZE;
+
+	for (i = 0; i < KREE_SESSION_HANDLE_MAX_SIZE; ++i) {
+		struct tipc_k_handle *session_handle =
+				&_kree_session_handle_pool[handle_idx];
+
+		session = handle_idx;
+		handle_idx = (handle_idx + 1) % KREE_SESSION_HANDLE_MAX_SIZE;
+
+		if (!IS_ERR_OR_NULL((const void *)session_handle->dn))
+			continue;
+		if (!mutex_trylock(&session_handle->sess_lock))
+			continue;
+
+		if (!IS_ERR_OR_NULL((const void *)session_handle->dn)) {
+			mutex_unlock(&session_handle->sess_lock);
+			continue;
+		}
+
+		session_handle->dn = h.dn;
+		mutex_unlock(&session_handle->sess_lock);
+		break;
 	}
-	if (i == KREE_SESSION_HANDLE_MAX_SIZE) {
+
+	mutex_unlock(&fd_mutex);
+
+	if (i >= KREE_SESSION_HANDLE_MAX_SIZE) {
 		KREE_ERR(" %s: can not get empty slot for session!\n",
 			 __func__);
-		return -1;
+		session = -1;
 	}
-	_kree_session_handle_pool[_kree_session_handle_idx].dn = h.dn;
-	session = _kree_session_handle_idx;
-	_kree_session_handle_idx =
-		(_kree_session_handle_idx + 1) % KREE_SESSION_HANDLE_MAX_SIZE;
-	mutex_unlock(&fd_mutex);
 
 	return session;
 }
 
-void _clearSessionHandle(uint32_t session)
-{
-	mutex_lock(&fd_mutex);
-	_kree_session_handle_pool[session].dn = 0;
-	mutex_unlock(&fd_mutex);
-}
-
+void _clearSessionHandle(const int32_t session);
 
 int _getSessionHandle(int32_t session, struct tipc_k_handle **h)
 {
@@ -258,7 +262,6 @@ int _getSessionHandle(int32_t session, struct tipc_k_handle **h)
 		return -1;
 	return 0;
 }
-
 
 struct tipc_k_handle *_FdToHandle(int32_t session)
 {
@@ -277,54 +280,66 @@ int32_t _HandleToFd(struct tipc_k_handle h)
 	return _setSessionHandle(h);
 }
 
-static inline struct tipc_dn_chan *_HandleToChanInfo(struct tipc_k_handle *handle)
+static inline struct tipc_dn_chan *_HandleToChanInfo(
+		const struct tipc_k_handle *handle)
 {
-	return handle ? (struct tipc_dn_chan *)(handle->dn) : NULL;
+	return !IS_ERR_OR_NULL((const void *)handle) ?
+			(struct tipc_dn_chan *)(handle->dn) : NULL;
+}
+
+void _clearSessionHandle(const int32_t session)
+{
+	struct tipc_k_handle *session_handle = _FdToHandle(session);
+	bool is_locked = false;
+
+	mutex_lock(&fd_mutex);
+
+	do {
+		if (IS_ERR_OR_NULL((const void *)session_handle))
+			break;
+		is_locked = mutex_is_locked(&session_handle->sess_lock);
+		if (!is_locked)
+			mutex_lock(&session_handle->sess_lock);
+
+		session_handle->dn = NULL;
+	} while (false);
+
+	if (!IS_ERR_OR_NULL((const void *)session_handle) && !is_locked)
+		mutex_unlock(&session_handle->sess_lock);
+
+	mutex_unlock(&fd_mutex);
 }
 
 TZ_RESULT KREE_SessionToTID(KREE_SESSION_HANDLE session, enum tee_id_t *o_tid)
 {
-	struct tipc_dn_chan *dn = _HandleToChanInfo(_FdToHandle(session));
+	TZ_RESULT __maybe_unused ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
+	struct tipc_k_handle *session_handle = _FdToHandle(session);
+	struct tipc_dn_chan *dn = NULL;
 
-	if (dn) {
+	do {
+		if (IS_ERR_OR_NULL((const void *)session_handle))
+			break;
+		mutex_lock(&session_handle->sess_lock);
+
+		dn = _HandleToChanInfo(session_handle);
+		if (IS_ERR_OR_NULL((const void *)dn)) {
+			(void)gz_port_lookup_tid("com.default.tee_id", o_tid);
+			pr_info("[%s] session %d to tee id failed, return default %d\n",
+					__func__, session, *o_tid);
+			ret = TZ_RESULT_ERROR_NO_DATA;
+			break;
+		}
+
 		*o_tid = dn->tee_id;
-		return TZ_RESULT_SUCCESS;
-	}
+		ret = TZ_RESULT_SUCCESS;
+	} while (false);
 
-	port_lookup_tid("com.default.tee_id", o_tid);
-	pr_info("[%s] session %d to tee id failed, return default %d\n",
-		__func__, session, *o_tid);
-	return TZ_RESULT_ERROR_NO_DATA;
+	if (!IS_ERR_OR_NULL((const void *)session_handle))
+		mutex_unlock(&session_handle->sess_lock);
+
+	return ret;
 }
 EXPORT_SYMBOL(KREE_SessionToTID);
-
-void KREE_SESSION_LOCK(int32_t handle)
-{
-	struct tipc_dn_chan *chan_p = _HandleToChanInfo(_FdToHandle(handle));
-
-	if (!chan_p)
-		return;
-
-	if (!is_tee_id(chan_p->tee_id))
-		return;
-
-	if (handle != _sys_service_Fd[chan_p->tee_id])
-		mutex_lock(&chan_p->sess_lock);
-}
-
-void KREE_SESSION_UNLOCK(int32_t handle)
-{
-	struct tipc_dn_chan *chan_p = _HandleToChanInfo(_FdToHandle(handle));
-
-	if (!chan_p)
-		return;
-
-	if (!is_tee_id(chan_p->tee_id))
-		return;
-
-	if (handle != _sys_service_Fd[chan_p->tee_id])
-		mutex_unlock(&chan_p->sess_lock);
-}
 
 static TZ_RESULT KREE_OpenSysFd(uint32_t tee_id)
 {
@@ -397,9 +412,9 @@ static TZ_RESULT KREE_CloseFd(int32_t Fd)
 		return TZ_RESULT_ERROR_BAD_PARAMETERS;
 	}
 
-	rc = tipc_k_disconnect(h);
+	rc = gz_tipc_k_disconnect(h);
 	if (rc) {
-		KREE_ERR("%s: tipc_k_disconnect failed\n", __func__);
+		KREE_ERR("%s: gz_tipc_k_disconnect failed\n", __func__);
 		ret = TZ_RESULT_ERROR_COMMUNICATION;
 	}
 
@@ -424,7 +439,7 @@ int _gz_client_cmd(int32_t Fd, int session, unsigned int cmd, void *param,
 	KREE_DEBUG(" ===> %s: command = %d.\n", __func__, cmd);
 	KREE_DEBUG(" ===> %s: param_size = %d.\n", __func__, param_size);
 	rc = _tipc_k_write_retry(handle, param, param_size, O_RDWR);
-	KREE_DEBUG(" ===> %s: tipc_k_write rc = %d.\n", __func__, (int)rc);
+	KREE_DEBUG(" ===> %s: gz_tipc_k_write rc = %d.\n", __func__, (int)rc);
 
 	return rc;
 }
@@ -434,7 +449,7 @@ int _gz_client_wait_ret(int32_t Fd, struct gz_syscall_cmd_param *data)
 {
 	ssize_t rc;
 	struct tipc_k_handle *handle;
-	int size;
+	int __maybe_unused size;
 
 	handle = _FdToHandle(Fd);
 	if (!handle) {
@@ -442,11 +457,11 @@ int _gz_client_wait_ret(int32_t Fd, struct gz_syscall_cmd_param *data)
 		return -1;
 	}
 
-	KREE_DEBUG(" ===> %s: tipc_k_read\n", __func__);
+	KREE_DEBUG(" ===> %s: gz_tipc_k_read\n", __func__);
 	rc = _tipc_k_read_retry(handle, (void *)data,
 				sizeof(struct gz_syscall_cmd_param), O_RDWR);
 	size = data->payload_size;
-	KREE_DEBUG(" ===> %s: tipc_k_read(1) rc = %d.\n", __func__, (int)rc);
+	KREE_DEBUG(" ===> %s: gz_tipc_k_read(1) rc = %d.\n", __func__, (int)rc);
 	KREE_DEBUG(" ===> %s: data payload size = %d.\n", __func__, size);
 #if debugFg
 	if (size > GZ_MSG_DATA_MAX_LEN) {
@@ -698,101 +713,33 @@ void make_64_params_local(union MTEEC_PARAM *dst, uint32_t types)
 	}
 }
 
-
-/* GZ Ree service
- */
-enum GZ_ReeServiceCommand {
-
-	REE_SERVICE_CMD_BASE = 0x0,
-	REE_SERVICE_CMD_ADD,
-	REE_SERVICE_CMD_MUL,
-	REE_SERVICE_CMD_NEW_THREAD,
-	REE_SERVICE_CMD_KICK_SEM,
-	REE_SERVICE_CMD_TEE_INIT_CTX,
-	REE_SERVICE_CMD_TEE_FINAL_CTX,
-	REE_SERVICE_CMD_TEE_OPEN_SE,
-	REE_SERVICE_CMD_TEE_CLOSE_SE,
-	REE_SERVICE_CMD_TEE_INVOK_CMD,
-	REE_SERVICE_CMD_END
-};
-
-
-struct nop_param {
-	uint32_t type; /* 1: new thread, 2: kick semaphore */
-	uint64_t value;
-	uint32_t boost_enabled;
-};
-
-struct nop_param new_param;
-
-int ree_dummy_thread(void *data)
+static int ree_service_threads(uint32_t cmd, uint32_t ree_cpu)
 {
-	/* int curr_cpu = get_cpu(); */
-	/* uint32_t boost_enabled = 0; */
-	struct platform_device *pdev = (struct platform_device *)data;
-	struct device *trusty_dev = NULL;
-	struct sched_param param = { .sched_priority = 1 };
-	struct trusty_nop nop;
-	int ret;
+	unsigned int cpu;
+	struct trusty_nop *nop;
+	unsigned int request_cpu_cluster = topology_cluster_id(ree_cpu);
+	unsigned int cluster_id;
 
-	KREE_DEBUG("%s +++++\n", __func__);
+	for_each_possible_cpu(cpu) {
+		if (cpu == ree_cpu)
+			continue;
 
-	if (!data) {
-		KREE_ERR("%s failed to get data %p\n", __func__, data);
-		return 0;
+		cluster_id = topology_cluster_id(cpu);
+		if (cluster_id != request_cpu_cluster)
+			continue;
+
+		nop = vmalloc(sizeof(struct trusty_nop));
+		if (nop == NULL)
+			return -ENOMEM;
+
+		trusty_nop_init(nop, cmd, 0, 0);
+		gz_trusty_enqueue_nop(tz_system_dev->dev.parent, nop, cpu);
 	}
-
-	trusty_dev = pdev->dev.parent;
-	if (!pdev) {
-		KREE_ERR("%s failed to get device %p\n", __func__, trusty_dev);
-		return 0;
-	}
-
-	sched_setscheduler(current, SCHED_FIFO, &param);
-	trusty_nop_init(&nop, 0, 0, 0);
-
-	while (1) {
-		ret = wait_for_completion_interruptible(&ree_dummy_event);
-		if (ret != 0)
-			KREE_DEBUG("%s: wait_for_completion failed, ret=%d %p",
-				__func__, ret, get_current());
-
-		/* REE_SERVICE_CMD_KICK_SEM */
-		if (new_param.type == 2)
-			usleep_range(100, 200);
-
-		nop.args[0] = new_param.type;
-		nop.args[1] = (uint32_t)new_param.value;
-		nop.args[2] = (uint32_t)(new_param.value >> 32);
-
-		/* get into GZ through NOP SMC call */
-		trusty_enqueue_nop(trusty_dev, &nop, smp_processor_id());
-	}
-	KREE_ERR("%s leave(%d)\n", __func__, ret);
 
 	return 0;
 }
 
-static int ree_service_threads(uint32_t type, uint32_t val_a, uint32_t val_b,
-			       uint32_t param1_val_b)
-{
-	struct cpumask ree_cpumask;
-
-	new_param.type = type;
-	new_param.value = (((uint64_t)val_b) << 32) | val_a;
-	new_param.boost_enabled = (param1_val_b & 0x00ff0000)>>16;
-
-	cpumask_copy(&ree_cpumask, cpu_all_mask);
-	cpumask_clear_cpu(smp_processor_id(), &ree_cpumask);
-
-	if (!cpumask_empty(&ree_cpumask))
-		set_cpus_allowed_ptr(ree_dummy_task, &ree_cpumask);
-
-	complete(&ree_dummy_event);
-	return 0;
-}
-
-#if IS_ENABLED(CONFIG_TEE)
+#if IS_ENABLED(CONFIG_TEE) && (IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT) || IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT))
 /* teec weak functions are used when teec function are unavailable. */
 __weak u32 teec_initialize_context(const char *name, struct teec_context *context)
 {
@@ -843,7 +790,9 @@ TZ_RESULT _Gz_KreeServiceCall_body(KREE_SESSION_HANDLE handle, uint32_t command,
 				   uint32_t paramTypes,
 				   union MTEEC_PARAM param[4])
 {
+#if IS_ENABLED(CONFIG_TEE)
 	int ret;
+#endif
 
 	/*
 	 * NOTE: Only support VALUE type gp parameters
@@ -863,26 +812,14 @@ TZ_RESULT _Gz_KreeServiceCall_body(KREE_SESSION_HANDLE handle, uint32_t command,
 		break;
 
 	case REE_SERVICE_CMD_NEW_THREAD:
-		KREE_DEBUG(
-			"[REE service call] fork threads 0x%x%x, parm1ValB=0x%x\n",
-			param[0].value.b, param[0].value.a, param[1].value.b);
-		ret = ree_service_threads(1, (uint32_t)param[0].value.a,
-					  (uint32_t)param[0].value.b,
-					  (uint32_t)param[1].value.b);
-		param[1].value.a = ret;
-		break;
-
 	case REE_SERVICE_CMD_KICK_SEM:
 		KREE_DEBUG(
 			"[REE service call] kick semaphore 0x%x%x, parm1ValB=0x%x\n",
 			param[0].value.b, param[0].value.a, param[1].value.b);
-		ret = ree_service_threads(2, (uint32_t)param[0].value.a,
-					  (uint32_t)param[0].value.b,
-					  (uint32_t)param[1].value.b);
-		param[1].value.a = ret;
+		ree_service_threads(command, (uint32_t)param[0].value.a);
 		break;
 
-#if IS_ENABLED(CONFIG_TEE)
+#if IS_ENABLED(CONFIG_TEE) && (IS_ENABLED(CONFIG_TRUSTONIC_TEE_SUPPORT) || IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT))
 	case REE_SERVICE_CMD_TEE_INIT_CTX:
 		ret = TEEC_InitializeContext(
 			(char *)param[0].mem.buffer,
@@ -924,16 +861,20 @@ TZ_RESULT _Gz_KreeServiceCall_body(KREE_SESSION_HANDLE handle, uint32_t command,
 		param[3].value.a = ret;
 		break;
 #endif
+	case REE_SERVICE_CMD_SHM_UNREG:
+		KREE_DEBUG("[REE service call] %s: command = 0x%x, handle 0x%x\n",
+			   __func__, command,param[0].value.a);
+		unregister_shm_by_handle(param[0].value.a);
+		break;
 
 	default:
-		KREE_DEBUG("[REE service call] %s: invalid command = 0x%x\n",
+		KREE_ERR("[REE service call] %s: invalid command = 0x%x\n",
 			   __func__, command);
 		break;
 	}
 
 	return 0;
 }
-
 
 TZ_RESULT _GzServiceCall_body(int32_t Fd, unsigned int cmd,
 			      struct gz_syscall_cmd_param *param,
@@ -943,7 +884,7 @@ TZ_RESULT _GzServiceCall_body(int32_t Fd, unsigned int cmd,
 	int rc, copied = 0;
 	KREE_SESSION_HANDLE session;
 	struct tipc_dn_chan *chan_p;
-	struct gz_syscall_cmd_param ree_param = { 0 };
+	struct gz_syscall_cmd_param *ree_param = NULL;
 
 	/* get session from Fd */
 	chan_p = _HandleToChanInfo(_FdToHandle(Fd));
@@ -977,23 +918,30 @@ TZ_RESULT _GzServiceCall_body(int32_t Fd, unsigned int cmd,
 		return TZ_RESULT_ERROR_COMMUNICATION;
 	}
 
+	/*  Allocate cmd param */
+	ree_param = kzalloc(sizeof(struct gz_syscall_cmd_param), GFP_KERNEL);
+	if (!ree_param) {
+		KREE_ERR("%s: alloc ree_param failed\n", __func__);
+		return TZ_RESULT_ERROR_OUT_OF_MEMORY;
+	}
+
 	/* keeps serving REE call until ends */
 	while (1) {
-		rc = _gz_client_wait_ret(Fd, &ree_param);
+		rc = _gz_client_wait_ret(Fd, ree_param);
 		if (rc < 0) {
 			KREE_ERR("%s: wait ret failed(%d)\n", __func__, rc);
 			ret = TZ_RESULT_ERROR_COMMUNICATION;
 			break;
 		}
 		KREE_DEBUG("=====> %s, ree service %d\n", __func__,
-			   ree_param.ree_service);
+			   ree_param->ree_service);
 
-		/* TODO: ret = ree_param.ret */
+		/* TODO: ret = ree_param->ret */
 
 		/* check if REE service */
-		if (ree_param.ree_service == 0) {
+		if (ree_param->ree_service == 0) {
 			KREE_DEBUG("=====> %s, general return!!!!\n", __func__);
-			memcpy(param, &ree_param, sizeof(*param));
+			memcpy(param, ree_param, sizeof(*param));
 			recover_64_params(param->param, origin,
 					  param->paramTypes);
 
@@ -1003,33 +951,33 @@ TZ_RESULT _GzServiceCall_body(int32_t Fd, unsigned int cmd,
 				ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
 			}
 			break;
-		} else if (ree_param.ree_service != 1) {
+		} else if (ree_param->ree_service != 1) {
 			KREE_ERR("invalid ree_service value\n");
 			break;
 		}
 
 		/* REE service main function */
-		GZ_RewriteParamMemAddr(&ree_param);
-		_Gz_KreeServiceCall_body(ree_param.handle, ree_param.command,
-					 ree_param.paramTypes,
-					 ree_param.param);
+		GZ_RewriteParamMemAddr(ree_param);
+		_Gz_KreeServiceCall_body(ree_param->handle, ree_param->command,
+					 ree_param->paramTypes,
+					 ree_param->param);
 
 		/* return param to GZ */
-		copied = GZ_CopyMemToBuffer(&ree_param);
+		copied = GZ_CopyMemToBuffer(ree_param);
 		if (copied < 0) {
 			KREE_ERR(" invalid gp params\n");
 			break;
 		}
-		ree_param.payload_size = copied;
+		ree_param->payload_size = copied;
 
-		make_64_params_local(ree_param.param, ree_param.paramTypes);
+		make_64_params_local(ree_param->param, ree_param->paramTypes);
 #ifdef DYNAMIC_TIPC_LEN
-		rc = _gz_client_cmd(Fd, session, 0, &ree_param,
+		rc = _gz_client_cmd(Fd, session, 0, ree_param,
 				    GZ_MSG_HEADER_LEN
-					    + ree_param.payload_size);
+					    + ree_param->payload_size);
 #else
-		rc = _gz_client_cmd(Fd, session, 0, &ree_param,
-				    sizeof(ree_param));
+		rc = _gz_client_cmd(Fd, session, 0, ree_param,
+				    sizeof(struct gz_syscall_cmd_param));
 #endif
 		if (rc < 0) {
 			KREE_ERR("%s: gz client cmd failed\n", __func__);
@@ -1040,53 +988,157 @@ TZ_RESULT _GzServiceCall_body(int32_t Fd, unsigned int cmd,
 		KREE_DEBUG("=========> %s _GzRounter done\n", __func__);
 	}
 
+	kfree(ree_param);
+
 	return ret;
 }
 
 static void kree_perf_boost(int enable)
 {
-	/* struct ppm_limit_data freq_to_set[2]; */
+	if (!tz_system_dev) {
+		KREE_ERR("%s probe not ready\n", __func__);
+		return;
+	}
 
 	mutex_lock(&perf_boost_lock);
 	/* KREE_ERR("%s %s\n", __func__, enable>0?"enable":"disable"); */
 
 	if (enable) {
-		if (perf_boost_cnt == 0) {
-			KREE_DEBUG("%s wake_lock\n", __func__);
+		if (perf_boost_cnt++ == 0) {
+			KREE_DEBUG("%s wake_lock cnt=%d\n", __func__, perf_boost_cnt);
 #if IS_ENABLED(CONFIG_PM_SLEEP)
 			__pm_stay_awake(TeeServiceCall_wake_lock); /*4.19*/
 #endif
 		}
-		perf_boost_cnt++;
 	} else {
-		if (perf_boost_cnt == 1) {
-			KREE_DEBUG("%s wake_unlock\n", __func__);
+		if ((perf_boost_cnt > 0) && (perf_boost_cnt-- == 1)) {
+			KREE_DEBUG("%s wake_unlock cnt=%d\n", __func__, perf_boost_cnt);
 #if IS_ENABLED(CONFIG_PM_SLEEP)
 			__pm_relax(TeeServiceCall_wake_lock); /*4.19*/
 #endif
 		}
-		if (perf_boost_cnt > 0)
-			perf_boost_cnt--;
 	}
 
 	mutex_unlock(&perf_boost_lock);
 }
 
+static TZ_RESULT KREE_TeeServiceCallPlus_Internal(
+		const KREE_SESSION_HANDLE handle, const uint32_t command,
+		const uint32_t paramTypes, union MTEEC_PARAM param[4],
+		const int32_t cpumask)
+{
+	TZ_RESULT __maybe_unused ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
+	struct gz_syscall_cmd_param *cparam = NULL;
+	int32_t Fd = handle;
+	struct tipc_k_handle *session_handle = NULL;
+	struct tipc_dn_chan *chan_p = NULL;
+
+	session_handle = _FdToHandle(handle);
+	if (IS_ERR_OR_NULL((const void *)session_handle)) {
+		ret = TZ_RESULT_ERROR_INVALID_HANDLE;
+		goto tee_service_call_plus_internal_out;
+	}
+
+	chan_p = _HandleToChanInfo(session_handle);
+	if (!chan_p) {
+		KREE_ERR("%s: get tipc dn channel failed\n", __func__);
+		ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
+		goto tee_service_call_plus_internal_out;
+	}
+
+	/* pass cpumask to channel */
+	chan_p->cpumask = cpumask;
+
+	cparam = kzalloc(sizeof(struct gz_syscall_cmd_param), GFP_KERNEL);
+	if (!cparam) {
+		KREE_ERR("%s: alloc cparam failed\n", __func__);
+		ret = TZ_RESULT_ERROR_OUT_OF_MEMORY;
+		goto tee_service_call_plus_internal_out;
+	}
+
+	cparam->command = command;
+	cparam->paramTypes = paramTypes;
+	memcpy(cparam->param, param, sizeof(union MTEEC_PARAM) * 4);
+
+	KREE_DEBUG(" ===> KREE Tee Service Call cmd = %d / %d\n", command,
+		   cparam->command);
+
+	if (cpumask == -1)
+		mutex_lock(&servicecall_lock);
+	kree_perf_boost(1);
+	ret = _GzServiceCall_body(Fd, command, cparam, param);
+	kree_perf_boost(0);
+	if (cpumask == -1)
+		mutex_unlock(&servicecall_lock);
+	if (unlikely(ret != TZ_RESULT_SUCCESS))
+		goto tee_service_call_plus_internal_out;
+
+	memcpy(param, cparam->param, sizeof(union MTEEC_PARAM) * 4);
+
+	ret = TZ_RESULT_SUCCESS;
+
+tee_service_call_plus_internal_out:
+	kfree(cparam);
+
+	return ret;
+}
+
+static TZ_RESULT KREE_TeeServiceCall_Internal(const KREE_SESSION_HANDLE handle,
+		const uint32_t command, const uint32_t paramTypes,
+		union MTEEC_PARAM param[4])
+{
+	return KREE_TeeServiceCallPlus_Internal(handle, command, paramTypes,
+			param, -1);
+}
+
+TZ_RESULT KREE_TeeServiceCallPlus(KREE_SESSION_HANDLE handle, uint32_t command,
+		uint32_t paramTypes, union MTEEC_PARAM param[4],
+		int32_t cpumask)
+{
+	TZ_RESULT ret = TZ_RESULT_ERROR_GENERIC;
+	struct tipc_k_handle *session_handle = NULL;
+
+	session_handle = _FdToHandle(handle);
+	if (IS_ERR_OR_NULL((const void *)session_handle)) {
+		ret = TZ_RESULT_ERROR_INVALID_HANDLE;
+		goto tee_service_call_plus_out;
+	}
+
+	mutex_lock(&session_handle->sess_lock);
+	ret = KREE_TeeServiceCallPlus_Internal(handle, command, paramTypes,
+			param, cpumask);
+	mutex_unlock(&session_handle->sess_lock);
+	if (unlikely(ret != TZ_RESULT_SUCCESS))
+		goto tee_service_call_plus_out;
+
+	ret = TZ_RESULT_SUCCESS;
+
+tee_service_call_plus_out:
+	return ret;
+}
+EXPORT_SYMBOL(KREE_TeeServiceCallPlus);
+
+TZ_RESULT KREE_TeeServiceCall(KREE_SESSION_HANDLE handle, uint32_t command,
+			      uint32_t paramTypes, union MTEEC_PARAM param[4])
+{
+	return KREE_TeeServiceCallPlus(handle, command, paramTypes, param, -1);
+}
+EXPORT_SYMBOL(KREE_TeeServiceCall);
+
 TZ_RESULT KREE_CreateSession(const char *ta_uuid, KREE_SESSION_HANDLE *pHandle)
 {
-	TZ_RESULT ret = TZ_RESULT_SUCCESS;
-	int32_t chan_fd;
-	struct tipc_dn_chan *chan_p;
-	union MTEEC_PARAM p[4];
-	KREE_SESSION_HANDLE session;
-	uint tee_id;
+	TZ_RESULT __maybe_unused ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
+	int32_t chan_fd = 0;
+	struct tipc_k_handle *session_handle = NULL;
+	struct tipc_dn_chan *chan_p = NULL;
+	union MTEEC_PARAM p[4] = { 0 };
+	KREE_SESSION_HANDLE session = 0;
+	enum tee_id_t tee_id = TEE_ID_END;
 
 	KREE_DEBUG("%s: %s\n", __func__, ta_uuid);
 
 	if (!pHandle || !ta_uuid)
 		return TZ_RESULT_ERROR_BAD_PARAMETERS;
-
-	mutex_lock(&session_mutex);
 
 	/* connect to target service */
 	ret = KREE_OpenFd(ta_uuid, &chan_fd);
@@ -1095,7 +1147,14 @@ TZ_RESULT KREE_CreateSession(const char *ta_uuid, KREE_SESSION_HANDLE *pHandle)
 		goto create_session_out;
 	}
 
-	chan_p = _HandleToChanInfo(_FdToHandle(chan_fd));
+	session_handle = _FdToHandle(chan_fd);
+	if (IS_ERR_OR_NULL((const void *)session_handle)) {
+		ret = TZ_RESULT_ERROR_INVALID_HANDLE;
+		goto create_session_out;
+	}
+	mutex_lock(&session_handle->sess_lock);
+
+	chan_p = _HandleToChanInfo(session_handle);
 	if (!chan_p) {
 		KREE_ERR("%s: NULL chan_p, invalid Fd\n", __func__);
 		ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
@@ -1120,9 +1179,16 @@ TZ_RESULT KREE_CreateSession(const char *ta_uuid, KREE_SESSION_HANDLE *pHandle)
 
 	p[0].mem.buffer = (void *)ta_uuid;
 	p[0].mem.size = (uint32_t)(strnlen(ta_uuid, MAX_UUID_LEN) + 1);
-	ret = KREE_TeeServiceCall(
-		_sys_service_Fd[tee_id], TZCMD_SYS_SESSION_CREATE,
-		TZ_ParamTypes2(TZPT_MEM_INPUT, TZPT_VALUE_OUTPUT), p);
+	if (unlikely(chan_fd == _sys_service_Fd[tee_id]))
+		ret = KREE_TeeServiceCall_Internal(_sys_service_Fd[tee_id],
+				TZCMD_SYS_SESSION_CREATE,
+				TZ_ParamTypes2(TZPT_MEM_INPUT,
+					TZPT_VALUE_OUTPUT), p);
+	else
+		ret = KREE_TeeServiceCall(_sys_service_Fd[tee_id],
+				TZCMD_SYS_SESSION_CREATE,
+				TZ_ParamTypes2(TZPT_MEM_INPUT,
+					TZPT_VALUE_OUTPUT), p);
 	if (ret != TZ_RESULT_SUCCESS) {
 		KREE_ERR("%s: create session fail\n", __func__);
 		goto create_session_out;
@@ -1132,11 +1198,13 @@ TZ_RESULT KREE_CreateSession(const char *ta_uuid, KREE_SESSION_HANDLE *pHandle)
 	KREE_DEBUG(" ===> %s: Get session = %d.\n", __func__, (int)session);
 
 	chan_p->session = session;
-	mutex_init(&chan_p->sess_lock);
+	ret = TZ_RESULT_SUCCESS;
 
 create_session_out:
+	if (!IS_ERR_OR_NULL((const void *)session_handle))
+		mutex_unlock(&session_handle->sess_lock);
+
 	*pHandle = chan_fd;
-	mutex_unlock(&session_mutex);
 
 	return ret;
 }
@@ -1144,21 +1212,25 @@ EXPORT_SYMBOL(KREE_CreateSession);
 
 TZ_RESULT KREE_CloseSession(KREE_SESSION_HANDLE handle)
 {
-	TZ_RESULT ret = TZ_RESULT_SUCCESS;
-	int32_t Fd;
-	KREE_SESSION_HANDLE session;
-	union MTEEC_PARAM p[4];
-	struct tipc_dn_chan *chan_p;
-	enum tee_id_t tee_id;
+	TZ_RESULT __maybe_unused ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
+	int32_t Fd = handle;
+	struct tipc_k_handle *session_handle = NULL;
+	KREE_SESSION_HANDLE session = 0;
+	union MTEEC_PARAM p[4] = { 0 };
+	struct tipc_dn_chan *chan_p = NULL;
+	enum tee_id_t tee_id = TEE_ID_END;
 
 	KREE_DEBUG(" ===> %s: Close session ...\n", __func__);
 
-	mutex_lock(&session_mutex);
-
-	Fd = handle;
+	session_handle = _FdToHandle(Fd);
+	if (IS_ERR_OR_NULL((const void *)session_handle)) {
+		ret = TZ_RESULT_ERROR_INVALID_HANDLE;
+		goto close_session_out;
+	}
+	mutex_lock(&session_handle->sess_lock);
 
 	/* get session from Fd */
-	chan_p = _HandleToChanInfo(_FdToHandle(Fd));
+	chan_p = _HandleToChanInfo(session_handle);
 	if (!chan_p) {
 		KREE_ERR("%s: NULL chan_p, invalid Fd\n", __func__);
 		ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
@@ -1177,15 +1249,18 @@ TZ_RESULT KREE_CloseSession(KREE_SESSION_HANDLE handle)
 
 	/* close session */
 	p[0].value.a = session;
-	ret = KREE_TeeServiceCall(_sys_service_Fd[tee_id],
-				  TZCMD_SYS_SESSION_CLOSE,
-				  TZ_ParamTypes1(TZPT_VALUE_INPUT), p);
+	if (unlikely(Fd == _sys_service_Fd[tee_id]))
+		ret = KREE_TeeServiceCall_Internal(_sys_service_Fd[tee_id],
+				TZCMD_SYS_SESSION_CLOSE,
+				TZ_ParamTypes1(TZPT_VALUE_INPUT), p);
+	else
+		ret = KREE_TeeServiceCall(_sys_service_Fd[tee_id],
+				TZCMD_SYS_SESSION_CLOSE,
+				TZ_ParamTypes1(TZPT_VALUE_INPUT), p);
 	if (ret != TZ_RESULT_SUCCESS) {
 		KREE_ERR("%s: close session fail\n", __func__);
 		goto close_session_out;
 	}
-
-	mutex_destroy(&chan_p->sess_lock);
 
 	/* close Fd */
 	ret = KREE_CloseFd(Fd);
@@ -1194,67 +1269,15 @@ TZ_RESULT KREE_CloseSession(KREE_SESSION_HANDLE handle)
 		goto close_session_out;
 	}
 
+	ret = TZ_RESULT_SUCCESS;
+
 close_session_out:
-	mutex_unlock(&session_mutex);
+	if (!IS_ERR_OR_NULL((const void *)session_handle))
+		mutex_unlock(&session_handle->sess_lock);
 
 	return ret;
 }
 EXPORT_SYMBOL(KREE_CloseSession);
-
-TZ_RESULT KREE_TeeServiceCallPlus(KREE_SESSION_HANDLE handle, uint32_t command,
-				  uint32_t paramTypes, union MTEEC_PARAM param[4],
-				  int32_t cpumask)
-{
-	int iret;
-	struct gz_syscall_cmd_param cparam;
-	int32_t Fd;
-	struct tipc_dn_chan *chan_p;
-
-	Fd = handle;
-
-	chan_p = _HandleToChanInfo(_FdToHandle(handle));
-	if (!chan_p) {
-		KREE_ERR("%s: get tipc dn channel failed\n", __func__);
-		return TZ_RESULT_ERROR_BAD_PARAMETERS;
-	}
-
-	/* pass cpumask to channel */
-	chan_p->cpumask = cpumask;
-
-
-	cparam.command = command;
-	cparam.paramTypes = paramTypes;
-	memcpy(cparam.param, param, sizeof(union MTEEC_PARAM) * 4);
-
-	KREE_DEBUG(" ===> KREE Tee Service Call cmd = %d / %d\n", command,
-		   cparam.command);
-
-	if (cpumask == -1)
-		mutex_lock(&servicecall_lock);
-
-	KREE_SESSION_LOCK(Fd);
-	kree_perf_boost(1);
-
-	iret = _GzServiceCall_body(Fd, command, &cparam, param);
-
-	kree_perf_boost(0);
-	KREE_SESSION_UNLOCK(Fd);
-
-	if (cpumask == -1)
-		mutex_unlock(&servicecall_lock);
-
-	memcpy(param, cparam.param, sizeof(union MTEEC_PARAM) * 4);
-
-	return iret;
-}
-EXPORT_SYMBOL(KREE_TeeServiceCallPlus);
-
-TZ_RESULT KREE_TeeServiceCall(KREE_SESSION_HANDLE handle, uint32_t command,
-			      uint32_t paramTypes, union MTEEC_PARAM param[4])
-{
-	return KREE_TeeServiceCallPlus(handle, command, paramTypes, param, -1);
-}
-EXPORT_SYMBOL(KREE_TeeServiceCall);
 
 #if debugFg
 #include "tz_cross/tz_error_strings.h"
@@ -1291,34 +1314,41 @@ static int tz_system_probe(struct platform_device *pdev)
 {
 	int ret = 0;
 
-	KREE_DEBUG("%s\n", __func__);
+	KREE_INFO("%s+\n", __func__);
 
-	init_completion(&ree_dummy_event);
+	perf_boost_cnt = 0;
 
-	ree_dummy_task = kthread_create(ree_dummy_thread, pdev, "ree_dummy_task");
-	if (IS_ERR(ree_dummy_task)) {
-		KREE_ERR("Unable to start kernel thread %s\n",
-			__func__);
-		ret = PTR_ERR(ree_dummy_task);
-	} else {
-		set_user_nice(ree_dummy_task, -20);
-		wake_up_process(ree_dummy_task);
+#if IS_ENABLED(CONFIG_PM_SLEEP)
+	/*kernel-4.14*/
+	//wakeup_source_init(&TeeServiceCall_wake_lock, "KREE_TeeServiceCall");
+
+	TeeServiceCall_wake_lock =
+		wakeup_source_register(
+		pdev->dev.parent, "KREE_TeeServiceCall");
+	if (!TeeServiceCall_wake_lock) {
+		KREE_ERR("TeeServiceCall_wake_lock null\n");
+		return TZ_RESULT_ERROR_GENERIC;
 	}
+#endif
 
 	tz_system_dev = pdev;
+	ret = dma_set_mask_and_coherent(&tz_system_dev->dev,DMA_BIT_MASK(36));
+	if (ret) {
+		KREE_ERR("dma_set_mask_and_coherent fail %d\n",ret);
+		return TZ_RESULT_ERROR_GENERIC;
+	}
+	KREE_INFO("%s-\n", __func__);
 
 	return ret;
 }
-static int tz_system_remove(struct platform_device *pdev)
+static void tz_system_remove(struct platform_device *pdev)
 {
 	KREE_DEBUG("%s\n", __func__);
-
-	return 0;
 }
 
-#define MODULE_NAME "trusty_gz"
+#define MODULE_NAME "trusty_tz"
 static const struct of_device_id tz_system_of_match[] = {
-	{ .compatible = "mediatek,trusty-gz", },
+	{ .compatible = "mediatek,trusty-tz", },
 	{},
 };
 MODULE_DEVICE_TABLE(of, tz_system_of_match);
@@ -1332,12 +1362,52 @@ struct platform_driver tz_system_driver = {
 		.of_match_table = tz_system_of_match,
 	},
 };
-EXPORT_SYMBOL(tz_system_driver);
 
 int tz_system_std_call32(u32 smcnr, u32 a0, u32 a1, u32 a2)
 {
-	return trusty_std_call32(tz_system_dev->dev.parent,
+	return gz_trusty_std_call32(tz_system_dev->dev.parent,
 				smcnr, a0, a1, a2);
 }
 
+static int __init tz_system_init(void)
+{
+	int __maybe_unused ret = -EINVAL;
+
+	do {
+		for (size_t i = 0; i < TEE_ID_END; ++i)
+			mutex_init(&_sys_service_h[i].sess_lock);
+		for (size_t i = 0; i < KREE_SESSION_HANDLE_MAX_SIZE; ++i)
+			mutex_init(&_kree_session_handle_pool[i].sess_lock);
+
+		ret = platform_driver_register(&tz_system_driver);
+		if (!!ret)
+			KREE_ERR("%s driver register fail, ret %d\n",
+					__func__, ret);
+
+		ret = 0;
+	} while (false);
+
+	return ret;
+}
+
+static void __exit tz_system_exit(void)
+{
+	int __maybe_unused ret = -EINVAL;
+
+	do {
+		(void)platform_driver_unregister(&tz_system_driver);
+
+		for (size_t i = 0; i < KREE_SESSION_HANDLE_MAX_SIZE; ++i)
+			mutex_destroy(&_kree_session_handle_pool[i].sess_lock);
+		for (size_t i = 0; i < TEE_ID_END; ++i)
+			mutex_destroy(&_sys_service_h[i].sess_lock);
+
+		ret = 0;
+	} while (false);
+}
+
+module_init(tz_system_init);
+module_exit(tz_system_exit);
+MODULE_SOFTDEP("pre: gz_virtio_mod.ko");
+MODULE_SOFTDEP("pre: gz_irq_mod.ko");
 MODULE_LICENSE("GPL v2");

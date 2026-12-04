@@ -4,7 +4,7 @@
  */
 
 /**
- * @file    mtk_gpufreq_v2.c
+ * @file    gpufreq_v2.c
  * @brief   GPU-DVFS Driver Common Wrapper
  */
 
@@ -20,29 +20,26 @@
 #include <linux/export.h>
 #include <linux/printk.h>
 #include <linux/mutex.h>
+#include <linux/spinlock.h>
 #include <linux/types.h>
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
 
 #include <gpufreq_v2.h>
-#include <gpufreq_debug.h>
-#include <gpu_misc.h>
 #include <gpufreq_ipi.h>
+#include <gpufreq_mssv.h>
+#include <gpufreq_debug.h>
 #include <gpueb_ipi.h>
 #include <gpueb_reserved_mem.h>
 #include <gpueb_debug.h>
+#include <gpueb_common.h>
+#include <ghpm_wrapper.h>
 #include <mtk_gpu_utility.h>
 
 #if IS_ENABLED(CONFIG_MTK_PBM)
 #include <mtk_pbm_gpu_cb.h>
 #endif
-#if IS_ENABLED(CONFIG_MTK_BATTERY_OC_POWER_THROTTLING)
-#include <mtk_battery_oc_throttling.h>
-#endif
-#if IS_ENABLED(CONFIG_MTK_BATTERY_PERCENT_THROTTLING)
-#include <mtk_bp_thl.h>
-#endif
-#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
-#include <mtk_low_battery_throttling.h>
+#if IS_ENABLED(CONFIG_DEVAPC_ARCH_MULTI)
+#include <linux/soc/mediatek/devapc_public.h>
 #endif
 
 /**
@@ -51,11 +48,14 @@
  * ===============================================
  */
 static int gpufreq_wrapper_pdrv_probe(struct platform_device *pdev);
+static int gpufreq_shared_memory_init(void);
 static int gpufreq_gpueb_init(void);
 static void gpufreq_init_external_callback(void);
 static int gpufreq_ipi_to_gpueb(struct gpufreq_ipi_data data);
 static int gpufreq_validate_target(unsigned int *target);
-static void gpufreq_dump_dvfs_status(void);
+static void gpufreq_dump_external_status(char *log_buf, int *log_len, int log_size);
+static void gpufreq_dump_internal_status(char *log_buf, int *log_len, int log_size);
+static void gpufreq_dump_shared_status(char *log_buf, int *log_len, int log_size);
 static void gpufreq_abort(void);
 
 /**
@@ -77,14 +77,59 @@ static struct platform_driver g_gpufreq_wrapper_pdrv = {
 	},
 };
 
-static int g_ipi_channel;
-static unsigned int g_dual_buck;
-static unsigned int g_gpueb_support;
-static phys_addr_t g_status_shared_mem_va;
-static phys_addr_t g_debug_shared_mem_va;
 static struct gpufreq_platform_fp *gpufreq_fp;
 static struct gpuppm_platform_fp *gpuppm_fp;
 static struct gpufreq_ipi_data g_recv_msg;
+static struct gpufreq_shared_status *g_shared_status;
+static phys_addr_t g_shared_mem_pa;
+static int g_ipi_channel;
+static unsigned int g_gpufreq_wrapper_ready;
+static unsigned int g_gpufreq_platform_ready;
+static unsigned int g_dual_buck;
+static unsigned int g_gpueb_support;
+static unsigned int g_gpufreq_bringup;
+static unsigned int g_ipi_magic;
+static unsigned int g_shared_mem_size;
+static unsigned int g_abort_state;
+static unsigned long g_ipi_irq_flags;
+static unsigned long g_pwr_irq_flags;
+static raw_spinlock_t gpufreq_ipi_lock;
+static raw_spinlock_t gpufreq_power_lock;
+
+/**
+ * ===============================================
+ * External Function Callback
+ * ===============================================
+ */
+unsigned long (*ged_get_last_commit_idx_fp)(void);
+EXPORT_SYMBOL(ged_get_last_commit_idx_fp);
+unsigned long (*ged_get_last_commit_top_idx_fp)(void);
+EXPORT_SYMBOL(ged_get_last_commit_top_idx_fp);
+unsigned long (*ged_get_last_commit_stack_idx_fp)(void);
+EXPORT_SYMBOL(ged_get_last_commit_stack_idx_fp);
+void (*ged_notify_gpu_fix_opp_fp)(int gpu_opp, int stack_opp);
+EXPORT_SYMBOL(ged_notify_gpu_fix_opp_fp);
+void (*ged_notify_gpu_fix_freq_volt_fp)(unsigned int fgpu, unsigned int vgpu,
+	unsigned int fstack, unsigned int vtstack);
+EXPORT_SYMBOL(ged_notify_gpu_fix_freq_volt_fp);
+void (*ged_notify_dcs_fix_opp_fp)(int gpu_opp, int stack_opp);
+EXPORT_SYMBOL(ged_notify_dcs_fix_opp_fp);
+#if IS_ENABLED(CONFIG_DEVAPC_ARCH_MULTI)
+static bool gpufreq_devapc_vio_callback(void);
+static bool gpufreq_bus_tracker_vio_callback(int slave_type);
+struct devapc_power_callbacks devapc_cb_gpu = {
+	.type = DEVAPC_TYPE_GPU,
+	.query_power = gpufreq_devapc_vio_callback,
+};
+struct devapc_power_callbacks devapc_cb_gpu1 = {
+	.type = DEVAPC_TYPE_GPU1,
+	.query_power = gpufreq_devapc_vio_callback,
+};
+struct devapc_excep_callbacks bus_tracker_cb = {
+	.type = DEVAPC_TYPE_GPU1,
+	.handle_excep = gpufreq_bus_tracker_vio_callback,
+};
+#endif /* CONFIG_DEVAPC_ARCH_MULTI */
 
 /**
  * ===============================================
@@ -93,21 +138,37 @@ static struct gpufreq_ipi_data g_recv_msg;
  */
 /***********************************************************************************
  * Function Name      : gpufreq_bringup
- * Inputs             : -
- * Outputs            : -
  * Returns            : status - Current status of bring-up
  * Description        : Check GPUFREQ bring-up status
  *                      If it's bring-up status, GPUFREQ is out-of-function
  ***********************************************************************************/
 unsigned int gpufreq_bringup(void)
 {
-	/* if bringup fp exists, it isn't bringup state */
-	if (gpufreq_fp && gpufreq_fp->bringup)
-		return false;
-	else
-		return true;
+	return g_gpufreq_bringup;
 }
 EXPORT_SYMBOL(gpufreq_bringup);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_wrapper_ready
+ * Returns            : status - Status of wrapper driver probe
+ * Description        : Check GPUFREQ wrapper probe status
+ ***********************************************************************************/
+unsigned int gpufreq_wrapper_ready(void)
+{
+	return g_gpufreq_wrapper_ready;
+}
+EXPORT_SYMBOL(gpufreq_wrapper_ready);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_driver_ready
+ * Returns            : status - Status of wrapper and platform driver probe
+ * Description        : Check GPUFREQ wrapper and platform probe status
+ ***********************************************************************************/
+unsigned int gpufreq_driver_ready(void)
+{
+	return g_gpufreq_wrapper_ready && g_gpufreq_platform_ready;
+}
+EXPORT_SYMBOL(gpufreq_driver_ready);
 
 /***********************************************************************************
  * Function Name      : gpufreq_power_ctrl_enable
@@ -119,26 +180,37 @@ EXPORT_SYMBOL(gpufreq_bringup);
  ***********************************************************************************/
 unsigned int gpufreq_power_ctrl_enable(void)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int power_control = false;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (shared_status)
-			power_control = shared_status->power_control;
-	/* implement on AP */
-	} else {
-		if (gpufreq_fp && gpufreq_fp->power_ctrl_enable)
-			power_control = gpufreq_fp->power_ctrl_enable();
-		else
-			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-	}
+	if (g_shared_status)
+		power_control = g_shared_status->power_control;
+	else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 	return power_control;
 }
 EXPORT_SYMBOL(gpufreq_power_ctrl_enable);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_active_sleep_ctrl_enable
+ * Inputs             : -
+ * Outputs            : -
+ * Returns            : status - Current status of active-idle control
+ * Description        : Check whether active-idle control of GPU HW is enable
+ *                      If it's disabled, GPU HW is always active
+ ***********************************************************************************/
+unsigned int gpufreq_active_sleep_ctrl_enable(void)
+{
+	unsigned int active_sleep_control = false;
+
+	if (g_shared_status)
+		active_sleep_control = g_shared_status->active_sleep_control;
+	else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
+
+	return active_sleep_control;
+}
+EXPORT_SYMBOL(gpufreq_active_sleep_ctrl_enable);
 
 /***********************************************************************************
  * Function Name      : gpufreq_get_power_state
@@ -149,28 +221,19 @@ EXPORT_SYMBOL(gpufreq_power_ctrl_enable);
  ***********************************************************************************/
 unsigned int gpufreq_get_power_state(void)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
-	enum gpufreq_power_state power_state = POWER_OFF;
-	int power_count = 0;
+	enum gpufreq_power_state power_state = GPU_PWR_OFF;
+	int power_count = 0, active_count = 0;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (shared_status)
-			power_count = shared_status->power_count;
-		power_state = power_count > 0 ? POWER_ON : POWER_OFF;
-	/* implement on AP */
-	} else {
-		if (gpufreq_fp && gpufreq_fp->get_power_state)
-			power_state = gpufreq_fp->get_power_state();
-		else
-			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-	}
+	if (g_shared_status) {
+		power_count = g_shared_status->power_count;
+		power_state = power_count > 0 ? GPU_PWR_ON : GPU_PWR_OFF;
+	} else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 	return power_state;
 }
 EXPORT_SYMBOL(gpufreq_get_power_state);
+
 /***********************************************************************************
  * Function Name      : gpufreq_get_dvfs_state
  * Inputs             : -
@@ -181,22 +244,12 @@ EXPORT_SYMBOL(gpufreq_get_power_state);
  ***********************************************************************************/
 unsigned int gpufreq_get_dvfs_state(void)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	enum gpufreq_dvfs_state dvfs_state = DVFS_DISABLE;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (shared_status)
-			dvfs_state = shared_status->dvfs_state;
-	/* implement on AP */
-	} else {
-		if (gpufreq_fp && gpufreq_fp->get_dvfs_state)
-			dvfs_state = gpufreq_fp->get_dvfs_state();
-		else
-			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-	}
+	if (g_shared_status)
+		dvfs_state = g_shared_status->dvfs_state;
+	else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 	return dvfs_state;
 }
@@ -212,60 +265,53 @@ EXPORT_SYMBOL(gpufreq_get_dvfs_state);
  ***********************************************************************************/
 unsigned int gpufreq_get_shader_present(void)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int shader_present = 0;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (shared_status)
-			shader_present = shared_status->shader_present;
-	/* implement on AP */
-	} else {
-		if (gpufreq_fp && gpufreq_fp->get_shader_present)
-			shader_present = gpufreq_fp->get_shader_present();
-		else
-			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-	}
+	if (g_shared_status)
+		shader_present = g_shared_status->shader_present;
+	else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 	return shader_present;
 }
 EXPORT_SYMBOL(gpufreq_get_shader_present);
 
 /***********************************************************************************
- * Function Name      : gpufreq_set_timestamp
+ * Function Name      : gpufreq_get_segment_id
  * Inputs             : -
  * Outputs            : -
- * Returns            : -
- * Description        : Set timestamp for clGetEventProfilingInfo
+ * Returns            : segment_id - Segment of GPU
+ * Description        : Get GPU segment ID
  ***********************************************************************************/
-void gpufreq_set_timestamp(void)
+unsigned int gpufreq_get_segment_id(void)
 {
-	/* implement on AP */
-	if (gpufreq_fp && gpufreq_fp->set_timestamp)
-		gpufreq_fp->set_timestamp();
+	unsigned int segment_id = 0;
+
+	if (g_shared_status)
+		segment_id = g_shared_status->segment_id;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
+
+	return segment_id;
 }
-EXPORT_SYMBOL(gpufreq_set_timestamp);
+EXPORT_SYMBOL(gpufreq_get_segment_id);
 
 /***********************************************************************************
- * Function Name      : gpufreq_check_bus_idle
- * Inputs             : -
- * Outputs            : -
- * Returns            : -
- * Description        : Check bus idle before GPU power-off
+ * Function Name      : gpufreq_get_checker_result
+ * Description        : Get checker result
  ***********************************************************************************/
-void gpufreq_check_bus_idle(void)
+unsigned int gpufreq_get_checker_result(void)
 {
-	/* implement on AP */
-	if (gpufreq_fp && gpufreq_fp->check_bus_idle)
-		gpufreq_fp->check_bus_idle();
+	unsigned int result = 0;
+
+	if (g_shared_status)
+		result = g_shared_status->checker_result;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
+
+	return result;
 }
-EXPORT_SYMBOL(gpufreq_check_bus_idle);
+EXPORT_SYMBOL(gpufreq_get_checker_result);
 
 /***********************************************************************************
  * Function Name      : gpufreq_dump_infra_status
@@ -276,15 +322,28 @@ EXPORT_SYMBOL(gpufreq_check_bus_idle);
  ***********************************************************************************/
 void gpufreq_dump_infra_status(void)
 {
-	gpufreq_dump_dvfs_status();
-
-	/* implement on AP */
-	if (gpufreq_fp && gpufreq_fp->dump_infra_status)
-		gpufreq_fp->dump_infra_status();
-	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+	gpueb_dump_status(NULL, NULL, 0);
+	gpufreq_dump_shared_status(NULL, NULL, 0);
+	gpufreq_dump_external_status(NULL, NULL, 0);
+	gpufreq_dump_internal_status(NULL, NULL, 0);
 }
 EXPORT_SYMBOL(gpufreq_dump_infra_status);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_dump_infra_status_logbuffer
+ * Inputs             : -
+ * Outputs            : -
+ * Returns            : -
+ * Description        : Dump GPU related infra status and write to log buffer
+ ***********************************************************************************/
+void gpufreq_dump_infra_status_logbuffer(char *log_buf, int *log_len, int log_size)
+{
+	gpueb_dump_status(log_buf, log_len, log_size);
+	gpufreq_dump_shared_status(log_buf, log_len, log_size);
+	gpufreq_dump_external_status(log_buf, log_len, log_size);
+	gpufreq_dump_internal_status(log_buf, log_len, log_size);
+}
+EXPORT_SYMBOL(gpufreq_dump_infra_status_logbuffer);
 
 /***********************************************************************************
  * Function Name      : gpufreq_get_cur_freq
@@ -295,39 +354,74 @@ EXPORT_SYMBOL(gpufreq_dump_infra_status);
  ***********************************************************************************/
 unsigned int gpufreq_get_cur_freq(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int freq = 0;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			freq = shared_status->cur_fstack;
-		else if (target == TARGET_GPU && shared_status)
-			freq = shared_status->cur_fgpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_cur_fstack)
-		freq = gpufreq_fp->get_cur_fstack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_cur_fgpu)
-		freq = gpufreq_fp->get_cur_fgpu();
+	if (target == TARGET_STACK && g_shared_status)
+		freq = g_shared_status->cur_fstack;
+	else if (target == TARGET_GPU && g_shared_status)
+		freq = g_shared_status->cur_fgpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, current freq: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		freq);
-
 	return freq;
 }
 EXPORT_SYMBOL(gpufreq_get_cur_freq);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_get_cur_out_freq
+ * Inputs             : target - Target of GPU DVFS (GPU, STACK, DEFAULT)
+ * Outputs            : -
+ * Returns            : freq   - Current out freq of given target
+ * Description        : Query current out frequency of the target
+ ***********************************************************************************/
+unsigned int gpufreq_get_cur_out_freq(enum gpufreq_target target)
+{
+	unsigned int freq = 0;
+
+	if (gpufreq_validate_target(&target))
+		goto done;
+
+	if (target == TARGET_STACK && g_shared_status)
+		freq = g_shared_status->cur_out_fstack;
+	else if (target == TARGET_GPU && g_shared_status)
+		freq = g_shared_status->cur_out_fgpu;
+	else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
+
+done:
+	return freq;
+}
+EXPORT_SYMBOL(gpufreq_get_cur_out_freq);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_get_cur_avg_freq
+ * Inputs             : target - Target of GPU DVFS (GPU, STACK, DEFAULT)
+ * Outputs            : -
+ * Returns            : freq   - Current avg freq of given target
+ * Description        : Query current avg frequency of the target
+ ***********************************************************************************/
+unsigned int gpufreq_get_cur_avg_freq(enum gpufreq_target target)
+{
+	unsigned int freq = 0;
+
+	if (gpufreq_validate_target(&target))
+		goto done;
+
+	if (target == TARGET_STACK && g_shared_status)
+		freq = g_shared_status->prbc_info.avg_freq;
+	else if (target == TARGET_GPU && g_shared_status)
+		freq = g_shared_status->cur_out_fgpu;
+	else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
+
+done:
+	return freq;
+}
+EXPORT_SYMBOL(gpufreq_get_cur_avg_freq);
 
 /***********************************************************************************
  * Function Name      : gpufreq_get_cur_volt
@@ -338,36 +432,19 @@ EXPORT_SYMBOL(gpufreq_get_cur_freq);
  ***********************************************************************************/
 unsigned int gpufreq_get_cur_volt(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int volt = 0;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			volt = shared_status->cur_vstack;
-		else if (target == TARGET_GPU && shared_status)
-			volt = shared_status->cur_vgpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_cur_vstack)
-		volt = gpufreq_fp->get_cur_vstack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_cur_vgpu)
-		volt = gpufreq_fp->get_cur_vgpu();
+	if (target == TARGET_STACK && g_shared_status)
+		volt = g_shared_status->cur_vstack;
+	else if (target == TARGET_GPU && g_shared_status)
+		volt = g_shared_status->cur_vgpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, current volt: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		volt);
-
 	return volt;
 }
 EXPORT_SYMBOL(gpufreq_get_cur_volt);
@@ -381,36 +458,19 @@ EXPORT_SYMBOL(gpufreq_get_cur_volt);
  ***********************************************************************************/
 unsigned int gpufreq_get_cur_vsram(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int vsram = 0;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			vsram = shared_status->cur_vsram_stack;
-		else if (target == TARGET_GPU && shared_status)
-			vsram = shared_status->cur_vsram_gpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_cur_vsram_stack)
-		vsram = gpufreq_fp->get_cur_vsram_stack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_cur_vsram_gpu)
-		vsram = gpufreq_fp->get_cur_vsram_gpu();
+	if (target == TARGET_STACK && g_shared_status)
+		vsram = g_shared_status->cur_vsram_stack;
+	else if (target == TARGET_GPU && g_shared_status)
+		vsram = g_shared_status->cur_vsram_gpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, current vsram: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		vsram);
-
 	return vsram;
 }
 EXPORT_SYMBOL(gpufreq_get_cur_vsram);
@@ -424,36 +484,19 @@ EXPORT_SYMBOL(gpufreq_get_cur_vsram);
  ***********************************************************************************/
 unsigned int gpufreq_get_cur_power(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int power = 0;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			power = shared_status->cur_power_stack;
-		else if (target == TARGET_GPU && shared_status)
-			power = shared_status->cur_power_gpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_cur_pstack)
-		power = gpufreq_fp->get_cur_pstack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_cur_pgpu)
-		power = gpufreq_fp->get_cur_pgpu();
+	if (target == TARGET_STACK && g_shared_status)
+		power = g_shared_status->cur_power_stack;
+	else if (target == TARGET_GPU && g_shared_status)
+		power = g_shared_status->cur_power_gpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, current power: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		power);
-
 	return power;
 }
 EXPORT_SYMBOL(gpufreq_get_cur_power);
@@ -467,36 +510,19 @@ EXPORT_SYMBOL(gpufreq_get_cur_power);
  ***********************************************************************************/
 unsigned int gpufreq_get_max_power(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int power = 0;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			power = shared_status->max_power_stack;
-		else if (target == TARGET_GPU && shared_status)
-			power = shared_status->max_power_gpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_max_pstack)
-		power = gpufreq_fp->get_max_pstack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_max_pgpu)
-		power = gpufreq_fp->get_max_pgpu();
+	if (target == TARGET_STACK && g_shared_status)
+		power = g_shared_status->max_power_stack;
+	else if (target == TARGET_GPU && g_shared_status)
+		power = g_shared_status->max_power_gpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, max power: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		power);
-
 	return power;
 }
 EXPORT_SYMBOL(gpufreq_get_max_power);
@@ -510,36 +536,19 @@ EXPORT_SYMBOL(gpufreq_get_max_power);
  ***********************************************************************************/
 unsigned int gpufreq_get_min_power(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int power = 0;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			power = shared_status->min_power_stack;
-		else if (target == TARGET_GPU && shared_status)
-			power = shared_status->min_power_gpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_min_pstack)
-		power = gpufreq_fp->get_min_pstack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_min_pgpu)
-		power = gpufreq_fp->get_min_pgpu();
+	if (target == TARGET_STACK && g_shared_status)
+		power = g_shared_status->min_power_stack;
+	else if (target == TARGET_GPU && g_shared_status)
+		power = g_shared_status->min_power_gpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, min power: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		power);
-
 	return power;
 }
 EXPORT_SYMBOL(gpufreq_get_min_power);
@@ -553,36 +562,19 @@ EXPORT_SYMBOL(gpufreq_get_min_power);
  ***********************************************************************************/
 int gpufreq_get_cur_oppidx(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	int oppidx = -1;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			oppidx = shared_status->cur_oppidx_stack;
-		else if (target == TARGET_GPU && shared_status)
-			oppidx = shared_status->cur_oppidx_gpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_cur_idx_stack)
-		oppidx = gpufreq_fp->get_cur_idx_stack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_cur_idx_gpu)
-		oppidx = gpufreq_fp->get_cur_idx_gpu();
+	if (target == TARGET_STACK && g_shared_status)
+		oppidx = g_shared_status->cur_oppidx_stack;
+	else if (target == TARGET_GPU && g_shared_status)
+		oppidx = g_shared_status->cur_oppidx_gpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, current OPP index: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		oppidx);
-
 	return oppidx;
 }
 EXPORT_SYMBOL(gpufreq_get_cur_oppidx);
@@ -596,36 +588,19 @@ EXPORT_SYMBOL(gpufreq_get_cur_oppidx);
  ***********************************************************************************/
 int gpufreq_get_opp_num(enum gpufreq_target target)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	int opp_num = -1;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status)
-			opp_num = shared_status->opp_num_stack;
-		else if (target == TARGET_GPU && shared_status)
-			opp_num = shared_status->opp_num_gpu;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_opp_num_stack)
-		opp_num = gpufreq_fp->get_opp_num_stack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_opp_num_gpu)
-		opp_num = gpufreq_fp->get_opp_num_gpu();
+	if (target == TARGET_STACK && g_shared_status)
+		opp_num = g_shared_status->opp_num_stack;
+	else if (target == TARGET_GPU && g_shared_status)
+		opp_num = g_shared_status->opp_num_gpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, # of OPP index: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		opp_num);
-
 	return opp_num;
 }
 EXPORT_SYMBOL(gpufreq_get_opp_num);
@@ -647,13 +622,15 @@ unsigned int gpufreq_get_freq_by_idx(enum gpufreq_target target, int oppidx)
 		goto done;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_FREQ_BY_IDX;
 		send_msg.target = target;
 		send_msg.u.oppidx = oppidx;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			freq = g_recv_msg.u.freq;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
@@ -666,10 +643,6 @@ unsigned int gpufreq_get_freq_by_idx(enum gpufreq_target target, int oppidx)
 		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, freq[%d]: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		oppidx, freq);
-
 	return freq;
 }
 EXPORT_SYMBOL(gpufreq_get_freq_by_idx);
@@ -691,13 +664,15 @@ unsigned int gpufreq_get_power_by_idx(enum gpufreq_target target, int oppidx)
 		goto done;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_POWER_BY_IDX;
 		send_msg.target = target;
 		send_msg.u.oppidx = oppidx;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			power = g_recv_msg.u.power;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
@@ -710,10 +685,6 @@ unsigned int gpufreq_get_power_by_idx(enum gpufreq_target target, int oppidx)
 		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, power[%d]: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		oppidx, power);
-
 	return power;
 }
 EXPORT_SYMBOL(gpufreq_get_power_by_idx);
@@ -735,13 +706,15 @@ int gpufreq_get_oppidx_by_freq(enum gpufreq_target target, unsigned int freq)
 		goto done;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_OPPIDX_BY_FREQ;
 		send_msg.target = target;
 		send_msg.u.freq = freq;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			oppidx = g_recv_msg.u.oppidx;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
@@ -754,10 +727,6 @@ int gpufreq_get_oppidx_by_freq(enum gpufreq_target target, unsigned int freq)
 		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, oppidx[%d]: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		freq, oppidx);
-
 	return oppidx;
 }
 EXPORT_SYMBOL(gpufreq_get_oppidx_by_freq);
@@ -779,29 +748,27 @@ unsigned int gpufreq_get_leakage_power(enum gpufreq_target target, unsigned int 
 		goto done;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_LEAKAGE_POWER;
 		send_msg.target = target;
 		send_msg.u.volt = volt;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			p_leakage = g_recv_msg.u.power;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
 	/* implement on AP */
 	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_lkg_pstack)
-		p_leakage = gpufreq_fp->get_lkg_pstack(volt);
+		p_leakage = gpufreq_fp->get_lkg_pstack(volt, 30);
 	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_lkg_pgpu)
-		p_leakage = gpufreq_fp->get_lkg_pgpu(volt);
+		p_leakage = gpufreq_fp->get_lkg_pgpu(volt, 30);
 	else
 		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, p_leakage[v=%d]: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		volt, p_leakage);
-
 	return p_leakage;
 }
 EXPORT_SYMBOL(gpufreq_get_leakage_power);
@@ -833,13 +800,29 @@ unsigned int gpufreq_get_dynamic_power(enum gpufreq_target target,
 		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, p_dynamic[f=%d, v=%d]: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		freq, volt, p_dynamic);
-
 	return p_dynamic;
 }
 EXPORT_SYMBOL(gpufreq_get_dynamic_power);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_get_cur_temperature
+ * Inputs             : -
+ * Outputs            : -
+ * Returns            : temper - Current temperature of GPU
+ * Description        : Query current temperature of GPU
+ ***********************************************************************************/
+int gpufreq_get_cur_temperature(void)
+{
+	int temper = -274;
+
+	if (g_shared_status)
+		temper = g_shared_status->temperature;
+	else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
+
+	return temper;
+}
+EXPORT_SYMBOL(gpufreq_get_cur_temperature);
 
 /***********************************************************************************
  * Function Name      : gpufreq_power_control
@@ -854,7 +837,6 @@ int gpufreq_power_control(enum gpufreq_power_state power)
 {
 	struct gpufreq_ipi_data send_msg = {};
 	int ret = GPUFREQ_SUCCESS;
-	unsigned int cur_gpu;
 
 	GPUFREQ_TRACE_START("power=%d", power);
 
@@ -864,8 +846,11 @@ int gpufreq_power_control(enum gpufreq_power_state power)
 		goto done;
 	}
 
+	raw_spin_lock_irqsave(&gpufreq_power_lock, g_pwr_irq_flags);
+
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_POWER_CONTROL;
 		send_msg.u.power_state = power;
 
@@ -873,7 +858,8 @@ int gpufreq_power_control(enum gpufreq_power_state power)
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
-		goto done;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		goto done_unlock;
 	}
 
 	/* implement on AP */
@@ -884,29 +870,74 @@ int gpufreq_power_control(enum gpufreq_power_state power)
 		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
 	}
 
-done:
-	/* control DFD */
-	gpufreq_config_dfd(power);
-
-	if (unlikely(ret < 0)) {
+done_unlock:
+	if (unlikely(ret < 0))
 		GPUFREQ_LOGE("fail to control power state: %s (%d)",
-			power ? "POWER_ON" : "POWER_OFF",
-			ret);
-		goto fail;
-	}
+			power ? "GPU_PWR_ON" : "GPU_PWR_OFF", ret);
 
-	if (power == POWER_ON) {
-		/* Notify the IPA about the GPU frequency change. */
-		cur_gpu = gpufreq_get_cur_freq(TARGET_GPU);
-		mtk_notify_gpu_freq_change(0, cur_gpu);
-	}
+	raw_spin_unlock_irqrestore(&gpufreq_power_lock, g_pwr_irq_flags);
 
-fail:
+done:
 	GPUFREQ_TRACE_END();
 
 	return ret;
 }
 EXPORT_SYMBOL(gpufreq_power_control);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_active_sleep_control
+ * Inputs             : power          - Target power state
+ * Outputs            : -
+ * Returns            : active_count   - Success
+ *                      GPUFREQ_EINVAL - Failure
+ *                      GPUFREQ_ENOENT - Null implementation
+ * Description        : Control runtime active-idle state of GPU
+ ***********************************************************************************/
+int gpufreq_active_sleep_control(enum gpufreq_power_state power)
+{
+	struct gpufreq_ipi_data send_msg = {};
+	int ret = GPUFREQ_SUCCESS;
+
+	GPUFREQ_TRACE_START("power=%d", power);
+
+	if (!gpufreq_active_sleep_ctrl_enable()) {
+		GPUFREQ_LOGD("active-idle control is disabled");
+		ret = GPUFREQ_SUCCESS;
+		goto done;
+	}
+
+	/* implement on EB */
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_ACTIVE_SLEEP_CONTROL;
+		send_msg.u.power_state = power;
+
+		if (!gpufreq_ipi_to_gpueb(send_msg))
+			ret = g_recv_msg.u.return_value;
+		else
+			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		goto done;
+	}
+
+	/* implement on AP */
+	if (gpufreq_fp && gpufreq_fp->active_sleep_control) {
+		ret = gpufreq_fp->active_sleep_control(power);
+	} else {
+		ret = GPUFREQ_ENOENT;
+		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+	}
+
+done:
+	if (unlikely(ret < 0))
+		GPUFREQ_LOGE("fail to control active-idle state: %s (%d)",
+			power ? "ACTIVE" : "IDLE", ret);
+
+	GPUFREQ_TRACE_END();
+
+	return ret;
+}
+EXPORT_SYMBOL(gpufreq_active_sleep_control);
 
 /***********************************************************************************
  * Function Name      : gpufreq_commit
@@ -923,7 +954,6 @@ int gpufreq_commit(enum gpufreq_target target, int oppidx)
 {
 	struct gpufreq_ipi_data send_msg = {};
 	int ret = GPUFREQ_SUCCESS;
-	unsigned int cur_gpu;
 
 	GPUFREQ_TRACE_START("target=%d, oppidx=%d", target, oppidx);
 
@@ -931,12 +961,9 @@ int gpufreq_commit(enum gpufreq_target target, int oppidx)
 	if (ret)
 		goto done;
 
-	GPUFREQ_LOGD("target: %s, oppidx: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		oppidx);
-
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_COMMIT;
 		send_msg.target = target;
 		send_msg.u.oppidx = oppidx;
@@ -945,6 +972,7 @@ int gpufreq_commit(enum gpufreq_target target, int oppidx)
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
@@ -957,23 +985,69 @@ int gpufreq_commit(enum gpufreq_target target, int oppidx)
 	}
 
 done:
-	if (unlikely(ret)) {
+	if (unlikely(ret))
 		GPUFREQ_LOGE("fail to commit %s OPP index: %d (%d)",
-			target == TARGET_STACK ? "STACK" : "GPU",
-			oppidx, ret);
-		goto fail;
-	}
+			target == TARGET_STACK ? "STACK" : "GPU", oppidx, ret);
 
-	/* Notify the IPA about the GPU frequency change. */
-	cur_gpu = gpufreq_get_cur_freq(TARGET_GPU);
-	mtk_notify_gpu_freq_change(0, cur_gpu);
-
-fail:
 	GPUFREQ_TRACE_END();
 
 	return ret;
 }
 EXPORT_SYMBOL(gpufreq_commit);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_dual_commit
+ * Inputs             : gpu_oppidx      - Working OPP index of GPU
+ *                      stack_oppidx    - Working OPP index of STACK
+ * Outputs            : -
+ * Returns            : GPUFREQ_SUCCESS - Success
+ *                      GPUFREQ_EINVAL  - Failure
+ *                      GPUFREQ_ENOENT  - Null implementation
+ * Description        : Commit DVFS request to both GPU & STACK with working OPP index
+ *                      It will be constrained by the limit recorded in GPU PPM
+ ***********************************************************************************/
+int gpufreq_dual_commit(int gpu_oppidx, int stack_oppidx)
+{
+	struct gpufreq_ipi_data send_msg = {};
+	int ret = GPUFREQ_SUCCESS;
+
+	GPUFREQ_TRACE_START("gpu_oppidx=%d, stack_oppidx=%d", gpu_oppidx, stack_oppidx);
+
+	/* implement on EB */
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_DUAL_COMMIT;
+		send_msg.u.dual_commit.gpu_oppidx = gpu_oppidx;
+		send_msg.u.dual_commit.stack_oppidx = stack_oppidx;
+
+		if (!gpufreq_ipi_to_gpueb(send_msg))
+			ret = g_recv_msg.u.return_value;
+		else
+			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		goto done;
+	}
+
+	/* implement on AP */
+	if (gpufreq_fp && gpufreq_fp->update_temperature)
+		gpufreq_fp->update_temperature();
+	if (gpuppm_fp && gpuppm_fp->limited_dual_commit)
+		ret = gpuppm_fp->limited_dual_commit(gpu_oppidx, stack_oppidx);
+	else {
+		ret = GPUFREQ_ENOENT;
+		GPUFREQ_LOGE("null gpuppm platform function pointer (ENOENT)");
+	}
+
+done:
+	if (unlikely(ret))
+		GPUFREQ_LOGE("fail to commit GPU/STACK OPP index: %d/%d (%d)",
+			gpu_oppidx, stack_oppidx, ret);
+
+	GPUFREQ_TRACE_END();
+
+	return ret;
+}
+EXPORT_SYMBOL(gpufreq_dual_commit);
 
 /***********************************************************************************
  * Function Name      : gpufreq_set_limit
@@ -1001,28 +1075,26 @@ int gpufreq_set_limit(enum gpufreq_target target,
 	if (ret)
 		goto done;
 
-	GPUFREQ_LOGD("target: %s, limiter: %d, ceiling_info: %d, floor_info: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		limiter, ceiling_info, floor_info);
-
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_SET_LIMIT;
 		send_msg.target = target;
-		send_msg.u.setlimit.limiter = limiter;
-		send_msg.u.setlimit.ceiling_info = ceiling_info;
-		send_msg.u.setlimit.floor_info = floor_info;
+		send_msg.u.set_limit.limiter = limiter;
+		send_msg.u.set_limit.ceiling_info = ceiling_info;
+		send_msg.u.set_limit.floor_info = floor_info;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
 	/* implement on AP */
 	if (gpuppm_fp && gpuppm_fp->set_limit)
-		ret = gpuppm_fp->set_limit(target, limiter, ceiling_info, floor_info);
+		ret = gpuppm_fp->set_limit(target, limiter, ceiling_info, floor_info, true);
 	else {
 		ret = GPUFREQ_ENOENT;
 		GPUFREQ_LOGE("null gpuppm platform function pointer (ENOENT)");
@@ -1050,7 +1122,6 @@ EXPORT_SYMBOL(gpufreq_set_limit);
  ***********************************************************************************/
 int gpufreq_get_cur_limit_idx(enum gpufreq_target target, enum gpuppm_limit_type limit)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	int limit_idx = -1;
 
 	if (gpufreq_validate_target(&target))
@@ -1061,38 +1132,15 @@ int gpufreq_get_cur_limit_idx(enum gpufreq_target target, enum gpuppm_limit_type
 		goto done;
 	}
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status) {
-			if (limit == GPUPPM_CEILING)
-				limit_idx = shared_status->cur_ceiling_stack;
-			else if (limit == GPUPPM_FLOOR)
-				limit_idx = shared_status->cur_floor_stack;
-		} else if (target == TARGET_GPU && shared_status) {
-			if (limit == GPUPPM_CEILING)
-				limit_idx = shared_status->cur_ceiling_gpu;
-			else if (limit == GPUPPM_FLOOR)
-				limit_idx = shared_status->cur_floor_gpu;
-		}
-		goto done;
-	}
-
-	/* implement on AP */
-	if (limit == GPUPPM_CEILING && gpuppm_fp && gpuppm_fp->get_ceiling)
-		limit_idx = gpuppm_fp->get_ceiling(target);
-	else if (limit == GPUPPM_FLOOR && gpuppm_fp && gpuppm_fp->get_floor)
-		limit_idx = gpuppm_fp->get_floor(target);
-	else
-		GPUFREQ_LOGE("null gpuppm platform function pointer (ENOENT)");
+	if (g_shared_status) {
+		if (limit == GPUPPM_CEILING)
+			limit_idx = g_shared_status->cur_ceiling;
+		else if (limit == GPUPPM_FLOOR)
+			limit_idx = g_shared_status->cur_floor;
+	} else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, current %s index: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		limit == GPUPPM_CEILING ? "ceiling" : "floor",
-		limit_idx);
-
 	return limit_idx;
 }
 EXPORT_SYMBOL(gpufreq_get_cur_limit_idx);
@@ -1107,7 +1155,6 @@ EXPORT_SYMBOL(gpufreq_get_cur_limit_idx);
  ***********************************************************************************/
 unsigned int gpufreq_get_cur_limiter(enum gpufreq_target target, enum gpuppm_limit_type limit)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	unsigned int limiter = 0;
 
 	if (gpufreq_validate_target(&target))
@@ -1118,38 +1165,15 @@ unsigned int gpufreq_get_cur_limiter(enum gpufreq_target target, enum gpuppm_lim
 		goto done;
 	}
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (target == TARGET_STACK && shared_status) {
-			if (limit == GPUPPM_CEILING)
-				limiter = shared_status->cur_c_limiter_stack;
-			else if (limit == GPUPPM_FLOOR)
-				limiter = shared_status->cur_f_limiter_stack;
-		} else if (target == TARGET_GPU && shared_status) {
-			if (limit == GPUPPM_CEILING)
-				limiter = shared_status->cur_c_limiter_gpu;
-			else if (limit == GPUPPM_FLOOR)
-				limiter = shared_status->cur_f_limiter_gpu;
-		}
-		goto done;
-	}
-
-	/* implement on AP */
-	if (limit == GPUPPM_CEILING && gpuppm_fp && gpuppm_fp->get_c_limiter)
-		limiter = gpuppm_fp->get_c_limiter(target);
-	else if (limit == GPUPPM_FLOOR && gpuppm_fp && gpuppm_fp->get_f_limiter)
-		limiter = gpuppm_fp->get_f_limiter(target);
-	else
-		GPUFREQ_LOGE("null gpuppm platform function pointer (ENOENT)");
+	if (g_shared_status) {
+		if (limit == GPUPPM_CEILING)
+			limiter = g_shared_status->cur_c_limiter;
+		else if (limit == GPUPPM_FLOOR)
+			limiter = g_shared_status->cur_f_limiter;
+	} else
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
-	GPUFREQ_LOGD("target: %s, current %s limiter: %d",
-		target == TARGET_STACK ? "STACK" : "GPU",
-		limit == GPUPPM_CEILING ? "ceiling" : "floor",
-		limiter);
-
 	return limiter;
 }
 EXPORT_SYMBOL(gpufreq_get_cur_limiter);
@@ -1199,107 +1223,78 @@ unsigned int gpufreq_get_core_num(void)
 EXPORT_SYMBOL(gpufreq_get_core_num);
 
 /***********************************************************************************
- * Function Name      : gpufreq_pdc_control
+ * Function Name      : gpufreq_pdca_config
  * Inputs             : power          - Target power state
  * Outputs            : -
  * Returns            : -
- * Description        : Manually control PDCv2 setting
+ * Description        : Manually control PDCA setting
  ***********************************************************************************/
-void gpufreq_pdc_control(enum gpufreq_power_state power)
+void gpufreq_pdca_config(enum gpufreq_power_state power)
 {
-	/* implement only on AP */
-	if (gpufreq_fp && gpufreq_fp->pdc_control)
-		gpufreq_fp->pdc_control(power);
-	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+	struct gpufreq_ipi_data send_msg = {};
+	int ret = GPUFREQ_SUCCESS;
+
+	/* implement on EB */
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_PDCA_CONFIG;
+		send_msg.u.power = power;
+
+		ret = gpufreq_ipi_to_gpueb(send_msg);
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+	/* implement on AP */
+	} else {
+		if (gpufreq_fp && gpufreq_fp->pdca_config)
+			gpufreq_fp->pdca_config(power);
+		else
+			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+	}
 }
-EXPORT_SYMBOL(gpufreq_pdc_control);
+EXPORT_SYMBOL(gpufreq_pdca_config);
 
 /***********************************************************************************
- * Function Name      : gpufreq_fake_spm_mtcmos_control
+ * Function Name      : gpufreq_fake_mtcmos_control
  * Inputs             : power          - Target power state
  * Outputs            : -
  * Returns            : -
  * Description        : Fake PWR_CON value of SPM MFG register
  ***********************************************************************************/
-void gpufreq_fake_spm_mtcmos_control(enum gpufreq_power_state power)
+void gpufreq_fake_mtcmos_control(enum gpufreq_power_state power)
 {
-	/* implement only on AP */
-	if (gpufreq_fp && gpufreq_fp->fake_spm_mtcmos_control)
-		gpufreq_fp->fake_spm_mtcmos_control(power);
-	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+	if (power == GPU_PWR_ON)
+		gpufreq_set_mfgsys_config(CONFIG_FAKE_MTCMOS_CTRL, FEAT_ENABLE);
+	else if (power == GPU_PWR_OFF)
+		gpufreq_set_mfgsys_config(CONFIG_FAKE_MTCMOS_CTRL, FEAT_DISABLE);
 }
-EXPORT_SYMBOL(gpufreq_fake_spm_mtcmos_control);
+EXPORT_SYMBOL(gpufreq_fake_mtcmos_control);
 
 /***********************************************************************************
- * Function Name      : gpufreq_get_debug_opp_info
+ * Function Name      : gpufreq_update_debug_opp_info
  * Description        : Only for GPUFREQ internal debug purpose
  ***********************************************************************************/
-struct gpufreq_debug_opp_info gpufreq_get_debug_opp_info(enum gpufreq_target target)
+int gpufreq_update_debug_opp_info(void)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
 	struct gpufreq_ipi_data send_msg = {};
-	struct gpufreq_debug_opp_info opp_info = {};
-
-	if (gpufreq_validate_target(&target))
-		goto done;
+	int ret = GPUFREQ_SUCCESS;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-		send_msg.cmd_id = CMD_GET_DEBUG_OPP_INFO;
-		send_msg.target = target;
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_UPDATE_DEBUG_OPP_INFO;
 
-		if (!gpufreq_ipi_to_gpueb(send_msg) && shared_status)
-			opp_info = shared_status->opp_info;
-		goto done;
+		ret = gpufreq_ipi_to_gpueb(send_msg);
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+	/* implement on AP */
+	} else {
+		if (gpufreq_fp && gpufreq_fp->update_debug_opp_info)
+			gpufreq_fp->update_debug_opp_info();
+		else {
+			ret = GPUFREQ_ENOENT;
+			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		}
 	}
 
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_debug_opp_info_stack)
-		opp_info = gpufreq_fp->get_debug_opp_info_stack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_debug_opp_info_gpu)
-		opp_info = gpufreq_fp->get_debug_opp_info_gpu();
-	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-
-done:
-	return opp_info;
-}
-
-/***********************************************************************************
- * Function Name      : gpufreq_get_debug_limit_info
- * Description        : Only for GPUFREQ internal debug purpose
- ***********************************************************************************/
-struct gpufreq_debug_limit_info gpufreq_get_debug_limit_info(enum gpufreq_target target)
-{
-	struct gpufreq_shared_status *shared_status = NULL;
-	struct gpufreq_ipi_data send_msg = {};
-	struct gpufreq_debug_limit_info limit_info = {};
-
-	if (gpufreq_validate_target(&target))
-		goto done;
-
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-		send_msg.cmd_id = CMD_GET_DEBUG_LIMIT_INFO;
-		send_msg.target = target;
-
-		if (!gpufreq_ipi_to_gpueb(send_msg) && shared_status)
-			limit_info = shared_status->limit_info;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (gpuppm_fp && gpuppm_fp->get_debug_limit_info)
-		limit_info = gpuppm_fp->get_debug_limit_info(target);
-	else
-		GPUFREQ_LOGE("null gpuppm platform function pointer (ENOENT)");
-
-done:
-	return limit_info;
+	return ret;
 }
 
 /***********************************************************************************
@@ -1308,109 +1303,22 @@ done:
  ***********************************************************************************/
 const struct gpufreq_opp_info *gpufreq_get_working_table(enum gpufreq_target target)
 {
-	struct gpufreq_ipi_data send_msg = {};
 	const struct gpufreq_opp_info *opp_table = NULL;
-	int ret = GPUFREQ_SUCCESS;
 
 	if (gpufreq_validate_target(&target))
 		goto done;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		send_msg.cmd_id = CMD_GET_WORKING_TABLE;
-		send_msg.target = target;
-
-		if (!gpufreq_ipi_to_gpueb(send_msg))
-			ret = g_recv_msg.u.return_value;
-		if (!ret)
-			opp_table = (struct gpufreq_opp_info *)(uintptr_t)g_debug_shared_mem_va;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_working_table_stack)
-		opp_table = gpufreq_fp->get_working_table_stack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_working_table_gpu)
-		opp_table = gpufreq_fp->get_working_table_gpu();
+	if (target == TARGET_STACK && g_shared_status)
+		opp_table = g_shared_status->working_table_stack;
+	else if (target == TARGET_GPU && g_shared_status)
+		opp_table = g_shared_status->working_table_gpu;
 	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		GPUFREQ_LOGE("null gpufreq shared memory (ENOENT)");
 
 done:
 	return opp_table;
 }
 EXPORT_SYMBOL(gpufreq_get_working_table);
-
-/***********************************************************************************
- * Function Name      : gpufreq_get_signed_table
- * Description        : Only for GPUFREQ internal debug purpose
- ***********************************************************************************/
-const struct gpufreq_opp_info *gpufreq_get_signed_table(enum gpufreq_target target)
-{
-	struct gpufreq_ipi_data send_msg = {};
-	const struct gpufreq_opp_info *opp_table = NULL;
-	int ret = GPUFREQ_SUCCESS;
-
-	if (gpufreq_validate_target(&target))
-		goto done;
-
-	/* implement on EB */
-	if (g_gpueb_support) {
-		send_msg.cmd_id = CMD_GET_SIGNED_TABLE;
-		send_msg.target = target;
-
-		if (!gpufreq_ipi_to_gpueb(send_msg))
-			ret = g_recv_msg.u.return_value;
-		if (!ret)
-			opp_table = (struct gpufreq_opp_info *)(uintptr_t)g_debug_shared_mem_va;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (target == TARGET_STACK && gpufreq_fp && gpufreq_fp->get_signed_table_stack)
-		opp_table = gpufreq_fp->get_signed_table_stack();
-	else if (target == TARGET_GPU && gpufreq_fp && gpufreq_fp->get_signed_table_gpu)
-		opp_table = gpufreq_fp->get_signed_table_gpu();
-	else
-		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-
-done:
-	return opp_table;
-}
-
-/***********************************************************************************
- * Function Name      : gpufreq_get_limit_table
- * Description        : Only for GPUFREQ internal debug purpose
- ***********************************************************************************/
-const struct gpuppm_limit_info *gpufreq_get_limit_table(enum gpufreq_target target)
-{
-	struct gpufreq_ipi_data send_msg = {};
-	const struct gpuppm_limit_info *limit_table = NULL;
-	int ret = GPUFREQ_SUCCESS;
-
-	if (gpufreq_validate_target(&target))
-		goto done;
-
-	/* implement on EB */
-	if (g_gpueb_support) {
-		send_msg.cmd_id = CMD_GET_LIMIT_TABLE;
-		send_msg.target = target;
-
-		if (!gpufreq_ipi_to_gpueb(send_msg))
-			ret = g_recv_msg.u.return_value;
-		if (!ret)
-			limit_table = (struct gpuppm_limit_info *)(uintptr_t)g_debug_shared_mem_va;
-		goto done;
-	}
-
-	/* implement on AP */
-	if (gpuppm_fp && gpuppm_fp->get_limit_table)
-		limit_table = gpuppm_fp->get_limit_table(target);
-	else
-		GPUFREQ_LOGE("null gpuppm platform function pointer (ENOENT)");
-
-done:
-	return limit_table;
-}
 
 /***********************************************************************************
  * Function Name      : gpufreq_switch_limit
@@ -1427,23 +1335,25 @@ int gpufreq_switch_limit(enum gpufreq_target target,
 		goto done;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_SWITCH_LIMIT;
 		send_msg.target = target;
-		send_msg.u.setlimit.limiter = limiter;
-		send_msg.u.setlimit.ceiling_info = c_enable;
-		send_msg.u.setlimit.floor_info = f_enable;
+		send_msg.u.set_limit.limiter = limiter;
+		send_msg.u.set_limit.ceiling_info = c_enable;
+		send_msg.u.set_limit.floor_info = f_enable;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
 	/* implement on AP */
 	if (gpuppm_fp && gpuppm_fp->switch_limit)
-		ret = gpuppm_fp->switch_limit(target, limiter, c_enable, f_enable);
+		ret = gpuppm_fp->switch_limit(target, limiter, c_enable, f_enable, true);
 	else {
 		ret = GPUFREQ_ENOENT;
 		GPUFREQ_LOGE("null gpuppm platform function pointer (ENOENT)");
@@ -1475,8 +1385,13 @@ int gpufreq_fix_target_oppidx(enum gpufreq_target target, int oppidx)
 	if (ret)
 		goto done;
 
+	/* notify DCS Policy */
+	if (ged_notify_dcs_fix_opp_fp)
+		ged_notify_dcs_fix_opp_fp(oppidx, oppidx);
+
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_FIX_TARGET_OPPIDX;
 		send_msg.target = target;
 		send_msg.u.oppidx = oppidx;
@@ -1485,6 +1400,7 @@ int gpufreq_fix_target_oppidx(enum gpufreq_target target, int oppidx)
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
@@ -1499,16 +1415,70 @@ int gpufreq_fix_target_oppidx(enum gpufreq_target target, int oppidx)
 	}
 
 done:
+	/* notify DVFS Policy */
+	if (likely(!ret) && ged_notify_gpu_fix_opp_fp)
+		ged_notify_gpu_fix_opp_fp(oppidx, oppidx);
+
 	if (unlikely(ret))
 		GPUFREQ_LOGE("fail to fix %s OPP index: %d (%d)",
-			target == TARGET_STACK ? "STACK" : "GPU",
-			oppidx, ret);
+			target == TARGET_STACK ? "STACK" : "GPU", oppidx, ret);
 
 	GPUFREQ_TRACE_END();
 
 	return ret;
 }
-EXPORT_SYMBOL(gpufreq_fix_target_oppidx);
+
+/***********************************************************************************
+ * Function Name      : gpufreq_fix_dual_target_oppidx
+ * Description        : Only for GPUFREQ internal debug purpose
+ ***********************************************************************************/
+int gpufreq_fix_dual_target_oppidx(int gpu_oppidx, int stack_oppidx)
+{
+	struct gpufreq_ipi_data send_msg = {};
+	int ret = GPUFREQ_SUCCESS;
+
+	GPUFREQ_TRACE_START("gpu_oppidx=%d, stack_oppidx=%d", gpu_oppidx, stack_oppidx);
+
+	/* notify DCS Policy */
+	if (ged_notify_dcs_fix_opp_fp)
+		ged_notify_dcs_fix_opp_fp(gpu_oppidx, stack_oppidx);
+
+	/* implement on EB */
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_FIX_DUAL_TARGET_OPPIDX;
+		send_msg.u.dual_commit.gpu_oppidx = gpu_oppidx;
+		send_msg.u.dual_commit.stack_oppidx = stack_oppidx;
+
+		if (!gpufreq_ipi_to_gpueb(send_msg))
+			ret = g_recv_msg.u.return_value;
+		else
+			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		goto done;
+	}
+
+	/* implement on AP */
+	if (gpufreq_fp && gpufreq_fp->fix_target_oppidx_dual)
+		ret = gpufreq_fp->fix_target_oppidx_dual(gpu_oppidx, stack_oppidx);
+	else {
+		ret = GPUFREQ_ENOENT;
+		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+	}
+
+done:
+	/* notify DVFS Policy */
+	if (likely(!ret) && ged_notify_gpu_fix_opp_fp)
+		ged_notify_gpu_fix_opp_fp(gpu_oppidx, stack_oppidx);
+
+	if (unlikely(ret))
+		GPUFREQ_LOGE("fail to fix GPU/STACK OPP index: %d/%d (%d)",
+			gpu_oppidx, stack_oppidx, ret);
+
+	GPUFREQ_TRACE_END();
+
+	return ret;
+}
 
 /***********************************************************************************
  * Function Name      : gpufreq_fix_custom_freq_volt
@@ -1527,7 +1497,8 @@ int gpufreq_fix_custom_freq_volt(enum gpufreq_target target,
 		goto done;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_FIX_CUSTOM_FREQ_VOLT;
 		send_msg.target = target;
 		send_msg.u.custom.freq = freq;
@@ -1537,6 +1508,7 @@ int gpufreq_fix_custom_freq_volt(enum gpufreq_target target,
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		goto done;
 	}
 
@@ -1551,10 +1523,13 @@ int gpufreq_fix_custom_freq_volt(enum gpufreq_target target,
 	}
 
 done:
+	/* notify DVFS Policy */
+	if (likely(!ret) && ged_notify_gpu_fix_freq_volt_fp)
+		ged_notify_gpu_fix_freq_volt_fp(freq, volt, freq, volt);
+
 	if (unlikely(ret))
-		GPUFREQ_LOGE("fail to fix %s freq: %d, volt: %d (%d)",
-			target == TARGET_STACK ? "STACK" : "GPU",
-			freq, volt, ret);
+		GPUFREQ_LOGE("fail to fix %s F(%d)/V(%d) (%d)",
+			target == TARGET_STACK ? "STACK" : "GPU", freq, volt, ret);
 
 	GPUFREQ_TRACE_END();
 
@@ -1562,86 +1537,78 @@ done:
 }
 
 /***********************************************************************************
- * Function Name      : gpufreq_set_stress_test
+ * Function Name      : gpufreq_fix_dual_custom_freq_volt
  * Description        : Only for GPUFREQ internal debug purpose
  ***********************************************************************************/
-int gpufreq_set_stress_test(unsigned int mode)
+int gpufreq_fix_dual_custom_freq_volt(unsigned int fgpu, unsigned int vgpu,
+	unsigned int fstack, unsigned int vstack)
 {
 	struct gpufreq_ipi_data send_msg = {};
 	int ret = GPUFREQ_SUCCESS;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		send_msg.cmd_id = CMD_SET_STRESS_TEST;
-		send_msg.u.mode = mode;
-
-		ret = gpufreq_ipi_to_gpueb(send_msg);
-	/* implement on AP */
-	} else {
-		if (gpufreq_fp && gpufreq_fp->set_stress_test)
-			gpufreq_fp->set_stress_test(mode);
-		else {
-			ret = GPUFREQ_ENOENT;
-			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-		}
-	}
-
-	return ret;
-}
-
-/***********************************************************************************
- * Function Name      : gpufreq_set_aging_mode
- * Description        : Only for GPUFREQ internal debug purpose
- ***********************************************************************************/
-int gpufreq_set_aging_mode(unsigned int mode)
-{
-	struct gpufreq_ipi_data send_msg = {};
-	int ret = GPUFREQ_SUCCESS;
+	GPUFREQ_TRACE_START("fgpu=%d, vgpu=%d, fstack=%d, vstack=%d", fgpu, vgpu, fstack, vstack);
 
 	/* implement on EB */
-	if (g_gpueb_support) {
-		send_msg.cmd_id = CMD_SET_AGING_MODE;
-		send_msg.u.mode = mode;
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_FIX_DUAL_CUSTOM_FREQ_VOLT;
+		send_msg.u.dual_custom.fgpu = fgpu;
+		send_msg.u.dual_custom.vgpu = vgpu;
+		send_msg.u.dual_custom.fstack = fstack;
+		send_msg.u.dual_custom.vstack = vstack;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
-	/* implement on AP */
-	} else {
-		if (gpufreq_fp && gpufreq_fp->set_aging_mode)
-			ret = gpufreq_fp->set_aging_mode(mode);
-		else {
-			ret = GPUFREQ_ENOENT;
-			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-		}
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		goto done;
 	}
+
+	/* implement on AP */
+	if (gpufreq_fp && gpufreq_fp->fix_custom_freq_volt_dual)
+		ret = gpufreq_fp->fix_custom_freq_volt_dual(fgpu, vgpu, fstack, vstack);
+	else {
+		ret = GPUFREQ_ENOENT;
+		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+	}
+
+done:
+	/* notify DVFS Policy */
+	if (likely(!ret) && ged_notify_gpu_fix_freq_volt_fp)
+		ged_notify_gpu_fix_freq_volt_fp(fgpu, vgpu, fstack, vstack);
 
 	if (unlikely(ret))
-		GPUFREQ_LOGE("fail to set aging mode: %d (%d)", mode, ret);
+		GPUFREQ_LOGE("fail to fix GPU F(%d)/V(%d), STACK F(%d)/V(%d) (%d)",
+			fgpu, vgpu, fstack, vstack, ret);
+
+	GPUFREQ_TRACE_END();
 
 	return ret;
 }
 
 /***********************************************************************************
- * Function Name      : gpufreq_set_gpm_mode
+ * Function Name      : gpufreq_set_mfgsys_config
  * Description        : Only for GPUFREQ internal debug purpose
  ***********************************************************************************/
-int gpufreq_set_gpm_mode(unsigned int mode)
+int gpufreq_set_mfgsys_config(enum gpufreq_config_target target, enum gpufreq_config_value val)
 {
 	struct gpufreq_ipi_data send_msg = {};
 	int ret = GPUFREQ_SUCCESS;
 
 	/* implement on EB */
-	if (g_gpueb_support) {
-		send_msg.cmd_id = CMD_SET_GPM_MODE;
-		send_msg.u.mode = mode;
+	if (g_gpueb_support && g_gpufreq_wrapper_ready && target < CONFIG_AP_IMPL_BOUNDARY) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_SET_MFGSYS_CONFIG;
+		send_msg.u.mfg_cfg.target = target;
+		send_msg.u.mfg_cfg.val = val;
 
 		ret = gpufreq_ipi_to_gpueb(send_msg);
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 	/* implement on AP */
 	} else {
-		if (gpufreq_fp && gpufreq_fp->set_gpm_mode)
-			gpufreq_fp->set_gpm_mode(mode);
+		if (gpufreq_fp && gpufreq_fp->set_mfgsys_config)
+			gpufreq_fp->set_mfgsys_config(target, val);
 		else {
 			ret = GPUFREQ_ENOENT;
 			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
@@ -1650,54 +1617,47 @@ int gpufreq_set_gpm_mode(unsigned int mode)
 
 	return ret;
 }
+EXPORT_SYMBOL(gpufreq_set_mfgsys_config);
 
 /***********************************************************************************
- * Function Name      : gpufreq_set_test_mode
- * Description        : Only for GPUFREQ internal debug purpose
+ * Function Name      : gpufreq_mssv_commit
+ * Description        : Only for GPUFREQ MSSV test purpose
  ***********************************************************************************/
-int gpufreq_set_test_mode(unsigned int mode)
+int gpufreq_mssv_commit(unsigned int target, unsigned int val)
 {
+#if GPUFREQ_MSSV_TEST_MODE
 	struct gpufreq_ipi_data send_msg = {};
 	int ret = GPUFREQ_SUCCESS;
 
-	/* implement on EB */
-	if (g_gpueb_support) {
-		send_msg.cmd_id = CMD_SET_TEST_MODE;
-		send_msg.u.mode = mode;
+	/* implement only on EB */
+	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+		send_msg.cmd_id = CMD_MSSV_COMMIT;
+		send_msg.u.mssv.target = target;
+		send_msg.u.mssv.val = val;
 
 		if (!gpufreq_ipi_to_gpueb(send_msg))
 			ret = g_recv_msg.u.return_value;
 		else
 			ret = GPUFREQ_EINVAL;
+		raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+	/* implement on AP */
+	} else {
+		if (gpufreq_fp && gpufreq_fp->mssv_commit)
+			ret = gpufreq_fp->mssv_commit(target, val);
+		else {
+			ret = GPUFREQ_ENOENT;
+			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+		}
 	}
 
 	return ret;
-}
+#else
+	GPUFREQ_UNREFERENCED(target);
+	GPUFREQ_UNREFERENCED(val);
 
-/***********************************************************************************
- * Function Name      : gpufreq_get_asensor_info
- * Description        : Only for GPUFREQ internal debug purpose
- ***********************************************************************************/
-struct gpufreq_asensor_info gpufreq_get_asensor_info(void)
-{
-	struct gpufreq_shared_status *shared_status = NULL;
-	struct gpufreq_asensor_info asensor_info = {};
-
-	/* implement on EB */
-	if (g_gpueb_support) {
-		shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-
-		if (shared_status)
-			asensor_info = shared_status->asensor_info;
-	/* implement on AP */
-	} else {
-		if (gpufreq_fp && gpufreq_fp->get_asensor_info)
-			asensor_info = gpufreq_fp->get_asensor_info();
-		else
-			GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
-	}
-
-	return asensor_info;
+	return GPUFREQ_EINVAL;
+#endif /* GPUFREQ_MSSV_TEST_MODE */
 }
 
 /***********************************************************************************
@@ -1714,14 +1674,17 @@ static int gpufreq_ipi_to_gpueb(struct gpufreq_ipi_data data)
 		goto done;
 	}
 
-	GPUFREQ_LOGD("channel: %d send IPI command: %s (%d)",
-		g_ipi_channel, gpufreq_ipi_cmd_name[data.cmd_id], data.cmd_id);
+	/* apply IPI magic */
+	data.magic = g_ipi_magic;
 
-	ret = mtk_ipi_send_compl(get_gpueb_ipidev(), g_ipi_channel, IPI_SEND_POLLING,
+	GPUFREQ_LOGD("channel: %d send IPI command: %s (%d)",
+		g_ipi_channel, GPUFREQ_IPI_CMD_STRING(data.cmd_id), data.cmd_id);
+
+	ret = mtk_ipi_send_compl_to_gpueb(g_ipi_channel, IPI_SEND_POLLING,
 		(void *)&data, GPUFREQ_IPI_DATA_LEN, IPI_TIMEOUT_MS);
 	if (unlikely(ret != IPI_ACTION_DONE)) {
-		GPUFREQ_LOGE("[ABORT] fail to send IPI command: %s (%d)",
-			gpufreq_ipi_cmd_name[data.cmd_id], ret);
+		GPUFREQ_LOGE("[ABORT] fail to send IPI channel: %d, command: %s (%d)",
+			g_ipi_channel, GPUFREQ_IPI_CMD_STRING(data.cmd_id), ret);
 		gpufreq_abort();
 		goto done;
 	}
@@ -1729,7 +1692,7 @@ static int gpufreq_ipi_to_gpueb(struct gpufreq_ipi_data data)
 	ret = GPUFREQ_SUCCESS;
 
 	GPUFREQ_LOGD("channel: %d receive IPI command: %s (%d)",
-		g_ipi_channel, gpufreq_ipi_cmd_name[g_recv_msg.cmd_id], g_recv_msg.cmd_id);
+		g_ipi_channel, GPUFREQ_IPI_CMD_STRING(g_recv_msg.cmd_id), g_recv_msg.cmd_id);
 
 done:
 	return ret;
@@ -1741,8 +1704,7 @@ done:
  ***********************************************************************************/
 static int gpufreq_validate_target(unsigned int *target)
 {
-	if (*target >= TARGET_INVALID || *target < 0 ||
-		(*target == TARGET_STACK && !g_dual_buck)) {
+	if (*target >= TARGET_INVALID || (*target == TARGET_STACK && !g_dual_buck)) {
 		GPUFREQ_LOGE("invalid OPP target: %d (EINVAL)", *target);
 		return GPUFREQ_EINVAL;
 	}
@@ -1758,34 +1720,48 @@ static int gpufreq_validate_target(unsigned int *target)
 }
 
 /***********************************************************************************
- * Function Name      : gpufreq_dump_dvfs_status
- * Description        : Dump DVFS status from shared memory
+ * Function Name      : gpufreq_dump_external_status
+ * Description        : Dump MFGSYS external debug info
  ***********************************************************************************/
-static void gpufreq_dump_dvfs_status(void)
+static void gpufreq_dump_external_status(char *log_buf, int *log_len, int log_size)
 {
-	struct gpufreq_shared_status *shared_status = NULL;
+	/* implement on AP */
+	if (gpufreq_fp && gpufreq_fp->dump_external_status)
+		gpufreq_fp->dump_external_status(log_buf, log_len, log_size);
+	else
+		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+}
 
-	shared_status = (struct gpufreq_shared_status *)(uintptr_t)g_status_shared_mem_va;
-	if (shared_status) {
-		GPUFREQ_LOGI("== [GPUFREQ DVFS STATUS: 0x%llx] ==", shared_status);
-		GPUFREQ_LOGI("GPU[%d] Freq: %d, Volt: %d, Vsram: %d",
-			shared_status->cur_oppidx_gpu, shared_status->cur_fgpu,
-			shared_status->cur_vgpu, shared_status->cur_vsram_gpu);
-		GPUFREQ_LOGI("STACK[%d] Freq: %d, Volt: %d, Vsram: %d",
-			shared_status->cur_oppidx_stack, shared_status->cur_fstack,
-			shared_status->cur_vstack, shared_status->cur_vsram_stack);
-		GPUFREQ_LOGI("GPU Ceiling/Floor: %d/%d, Limiter: %d/%d",
-			shared_status->cur_ceiling_gpu, shared_status->cur_floor_gpu,
-			shared_status->cur_c_limiter_gpu, shared_status->cur_f_limiter_gpu);
-		GPUFREQ_LOGI("STACK Ceiling/Floor: %d/%d, Limiter: %d/%d",
-			shared_status->cur_ceiling_stack, shared_status->cur_floor_stack,
-			shared_status->cur_c_limiter_stack, shared_status->cur_f_limiter_stack);
-		GPUFREQ_LOGI("Power Count: %d, Aging Enable: %d, AVS Enable: %d",
-			shared_status->power_count, shared_status->aging_enable,
-			shared_status->avs_enable);
-		GPUFREQ_LOGI("GPU_SB_Version: 0x%04x, GPU_PTP_Version: 0x%04x",
-			shared_status->sb_version, shared_status->ptp_version);
-	}
+/***********************************************************************************
+ * Function Name      : gpufreq_dump_internal_status
+ * Description        : Dump MFGSYS internal debug info, protected by power lock
+ ***********************************************************************************/
+static void gpufreq_dump_internal_status(char *log_buf, int *log_len, int log_size)
+{
+	/* implement on AP */
+	if (gpufreq_fp && gpufreq_fp->dump_internal_status) {
+		if (g_abort_state)
+			gpufreq_fp->dump_internal_status(log_buf, log_len, log_size);
+		else {
+			raw_spin_lock_irqsave(&gpufreq_power_lock, g_pwr_irq_flags);
+			gpufreq_fp->dump_internal_status(log_buf, log_len, log_size);
+			raw_spin_unlock_irqrestore(&gpufreq_power_lock, g_pwr_irq_flags);
+		}
+	} else
+		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
+}
+
+/***********************************************************************************
+ * Function Name      : gpufreq_dump_shared_status
+ * Description        : Dump info from shared memory
+ ***********************************************************************************/
+static void gpufreq_dump_shared_status(char *log_buf, int *log_len, int log_size)
+{
+	/* implement on AP */
+	if (gpufreq_fp && gpufreq_fp->dump_shared_status)
+		gpufreq_fp->dump_shared_status(log_buf, log_len, log_size);
+	else
+		GPUFREQ_LOGE("null gpufreq platform function pointer (ENOENT)");
 }
 
 /***********************************************************************************
@@ -1794,7 +1770,7 @@ static void gpufreq_dump_dvfs_status(void)
  ***********************************************************************************/
 static void gpufreq_abort(void)
 {
-	gpueb_dump_status();
+	g_abort_state = true;
 	gpufreq_dump_infra_status();
 
 #if GPUFREQ_FORCE_WDT_ENABLE
@@ -1804,42 +1780,24 @@ static void gpufreq_abort(void)
 #endif /* GPUFREQ_FORCE_WDT_ENABLE */
 }
 
-#if IS_ENABLED(CONFIG_MTK_BATTERY_OC_POWER_THROTTLING)
-static void gpufreq_batt_oc_callback(enum BATTERY_OC_LEVEL_TAG batt_oc_level)
+#if IS_ENABLED(CONFIG_DEVAPC_ARCH_MULTI)
+static bool gpufreq_devapc_vio_callback(void)
 {
-	int ret = GPUFREQ_SUCCESS;
+	gpufreq_set_mfgsys_config(CONFIG_DEVAPC_HANDLE, CONFIG_VAL_IGNORE);
 
-	ret = gpufreq_set_limit(TARGET_DEFAULT, LIMIT_BATT_OC, batt_oc_level, GPUPPM_KEEP_IDX);
-	if (unlikely(ret))
-		GPUFREQ_LOGE("fail to set LIMIT_BATT_OC limit level: %d (%d)",
-			batt_oc_level, ret);
+	return GPU_PWR_ON;
 }
-#endif /* CONFIG_MTK_BATTERY_OC_POWER_THROTTLING */
+#endif /* CONFIG_DEVAPC_ARCH_MULTI */
 
-#if IS_ENABLED(CONFIG_MTK_BATTERY_PERCENT_THROTTLING)
-static void gpufreq_batt_percent_callback(enum BATTERY_PERCENT_LEVEL_TAG batt_percent_level)
+#if IS_ENABLED(CONFIG_DEVAPC_ARCH_MULTI)
+static bool gpufreq_bus_tracker_vio_callback(int slave_type)
 {
-	int ret = GPUFREQ_SUCCESS;
+	if (gpufreq_fp && gpufreq_fp->bus_tracker_vio_handler)
+		return gpufreq_fp->bus_tracker_vio_handler();
 
-	ret = gpufreq_set_limit(TARGET_DEFAULT, LIMIT_BATT_PERCENT,
-		batt_percent_level, GPUPPM_KEEP_IDX);
-	if (unlikely(ret))
-		GPUFREQ_LOGE("fail to set LIMIT_BATT_PERCENT limit level: %d (%d)",
-			batt_percent_level, ret);
+	return false;
 }
-#endif /* CONFIG_MTK_BATTERY_PERCENT_THROTTLING */
-
-#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
-static void gpufreq_low_batt_callback(enum LOW_BATTERY_LEVEL_TAG low_batt_level)
-{
-	int ret = GPUFREQ_SUCCESS;
-
-	ret = gpufreq_set_limit(TARGET_DEFAULT, LIMIT_LOW_BATT, low_batt_level, GPUPPM_KEEP_IDX);
-	if (unlikely(ret))
-		GPUFREQ_LOGE("fail to set LIMIT_LOW_BATT limit level: %d (%d)",
-			low_batt_level, ret);
-}
-#endif /* CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING */
+#endif /* CONFIG_DEVAPC_ARCH_MULTI */
 
 static void gpufreq_init_external_callback(void)
 {
@@ -1864,18 +1822,11 @@ static void gpufreq_init_external_callback(void)
 	register_pbm_gpu_notify(&pbm_cb);
 #endif /* CONFIG_MTK_PBM */
 
-	/* register power throttling callback */
-#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
-	register_low_battery_notify(&gpufreq_low_batt_callback, LOW_BATTERY_PRIO_GPU);
-#endif /* CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING */
-
-#if IS_ENABLED(CONFIG_MTK_BATTERY_PERCENT_THROTTLING)
-	register_bp_thl_notify(&gpufreq_batt_percent_callback, BATTERY_PERCENT_PRIO_GPU);
-#endif /* CONFIG_MTK_BATTERY_PERCENT_THROTTLING */
-
-#if IS_ENABLED(CONFIG_MTK_BATTERY_OC_POWER_THROTTLING)
-	register_battery_oc_notify(&gpufreq_batt_oc_callback, BATTERY_OC_PRIO_GPU);
-#endif /* CONFIG_MTK_BATTERY_OC_POWER_THROTTLING */
+#if IS_ENABLED(CONFIG_DEVAPC_ARCH_MULTI)
+	register_devapc_power_callback(&devapc_cb_gpu);
+	register_devapc_power_callback(&devapc_cb_gpu1);
+	register_devapc_exception_callback(&bus_tracker_cb);
+#endif /* CONFIG_DEVAPC_ARCH_MULTI */
 }
 
 void gpufreq_register_gpufreq_fp(struct gpufreq_platform_fp *platform_fp)
@@ -1886,6 +1837,10 @@ void gpufreq_register_gpufreq_fp(struct gpufreq_platform_fp *platform_fp)
 	}
 
 	gpufreq_fp = platform_fp;
+
+	/* init shared status on AP side */
+	if (gpufreq_fp && gpufreq_fp->set_shared_status)
+		gpufreq_fp->set_shared_status(g_shared_status);
 }
 EXPORT_SYMBOL(gpufreq_register_gpufreq_fp);
 
@@ -1898,79 +1853,138 @@ void gpufreq_register_gpuppm_fp(struct gpuppm_platform_fp *platform_fp)
 
 	gpuppm_fp = platform_fp;
 
+	/* init shared status on AP side */
+	if (gpuppm_fp && gpuppm_fp->set_shared_status)
+		gpuppm_fp->set_shared_status(g_shared_status);
+
 	/* all platform & gpuppm impl is ready after gpuppm func pointer registration */
 	/* register external callback function at here */
 	gpufreq_init_external_callback();
 
 	/* init gpufreq debug */
-	gpufreq_debug_init(g_dual_buck, g_gpueb_support);
+	gpufreq_debug_init(g_dual_buck, g_gpueb_support, g_shared_status);
 
-	/* workaround to dump mt6983/mt6895 critical volt */
-	if (gpufreq_fp && gpufreq_fp->get_critical_volt)
-		gpufreq_fp->get_critical_volt(gpufreq_get_signed_table(TARGET_STACK));
+	g_gpufreq_platform_ready = true;
 }
 EXPORT_SYMBOL(gpufreq_register_gpuppm_fp);
 
+static int gpufreq_shared_memory_init(void)
+{
+	struct device_node *of_gpueb = NULL;
+	int ret = GPUFREQ_SUCCESS;
+	phys_addr_t gpueb_mem_pa = 0, gpueb_mem_va = 0, gpueb_mem_size = 0;
+	phys_addr_t gpufreq_mem_pa = 0, gpufreq_mem_va = 0;
+	unsigned int gpufreq_mem_size = 0;
+
+	/* get pre-allocated gpueb shared memory from dts */
+	of_gpueb = of_find_compatible_node(NULL, NULL, "mediatek,gpueb");
+	if (unlikely(!of_gpueb)) {
+		GPUFREQ_LOGE("fail to find gpueb of_node");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+
+	of_property_read_u64(of_gpueb, "gpueb_mem_addr", &gpueb_mem_pa);
+	if (unlikely(!gpueb_mem_pa)) {
+		GPUFREQ_LOGE("fail to get gpueb reserved memory physical address");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+
+	of_property_read_u64(of_gpueb, "gpueb_mem_size", &gpueb_mem_size);
+	if (unlikely(!gpueb_mem_size)) {
+		GPUFREQ_LOGE("fail to get gpueb reserved memory size");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+
+	/* Transfer physical addr to virtual addr */
+	gpueb_mem_va = (phys_addr_t)(size_t)ioremap_wc(gpueb_mem_pa, gpueb_mem_size);
+	if (unlikely(!gpueb_mem_va)) {
+		GPUFREQ_LOGE("fail to get gpueb reserved memory virtual address");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+
+	/* init gpufreq shared memory from gpueb shared memory */
+	of_property_read_u32_index(of_gpueb,
+		"gpueb-mem-table", GPUFREQ_MEM_TABLE_IDX, &gpufreq_mem_size);
+	if (unlikely(!gpufreq_mem_size)) {
+		GPUFREQ_LOGE("fail to get gpufreq reserved memory size");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+	/* gpufreq shared memory start from the beginning of gpueb's */
+	gpufreq_mem_pa = gpueb_mem_pa;
+	gpufreq_mem_va = gpueb_mem_va;
+
+	g_shared_status = (struct gpufreq_shared_status *)(uintptr_t)gpufreq_mem_va;
+	g_shared_mem_pa = gpufreq_mem_pa;
+	g_shared_mem_size = gpufreq_mem_size;
+
+	/* init to 0 */
+	memset((void *)gpufreq_mem_va, 0, gpufreq_mem_size);
+
+	GPUFREQ_LOGI("shared status memory: 0x%llx (phy_addr: 0x%llx, size: %u, used: %lu)",
+		(unsigned long long)g_shared_status, g_shared_mem_pa,
+		g_shared_mem_size, sizeof(struct gpufreq_shared_status));
+
+done:
+	return ret;
+}
+
 static int gpufreq_gpueb_init(void)
 {
-	struct gpufreq_ipi_data send_msg = {};
-	phys_addr_t shared_mem_pa = 0, shared_mem_va = 0, shared_mem_size = 0;
-	phys_addr_t status_shared_mem_pa = 0, status_shared_mem_size = 0;
-	phys_addr_t debug_shared_mem_pa = 0, debug_shared_mem_size = 0;
 	int ret = GPUFREQ_SUCCESS;
+	struct gpufreq_ipi_data send_msg = {};
+	void __iomem *gpueb_gpr_addr = NULL;
+
+	/* power on GPUEB */
+	ret = gpueb_ctrl(GHPM_ON, MFG1_OFF, SUSPEND_POWER_ON);
+	if (unlikely(ret)) {
+		GPUFREQ_LOGE("fail to power on GPUEB (%d)", ret);
+		gpufreq_abort();
+		goto done;
+	}
 
 	/* init ipi channel */
 	g_ipi_channel = gpueb_get_send_PIN_ID_by_name("IPI_ID_GPUFREQ");
 	if (unlikely(g_ipi_channel < 0)) {
-		GPUFREQ_LOGE("fail to get gpufreq IPI channel id (ENOENT)");
+		GPUFREQ_LOGE("fail to get gpufreq ipi channel id");
 		ret = GPUFREQ_ENOENT;
 		goto done;
 	}
 	mtk_ipi_register(get_gpueb_ipidev(), g_ipi_channel, NULL, NULL, (void *)&g_recv_msg);
 
-	/* init shared memory */
-	shared_mem_va = gpueb_get_reserve_mem_virt_by_name("MEM_ID_GPUFREQ");
-	if (!shared_mem_va) {
-		GPUFREQ_LOGE("fail to get gpufreq reserved memory virtual addr (ENOENT)");
-		ret = GPUFREQ_ENOENT;
-		goto done;
-	}
-	shared_mem_pa = gpueb_get_reserve_mem_phys_by_name("MEM_ID_GPUFREQ");
-	if (!shared_mem_pa) {
-		GPUFREQ_LOGE("fail to get gpufreq reserved memory physical addr (ENOENT)");
-		ret = GPUFREQ_ENOENT;
-		goto done;
-	}
-	shared_mem_size = gpueb_get_reserve_mem_size_by_name("MEM_ID_GPUFREQ");
-	if (!shared_mem_size) {
-		GPUFREQ_LOGE("fail to get gpufreq reserved memory size (ENOENT)");
-		ret = GPUFREQ_ENOENT;
-		goto done;
-	}
-
-	g_status_shared_mem_va = shared_mem_va;
-	status_shared_mem_pa = shared_mem_pa;
-	status_shared_mem_size = GPUFREQ_STATUS_MEM_SZ;
-
-	g_debug_shared_mem_va = shared_mem_va + GPUFREQ_STATUS_MEM_SZ;
-	debug_shared_mem_pa = shared_mem_pa + GPUFREQ_STATUS_MEM_SZ;
-	debug_shared_mem_size = shared_mem_size - GPUFREQ_STATUS_MEM_SZ;
-
-	send_msg.cmd_id = CMD_INIT_SHARED_MEM;
-	send_msg.u.addr.status_base = status_shared_mem_pa;
-	send_msg.u.addr.status_size = (uint32_t)status_shared_mem_size;
-	send_msg.u.addr.debug_base = debug_shared_mem_pa;
-	send_msg.u.addr.debug_size = (uint32_t)debug_shared_mem_size;
-	ret = gpufreq_ipi_to_gpueb(send_msg);
-	if (unlikely(ret)) {
-		GPUFREQ_LOGE("fail to init gpufreq shared memory (EINVAL)");
+	/* init ipi magic number */
+	gpueb_gpr_addr = gpueb_get_gpr_addr(GPUEB_SRAM_GPR13);
+	g_ipi_magic = readl(gpueb_gpr_addr);
+	if (unlikely(!g_ipi_magic)) {
+		GPUFREQ_LOGE("fail to init ipi magic number");
+		gpufreq_abort();
 		ret = GPUFREQ_EINVAL;
+		goto done;
 	}
+	writel(0x0, gpueb_gpr_addr);
 
-	GPUFREQ_LOGI("status shared memory phy_addr: 0x%llx, virt_addr: 0x%llx, size: 0x%x",
-		status_shared_mem_pa, g_status_shared_mem_va, status_shared_mem_size);
-	GPUFREQ_LOGI("debug shared memory phy_addr: 0x%llx, virt_addr: 0x%llx, size: 0x%x",
-		debug_shared_mem_pa, g_debug_shared_mem_va, debug_shared_mem_size);
+	/* init shared status on EB side */
+	raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
+	send_msg.magic = g_ipi_magic;
+	send_msg.cmd_id = CMD_INIT_SHARED_MEM;
+	send_msg.u.shared_mem.base = g_shared_mem_pa;
+	send_msg.u.shared_mem.size = g_shared_mem_size;
+	ret = gpufreq_ipi_to_gpueb(send_msg);
+	if (unlikely(ret))
+		GPUFREQ_LOGE("fail to init gpufreq shared memory");
+	raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
+
+	/* power off GPUEB */
+	ret = gpueb_ctrl(GHPM_OFF, MFG1_OFF, SUSPEND_POWER_OFF);
+	if (unlikely(ret)) {
+		GPUFREQ_LOGE("fail to power off GPUEB (%d)", ret);
+		gpufreq_abort();
+		goto done;
+	}
 
 done:
 	return ret;
@@ -1984,27 +1998,53 @@ static int gpufreq_wrapper_pdrv_probe(struct platform_device *pdev)
 	GPUFREQ_LOGI("start to probe gpufreq wrapper driver");
 
 	if (unlikely(!of_wrapper)) {
-		GPUFREQ_LOGE("fail to find gpufreq wrapper of_node (ENOENT)");
-		ret = GPUFREQ_ENOENT;
+		GPUFREQ_LOGE("fail to find gpufreq wrapper of_node, treat as bringup");
+		g_gpufreq_bringup = true;
 		goto done;
 	}
 
 	of_property_read_u32(of_wrapper, "dual-buck", &g_dual_buck);
 	of_property_read_u32(of_wrapper, "gpueb-support", &g_gpueb_support);
-	/* xaga 移植注：保持 EB 模式（与 gpufreq_mt6895.c 同步的决策，见彼处注释） */
+	of_property_read_u32(of_wrapper, "gpufreq-bringup", &g_gpufreq_bringup);
 
-	/* init gpueb setting if gpueb is enabled */
+	/* init spinlock */
+	raw_spin_lock_init(&gpufreq_ipi_lock);
+	raw_spin_lock_init(&gpufreq_power_lock);
+
+	/* keep probe successful but do nothing when bringup */
+	if (g_gpufreq_bringup) {
+		GPUFREQ_LOGI("skip gpufreq wrapper driver probe when bringup");
+		goto done;
+	}
+
+	/* ensure probe order */
+	if (!g_ghpm_ready) {
+		GPUFREQ_LOGE("ghpm has not been probed, defer gpufreq wrapper driver probe");
+		ret = -EPROBE_DEFER;
+		goto done;
+	}
+
+	/* init shared memory */
+	ret = gpufreq_shared_memory_init();
+	if (unlikely(ret)) {
+		GPUFREQ_LOGE("fail to init gpufreq shared memory (%d)", ret);
+		goto done;
+	}
+
+	/* init gpueb ipi setting */
 	if (g_gpueb_support) {
 		ret = gpufreq_gpueb_init();
 		if (unlikely(ret)) {
-			GPUFREQ_LOGE("fail to init gpueb IPI and shared memory (%d)", ret);
+			GPUFREQ_LOGE("fail to init gpueb ipi (%d)", ret);
 			goto done;
 		}
 	}
 
-	GPUFREQ_LOGI("gpufreq wrapper driver probe done, dual_buck: %s, gpueb: %s",
+	GPUFREQ_LOGI("gpufreq wrapper driver probe done, dual_buck: %s, gpueb_mode: %s",
 		g_dual_buck ? "true" : "false",
 		g_gpueb_support ? "on" : "off");
+
+	g_gpufreq_wrapper_ready = true;
 
 done:
 	return ret;

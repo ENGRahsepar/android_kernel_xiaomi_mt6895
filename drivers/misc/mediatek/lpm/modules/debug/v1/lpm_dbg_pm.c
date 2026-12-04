@@ -22,7 +22,7 @@ static int lpm_dbg_probe(struct platform_device *pdev)
 }
 
 #define LPM_KERNEL_SUSPEND "lpm-kernel-suspend"
-static int kernel_suspend_only;
+int kernel_suspend_only;
 static int lpm_dbg_suspend_noirq(struct device *dev)
 {
 	int ret = 0;
@@ -76,11 +76,10 @@ int lpm_dbg_pm_init(void)
 
 		of_property_read_u32(lpm_node, LPM_KERNEL_SUSPEND, &val);
 
-		if (val == 1) {
+		if (val == 1)
 			kernel_suspend_only = 1;
-		} else {
+		else
 			kernel_suspend_only = 0;
-		}
 
 		of_node_put(lpm_node);
 	}

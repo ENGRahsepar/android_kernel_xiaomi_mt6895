@@ -43,7 +43,7 @@ u64 cmdq_virtual_flag_from_scenario_default(enum CMDQ_SCENARIO_ENUM scn)
 		break;
 
 	default:
-		if (scn < 0 || scn >= CMDQ_MAX_SCENARIO_COUNT) {
+		if (scn >= CMDQ_MAX_SCENARIO_COUNT) {
 			/* Error status print */
 			CMDQ_ERR("Unknown scenario type %d\n", scn);
 		}
@@ -198,7 +198,7 @@ int cmdq_virtual_disp_thread(enum CMDQ_SCENARIO_ENUM scenario)
 	return CMDQ_INVALID_THREAD;
 }
 
-int cmdq_virtual_get_thread_index(enum CMDQ_SCENARIO_ENUM scenario,
+int cmdq_virtual_get_thread_index(u64 engine_flag, enum CMDQ_SCENARIO_ENUM scenario,
 	const bool secure)
 {
 	if (!secure)
@@ -213,6 +213,11 @@ int cmdq_virtual_get_thread_index(enum CMDQ_SCENARIO_ENUM scenario,
 	case CMDQ_SCENARIO_USER_SPACE:
 	case CMDQ_SCENARIO_DEBUG:
 	case CMDQ_SCENARIO_DEBUG_MDP:
+#if defined(ISP_GCE_M_SEC_SUPPORT)
+		/* CMDQ_MIN_SECURE_THREAD_ID */
+		if (engine_flag & cmdq_mdp_get_func()->mdpGetIspFlag())
+			return CMDQ_THREAD_SEC_ISP_2;
+#endif
 		/* because there is one input engine for MDP, reserve one
 		 * secure thread is enough
 		 */
@@ -315,17 +320,16 @@ const char *cmdq_virtual_parse_module_from_reg_addr(u32 reg_addr)
 #endif
 }
 
-ssize_t cmdq_virtual_print_status_clock(char *buf)
+ssize_t cmdq_virtual_print_status_clock(char *buf, size_t size)
 {
 	s32 length = 0;
 	char *pBuffer = buf;
 
 #ifdef CMDQ_PWR_AWARE
 	/* MT_CG_DISP0_MUTEX_32K is removed in this platform */
-	pBuffer += sprintf(pBuffer, "MT_CG_INFRA_GCE: %d\n",
+	pBuffer += snprintf(pBuffer, size,
+		"MT_CG_INFRA_GCE: %d\n\n",
 		cmdq_dev_gce_clock_is_enable());
-
-	pBuffer += sprintf(pBuffer, "\n");
 #endif
 
 	length = pBuffer - buf;

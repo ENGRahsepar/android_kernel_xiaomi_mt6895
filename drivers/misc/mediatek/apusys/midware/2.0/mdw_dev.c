@@ -6,37 +6,57 @@
 #include <linux/slab.h>
 
 #include "mdw_cmn.h"
+#include "mdw_cmd.h"
 
-int mdw_dev_init(struct mdw_device *mdev)
+
+static void mdw_dev_clear_cmd_func(struct work_struct *wk)
+{
+	struct mdw_device *mdev =
+		container_of(wk, struct mdw_device, c_wk);
+	struct mdw_cmd *c = NULL, *tmp = NULL;
+
+	mutex_lock(&mdev->c_mtx);
+	list_for_each_entry_safe(c, tmp, &mdev->d_cmds, d_node) {
+		list_del(&c->d_node);
+		mdw_cmd_delete(c);
+	}
+	mutex_unlock(&mdev->c_mtx);
+}
+
+int mdw_dev_init(struct device *dev, struct mdw_device *mdev)
 {
 	int ret = -ENODEV;
 
 	mdw_drv_info("mdw dev init type(%d-%u)\n",
 		mdev->driver_type, mdev->mdw_ver);
 
-	switch (mdev->driver_type) {
-	case MDW_DRIVER_TYPE_PLATFORM:
-		mdw_ap_set_func(mdev);
-		break;
-	case MDW_DRIVER_TYPE_RPMSG:
-		mdw_rv_set_func(mdev);
-		break;
-	default:
-		ret = -EINVAL;
-		break;
+	INIT_LIST_HEAD(&mdev->d_cmds);
+	mutex_init(&mdev->c_mtx);
+	INIT_WORK(&mdev->c_wk, &mdw_dev_clear_cmd_func);
+	mdev->base_fence_ctx = dma_fence_context_alloc(MDW_FENCE_MAX_RINGS);
+	mdev->num_fence_ctx = MDW_FENCE_MAX_RINGS;
+	mutex_init(&mdev->f_mtx);
+	mutex_init(&mdev->dtime_mtx);
+	mutex_init(&mdev->power_mtx);
+	mutex_init(&mdev->h_mtx);
+
+	mdev->plat_funcs = (struct mdw_plat_func *)of_device_get_match_data(dev);
+	if (!mdev->plat_funcs) {
+		pr_info("of_device_get_match_data fail\n");
+		return -EINVAL;
 	}
 
-	if (mdev->dev_funcs)
-		ret = mdev->dev_funcs->late_init(mdev);
+	if (mdev->plat_funcs)
+		ret = mdev->plat_funcs->late_init(mdev);
 
 	return ret;
 }
 
 void mdw_dev_deinit(struct mdw_device *mdev)
 {
-	if (mdev->dev_funcs) {
-		mdev->dev_funcs->late_deinit(mdev);
-		mdev->dev_funcs = NULL;
+	if (mdev->plat_funcs) {
+		mdev->plat_funcs->late_deinit(mdev);
+		mdev->plat_funcs = NULL;
 	}
 }
 
@@ -63,7 +83,7 @@ void mdw_dev_session_delete(struct mdw_fpriv *mpriv)
 }
 
 int mdw_dev_validation(struct mdw_fpriv *mpriv, uint32_t dtype,
-	struct apusys_cmdbuf *cbs, uint32_t num)
+	struct mdw_cmd *cmd, struct apusys_cmdbuf *cbs, uint32_t num)
 {
 	struct apusys_device *adev = NULL;
 	struct apusys_cmd_valid_handle v_hnd;
@@ -76,9 +96,13 @@ int mdw_dev_validation(struct mdw_fpriv *mpriv, uint32_t dtype,
 	v_hnd.cmdbufs = cbs;
 	v_hnd.num_cmdbufs = num;
 	v_hnd.session = mpriv;
+	v_hnd.cmd = cmd;
 	adev = mpriv->mdev->adevs[dtype];
-	if (adev)
+	if (adev) {
+		mutex_lock(&mpriv->mdev->mctl_mtx);
 		ret = adev->send_cmd(APUSYS_CMD_VALIDATE, &v_hnd, adev);
+		mutex_unlock(&mpriv->mdev->mctl_mtx);
+	}
 
 	return ret;
 }
@@ -92,7 +116,7 @@ int apusys_register_device(struct apusys_device *adev)
 		return -ENODEV;
 	}
 
-	if (!mdw_dev->dev_funcs) {
+	if (!mdw_dev->plat_funcs) {
 		pr_info("[apusys] apu mdw not inited\n");
 		return -ENODEV;
 	}
@@ -106,7 +130,7 @@ int apusys_register_device(struct apusys_device *adev)
 	if (!mdw_dev->adevs[type])
 		mdw_dev->adevs[type] = adev;
 
-	return mdw_dev->dev_funcs->register_device(adev);
+	return mdw_dev->plat_funcs->register_device(adev);
 }
 
 int apusys_unregister_device(struct apusys_device *adev)
@@ -116,10 +140,10 @@ int apusys_unregister_device(struct apusys_device *adev)
 		return -ENODEV;
 	}
 
-	if (!mdw_dev->dev_funcs) {
+	if (!mdw_dev->plat_funcs) {
 		pr_info("[apusys] apu mdw not inited\n");
 		return -ENODEV;
 	}
 
-	return mdw_dev->dev_funcs->unregister_device(adev);
+	return mdw_dev->plat_funcs->unregister_device(adev);
 }

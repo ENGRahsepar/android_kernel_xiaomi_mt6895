@@ -8,7 +8,7 @@
 #include <linux/slab.h>
 #include <linux/mutex.h>
 
-#include <mt-plat/mtk_gpu_utility.h>
+#include <mtk_gpu_utility.h>
 #include <mtk_gpufreq.h>
 
 unsigned int (*mtk_get_gpu_memory_usage_fp)(void) = NULL;
@@ -27,6 +27,21 @@ bool mtk_get_gpu_memory_usage(unsigned int *pMemUsage)
 }
 EXPORT_SYMBOL(mtk_get_gpu_memory_usage);
 
+size_t (*mtk_get_gpu_memory_pool_fp)(void) = NULL;
+EXPORT_SYMBOL(mtk_get_gpu_memory_pool_fp);
+
+bool mtk_get_gpu_memory_pool(size_t *pMemPool)
+{
+	if (mtk_get_gpu_memory_pool_fp != NULL) {
+		if (pMemPool) {
+			*pMemPool = mtk_get_gpu_memory_pool_fp();
+			return true;
+		}
+	}
+	return false;
+}
+EXPORT_SYMBOL(mtk_get_gpu_memory_pool);
+
 unsigned int (*mtk_get_gpu_loading_fp)(void) = NULL;
 EXPORT_SYMBOL(mtk_get_gpu_loading_fp);
 
@@ -41,6 +56,21 @@ bool mtk_get_gpu_loading(unsigned int *pLoading)
 	return false;
 }
 EXPORT_SYMBOL(mtk_get_gpu_loading);
+
+unsigned int (*mtk_get_gpu_loading_avg_fp)(void) = NULL;
+EXPORT_SYMBOL(mtk_get_gpu_loading_avg_fp);
+
+bool mtk_get_gpu_loading_avg(unsigned int *pLoading)
+{
+	if (mtk_get_gpu_loading_avg_fp != NULL) {
+		if (pLoading) {
+			*pLoading = mtk_get_gpu_loading_avg_fp();
+			return true;
+		}
+	}
+	return false;
+}
+EXPORT_SYMBOL(mtk_get_gpu_loading_avg);
 
 unsigned int (*mtk_get_gpu_block_fp)(void) = NULL;
 EXPORT_SYMBOL(mtk_get_gpu_block_fp);
@@ -567,7 +597,35 @@ bool mtk_get_dvfs_loading_mode(unsigned int *pui32LoadingMode)
 	return false;
 }
 EXPORT_SYMBOL(mtk_get_dvfs_loading_mode);
+/* ------------------------------------------------------------------------ */
+void (*mtk_dvfs_workload_mode_fp)(int i32WorkloadMode) = NULL;
+EXPORT_SYMBOL(mtk_dvfs_workload_mode_fp);
 
+bool mtk_dvfs_workload_mode(int i32WorkloadMode)
+{
+	if (mtk_dvfs_workload_mode_fp != NULL) {
+		mtk_dvfs_workload_mode_fp(i32WorkloadMode);
+		return true;
+	}
+	return false;
+}
+EXPORT_SYMBOL(mtk_dvfs_workload_mode);
+
+int (*mtk_get_dvfs_workload_mode_fp)(void) = NULL;
+EXPORT_SYMBOL(mtk_get_dvfs_workload_mode_fp);
+
+bool mtk_get_dvfs_workload_mode(unsigned int *pui32WorkloadMode)
+{
+	if ((mtk_get_dvfs_workload_mode_fp != NULL) &&
+		(pui32WorkloadMode != NULL)) {
+
+		*pui32WorkloadMode = mtk_get_dvfs_workload_mode_fp();
+		return true;
+	}
+	return false;
+}
+EXPORT_SYMBOL(mtk_get_dvfs_workload_mode);
+/* ------------------------------------------------------------------------ */
 void (*mtk_set_fastdvfs_mode_fp)(unsigned int u32Mode) = NULL;
 EXPORT_SYMBOL(mtk_set_fastdvfs_mode_fp);
 
@@ -581,22 +639,18 @@ bool mtk_set_fastdvfs_mode(unsigned int u32Mode)
 }
 EXPORT_SYMBOL(mtk_set_fastdvfs_mode);
 
-unsigned int (*mtk_get_fastdvfs_mode_fp)(void) = NULL;
+void (*mtk_get_fastdvfs_mode_fp)(void *ipi_data) = NULL;
 EXPORT_SYMBOL(mtk_get_fastdvfs_mode_fp);
 
-bool mtk_get_fastdvfs_mode(unsigned int *pui32Mode)
+bool mtk_get_fastdvfs_mode(void *ipi_data)
 {
-	if (pui32Mode == NULL)
-		return false;
 
 	if ((mtk_get_fastdvfs_mode_fp != NULL) &&
-		(pui32Mode != NULL)) {
-
-		*pui32Mode = mtk_get_fastdvfs_mode_fp();
+		(ipi_data != NULL)) {
+		mtk_get_fastdvfs_mode_fp(ipi_data);
 		return true;
 	}
 
-	*pui32Mode = 0;
 	return false;
 }
 EXPORT_SYMBOL(mtk_get_fastdvfs_mode);
@@ -660,6 +714,36 @@ bool mtk_set_gpu_idle(unsigned int val)
 }
 EXPORT_SYMBOL(mtk_set_gpu_idle);
 
+/* ----------------------------get system timer--------------------------------- */
+
+u64 (*mtk_get_system_timer_fp)(void) = NULL;
+EXPORT_SYMBOL(mtk_get_system_timer_fp);
+
+bool mtk_get_system_timer(u64 *psys_timer)
+{
+	if (mtk_get_system_timer_fp != NULL) {
+		if (psys_timer) {
+			*psys_timer = mtk_get_system_timer_fp();
+			return true;
+		}
+	}
+	return false;
+}
+EXPORT_SYMBOL(mtk_get_system_timer);
+
+/* -----------------------------adaptive power notify--------------------------------- */
+
+bool (*mtk_adaptive_power_notify_fp)(void) = NULL;
+EXPORT_SYMBOL(mtk_adaptive_power_notify_fp);
+
+bool mtk_adaptive_power_notify(void)
+{
+	if (mtk_adaptive_power_notify_fp != NULL)
+		return mtk_adaptive_power_notify_fp();
+	return false;
+
+}
+EXPORT_SYMBOL(mtk_adaptive_power_notify);
 
 /* ----------------------gpufreq change notify fp-------------------------- */
 void (*mtk_notify_gpu_freq_change_fp)(u32 clk_idx, u32 gpufreq) = NULL;
@@ -687,7 +771,6 @@ void mtk_gpu_fence_debug_dump(int fd, int pid, int type, int timeouts)
 		mtk_gpu_fence_debug_dump_fp(fd, pid, type, timeouts);
 }
 EXPORT_SYMBOL(mtk_gpu_fence_debug_dump);
-
 static int mtk_gpu_hal_init(void)
 {
 	/*Do Nothing*/
@@ -706,3 +789,4 @@ module_exit(mtk_gpu_hal_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("MediaTek GPU HAL");
 MODULE_AUTHOR("MediaTek Inc.");
+

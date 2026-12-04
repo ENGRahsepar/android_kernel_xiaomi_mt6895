@@ -117,14 +117,13 @@ static void lcm_panel_get_data(struct lcm *ctx)
 }
 #endif
 
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
 static struct regulator *disp_bias_pos;
 static struct regulator *disp_bias_neg;
-
+static int regulator_inited;
 
 static int lcm_panel_bias_regulator_init(void)
 {
-	static int regulator_inited;
 	int ret = 0;
 
 	if (regulator_inited)
@@ -148,6 +147,16 @@ static int lcm_panel_bias_regulator_init(void)
 	regulator_inited = 1;
 	return ret; /* must be 0 */
 
+}
+
+static void lcm_panel_bias_regulator_deinit(void)
+{
+	/* please only put regulator once in a driver */
+	regulator_put(disp_bias_pos);
+
+	regulator_put(disp_bias_neg);
+
+	regulator_inited = 0;
 }
 
 static int lcm_panel_bias_enable(void)
@@ -198,6 +207,9 @@ static int lcm_panel_bias_disable(void)
 	if (ret < 0)
 		pr_err("disable regulator disp_bias_pos fail, ret = %d\n", ret);
 	retval |= ret;
+
+	if (retval == 0)
+		lcm_panel_bias_regulator_deinit();
 
 	return retval;
 }
@@ -459,7 +471,7 @@ static int lcm_unprepare(struct drm_panel *panel)
 
 	ctx->error = 0;
 	ctx->prepared = false;
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
 	lcm_panel_bias_disable();
 #else
 	ctx->reset_gpio =
@@ -509,7 +521,7 @@ static int lcm_prepare(struct drm_panel *panel)
 	if (ctx->prepared)
 		return 0;
 
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
 	lcm_panel_bias_enable();
 #else
 	if (ctx->gate_ic == 0) {
@@ -809,7 +821,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO
-			 | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+			 | MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 			 | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ret = of_property_read_u32(dev->of_node, "gate-ic", &value);
@@ -876,7 +888,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -891,7 +903,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id lcm_of_match[] = {

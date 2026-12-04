@@ -5,6 +5,7 @@
 #include <linux/interrupt.h>
 #include <linux/mfd/mt6368/registers.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -20,6 +21,7 @@
 #define MT6368_REGULATOR_MODE_FCCM	1
 #define MT6368_REGULATOR_MODE_LP	2
 #define MT6368_REGULATOR_MODE_ULP	3
+#define MT6368_LDO_LINEAR_ENABLE	0
 
 #define DEFAULT_DELAY_MS		10
 
@@ -81,6 +83,7 @@ struct mt6368_regulator_info {
 	.modeset_mask = BIT(modeset_bit),			\
 }
 
+#if MT6368_LDO_LINEAR_ENABLE
 #define MT6368_LDO_LINEAR(_name, min, max, step, volt_ranges,	\
 			  _enable_reg, en_bit, _vsel_reg,	\
 			  _vsel_mask, _lp_mode_reg, lp_bit)	\
@@ -106,6 +109,7 @@ struct mt6368_regulator_info {
 	.lp_mode_reg = _lp_mode_reg,				\
 	.lp_mode_mask = BIT(lp_bit),				\
 }
+#endif
 
 #define MT6368_LDO(_name, _volt_table, _enable_reg, en_bit,	\
 		   _vsel_reg, _vsel_mask, _vocal_reg,		\
@@ -187,14 +191,29 @@ static const unsigned int ldo_volt_table4[] = {
 	2700000, 2800000, 2900000, 3000000, 3100000, 3300000, 3400000, 3500000,
 };
 
+static const unsigned int ldo_volt_table5[] = {
+	550000, 600000, 650000, 700000, 750000, 800000, 900000, 950000,
+	1000000, 1050000, 1100000, 1150000, 1700000, 1750000, 1800000, 1850000,
+};
+
 static int mt6368_buck_enable(struct regulator_dev *rdev)
 {
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only")) {
+		dev_info(&rdev->dev, "[%s]: set %s regulator-read-only, no enable\n",
+			 __func__, rdev->desc->name);
+		return 0;
+	}
 	return regmap_write(rdev->regmap, rdev->desc->enable_reg + SET_OFFSET,
 			    rdev->desc->enable_mask);
 }
 
 static int mt6368_buck_disable(struct regulator_dev *rdev)
 {
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only")) {
+		dev_info(&rdev->dev, "[%s]: set %s regulator-read-only, no disable\n",
+			 __func__, rdev->desc->name);
+		return 0;
+	}
 	return regmap_write(rdev->regmap, rdev->desc->enable_reg + CLR_OFFSET,
 			    rdev->desc->enable_mask);
 }
@@ -357,6 +376,7 @@ static const struct regulator_ops mt6368_buck_ops = {
 	.get_mode = mt6368_regulator_get_mode,
 };
 
+#if MT6368_LDO_LINEAR_ENABLE
 static const struct regulator_ops mt6368_volt_range_ops = {
 	.list_voltage = regulator_list_voltage_linear_range,
 	.map_voltage = regulator_map_voltage_linear_range,
@@ -369,6 +389,7 @@ static const struct regulator_ops mt6368_volt_range_ops = {
 	.set_mode = mt6368_regulator_set_mode,
 	.get_mode = mt6368_regulator_get_mode,
 };
+#endif
 
 static const struct regulator_ops mt6368_volt_table_ops = {
 	.list_voltage = regulator_list_voltage_table,
@@ -465,6 +486,14 @@ static struct mt6368_regulator_info mt6368_regulators[] = {
 		    MT6368_PMIC_RG_BUCK_VPA_LP_SHIFT,
 		    MT6368_PMIC_RG_VPA_MODESET_ADDR,
 		    MT6368_PMIC_RG_VPA_MODESET_SHIFT),
+	MT6368_LDO(VMDDQ, ldo_volt_table5,
+		   MT6368_PMIC_RG_LDO_VMDDQ_EN_ADDR, MT6368_PMIC_RG_LDO_VMDDQ_EN_SHIFT,
+		   MT6368_PMIC_RG_VMDDQ_VOSEL_ADDR,
+		   MT6368_PMIC_RG_VMDDQ_VOSEL_MASK,
+		   MT6368_PMIC_RG_VMDDQ_VOCAL_ADDR,
+		   MT6368_PMIC_RG_VMDDQ_VOCAL_MASK,
+		   MT6368_PMIC_RG_LDO_VMDDQ_LP_ADDR,
+		   MT6368_PMIC_RG_LDO_VMDDQ_LP_SHIFT),
 	MT6368_LDO(VUSB, ldo_volt_table1,
 		   MT6368_PMIC_RG_LDO_VUSB_EN_ADDR, MT6368_PMIC_RG_LDO_VUSB_EN_SHIFT,
 		   MT6368_PMIC_RG_VUSB_VOSEL_ADDR,
@@ -626,7 +655,6 @@ static int mt6368_of_parse_cb(struct device_node *np,
 					   &info->oc_irq_enable_delay_ms);
 		if (ret || !info->oc_irq_enable_delay_ms)
 			info->oc_irq_enable_delay_ms = DEFAULT_DELAY_MS;
-		INIT_DELAYED_WORK(&info->oc_work, mt6368_oc_irq_enable_work);
 	}
 	return 0;
 }
@@ -643,6 +671,7 @@ static int mt6368_regulator_probe(struct platform_device *pdev)
 	for (i = 0; i < MT6368_MAX_REGULATOR; i++) {
 		info = &mt6368_regulators[i];
 		info->irq = platform_get_irq_byname_optional(pdev, info->desc.name);
+		info->oc_irq_enable_delay_ms = DEFAULT_DELAY_MS;
 		config.driver_data = info;
 
 		rdev = devm_regulator_register(&pdev->dev, &info->desc, &config);
@@ -655,6 +684,7 @@ static int mt6368_regulator_probe(struct platform_device *pdev)
 
 		if (info->irq <= 0)
 			continue;
+		INIT_DELAYED_WORK(&info->oc_work, mt6368_oc_irq_enable_work);
 		ret = devm_request_threaded_irq(&pdev->dev, info->irq, NULL,
 						mt6368_oc_irq,
 						IRQF_TRIGGER_HIGH,

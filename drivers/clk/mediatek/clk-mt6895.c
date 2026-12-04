@@ -13,9 +13,9 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
-#include "clk-mtk.h"
-#include "clk-mux.h"
-#include "clk-gate.h"
+#include "clk-mtk-mtk.h"
+#include "clk-mux-mtk.h"
+#include "clk-gate-mtk.h"
 
 #include <dt-bindings/clock/mt6895-clk.h>
 
@@ -2870,7 +2870,7 @@ static int clk_mt6895_pll_registration(enum subsys_id id,
 	pr_notice("%s init begin\n", __func__);
 #endif
 
-	if (id < 0 || id >= PLL_SYS_NUM) {
+	if (id >= PLL_SYS_NUM) {
 		pr_notice("%s init invalid id(%d)\n", __func__, id);
 		return 0;
 	}
@@ -3103,3 +3103,4 @@ static void __exit clk_mt6895_exit(void)
 arch_initcall(clk_mt6895_init);
 module_exit(clk_mt6895_exit);
 MODULE_LICENSE("GPL");
+

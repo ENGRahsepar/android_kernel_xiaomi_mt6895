@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (C) 2022 XiaoMi, Inc.
+ *
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ */
 #ifndef __XIAOMI__TOUCH_H
 #define __XIAOMI__TOUCH_H
 #include <linux/device.h>

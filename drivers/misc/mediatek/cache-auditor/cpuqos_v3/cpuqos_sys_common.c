@@ -13,20 +13,24 @@
 #include <linux/seq_file.h>
 #include <linux/energy_model.h>
 #include <linux/topology.h>
-#include <trace/hooks/topology.h>
+#include <linux/sched/topology.h>
 #include <trace/events/sched.h>
 #include <trace/hooks/sched.h>
 #include <linux/cpu.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/sched/cputime.h>
 #include <sched/sched.h>
 #include "cpuqos_sys_common.h"
 
 #define CREATE_TRACE_POINTS
 
 static struct attribute *cpuqos_attrs[] = {
-	&show_cpuqos_status_attr.attr,
-	&set_cache_size_attr.attr,
+	&trace_enable_attr.attr,
+	&boot_complete_attr.attr,
+	&show_L3m_status_attr.attr,
+	&resource_pct_attr.attr,
+	&show_group_partition_attr.attr,
 	NULL,
 };
 
@@ -38,9 +42,14 @@ static struct kobject *kobj;
 int init_cpuqos_common_sysfs(void)
 {
 	int ret = 0;
+	struct device *dev_root;
+
+	dev_root = bus_get_dev_root(&cpu_subsys);
+	if (!dev_root)
+		return -ENOMEM;
 
 	kobj = kobject_create_and_add("cpuqos",
-				&cpu_subsys.dev_root->kobj);
+				&dev_root->kobj);
 	if (!kobj) {
 		pr_info("cpuqos folder create failed\n");
 		return -ENOMEM;

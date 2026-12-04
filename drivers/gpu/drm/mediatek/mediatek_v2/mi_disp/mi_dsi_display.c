@@ -4,7 +4,8 @@
  * Copyright (C) 2020 XiaoMi, Inc.
  */
 
-#define pr_fmt(fmt)	"mi-dsi-display:[%s] " fmt, __func__
+//#define pr_fmt(fmt)	"mi-dsi-display:[%s] " fmt, __func__
+#define pr_fmt(fmt) "[mi-dsi-display]" fmt
 
 #include <linux/list.h>
 #include <linux/of.h>
@@ -19,10 +20,44 @@
 #include <drm/drm_crtc.h>
 #include <drm/drm_connector.h>
 #include <uapi/drm/mi_disp.h>
+#include "mtk_dsi.h"
 
 #include "mi_dsi_panel.h"
 #include "mi_disp_print.h"
 //static atomic64_t g_param = ATOMIC64_INIT(0);
+
+struct mtk_dsi * mi_get_primary_dsi_display(void)
+{
+	struct disp_feature *df = mi_get_disp_feature();
+	struct disp_display *dd_ptr = NULL;
+	struct mtk_dsi *dsi = NULL;
+
+	if (df) {
+		dd_ptr = &df->d_display[MI_DISP_PRIMARY];
+		if (dd_ptr->display && dd_ptr->intf_type == MI_INTF_DSI) {
+			dsi = (struct mtk_dsi *)dd_ptr->display;
+			return dsi;
+		} else {
+			return NULL;
+		}
+	} else {
+		return NULL;
+	}
+}
+EXPORT_SYMBOL(mi_get_primary_dsi_display);
+
+int mi_get_disp_id(const char *display_type)
+{
+	if (!strncmp(display_type, "primary", 7))
+		return MI_DISP_PRIMARY;
+	else
+		return MI_DISP_SECONDARY;
+}
+
+static inline struct lcm *panel_to_lcm(struct drm_panel *panel)
+{
+	return container_of(panel, struct lcm, panel);
+}
 
 int mi_dsi_display_set_disp_param(void *display,
 			struct disp_feature_ctl *ctl)
@@ -123,6 +158,17 @@ int mi_dsi_display_read_dsi_cmd(struct dsi_cmd_rw_ctl *ctl)
 	return 0;
 }
 
+ssize_t mi_dsi_display_led_i2c_setbacklight(void *display, unsigned int backlight)
+{
+	struct mtk_dsi *dsi = (struct mtk_dsi *)display;
+	if (!dsi) {
+		DISP_ERROR("Invalid display ptr\n");
+		return -EINVAL;
+	}
+
+	return led_i2c_set_backlight(dsi, backlight);
+}
+
 ssize_t mi_dsi_display_write_led_i2c_reg(void *display,
 			char *buf, size_t count)
 {
@@ -169,6 +215,18 @@ ssize_t mi_dsi_display_read_wp_info(void *display,
 	}
 	return mi_dsi_panel_get_wp_info(dsi_display, buf, size);
 }
+
+ssize_t mi_dsi_display_read_sn_info(void *display,
+			char *buf, size_t size)
+{
+	struct mtk_dsi *dsi_display = (struct mtk_dsi *)display;
+	if (!dsi_display) {
+		pr_err("%s: dsi_display is NULL\n", __func__);
+		return -EINVAL;
+	}
+	return mi_dsi_panel_get_sn_info(dsi_display, buf, size);
+}
+
 
 ssize_t mi_dsi_display_read_grayscale_info(void *display,
 			char *buf, size_t size)
@@ -246,6 +304,20 @@ int mi_dsi_display_get_brightness(void *display,
 				brightness);
 }
 
+int mi_dsi_display_set_fp_unlock_state(void *display,
+			u32 fp_unlock_value)
+{
+	struct mtk_dsi *dsi_display = (struct mtk_dsi *)display;
+
+	if (!dsi_display) {
+		DISP_ERROR("Invalid display ptr\n");
+		return -EINVAL;
+	}
+
+	return mi_dsi_panel_set_fp_unlock_state(dsi_display,
+				fp_unlock_value);
+}
+
 int mi_dsi_display_set_brightness_clone(void *display,
 			u32 brightness_clone)
 {
@@ -300,12 +372,10 @@ int mi_dsi_display_get_factory_max_brightness(void *display,
 			u32 *max_brightness_clone)
 {
 	struct mtk_dsi *dsi_display = (struct mtk_dsi *)display;
-
 	if (!dsi_display) {
 		DISP_ERROR("Invalid display ptr\n");
 		return -EINVAL;
 	}
-
 	*max_brightness_clone = dsi_display->mi_cfg.factory_max_brightness;
 	return 0;
 }
@@ -369,4 +439,20 @@ void mi_dsi_display_wakeup_pending_doze_work(void *display)
 	}
 
 	return;
+}
+
+int mi_dsi_display_set_count_info(void *display,
+			struct disp_count_info *count_info)
+{
+	struct mtk_dsi *dsi_display = (struct mtk_dsi *)display;
+	int ret = 0;
+
+	if (!dsi_display) {
+		DISP_ERROR("Invalid display ptr\n");
+		return -EINVAL;
+	}
+
+	ret = mi_dsi_panel_set_count_info(dsi_display, count_info);
+
+	return ret;
 }

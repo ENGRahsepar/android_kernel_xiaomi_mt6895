@@ -9,6 +9,7 @@
 #define DFT_TAG "[CONNADP]"
 #include "connectivity_build_in_adapter.h"
 
+#include <linux/sched/cputime.h>
 #include <kernel/sched/sched.h>
 
 /*device tree mode*/
@@ -38,6 +39,7 @@
 #include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
 #include <sdio_ops.h>
+#include <asm/stacktrace.h>
 
 
 #ifdef CONFIG_ARCH_MT6570
@@ -68,11 +70,7 @@ struct connsys_state_info g_connsys_state_info;
 
 void connectivity_export_show_stack(struct task_struct *tsk, unsigned long *sp)
 {
-#ifdef CFG_CONNADP_BUILD_IN
-	show_stack(tsk, sp);
-#else
-	pr_info("%s not support in connadp.ko\n", __func__);
-#endif
+	dump_backtrace(NULL, tsk, KERN_DEFAULT);
 }
 EXPORT_SYMBOL(connectivity_export_show_stack);
 
@@ -90,9 +88,9 @@ EXPORT_SYMBOL(connectivity_export_tracing_record_cmdline);
 
 void connectivity_export_conap_scp_init(unsigned int chip_info, phys_addr_t emi_phy_addr)
 {
-	pr_info("[%s] [%x][%x] [%x][%x]", __func__,
-				chip_info, emi_phy_addr,
-				g_connsys_state_info.chip_info, g_connsys_state_info.emi_phy_addr);
+	pr_info("[%s] [%x][%pa] [%x][%pa]", __func__,
+				chip_info, &emi_phy_addr,
+				g_connsys_state_info.chip_info, &g_connsys_state_info.emi_phy_addr);
 
 	mutex_lock(&conn_state_notify_mutex);
 	g_connsys_state_info.chip_info = chip_info;
@@ -110,10 +108,87 @@ void connectivity_export_conap_scp_deinit(void)
 
 	mutex_lock(&conn_state_notify_mutex);
 	blocking_notifier_call_chain(&conn_state_notifier_list, 0, NULL);
+	memset(&g_connsys_state_info, 0, sizeof(g_connsys_state_info));
 	mutex_unlock(&conn_state_notify_mutex);
 }
 EXPORT_SYMBOL(connectivity_export_conap_scp_deinit);
 
+void connectivity_export_conap_scp_state_change(enum conn_event_type type)
+{
+	pr_info("[%s] type=[%d]", __func__, type);
+	mutex_lock(&conn_state_notify_mutex);
+	blocking_notifier_call_chain(&conn_state_notifier_list, type, NULL);
+	mutex_unlock(&conn_state_notify_mutex);
+}
+EXPORT_SYMBOL(connectivity_export_conap_scp_state_change);
+
+/* DFD support */
+static int (*g_conap_scp_cmd_handler)(uint8_t drv_type, uint32_t cmd, uint32_t param);
+
+void connectivity_register_cmd_handler(int (*cmd_hdlr)(uint8_t drv_type, uint32_t cmd, uint32_t param))
+{
+	g_conap_scp_cmd_handler = cmd_hdlr;
+}
+EXPORT_SYMBOL(connectivity_register_cmd_handler);
+
+void connectivity_unregister_cmd_handler(void)
+{
+	g_conap_scp_cmd_handler = NULL;
+}
+EXPORT_SYMBOL(connectivity_unregister_cmd_handler);
+
+void connectivity_export_conap_scp_trigger_cmd(enum conn_hif_dbg_drv_type drv_type,
+						enum conn_hif_dbg_cmd cmd, int param)
+{
+#if 0
+	if (g_conap_scp_cmd_handler)
+		(*g_conap_scp_cmd_handler)(drv_type, cmd, param);
+#endif
+}
+EXPORT_SYMBOL(connectivity_export_conap_scp_trigger_cmd);
+
+
+/* ++ DFD support ++ */
+struct conap_dfd_handler g_conap_scp_dfd_handler;
+void connectivity_register_dfd_handler(struct conap_dfd_handler *hdlr)
+{
+	if (hdlr == NULL)
+		return;
+	memcpy(&g_conap_scp_dfd_handler, hdlr, sizeof(struct conap_dfd_handler));
+}
+EXPORT_SYMBOL(connectivity_register_dfd_handler);
+
+void connectivity_unregister_dfd_handler(void)
+{
+	memcpy(&g_conap_scp_dfd_handler, 0, sizeof(struct conap_dfd_handler));
+}
+EXPORT_SYMBOL(connectivity_unregister_dfd_handler);
+
+int connectivity_export_conap_scp_trigger_dfd_cmd(uint8_t drv_type,
+					uint32_t reserved_param0, uint32_t reserved_param1)
+{
+	if (g_conap_scp_dfd_handler.cmd_hdlr)
+		return (*g_conap_scp_dfd_handler.cmd_hdlr)(drv_type, reserved_param0, reserved_param1);
+	return 0;
+}
+EXPORT_SYMBOL(connectivity_export_conap_scp_trigger_dfd_cmd);
+
+int connectivity_export_conap_scp_clr_dfd_buffer(void)
+{
+	if (g_conap_scp_dfd_handler.clr_buf_hdlr)
+		return (*g_conap_scp_dfd_handler.clr_buf_hdlr)();
+	return 0;
+}
+EXPORT_SYMBOL(connectivity_export_conap_scp_clr_dfd_buffer);
+
+int connectivity_export_conap_get_dfd_value_info(phys_addr_t *addr, uint32_t *size)
+{
+	if (g_conap_scp_dfd_handler.clr_buf_hdlr)
+		return (*g_conap_scp_dfd_handler.clr_buf_hdlr)();
+	return 0;
+}
+EXPORT_SYMBOL(connectivity_export_conap_get_dfd_value_info);
+/* -- DFD support -- */
 
 void connectivity_register_state_notifier(struct notifier_block *nb)
 {
@@ -124,7 +199,7 @@ void connectivity_register_state_notifier(struct notifier_block *nb)
 				g_connsys_state_info.chip_info);
 
 	if (g_connsys_state_info.chip_info != 0)
-		nb->notifier_call(nb, 1, NULL);
+		nb->notifier_call(nb, 1, &g_connsys_state_info);
 	mutex_unlock(&conn_state_notify_mutex);
 }
 EXPORT_SYMBOL(connectivity_register_state_notifier);
@@ -240,7 +315,6 @@ EXPORT_SYMBOL(connectivity_export_dump_gpio_info);
 
 void connectivity_export_dump_thread_state(const char *name)
 {
-#ifdef CFG_CONNADP_BUILD_IN
 	static const char stat_nam[] = TASK_STATE_TO_CHAR_STR;
 	struct task_struct *p;
 	int cpu;
@@ -261,7 +335,7 @@ void connectivity_export_dump_thread_state(const char *name)
 
 		if (strncmp(p->comm, name, strlen(name)) != 0)
 			continue;
-		state = p->state;
+		state = p->__state;
 		cpu = task_cpu(p);
 		rq = cpu_rq(cpu);
 		curr = rq->curr;
@@ -271,20 +345,19 @@ void connectivity_export_dump_thread_state(const char *name)
 		pr_info("%d:%-15.15s %c", p->pid, p->comm,
 			state < sizeof(stat_nam) - 1 ? stat_nam[state] : '?');
 		pr_info("cpu=%d on_cpu=%d ", cpu, p->on_cpu);
-		show_stack(p, NULL);
+		dump_backtrace(NULL, p, KERN_DEFAULT);
+#if IS_ENABLED(CONFIG_ARM64)
+		pr_info("CPU%d curr=%d:%-15.15s preempt_count=0x%llx", cpu,
+#else
 		pr_info("CPU%d curr=%d:%-15.15s preempt_count=0x%x", cpu,
+#endif
 			curr->pid, curr->comm, ti->preempt_count);
-
 		if (state == TASK_RUNNING && curr != p)
-			show_stack(curr, NULL);
+			dump_backtrace(NULL, curr, KERN_DEFAULT);
 
 		break;
 	}
 	rcu_read_unlock();
-
-#else
-	pr_info("%s not support in connadp.ko\n", __func__);
-#endif
 }
 EXPORT_SYMBOL(connectivity_export_dump_thread_state);
 

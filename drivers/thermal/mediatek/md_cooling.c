@@ -14,7 +14,7 @@
 #include <linux/thermal.h>
 #include <linux/types.h>
 #include <mtk_ccci_common.h>
-#include "../thermal_core.h"
+#include "thermal_core.h"
 #include "md_cooling.h"
 #include "thermal_trace.h"
 
@@ -46,7 +46,7 @@ enum md_cooling_status get_md_cooling_status(void)
 	if (!mdc)
 		return MD_OFF;
 
-	md_state = exec_ccci_kern_func_by_md_id(0, ID_GET_MD_STATE, NULL, 0);
+	md_state = exec_ccci_kern_func(ID_GET_MD_STATE, NULL, 0);
 	if (md_state == MD_STATE_INVALID || md_state == MD_STATE_EXCEPTION) {
 		pr_warn("Invalid MD state(%d)!\n", md_state);
 		cur_status = MD_OFF;
@@ -64,7 +64,7 @@ int send_throttle_msg(unsigned int msg)
 	int ret;
 
 	mutex_lock(&send_tmc_msg_lock);
-	ret = exec_ccci_kern_func_by_md_id(MD_SYS1, ID_THROTTLING_CFG, (char *)&msg, 4);
+	ret = exec_ccci_kern_func(ID_THROTTLING_CFG, (char *)&msg, 4);
 	mutex_unlock(&send_tmc_msg_lock);
 
 	if (ret)
@@ -338,6 +338,7 @@ static const struct md_cooling_platform_data md_cooling_pdata = {
 };
 
 static const struct of_device_id md_cooling_of_match[] = {
+	{ .compatible = "mediatek,mt6295-md-cooler", },
 	{ .compatible = "mediatek,mt6297-md-cooler", },
 	{ .compatible = "mediatek,mt6298-md-cooler", },
 	{},
@@ -354,12 +355,20 @@ static int init_md_cooling_device(struct device *dev, struct device_node *np, in
 {
 	struct thermal_cooling_device *cdev;
 	struct md_cooling_device *md_cdev;
+	int offset, size;
 
 	md_cdev = devm_kzalloc(dev, sizeof(*md_cdev), GFP_KERNEL);
 	if (!md_cdev)
 		return -ENOMEM;
 
-	strncpy(md_cdev->name, np->name, strlen(np->name));
+	size = sizeof(md_cdev->name);
+	offset = snprintf(md_cdev->name, size, "%s",np->name);
+
+	if (offset < 0)
+		goto init_fail;
+	if (offset >= size)
+		goto init_fail;
+
 	md_cdev->pa_id = id;
 	md_cdev->target_state = MD_COOLING_UNLIMITED_STATE;
 	md_cdev->dev = dev;
@@ -456,7 +465,7 @@ static int md_cooling_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int md_cooling_remove(struct platform_device *pdev)
+static void md_cooling_remove(struct platform_device *pdev)
 {
 	struct list_head *pos, *next;
 	struct md_cooling_device *md_cdev;
@@ -474,8 +483,6 @@ static int md_cooling_remove(struct platform_device *pdev)
 	mutex_unlock(&md_cdev_list_lock);
 
 	platform_set_drvdata(pdev, NULL);
-
-	return 0;
 }
 
 static struct platform_driver md_cooling_driver = {

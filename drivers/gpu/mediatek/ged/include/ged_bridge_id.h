@@ -17,6 +17,15 @@ struct GED_BRIDGE_PACKAGE {
 	int32_t i32OutBufferSize;
 };
 
+struct GED_BRIDGE_PACKAGE_32 {
+	uint32_t ui32FunctionID;
+	int32_t i32Size;
+	uint32_t ui32ParamIn;
+	int32_t i32InBufferSize;
+	uint32_t ui32ParamOut;
+	int32_t i32OutBufferSize;
+};
+
 #define GPU_TUNER_BUF_NAME_LEN 128
 
 /*****************************************************************************
@@ -29,6 +38,7 @@ struct GED_BRIDGE_PACKAGE {
 #define GED_IOW(INDEX)   _IOW(GED_MAGIC, INDEX, struct GED_BRIDGE_PACKAGE)
 #define GED_IOR(INDEX)   _IOR(GED_MAGIC, INDEX, struct GED_BRIDGE_PACKAGE)
 #define GED_IOWR(INDEX)  _IOWR(GED_MAGIC, INDEX, struct GED_BRIDGE_PACKAGE)
+#define GED_IOWR_32(INDEX)  _IOWR(GED_MAGIC, INDEX, struct GED_BRIDGE_PACKAGE_32)
 #define GED_GET_BRIDGE_ID(X)  _IOC_NR(X)
 
 /******************************************************************************
@@ -51,6 +61,7 @@ struct GED_BRIDGE_PACKAGE {
 #define GED_BRIDGE_COMMAND_HINT_FORCE_MDP     14
 #define GED_BRIDGE_COMMAND_QUERY_DVFS_FREQ_PRED   15
 #define GED_BRIDGE_COMMAND_QUERY_GPU_DVFS_INFO    16
+#define GED_BRIDGE_COMMAND_HINT_FRAME_INFO    17
 
 #define GED_BRIDGE_COMMAND_GE_ALLOC           100
 #define GED_BRIDGE_COMMAND_GE_GET             101
@@ -97,6 +108,8 @@ struct GED_BRIDGE_PACKAGE {
 	GED_IOWR(GED_BRIDGE_COMMAND_QUERY_DVFS_FREQ_PRED)
 #define GED_BRIDGE_IO_QUERY_GPU_DVFS_INFO \
 	GED_IOWR(GED_BRIDGE_COMMAND_QUERY_GPU_DVFS_INFO)
+#define GED_BRIDGE_IO_HINT_FRAME_INFO \
+	GED_IOWR(GED_BRIDGE_COMMAND_HINT_FRAME_INFO)
 
 #define GED_BRIDGE_IO_GE_ALLOC \
 	GED_IOWR(GED_BRIDGE_COMMAND_GE_ALLOC)
@@ -386,6 +399,37 @@ struct GED_BRIDGE_OUT_QUERY_GPU_DVFS_INFO {
 	int target_fps_margin;
 	int eara_fps_margin;
 	int gpu_time;
+};
+
+/******************************************************************************
+ *  HINT FRAME_INFO
+ ******************************************************************************/
+struct GED_BRIDGE_IN_HINT_FRAME_INFO {
+	uint64_t BBQ_id;
+	int32_t target_fps;
+	int32_t target_fps_margin;
+	int32_t enable;
+	uint32_t cmd;
+	int32_t pid;
+	int32_t tid;
+	uint64_t core;
+	bool	 by_mask;
+	int32_t reserved1;
+	int32_t reserved2;
+	int32_t reserved3;
+	int32_t reserved4;
+};
+
+struct GED_BRIDGE_OUT_HINT_FRAME_INFO {
+	GED_ERROR eError;
+	int32_t mainHead_fps_v;
+	int32_t mainHead_fps_gpu;
+	uint64_t mainHead_BQ_ID;
+};
+
+enum {
+	GED_FRAME_INFO_TARGET_FPS,
+	GED_FRAME_INFO_MC,
 };
 
 /*****************************************************************************

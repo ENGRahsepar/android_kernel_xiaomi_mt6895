@@ -71,11 +71,12 @@ struct audio_buffer {
 
 struct audio_hw_buffer {
 	struct audio_buffer aud_buffer;
-	int hw_buffer;
-	int audio_memiftype;   /*DL 1,2,3 */
-	int irq_num; /* irq with this hw buffer */
-	int memory_type; /* sram,dram */
-	int ignore_irq;
+	char hw_buffer;
+	char audio_memiftype;   /*DL 1,2,3 */
+	char irq_num; /* irq with this hw buffer */
+	char memory_type; /* sram,dram */
+	int counter;
+	char ignore_irq;
 };
 
 struct audiohw_buffer_ops {
@@ -239,7 +240,7 @@ int set_audiobuffer_attribute(struct audio_hw_buffer *audio_buf,
 void RingBuf_copyFromUserLinear(struct RingBuf *RingBuf1, void __user *buf,
 				unsigned int count);
 
-void ringbuf_copyto_user_linear(void __user *buf, struct RingBuf *RingBuf1,
+void ringbuf_copyto_user_linear(struct iov_iter *buf, struct RingBuf *RingBuf1,
 			  unsigned int count);
 #endif
 

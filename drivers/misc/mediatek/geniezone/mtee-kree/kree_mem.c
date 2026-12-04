@@ -19,9 +19,11 @@
 #include <kree/mem.h>
 #include <kree/system.h>
 #include <tz_cross/ta_mem.h>
+#include <linux/dma-buf.h>
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/mutex.h>
+
 
 #define EACH_MAP_ENTRY_SIZE sizeof(struct KREE_SHM_RUNLENGTH_ENTRY)
 
@@ -33,8 +35,7 @@
 #define KREE_INFO(fmt...) pr_info("[KREE_MEM]" fmt)
 #define KREE_ERR(fmt...) pr_info("[KREE_MEM][ERR]" fmt)
 
-DEFINE_MUTEX(shared_mem_mutex_trusty);
-DEFINE_MUTEX(shared_mem_mutex_nebula);
+DEFINE_MUTEX(shmem_mutex);
 DEFINE_MUTEX(chmem_mutex);
 
 /*only for code separation, don't update*/
@@ -45,19 +46,86 @@ DEFINE_MUTEX(chmem_mutex);
 /******/
 
 #if API_sharedMem
-static void add_shm_list_node(struct KREE_SHM_RUNLENGTH_LIST **tail,
+static DEFINE_IDR(shm_idr);
+static DEFINE_MUTEX(shm_idr_lock);
+
+void release_shmtracker_resources(struct shm_tracker *tracker)
+{
+	if (!tracker)
+		return;
+
+	if (!(tracker->is_page)) {
+		if (tracker->dmabuf_info.dbuf) {
+			if (tracker->dmabuf_info.sgt) {
+				dma_buf_unmap_attachment(tracker->dmabuf_info.attach,
+										tracker->dmabuf_info.sgt,
+										DMA_BIDIRECTIONAL);
+			}
+			if (tracker->dmabuf_info.attach) {
+				dma_buf_detach(tracker->dmabuf_info.dbuf,
+								tracker->dmabuf_info.attach);
+			}
+			dma_buf_put(tracker->dmabuf_info.dbuf);
+		}
+	}
+
+	kvfree(tracker);
+}
+EXPORT_SYMBOL(release_shmtracker_resources);
+
+void unregister_shm_by_handle(uint32_t shm_handle)
+{
+	struct shm_tracker *tracker;
+
+	mutex_lock(&shm_idr_lock);
+	tracker = idr_find(&shm_idr, shm_handle);
+	if (tracker)
+		idr_remove(&shm_idr, shm_handle);
+	mutex_unlock(&shm_idr_lock);
+
+	if (tracker)
+		release_shmtracker_resources(tracker);
+	else
+		KREE_ERR("Attempted to unregister an invalid handle: %u\n", shm_handle);
+}
+EXPORT_SYMBOL(unregister_shm_by_handle);
+TZ_RESULT register_shm_tracker(struct shm_tracker *tracker, uint32_t shm_handle)
+{
+	int idr_ret = 0;
+
+	if (!tracker)
+		return TZ_RESULT_ERROR_BAD_PARAMETERS;
+
+	tracker->handle = shm_handle;
+
+	mutex_lock(&shm_idr_lock);
+	idr_ret = idr_alloc(&shm_idr, tracker, tracker->handle, tracker->handle + 1, GFP_KERNEL);
+	mutex_unlock(&shm_idr_lock);
+	if (idr_ret != (tracker->handle)) {
+		KREE_ERR("Failed to store tracker for handle %u in IDR, error %d\n", tracker->handle, idr_ret);
+		return TZ_RESULT_ERROR_ITEM_NOT_FOUND;
+	}
+	return TZ_RESULT_SUCCESS;
+}
+EXPORT_SYMBOL(register_shm_tracker);
+
+static TZ_RESULT add_shm_list_node(struct KREE_SHM_RUNLENGTH_LIST **tail,
 	uint64_t start, uint32_t size)
 {
-	struct KREE_SHM_RUNLENGTH_LIST *mylist;
+	TZ_RESULT ret = TZ_RESULT_ERROR_GENERIC;
+	struct KREE_SHM_RUNLENGTH_LIST *mylist = NULL;
 
-	if (!tail)
-		return;
+	if (!tail) {
+		ret = TZ_RESULT_ERROR_BAD_PARAMETERS;
+		goto end;
+	}
 
 	/* add a record */
 	mylist = kmalloc(sizeof(*mylist), GFP_KERNEL);
 	if (!mylist) {
 		KREE_ERR("[%s] kmalloc failed!\n", __func__);
-		return;
+		ret = TZ_RESULT_ERROR_OUT_OF_MEMORY;
+		goto end;
 	}
 	mylist->entry.low = (uint32_t) (start & (0x00000000ffffffff));
 	mylist->entry.high = (uint32_t) (start >> 32);
@@ -65,11 +133,17 @@ static void add_shm_list_node(struct KREE_SHM_RUNLENGTH_LIST **tail,
 	mylist->next = NULL;
 	(*tail)->next = mylist;
 	(*tail) = mylist;
+
+	ret = TZ_RESULT_SUCCESS;
+
+end:
+	return ret;
 }
 
 static struct KREE_SHM_RUNLENGTH_ENTRY *shmem_param_run_length_encoding(
 	int numOfPA, int *runLeng_arySize, int64_t *ary)
 {
+	TZ_RESULT tz_ret = TZ_RESULT_ERROR_GENERIC;
 	int arySize = numOfPA + 1;
 	int i = 0;
 	int64_t start;
@@ -106,7 +180,9 @@ static struct KREE_SHM_RUNLENGTH_ENTRY *shmem_param_run_length_encoding(
 			if ((next - now) == (1 * PAGE_SIZE)) {
 				size++;
 			} else {
-				add_shm_list_node(&tail, start, size);
+				tz_ret = add_shm_list_node(&tail, start, size);
+				if (unlikely(tz_ret != TZ_RESULT_SUCCESS))
+					break;
 				size = 1;	/* reset */
 				xx++;
 			}
@@ -116,21 +192,47 @@ static struct KREE_SHM_RUNLENGTH_ENTRY *shmem_param_run_length_encoding(
 			if ((ary[i] - start + (1 * PAGE_SIZE))
 				== (size * PAGE_SIZE)) {
 
-				add_shm_list_node(&tail, start, size);
+				tz_ret = add_shm_list_node(&tail, start, size);
+				if (unlikely(tz_ret != TZ_RESULT_SUCCESS))
+					break;
 				size = 1;	/* reset */
 				xx++;
 			}
 		}
 	}
 
+	if (unlikely(tz_ret != TZ_RESULT_SUCCESS)) {
+		KREE_ERR("[%s] runLengAry creation failed, tz_ret = %d\n",
+				__func__, tz_ret);
+		if (head->next) {
+			curr = head->next;
+			while (curr) {
+				tail = curr;
+				curr = curr->next;
+				kfree(tail);
+			}
+		}
+		kfree(head);
+		return runLengAry; // runLengAry == NULL
+	}
+
 	*runLeng_arySize = xx;
-	KREE_DEBUG("[%s]runLeng_arySize = %d\n", __func__, *runLeng_arySize);
+	KREE_DEBUG("[%s]runLeng_arySize = %d, tz_ret = %d\n",
+			__func__, *runLeng_arySize, tz_ret);
 
 	runLengAry = kmalloc((*runLeng_arySize + 1)
 			* sizeof(struct KREE_SHM_RUNLENGTH_ENTRY),
 			GFP_KERNEL);
 	if (!runLengAry) {
 		KREE_ERR("[%s] kmalloc failed!\n", __func__);
+		if (head->next) {
+			curr = head->next;
+			while (curr) {
+				tail = curr;
+				curr = curr->next;
+				kfree(tail);
+			}
+		}
 		kfree(head);
 		return runLengAry;
 	}
@@ -176,6 +278,27 @@ static TZ_RESULT send_shm_cmd(int round, union MTEEC_PARAM *p,
 
 	p[3].value.a = round;
 	p[3].value.b = numOfPA;
+	paramTypes = TZ_ParamTypes4(TZPT_MEM_INPUT, TZPT_MEM_INPUT,
+				    TZPT_MEM_INPUT, TZPT_VALUE_INOUT);
+	ret = KREE_TeeServiceCall(session, cmd, paramTypes, p);
+
+	return ret;
+}
+
+static TZ_RESULT send_shm_first_cmd(union MTEEC_PARAM *p,
+	KREE_SESSION_HANDLE session, uint32_t cmd)
+{
+	int i;
+	uint32_t paramTypes;
+	TZ_RESULT ret = 0;
+
+	/* send ending command */
+	for (i = 0; i < MAX_NUM_OF_PARAM; i++) {
+		p[i].mem.buffer = NULL;
+		p[i].mem.size = 0;
+	}
+	p[3].value.a = -98;
+	p[3].value.b = PAGE_SIZE;
 	paramTypes = TZ_ParamTypes4(TZPT_MEM_INPUT, TZPT_MEM_INPUT,
 				    TZPT_MEM_INPUT, TZPT_VALUE_INOUT);
 	ret = KREE_TeeServiceCall(session, cmd, paramTypes, p);
@@ -275,6 +398,11 @@ static TZ_RESULT kree_register_cont_shm(union MTEEC_PARAM *p,
 
 	tmpAry = kmalloc((MAX_MARY_SIZE)
 			 * sizeof(struct KREE_SHM_RUNLENGTH_ENTRY), GFP_KERNEL);
+	if (tmpAry == NULL) {
+		KREE_DEBUG("[%s] tmpAry malloc fail\n", __func__);
+		return TZ_RESULT_ERROR_OUT_OF_MEMORY;
+	}
+	ret = send_shm_first_cmd(p, session, cmd);
 	tmpAry[0].high = (uint32_t) ((uint64_t) start >> 32);
 	tmpAry[0].low = (uint32_t) ((uint64_t) start & (0x00000000ffffffff));
 	tmpAry[0].size = numOfPA;
@@ -323,9 +451,13 @@ static TZ_RESULT kree_register_desc_shm(union MTEEC_PARAM *p,
 
 	ary = (int64_t *) mapAry;
 	numOfPA = ary[0];
+#if IS_ENABLED(CONFIG_PHYS_ADDR_T_64BIT)
 	KREE_DEBUG("[%s] numOfPA = %d, MAX_MARY_SIZE = %lu\n", __func__,
 		numOfPA, MAX_MARY_SIZE);
-
+#else
+	KREE_DEBUG("[%s] numOfPA = %d, MAX_MARY_SIZE = %u\n", __func__,
+                numOfPA, MAX_MARY_SIZE);
+#endif
 	/* encode page tables */
 	runLengAry =
 	shmem_param_run_length_encoding(numOfPA, &runLeng_arySize, ary);
@@ -344,6 +476,8 @@ static TZ_RESULT kree_register_desc_shm(union MTEEC_PARAM *p,
 		idx, runLengAry[idx].high, runLengAry[idx].low,
 		runLengAry[idx].size);
 #endif
+
+	ret = send_shm_first_cmd(p, session, cmd);
 
 	/* start sending page tables... */
 	idx = 1;
@@ -434,7 +568,7 @@ static TZ_RESULT kree_register_sharedmem(KREE_SESSION_HANDLE session,
 	TZ_RESULT ret = 0;
 	int locktry;
 	enum tee_id_t tee_id = 0;
-	struct mutex *shared_mem_mutex;
+	struct mutex *shared_mem_mutex = &shmem_mutex;
 
 	KREE_DEBUG("[%s]is calling.\n", __func__);
 
@@ -444,17 +578,13 @@ static TZ_RESULT kree_register_sharedmem(KREE_SESSION_HANDLE session,
 			__func__, ret, tee_id);
 
 	/*FIXME: mutex should be removed after re-implement sending procedure */
-	if (tee_id == TEE_ID_TRUSTY)
-		shared_mem_mutex = &shared_mem_mutex_trusty;
-	else
-		shared_mem_mutex = &shared_mem_mutex_nebula;
-
 	do {
 		locktry = mutex_lock_interruptible(shared_mem_mutex);
 		if (locktry && locktry != -EINTR) {
 			KREE_ERR("[%s]mutex lock fail(0x%x)\n",
 				 __func__, locktry);
-			return TZ_RESULT_ERROR_GENERIC;
+			ret = TZ_RESULT_ERROR_GENERIC;
+			goto final;
 		}
 	} while (locktry);
 
@@ -467,13 +597,17 @@ static TZ_RESULT kree_register_sharedmem(KREE_SESSION_HANDLE session,
 
 	mutex_unlock(shared_mem_mutex);	/* FIXME: should be removed */
 
-	if (ret != TZ_RESULT_SUCCESS) {
-		*mem_handle = 0;
-		return ret;
+	if (unlikely(ret == TZ_RESULT_SUCCESS && p[3].value.a == 0)) {
+		KREE_ERR("[%s] Got invalid handle after registration\n",
+				__func__);
+		ret = TZ_RESULT_ERROR_BAD_STATE;
 	}
-	*mem_handle = p[3].value.a;
 
-	return TZ_RESULT_SUCCESS;
+final:
+	if (likely(ret == TZ_RESULT_SUCCESS && !IS_ERR_OR_NULL(mem_handle)))
+		*mem_handle = p[3].value.a;
+
+	return ret;
 }
 
 TZ_RESULT KREE_RegisterSharedmem(KREE_SESSION_HANDLE session,
@@ -1043,3 +1177,4 @@ TZ_RESULT KREE_ConfigSecureMultiChunkMemInfo(KREE_SESSION_HANDLE session,
 	return TZ_RESULT_SUCCESS;
 }
 EXPORT_SYMBOL(KREE_ConfigSecureMultiChunkMemInfo);
+MODULE_IMPORT_NS(DMA_BUF);

@@ -74,3 +74,4 @@ extern int get_sw_req_vcore_opp(void);
 
 extern void print_subsys_reg_mt6895(enum chk_sys_id id);
 #endif	/* __DRV_CLKCHK_MT6895_H */
+

@@ -9,9 +9,12 @@
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/delay.h>
+#include <linux/dma-resv.h>
 #include <media/v4l2-mem2mem.h>
 #include <linux/mtk_vcu_controls.h>
+#include "mtk_vcodec_fence.h"
 #include "mtk_vcodec_dec_pm.h"
+#include "mtk_vcodec_dec_pm_plat.h"
 #include "mtk_vcodec_dec.h"
 #include "mtk_vcodec_drv.h"
 #include "mtk_vcodec_intr.h"
@@ -22,11 +25,8 @@
 //#include "smi_public.h"
 #define VIDEO_USE_IOVA
 
-static void handle_init_ack_msg(struct vdec_vcu_ipi_init_ack *msg)
+static void handle_init_ack_msg(struct vdec_vcu_inst *vcu, struct vdec_vcu_ipi_init_ack *msg)
 {
-	struct vdec_vcu_inst *vcu = (struct vdec_vcu_inst *)
-		(unsigned long)msg->ap_inst_addr;
-
 	if (vcu == NULL)
 		return;
 	mtk_vcodec_debug(vcu, "+ ap_inst_addr = 0x%lx",
@@ -36,18 +36,18 @@ static void handle_init_ack_msg(struct vdec_vcu_ipi_init_ack *msg)
 	/* the content in vsi is initialized to 0 in VCU */
 	vcu->vsi = VCU_FPTR(vcu_mapping_dm_addr)(vcu->dev, msg->vcu_inst_addr);
 	vcu->inst_addr = msg->vcu_inst_addr;
-	mtk_vcodec_debug(vcu, "- vcu_inst_addr = 0x%x", vcu->inst_addr);
+	mtk_v4l2_debug(0, "- vcu_inst_addr = 0x%llx", vcu->inst_addr);
 }
 
-static void handle_query_cap_ack_msg(struct vdec_vcu_ipi_query_cap_ack *msg)
+static void handle_query_cap_ack_msg(struct vdec_vcu_inst *vcu,
+	struct vdec_vcu_ipi_query_cap_ack *msg)
 {
-	struct vdec_vcu_inst *vcu = (struct vdec_vcu_inst *)msg->ap_inst_addr;
 	void *data;
 	int size = 0;
 
 	if (vcu == NULL)
 		return;
-	mtk_vcodec_debug(vcu, "+ ap_inst_addr = 0x%lx, vcu_data_addr = 0x%x, id = %d",
+	mtk_vcodec_debug(vcu, "+ ap_inst_addr = 0x%lx, vcu_data_addr = 0x%llx, id = %d",
 		(uintptr_t)msg->ap_inst_addr, msg->vcu_data_addr, msg->id);
 	/* mapping VCU address to kernel virtual address */
 	data = VCU_FPTR(vcu_mapping_dm_addr)(vcu->dev, msg->vcu_data_addr);
@@ -56,18 +56,37 @@ static void handle_query_cap_ack_msg(struct vdec_vcu_ipi_query_cap_ack *msg)
 	switch (msg->id) {
 	case GET_PARAM_VDEC_CAP_SUPPORTED_FORMATS:
 		size = sizeof(struct mtk_video_fmt);
-		memcpy((void *)msg->ap_data_addr, data,
+		memcpy((void *)mtk_vdec_formats, data,
 			 size * MTK_MAX_DEC_CODECS_SUPPORT);
 		break;
 	case GET_PARAM_VDEC_CAP_FRAME_SIZES:
 		size = sizeof(struct mtk_codec_framesizes);
-		memcpy((void *)msg->ap_data_addr, data,
+		memcpy((void *)mtk_vdec_framesizes, data,
 			size * MTK_MAX_DEC_CODECS_SUPPORT);
+		break;
+	case GET_PARAM_VDEC_CAP_MAX_BUF_INFO:
+		size = sizeof(struct v4l2_vdec_max_buf_info);
+		memcpy((void *)&mtk_vdec_max_buf_info, data,
+			size);
+		break;
+	case GET_PARAM_VDEC_CAP_FRAMEINTERVALS:
+		size = sizeof(struct mtk_video_frame_frameintervals);
+		memcpy((void *)&mtk_vdec_frameintervals, data,
+			size);
 		break;
 	default:
 		break;
 	}
-	mtk_vcodec_debug(vcu, "- vcu_inst_addr = 0x%x", vcu->inst_addr);
+	mtk_vcodec_debug(vcu, "- vcu_inst_addr = 0x%llx", vcu->inst_addr);
+}
+
+static void check_error_code(struct vdec_inst *inst, unsigned int hw_id)
+{
+	if (inst->vsi->dec.error_code[hw_id] == 0)
+		return;
+
+	mtk_vcodec_debug(inst, "hw_id %d get error_code %d", hw_id, inst->vsi->dec.error_code[hw_id]);
+	mtk_vdec_queue_error_code_event(inst->ctx, inst->vsi->dec.error_code[hw_id], hw_id);
 }
 
 static int check_codec_id(struct vdec_vcu_ipi_ack *msg, unsigned int fmt, unsigned int svp)
@@ -78,7 +97,7 @@ static int check_codec_id(struct vdec_vcu_ipi_ack *msg, unsigned int fmt, unsign
 	case V4L2_PIX_FMT_H264:
 		codec_id = VDEC_H264;
 		break;
-	case V4L2_PIX_FMT_H265:
+	case V4L2_PIX_FMT_HEVC:
 		codec_id = VDEC_H265;
 		break;
 	case V4L2_PIX_FMT_HEIF:
@@ -124,12 +143,12 @@ static int check_codec_id(struct vdec_vcu_ipi_ack *msg, unsigned int fmt, unsign
 	if (codec_id == 0) {
 		pr_info("[error] vdec unsupported fourcc\n");
 		ret = -1;
-	} else if (msg->codec_id == codec_id && msg->status == svp) {
-		pr_info("%s ipi id %d svp %d is correct\n", __func__, msg->codec_id, msg->status);
+	} else if (msg->id == codec_id && msg->status == svp) {
+		pr_info("%s ipi id %d svp %d is correct\n", __func__, msg->id, msg->status);
 		ret = 0;
 	} else {
 		mtk_v4l2_debug(2, "[Info] ipi id %d svp %d is incorrect\n",
-			msg->codec_id, msg->status);
+			msg->id, msg->status);
 		ret = -1;
 	}
 
@@ -143,12 +162,12 @@ static int check_codec_id(struct vdec_vcu_ipi_ack *msg, unsigned int fmt, unsign
 int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 {
 	struct vdec_vcu_ipi_ack *msg = data;
+	int msg_ctx_id;
 	struct vdec_vcu_inst *vcu = NULL;
 	struct vdec_fb *pfb;
 	struct timespec64 t_s, t_e;
 	struct task_struct *task = NULL;
 	struct vdec_vsi *vsi;
-	uint64_t vdec_fb_va;
 	long timeout_jiff;
 	int ret = 0;
 	int i = 0;
@@ -173,24 +192,27 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 	VCU_FPTR(vcu_get_task)(&task, 0);
 	if (msg == NULL || task == NULL ||
 	   task->tgid != current->tgid ||
-	   (struct vdec_vcu_inst *)msg->ap_inst_addr == NULL) {
+	   msg->ap_inst_addr == 0) {
+		VCU_FPTR(vcu_put_task)();
 		ret = -EINVAL;
 		return ret;
 	}
+	VCU_FPTR(vcu_put_task)();
 
-	vcu = (struct vdec_vcu_inst *)(unsigned long)msg->ap_inst_addr;
+	msg_ctx_id = (int)msg->ap_inst_addr;
 	/* Check IPI inst is valid */
 	mutex_lock(&dev->ctx_mutex);
 	list_for_each_safe(p, q, &dev->ctx_list) {
 		temp_ctx = list_entry(p, struct mtk_vcodec_ctx, list);
 		inst = (struct vdec_inst *)temp_ctx->drv_handle;
-		if (vcu == &inst->vcu) {
+		if (inst != NULL && msg_ctx_id == temp_ctx->id) {
+			vcu = &inst->vcu;
 			msg_valid = 1;
 			break;
 		}
 	}
 	if (!msg_valid) {
-		mtk_v4l2_err(" msg vcu not exist %p\n", vcu);
+		mtk_v4l2_err(" msg vcu not exist %d\n", msg_ctx_id);
 		mutex_unlock(&dev->ctx_mutex);
 		return -EINVAL;
 	}
@@ -206,9 +228,8 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 	mtk_vcodec_debug(vcu, "+ id=%X status = %d vcu:%p\n",
 		msg->msg_id, msg->status, vcu);
 
-	if (vcu->abort) {
+	if (vcu->abort)
 		return -EINVAL;
-	}
 
 	if (msg->msg_id == VCU_IPIMSG_DEC_CHECK_CODEC_ID) {
 
@@ -237,7 +258,7 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 		else
 			vcodec_trace_count("VDEC_HW_LAT", 1);
 
-		mtk_vcodec_perf_log("irq:%ld",
+		mtk_vcodec_perf_log("irq:%lld",
 			(t_e.tv_sec - t_s.tv_sec) * 1000000LL +
 			(t_e.tv_nsec - t_s.tv_nsec) / 1000);
 		if (ret == -1 && msg->status == MTK_VDEC_CORE) {
@@ -249,31 +270,52 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 	} else if (msg->status == 0) {
 		switch (msg->msg_id) {
 		case VCU_IPIMSG_DEC_INIT_DONE:
-			handle_init_ack_msg(data);
+			handle_init_ack_msg(vcu, data);
+			mtk_vcodec_set_state_from(vcu->ctx, MTK_STATE_INIT, MTK_STATE_FREE);
+			break;
+		case VCU_IPIMSG_DEC_DEINIT_DONE:
+			mtk_vcodec_set_state(vcu->ctx, MTK_STATE_FREE);
 			break;
 		case VCU_IPIMSG_DEC_QUERY_CAP_DONE:
-			handle_query_cap_ack_msg(data);
+			handle_query_cap_ack_msg(vcu, data);
 			break;
 		case VCU_IPIMSG_DEC_START_DONE:
 		case VCU_IPIMSG_DEC_DONE:
-		case VCU_IPIMSG_DEC_DEINIT_DONE:
 		case VCU_IPIMSG_DEC_RESET_DONE:
 		case VCU_IPIMSG_DEC_SET_PARAM_DONE:
 			break;
 		case VCU_IPIMSG_DEC_LOCK_LAT:
 			vdec_decode_prepare(vcu->ctx, MTK_VDEC_LAT);
+			vdec_dvfs_qos_ctrl(vcu->ctx, true, 0, MTK_VDEC_LAT);
+			atomic_set(&dev->dec_hw_active[MTK_VDEC_LAT], 1);
 			ret = 1;
 			break;
 		case VCU_IPIMSG_DEC_UNLOCK_LAT:
+			vdec_dvfs_qos_ctrl(vcu->ctx, false, 0, MTK_VDEC_LAT);
+			atomic_set(&dev->dec_hw_active[MTK_VDEC_LAT], 0);
 			vdec_decode_unprepare(vcu->ctx, MTK_VDEC_LAT);
 			ret = 1;
 			break;
 		case VCU_IPIMSG_DEC_LOCK_CORE:
-			vdec_decode_prepare(vcu->ctx, MTK_VDEC_CORE);
+			if (msg->payload) {
+				mtk_vcodec_dec_clock_on(&vcu->ctx->dev->pm, MTK_VDEC_CORE);
+				dev->dec_ao_pw_cnt++;
+			} else {
+				vdec_decode_prepare(vcu->ctx, MTK_VDEC_CORE);
+				atomic_set(&dev->dec_hw_active[MTK_VDEC_CORE], 1);
+				vdec_dvfs_qos_ctrl(vcu->ctx, true, 0, MTK_VDEC_CORE);
+			}
 			ret = 1;
 			break;
 		case VCU_IPIMSG_DEC_UNLOCK_CORE:
-			vdec_decode_unprepare(vcu->ctx, MTK_VDEC_CORE);
+			if (msg->payload) {
+				dev->dec_ao_pw_cnt--;
+				mtk_vcodec_dec_clock_off(&vcu->ctx->dev->pm, MTK_VDEC_CORE);
+			} else {
+				vdec_dvfs_qos_ctrl(vcu->ctx, false, 0, MTK_VDEC_CORE);
+				atomic_set(&dev->dec_hw_active[MTK_VDEC_CORE], 0);
+				vdec_decode_unprepare(vcu->ctx, MTK_VDEC_CORE);
+			}
 			ret = 1;
 			break;
 		case VCU_IPIMSG_DEC_GET_FRAME_BUFFER:
@@ -291,12 +333,11 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 			while (pfb == NULL) {
 				ret = wait_event_interruptible_timeout(
 					vcu->ctx->fm_wq,
-					 v4l2_m2m_num_dst_bufs_ready(
-						 vcu->ctx->m2m_ctx) > 0 ||
-					 vcu->ctx->state == MTK_STATE_FLUSH,
-					 timeout_jiff);
+					v4l2_m2m_num_dst_bufs_ready(vcu->ctx->m2m_ctx) > 0 ||
+						vcu->ctx->state == MTK_STATE_FLUSH,
+					timeout_jiff);
 				pfb = mtk_vcodec_get_fb(vcu->ctx);
-				if (vcu->ctx->state == MTK_STATE_FLUSH)
+				if (mtk_vcodec_is_state(vcu->ctx, MTK_STATE_FLUSH))
 					mtk_vcodec_debug(vcu, "get fm fail: state == FLUSH (pfb=0x%p)\n",
 						pfb);
 				else if (ret == 0)
@@ -306,15 +347,14 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 					mtk_vcodec_debug(vcu, "get fm fail: unknown (ret = %d)\n",
 						ret);
 
-				if (vcu->ctx->state == MTK_STATE_FLUSH ||
-					ret != 0)
+				if (mtk_vcodec_is_state(vcu->ctx, MTK_STATE_FLUSH) || ret != 0)
 					break;
 			}
 			mtk_vcodec_debug(vcu, "- wait get fm pfb=0x%p\n", pfb);
 
-			vdec_fb_va = (u64)pfb;
-			vsi->dec.vdec_fb_va = vdec_fb_va;
+			vsi->dec.vdec_fb_va = (u64)0;
 			if (pfb != NULL) {
+				vsi->dec.vdec_fb_va = (u64)(pfb->index + 1);
 				vsi->dec.index = pfb->index;
 				for (i = 0; i < pfb->num_planes; i++) {
 					vsi->dec.fb_dma[i] = (u64)
@@ -329,7 +369,7 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 						pfb->general_buf_fd;
 					vsi->general_buf_size =
 						pfb->dma_general_buf->size;
-					mtk_vcodec_debug(vcu, "fb->dma_general_buf = %p, mapped fd = %d, size = %lu",
+					mtk_vcodec_debug(vcu, "fb->dma_general_buf = %p, mapped fd = %d, size = %zu",
 						pfb->dma_general_buf,
 						vsi->general_buf_fd,
 						pfb->dma_general_buf->size);
@@ -348,33 +388,48 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 				vsi->dec.vdec_fb_va,
 				vsi->dec.fb_dma[0], vsi->dec.fb_dma[1]);
 
-#if 0
-			if (vcu->ctx->dec_params.svp_mode == 0 &&
-				vcu->ctx->dev->dec_irq != 0) {
-				ret = devm_request_irq(
-					&vcu->ctx->dev->plat_dev->dev,
-					vcu->ctx->dev->dec_irq,
-					mtk_vcodec_dec_irq_handler, 0,
-					vcu->ctx->dev->plat_dev->name,
-					vcu->ctx->dev);
-				vcu->ctx->dev->reqst_irq = true;
-				mtk_vcodec_debug(vcu, "Requset irq:%d ok,rqst_irq:%d",
-					vcu->ctx->dev->dec_irq,
-					vcu->ctx->dev->reqst_irq);
-				if (ret) {
-					mtk_vcodec_err(vcu, "Failed to install dev->dec_irq %d (%d)",
-					vcu->ctx->dev->dec_irq,
-					ret);
-					return -EINVAL;
-				}
-			}
-#endif
+/*			if (vcu->ctx->dec_params.svp_mode == 0 &&
+ *				vcu->ctx->dev->dec_irq != 0) {
+ *				ret = devm_request_irq(
+ *					&vcu->ctx->dev->plat_dev->dev,
+ *					vcu->ctx->dev->dec_irq,
+ *					mtk_vcodec_dec_irq_handler, 0,
+ *					vcu->ctx->dev->plat_dev->name,
+ *					vcu->ctx->dev);
+ *				vcu->ctx->dev->reqst_irq = true;
+ *				mtk_vcodec_debug(vcu, "Requset irq:%d ok,rqst_irq:%d",
+ *					vcu->ctx->dev->dec_irq,
+ *					vcu->ctx->dev->reqst_irq);
+ *				if (ret) {
+ *					mtk_vcodec_err(vcu, "Failed to install dec_irq %d (%d)",
+ *					vcu->ctx->dev->dec_irq, ret);
+ *					return -EINVAL;
+ *				}
+ *			}
+ */
 			ret = 1;
 			break;
 		case VCU_IPIMSG_DEC_PUT_FRAME_BUFFER:
-			mtk_vdec_put_fb(vcu->ctx, PUT_BUFFER_CALLBACK, msg->reserved != 0);
+			check_error_code(inst, MTK_VDEC_CORE);
+			mtk_vdec_put_fb(vcu->ctx, PUT_BUFFER_CALLBACK, msg->data != 0);
 			ret = 1;
 			break;
+		case VCU_IPIMSG_DEC_SLICE_DONE_ISR: {
+			struct vdec_fb *pfb = (struct vdec_fb *)(uintptr_t)msg->payload;
+			struct dma_buf *dbuf = pfb->fb_base[0].dmabuf;
+			struct dma_fence *fence;
+			struct dma_resv_iter cursor;
+
+			dma_resv_iter_begin(&cursor, dbuf->resv, DMA_RESV_USAGE_KERNEL);
+			dma_resv_for_each_fence_unlocked(&cursor, fence) {
+				mtk_vcodec_fence_signal(fence, pfb->slice_done_count);
+				pfb->slice_done_count++;
+				mtk_vcodec_debug(vcu, "slice done count %d\n",
+					pfb->slice_done_count);
+			}
+			dma_resv_iter_end(&cursor);
+			break;
+		}
 		default:
 			mtk_vcodec_err(vcu, "invalid msg=%X", msg->msg_id);
 			ret = 1;
@@ -420,9 +475,11 @@ static int vcodec_vcu_send_msg(struct vdec_vcu_inst *vcu, void *msg, int len)
 		if (task)
 			mtk_vcodec_err(vcu, "send fail pid: inst %d curr %d",
 				vcu->daemon_pid, task->tgid);
+		VCU_FPTR(vcu_put_task)();
 		vcu->abort = 1;
 		return -EIO;
 	}
+	VCU_FPTR(vcu_put_task)();
 
 	vcu->failure = 0;
 	vcu->signaled = 0;
@@ -469,6 +526,10 @@ void vcu_dec_set_pid(struct vdec_vcu_inst *vcu)
 		vcu->daemon_pid = task->tgid;
 	else
 		vcu->daemon_pid = -1;
+	VCU_FPTR(vcu_put_task)();
+
+	if (vcu->ctx == vcu->ctx->dev_ctx)
+		vcu->abort = false;
 }
 
 int vcu_dec_set_ctx(struct vdec_vcu_inst *vcu,
@@ -532,7 +593,7 @@ int vcu_dec_init(struct vdec_vcu_inst *vcu)
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_id = AP_IPIMSG_DEC_INIT;
 	msg.ctx_id = vcu->ctx->id;
-	msg.ap_inst_addr = (unsigned long)vcu;
+	msg.ap_inst_addr = (unsigned long)vcu->ctx->id;
 
 	mtk_vcodec_debug(vcu, "vdec_inst=%p svp_mode=%d", vcu, vcu->ctx->dec_params.svp_mode);
 
@@ -571,11 +632,6 @@ int vcu_dec_start(struct vdec_vcu_inst *vcu,
 	return err;
 }
 
-int vcu_dec_end(struct vdec_vcu_inst *vcu)
-{
-	return vcodec_send_ap_ipi(vcu, AP_IPIMSG_DEC_END);
-}
-
 int vcu_dec_deinit(struct vdec_vcu_inst *vcu)
 {
 	int err = 0;
@@ -599,7 +655,7 @@ int vcu_dec_reset(struct vdec_vcu_inst *vcu, enum vdec_reset_type drain_type)
 	msg.msg_id = AP_IPIMSG_DEC_RESET;
 	msg.ctx_id = vcu->ctx->id;
 	msg.vcu_inst_addr = vcu->inst_addr;
-	msg.reserved = drain_type;
+	msg.drain_type = drain_type;
 
 	err = vcodec_vcu_send_msg(vcu, (void *)&msg, sizeof(msg));
 	mtk_vcodec_debug(vcu, "- ret=%d", err);
@@ -632,8 +688,7 @@ int vcu_dec_query_cap(struct vdec_vcu_inst *vcu, unsigned int id, void *out)
 	msg.msg_id = AP_IPIMSG_DEC_QUERY_CAP;
 	msg.id = id;
 	msg.ctx_id = vcu->ctx->id;
-	msg.ap_inst_addr = (uintptr_t)vcu;
-	msg.ap_data_addr = (uintptr_t)out;
+	msg.ap_inst_addr = (unsigned long)vcu->ctx->id;
 
 	vcu_dec_set_pid(vcu);
 	err = vcodec_vcu_send_msg(vcu, &msg, sizeof(msg));
@@ -691,25 +746,27 @@ int vcu_dec_set_frame_buffer(struct vdec_vcu_inst *vcu, void *fb)
 			mtk_vcodec_debug(vcu, "send flush");
 		} else {
 			pfb = mtk_vcodec_get_fb(vcu->ctx);
-			if (pfb == &dst_buf_info->frame_buffer) {
+			if (pfb == &dst_buf_info->frame_buffer)
 				dst_not_get = false;
-			}
-			ipi_fb.vdec_fb_va = (u64)pfb;
+			if (pfb != NULL)
+				ipi_fb.vdec_fb_va = (u64)(pfb->index + 1);
+			else
+				ipi_fb.vdec_fb_va = (u64)0;
 		}
 
 		if (pfb != NULL) {
 			ipi_fb.reserved = pfb->index;
 			ipi_fb.y_fb_dma = (u64)pfb->fb_base[0].dma_addr;
-			if (pfb->num_planes > 1){
+			if (pfb->num_planes > 1)
 				ipi_fb.c_fb_dma = (u64)pfb->fb_base[1].dma_addr;
-			}
 
 			if (pfb->dma_general_buf != 0) {
 				ipi_fb.dma_general_addr = pfb->dma_general_addr;
 				ipi_fb.general_size = pfb->dma_general_buf->size;
-				mtk_vcodec_debug(vcu, "FB id=%d dma_addr (%llx,%llx) dma_general_buf %p size %lu dma %lu",
+				mtk_vcodec_debug(vcu, "FB id=%d dma_addr (%llx,%llx) dma_general_buf %p size %zu dma %pad",
 					pfb->index, ipi_fb.y_fb_dma, ipi_fb.c_fb_dma,
-					pfb->dma_general_buf, pfb->dma_general_buf->size, pfb->dma_general_addr);
+					pfb->dma_general_buf, pfb->dma_general_buf->size,
+					&pfb->dma_general_addr);
 			} else {
 				ipi_fb.dma_general_addr = -1;
 				mtk_vcodec_debug(vcu, "FB id=%d dma_addr (%llx,%llx) dma_general_buf %p no general buf dmabuf",
@@ -735,3 +792,5 @@ int vcu_dec_set_frame_buffer(struct vdec_vcu_inst *vcu, void *fb)
 
 	return err;
 }
+
+

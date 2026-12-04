@@ -9,6 +9,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_platform.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/usb/typec.h>
 #include <linux/usb/typec_mux.h>
@@ -20,7 +21,7 @@
 struct ps5169 {
 	struct device *dev;
 	struct i2c_client *i2c;
-	struct typec_switch *sw;
+	struct typec_switch_dev *sw;
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *enable;
 	struct pinctrl_state *disable;
@@ -37,7 +38,7 @@ static int ps5169_init(struct ps5169 *ps)
 	return 0;
 }
 
-static int ps5169_switch_set(struct typec_switch *sw,
+static int ps5169_switch_set(struct typec_switch_dev *sw,
 			enum typec_orientation orientation)
 {
 	struct ps5169 *ps = typec_switch_get_drvdata(sw);
@@ -59,8 +60,8 @@ static int ps5169_switch_set(struct typec_switch *sw,
 		ps5169_init(ps);
 
 		/* i2c_smbus_write_byte_data(ps->i2c, 0x40,
-			PS5169_ORIENTATION_NORMAL);
-		*/
+		 *	PS5169_ORIENTATION_NORMAL);
+		 */
 		break;
 	case TYPEC_ORIENTATION_REVERSE:
 		/* switch cc2 side */
@@ -70,8 +71,8 @@ static int ps5169_switch_set(struct typec_switch *sw,
 		}
 		ps5169_init(ps);
 		/* i2c_smbus_write_byte_data(ps->i2c, 0x40,
-			PS5169_ORIENTATION_FLIP);
-		*/
+		 *	PS5169_ORIENTATION_FLIP);
+		 */
 		break;
 	default:
 		break;
@@ -117,7 +118,7 @@ static int ps5169_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct ps5169 *ps;
-	struct typec_switch_desc sw_desc;
+	struct typec_switch_desc sw_desc = {};
 	int ret = 0;
 
 	ps = devm_kzalloc(dev, sizeof(*ps), GFP_KERNEL);
@@ -154,16 +155,15 @@ static int ps5169_probe(struct i2c_client *client)
 	/* switch off after init done */
 	ps5169_switch_set(ps->sw, TYPEC_ORIENTATION_NONE);
 
-	dev_info(dev, "%s done\n", __func__);
+	dev_info(dev, "probe done\n");
 	return ret;
 }
 
-static int ps5169_remove(struct i2c_client *client)
+static void ps5169_remove(struct i2c_client *client)
 {
 	struct ps5169 *ps = i2c_get_clientdata(client);
 
 	mtk_typec_switch_unregister(ps->sw);
-	return 0;
 }
 
 static const struct i2c_device_id ps5169_table[] = {
@@ -183,7 +183,7 @@ static struct i2c_driver ps5169_driver = {
 		.name = "ps5169",
 		.of_match_table = ps5169_of_match,
 	},
-	.probe_new = ps5169_probe,
+	.probe = ps5169_probe,
 	.remove	= ps5169_remove,
 	.id_table = ps5169_table,
 };

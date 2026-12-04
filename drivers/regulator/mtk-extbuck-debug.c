@@ -3,9 +3,15 @@
 // Copyright (c) 2020 MediaTek Inc.
 
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+
+#ifdef BUF_SIZE
+#undef BUF_SIZE
+#endif
+#define BUF_SIZE	15
 
 struct extbuck_consumer_data {
 	struct mutex lock;
@@ -20,19 +26,19 @@ static ssize_t extbuck_access_show(struct device *dev,
 	struct extbuck_consumer_data *data = dev_get_drvdata(dev);
 
 	dev_info(dev, "[%s] 0x%x\n", __func__, data->reg_value);
-	return sprintf(buf, "0x%x\n", data->reg_value);
+	return snprintf(buf, BUF_SIZE, "0x%x\n", data->reg_value);
 }
+#undef BUF_SIZE
 
 static ssize_t extbuck_access_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf,
 				    size_t size)
 {
-	struct extbuck_consumer_data *data = dev_get_drvdata(dev);
+	struct extbuck_consumer_data *data;
+	unsigned int reg_val = 0, reg_adr = 0;
 	int ret = 0;
 	char *pvalue = NULL, *addr, *val;
-	unsigned int reg_val = 0;
-	unsigned int reg_adr = 0;
 
 	if (dev) {
 		data = dev_get_drvdata(dev);
@@ -48,15 +54,20 @@ static ssize_t extbuck_access_store(struct device *dev,
 		pvalue = (char *)buf;
 		addr = strsep(&pvalue, " ");
 		val = strsep(&pvalue, " ");
-		if (addr)
+		if (addr) {
 			ret = kstrtou32(addr, 16, (unsigned int *)&reg_adr);
+			if (ret < 0)
+				dev_notice(dev, "%s failed to use kstrtou32\n", __func__);
+		}
 		mutex_lock(&data->lock);
 		if (val) {
 			ret = kstrtou32(val, 16, (unsigned int *)&reg_val);
-			ret = regmap_write(data->regmap, reg_adr, reg_val);
+			if (ret < 0)
+				dev_notice(dev, "%s failed to use kstrtou32\n", __func__);
+			regmap_write(data->regmap, reg_adr, reg_val);
 		} else {
-			ret = regmap_read(data->regmap,
-					  reg_adr, &data->reg_value);
+			regmap_read(data->regmap,
+				    reg_adr, &data->reg_value);
 		}
 		mutex_unlock(&data->lock);
 		dev_info(dev, "%s Ext. BUCK Reg[0x%x]=0x%x!\n",
@@ -92,11 +103,9 @@ static int extbuck_debug_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int extbuck_debug_remove(struct platform_device *pdev)
+static void extbuck_debug_remove(struct platform_device *pdev)
 {
 	device_remove_file(&pdev->dev, &dev_attr_extbuck_access);
-
-	return 0;
 }
 
 static const struct of_device_id extbuck_debug_of_match[] = {

@@ -86,14 +86,14 @@ void apupw_dbg_dvfs_tag_update(char *gov_name, const char *p_name,
 
 void apupw_dbg_rpc_tag_update(struct apu_dev *ad)
 {
-	u32 result[2]; /* suppse max 2 cgs on 1 engine */
+	u32 result[3];
 	struct apupwr_tag_rpc *rpc = &pw_tag.rpc;
 
 	if (IS_ERR_OR_NULL(ad->aclk) || IS_ERR_OR_NULL(ad->aclk->cg))
 		return;
 
-	if (ad->aclk->cg->clk_num > sizeof(result)) {
-		pr_info("[%s] cg numbers %d > array size %d\n",
+	if (ad->aclk->cg->clk_num > (sizeof(result)/sizeof(u32))) {
+		pr_info("[%s] cg numbers %u > array size %lu\n",
 				__func__, ad->aclk->cg->clk_num, sizeof(result));
 		return;
 	}

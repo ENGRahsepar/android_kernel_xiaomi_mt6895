@@ -6,6 +6,7 @@
  *
  */
 
+#include <linux/hashtable.h>
 #include <linux/platform_device.h>
 #include <linux/module.h>
 #include <linux/of_device.h>
@@ -19,16 +20,19 @@
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-subdev.h>
 #include <media/v4l2-event.h>
-#include <linux/dma-iommu.h>
 #include <linux/dma-mapping.h>
+#include "mtk_imgsys_v4l2.h"
 #include "mtk_imgsys-dev.h"
 #include "mtk_imgsys-hw.h"
+#include "mtk_imgsys-requesttrack.h"
 #include "mtk-hcp.h"
+#include "mtk-hcp_kernelfence.h"
 #include "mtkdip.h"
 #include "mtk_imgsys-cmdq.h"
 
 #include "mtk_imgsys-data.h"
-
+#include "mtk_imgsys-probe.h"
+#include "iommu_debug.h"
 #define CLK_READY
 
 static struct device *imgsys_pm_dev;
@@ -70,7 +74,7 @@ static int mtk_imgsys_subdev_s_stream(struct v4l2_subdev *sd,
 }
 
 static int mtk_imgsys_subdev_get_fmt(struct v4l2_subdev *sd,
-				  struct v4l2_subdev_pad_config *cfg,
+				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_format *fmt)
 {
 	struct mtk_imgsys_pipe *imgsys_pipe = mtk_imgsys_subdev_to_pipe(sd);
@@ -81,7 +85,7 @@ static int mtk_imgsys_subdev_get_fmt(struct v4l2_subdev *sd,
 	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
 		fmt->format = imgsys_pipe->nodes[pad].pad_fmt;
 	} else {
-		mf = v4l2_subdev_get_try_format(sd, cfg, pad);
+		mf = v4l2_subdev_get_try_format(sd, state, pad);
 		fmt->format = *mf;
 	}
 
@@ -94,7 +98,7 @@ static int mtk_imgsys_subdev_get_fmt(struct v4l2_subdev *sd,
 }
 
 static int mtk_imgsys_subdev_set_fmt(struct v4l2_subdev *sd,
-				  struct v4l2_subdev_pad_config *cfg,
+				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_format *fmt)
 {
 	struct mtk_imgsys_pipe *imgsys_pipe = mtk_imgsys_subdev_to_pipe(sd);
@@ -106,7 +110,7 @@ static int mtk_imgsys_subdev_set_fmt(struct v4l2_subdev *sd,
 		fmt->format.width, fmt->format.height);
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
-		mf = v4l2_subdev_get_try_format(sd, cfg, pad);
+		mf = v4l2_subdev_get_try_format(sd, state, pad);
 	else
 		mf = &imgsys_pipe->nodes[pad].pad_fmt;
 
@@ -135,7 +139,7 @@ static int mtk_imgsys_subdev_set_fmt(struct v4l2_subdev *sd,
 }
 
 static int mtk_imgsys_subdev_get_selection(struct v4l2_subdev *sd,
-					struct v4l2_subdev_pad_config *cfg,
+					struct v4l2_subdev_state *state,
 					struct v4l2_subdev_selection *sel)
 {
 	struct v4l2_rect *try_sel, *r;
@@ -156,7 +160,7 @@ static int mtk_imgsys_subdev_get_selection(struct v4l2_subdev *sd,
 
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
-		try_sel = v4l2_subdev_get_try_crop(sd, cfg, sel->pad);
+		try_sel = v4l2_subdev_get_try_crop(sd, state, sel->pad);
 		/* effective resolution */
 		r = &imgsys_pipe->nodes[sel->pad].crop;
 		break;
@@ -177,7 +181,7 @@ static int mtk_imgsys_subdev_get_selection(struct v4l2_subdev *sd,
 }
 
 static int mtk_imgsys_subdev_set_selection(struct v4l2_subdev *sd,
-					struct v4l2_subdev_pad_config *cfg,
+					struct v4l2_subdev_state *state,
 					struct v4l2_subdev_selection *sel)
 {
 	struct v4l2_rect *rect, *try_sel;
@@ -198,7 +202,7 @@ static int mtk_imgsys_subdev_set_selection(struct v4l2_subdev *sd,
 
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
-		try_sel = v4l2_subdev_get_try_crop(sd, cfg, sel->pad);
+		try_sel = v4l2_subdev_get_try_crop(sd, state, sel->pad);
 		rect = &imgsys_pipe->nodes[sel->pad].crop;
 		break;
 	default:
@@ -323,7 +327,7 @@ static int mtk_imgsys_vb2_meta_buf_init(struct vb2_buffer *vb)
 	struct mtk_imgsys_pipe *pipe = vb2_get_drv_priv(vb->vb2_queue);
 	struct mtk_imgsys_video_device *node =
 					mtk_imgsys_vbq_to_node(vb->vb2_queue);
-	phys_addr_t buf_paddr;
+	/* phys_addr_t buf_paddr; */
 
 	dev_dbg(pipe->imgsys_dev->dev,
 		"%s:%s:%s: buf type(%d), idx(%d), mem(%d)\n",
@@ -331,7 +335,8 @@ static int mtk_imgsys_vb2_meta_buf_init(struct vb2_buffer *vb)
 		b->vb2_buf.index, b->vb2_buf.memory);
 
 	if (b->vb2_buf.memory == VB2_MEMORY_DMABUF) {
-		dev_buf->scp_daddr[0] = vb2_dma_contig_plane_dma_addr(vb, 0);
+
+		/* dev_buf->scp_daddr[0] = vb2_dma_contig_plane_dma_addr(vb, 0); */
 
 		/*
 		 * We got the incorrect physical address mapped when
@@ -339,21 +344,22 @@ static int mtk_imgsys_vb2_meta_buf_init(struct vb2_buffer *vb)
 		 * directly to workaround here. Please see the detail in
 		 * mtk_imgsys-sys.c
 		 */
-		buf_paddr = dev_buf->scp_daddr[0];
-		dev_buf->isp_daddr[0] =	dma_map_page_attrs(
-							pipe->imgsys_dev->dev,
-							phys_to_page(buf_paddr),
-							0, vb->planes[0].length,
-							DMA_BIDIRECTIONAL,
-							DMA_ATTR_SKIP_CPU_SYNC);
-		if (dma_mapping_error(pipe->imgsys_dev->dev,
-				      dev_buf->isp_daddr[0])) {
-			dev_info(pipe->imgsys_dev->dev,
-				"%s:%s: failed to map buffer: s_daddr(0x%llx)\n",
-				pipe->desc->name, node->desc->name,
-				dev_buf->scp_daddr[0]);
-			return -EINVAL;
-		}
+		/* buf_paddr = dev_buf->scp_daddr[0];
+		 * dev_buf->isp_daddr[0] =	dma_map_page_attrs(
+		 *					pipe->imgsys_dev->dev,
+		 *					phys_to_page(buf_paddr),
+		 *					0, vb->planes[0].length,
+		 *					DMA_BIDIRECTIONAL,
+		 *					DMA_ATTR_SKIP_CPU_SYNC);
+		 * if (dma_mapping_error(pipe->imgsys_dev->dev,
+		 *		      dev_buf->isp_daddr[0])) {
+		 *	dev_info(pipe->imgsys_dev->dev,
+		 *		"%s:%s: failed to map buffer: s_daddr(0x%llx)\n",
+		 *		pipe->desc->name, node->desc->name,
+		 *		dev_buf->scp_daddr[0]);
+		 *	return -EINVAL;
+		 * }
+		 */
 	} else if (b->vb2_buf.memory == VB2_MEMORY_MMAP) {
 #if MTK_CM4_SUPPORT == 0
 		dev_buf->va_daddr[0] = (u64)vb2_plane_vaddr(vb, 0);
@@ -401,15 +407,14 @@ static int mtk_imgsys_vb2_video_buf_init(struct vb2_buffer *vb)
 static void mtk_imgsys_vb2_queue_meta_buf_cleanup(struct vb2_buffer *vb)
 {
 	struct vb2_v4l2_buffer *b = to_vb2_v4l2_buffer(vb);
-	struct mtk_imgsys_dev_buffer *dev_buf =
-					mtk_imgsys_vb2_buf_to_dev_buf(vb);
-	struct mtk_imgsys_pipe *pipe = vb2_get_drv_priv(vb->vb2_queue);
-
+	// struct mtk_imgsys_dev_buffer *dev_buf =
+					// mtk_imgsys_vb2_buf_to_dev_buf(vb);
+	// struct mtk_imgsys_pipe *pipe = vb2_get_drv_priv(vb->vb2_queue);
 	if (b->vb2_buf.memory == VB2_MEMORY_DMABUF) {
-		dma_unmap_page_attrs(pipe->imgsys_dev->dev,
-				     dev_buf->isp_daddr[0],
-				     vb->planes[0].length, DMA_BIDIRECTIONAL,
-				     DMA_ATTR_SKIP_CPU_SYNC);
+		// dma_unmap_page_attrs(pipe->imgsys_dev->dev,
+				     // dev_buf->isp_daddr[0],
+				     // vb->planes[0].length, DMA_BIDIRECTIONAL,
+				     // DMA_ATTR_SKIP_CPU_SYNC);
 	}
 }
 
@@ -475,7 +480,9 @@ static void mtk_imgsys_vb2_buf_queue(struct vb2_buffer *vb)
 		mtk_imgsys_pipe_try_enqueue(req->imgsys_pipe);
 		mutex_unlock(&req->imgsys_pipe->lock);
 	}
+#ifdef REQ_TIMESTAMP
 	req->tstate.time_qreq = ktime_get_boottime_ns()/1000;
+#endif
 }
 
 static int mtk_imgsys_vb2_meta_queue_setup(struct vb2_queue *vq,
@@ -567,7 +574,7 @@ static int mtk_imgsys_vb2_start_streaming(struct vb2_queue *vq,
 
 
 	if (!pipe->nodes_streaming) {
-		ret = media_pipeline_start(&node->vdev.entity, &pipe->pipeline);
+		ret = media_pipeline_start(&node->vdev.entity.pads[0], &pipe->pipeline);
 		if (ret < 0) {
 			dev_info(pipe->imgsys_dev->dev,
 				"%s:%s: media_pipeline_start failed(%d)\n",
@@ -610,7 +617,7 @@ static int mtk_imgsys_vb2_start_streaming(struct vb2_queue *vq,
 
 fail_stop_pipeline:
 	mutex_unlock(&pipe->lock);
-	media_pipeline_stop(&node->vdev.entity);
+	media_pipeline_stop(&node->vdev.entity.pads[0]);
 
 fail_return_bufs:
 	mtk_imgsys_return_all_buffers(pipe, node, VB2_BUF_STATE_QUEUED);
@@ -650,7 +657,7 @@ static void mtk_imgsys_vb2_stop_streaming(struct vb2_queue *vq)
 	mutex_unlock(&pipe->lock);
 
 	if (!pipe->nodes_streaming)
-		media_pipeline_stop(&node->vdev.entity);
+		media_pipeline_stop(&node->vdev.entity.pads[0]);
 
 	mtk_imgsys_return_all_buffers(pipe, node, VB2_BUF_STATE_ERROR);
 
@@ -675,13 +682,16 @@ static int mtk_imgsys_videoc_querycap(struct file *file, void *fh,
 				   struct v4l2_capability *cap)
 {
 	struct mtk_imgsys_pipe *pipe = video_drvdata(file);
+	int j = 0;
 
-	strlcpy(cap->driver, pipe->desc->name,
+	strscpy(cap->driver, pipe->desc->name,
 		sizeof(cap->driver));
-	strlcpy(cap->card, pipe->desc->name,
+	strscpy(cap->card, pipe->desc->name,
 		sizeof(cap->card));
-	snprintf(cap->bus_info, sizeof(cap->bus_info),
+	j = snprintf(cap->bus_info, sizeof(cap->bus_info),
 		 "platform:%s", dev_name(pipe->imgsys_dev->mdev.dev));
+	if (j < 0)
+		return -1;
 
 	return 0;
 }
@@ -899,18 +909,26 @@ static int mtk_imgsys_vidioc_qbuf(struct file *file, void *priv,
 {
 	struct mtk_imgsys_pipe *pipe = video_drvdata(file);
 	struct mtk_imgsys_video_device *node = mtk_imgsys_file_to_node(file);
-	struct vb2_buffer *vb = node->dev_q.vbq.bufs[buf->index];
-	struct mtk_imgsys_dev_buffer *dev_buf =
-					mtk_imgsys_vb2_buf_to_dev_buf(vb);
+	struct vb2_buffer *vb;
+	struct mtk_imgsys_dev_buffer *dev_buf;
 	struct buf_info dyn_buf_info;
 	int ret = 0, i = 0;
 	unsigned long user_ptr = 0;
+#ifdef REQ_TIMESTAMP
 	struct mtk_imgsys_request *imgsys_req;
 	struct media_request *req;
+#endif
 #ifndef USE_V4L2_FMT
 	struct v4l2_plane_pix_format *vfmt;
 	struct plane_pix_format *bfmt;
 #endif
+	if (buf->index >= VB2_MAX_FRAME) {
+		dev_info(pipe->imgsys_dev->dev, "[%s] error vb2 index %d\n", __func__, buf->index);
+		return -EINVAL;
+	}
+
+	vb = node->dev_q.vbq.bufs[buf->index];
+	dev_buf = mtk_imgsys_vb2_buf_to_dev_buf(vb);
 	if (!dev_buf) {
 		dev_dbg(pipe->imgsys_dev->dev, "[%s] NULL dev_buf obtained with idx %d\n", __func__,
 											buf->index);
@@ -918,10 +936,12 @@ static int mtk_imgsys_vidioc_qbuf(struct file *file, void *priv,
 	}
 
 	//support dynamic change size&fmt for std mode flow
+#ifdef REQ_TIMESTAMP
 	req = media_request_get_by_fd(&pipe->imgsys_dev->mdev, buf->request_fd);
 	imgsys_req = mtk_imgsys_media_req_to_imgsys_req(req);
 	imgsys_req->tstate.time_qbuf = ktime_get_boottime_ns()/1000;
 	media_request_put(req);
+#endif
 	if (!is_desc_fmt(node->dev_q.dev_fmt)) {
 		user_ptr =
 			(((unsigned long)(buf->m.planes[0].reserved[0]) << 32) |
@@ -1029,18 +1049,36 @@ static bool get_user_by_file(struct file *filp, struct mtk_imgsys_user **user)
 
 	mutex_lock(&imgsys_dev->imgsys_users.user_lock);
 	list_for_each_entry((*user), &imgsys_dev->imgsys_users.list, entry) {
-		if ((*user) == NULL)
-			continue;
-
 		if ((*user)->fh == filp->private_data) {
 			found = true;
-			pr_debug("%s: user(%x) found! id(%d)", __func__, (*user),
+			pr_debug("%s: user(%lx) found! id(%d)", __func__, (unsigned long)(*user),
 				(*user)->id);
 			break;
 		}
 	}
 	mutex_unlock(&imgsys_dev->imgsys_users.user_lock);
 	return found;
+}
+
+static int mtk_imgsys_subdev_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+{
+	struct mtk_imgsys_dma_buf_iova_get_info *iova_info, *tmp;
+	struct mtk_imgsys_pipe *pipe = sd->dev_priv;
+
+	list_for_each_entry_safe(iova_info, tmp,
+		&pipe->iova_cache.list, list_entry) {
+		mtk_imgsys_put_dma_buf(iova_info->dma_buf,
+		iova_info->attach,
+		iova_info->sgt);
+		spin_lock(&pipe->iova_cache.lock);
+		list_del(&iova_info->list_entry);
+		hash_del(&iova_info->hnode);
+		spin_unlock(&pipe->iova_cache.lock);
+		vfree(iova_info);
+	}
+	pr_info("imgsys_fw:%s", __func__);
+
+	return 0;
 }
 
 #ifdef BATCH_MODE_V3
@@ -1436,18 +1474,23 @@ static int mtkdip_ioc_add_kva(struct v4l2_subdev *subdev, void *arg)
 	struct dma_buf_attachment *attach;
 	struct sg_table *sgt;
 	dma_addr_t dma_addr;
+	struct iosys_map map;
+	int ret = 0;
 	int i;
+
+	if (fd_info->fd_num > FD_MAX)
+		return -EINVAL;
 
 	kva_list = get_fd_kva_list();
 	for (i = 0; i < fd_info->fd_num; i++) {
 		buf_va_info = (struct buf_va_info_t *)
 			vzalloc(sizeof(vlist_type(struct buf_va_info_t)));
-		INIT_LIST_HEAD(vlist_link(buf_va_info, struct buf_va_info_t));
 		if (buf_va_info == NULL) {
 			dev_info(imgsys_pipe->imgsys_dev->dev, "%s: null buf_va_info\n",
 								__func__);
 			return -EINVAL;
 		}
+		INIT_LIST_HEAD(vlist_link(buf_va_info, struct buf_va_info_t));
 
 		if (!fd_info->fds[i]) {
 			dev_info(imgsys_pipe->imgsys_dev->dev, "%s: zero fd bypassed\n",
@@ -1468,12 +1511,16 @@ static int mtkdip_ioc_add_kva(struct v4l2_subdev *subdev, void *arg)
 		fd_info->fds_size[i] = dmabuf->size;
 
 		dma_buf_begin_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
-		buf_va_info->kva = (u64)dma_buf_vmap(dmabuf);
+		ret = dma_buf_vmap(dmabuf, &map);
+		if (ret)
+			pr_info("%s, map kernel va failed\n", __func__);
+		buf_va_info->kva = (u64)map.vaddr;
+		buf_va_info->map = map;
 		buf_va_info->dma_buf_putkva = dmabuf;
 
-		attach = dma_buf_attach(dmabuf, imgsys_pipe->imgsys_dev->dev);
+		attach = dma_buf_attach(dmabuf, imgsys_pipe->imgsys_dev->smmu_dev);
 		if (IS_ERR(attach)) {
-			dma_buf_vunmap(dmabuf, (void *)buf_va_info->kva);
+			dma_buf_vunmap(dmabuf, &buf_va_info->map);
 			dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
 			dma_buf_put(dmabuf);
 			vfree(buf_va_info);
@@ -1483,7 +1530,7 @@ static int mtkdip_ioc_add_kva(struct v4l2_subdev *subdev, void *arg)
 
 		sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
 		if (IS_ERR(sgt)) {
-			dma_buf_vunmap(dmabuf, (void *)buf_va_info->kva);
+			dma_buf_vunmap(dmabuf, &buf_va_info->map);
 			dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
 			dma_buf_detach(dmabuf, attach);
 			dma_buf_put(dmabuf);
@@ -1503,7 +1550,7 @@ static int mtkdip_ioc_add_kva(struct v4l2_subdev *subdev, void *arg)
 		list_add_tail(vlist_link(buf_va_info, struct buf_va_info_t),
 		   &kva_list->mylist);
 		mutex_unlock(&(kva_list->mymutex));
-		pr_debug("%s: fd(%d) size(%llx) cached\n", __func__,
+		pr_debug("%s: fd(%d) size(%lx) cached\n", __func__,
 					fd_info->fds[i], fd_info->fds_size[i]);
 	}
 
@@ -1524,6 +1571,9 @@ static int mtkdip_ioc_del_kva(struct v4l2_subdev *subdev, void *arg)
 	bool find = false;
 	struct list_head *ptr = NULL;
 	int i;
+
+	if (fd_info->fd_num > FD_MAX)
+		return -EINVAL;
 
 	kva_list = get_fd_kva_list();
 	for (i = 0; i < fd_info->fd_num; i++) {
@@ -1547,7 +1597,7 @@ static int mtkdip_ioc_del_kva(struct v4l2_subdev *subdev, void *arg)
 		mutex_unlock(&(kva_list->mymutex));
 
 		dmabuf = buf_va_info->dma_buf_putkva;
-		dma_buf_vunmap(dmabuf, (void *)buf_va_info->kva);
+		dma_buf_vunmap(dmabuf, &buf_va_info->map);
 		dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
 
 		dma_buf_unmap_attachment(buf_va_info->attach, buf_va_info->sgt,
@@ -1557,7 +1607,7 @@ static int mtkdip_ioc_del_kva(struct v4l2_subdev *subdev, void *arg)
 		dma_buf_put(dmabuf);
 		vfree(buf_va_info);
 		buf_va_info = NULL;
-		pr_debug("%s: fd(%d) size (%llx) cache invalidated\n", __func__,
+		pr_debug("%s: fd(%d) size (%lx) cache invalidated\n", __func__,
 					fd_info->fds[i], fd_info->fds_size[i]);
 	}
 
@@ -1587,6 +1637,9 @@ static int mtkdip_ioc_add_iova(struct v4l2_subdev *subdev, void *arg)
 		return -EINVAL;
 		dev_dbg(pipe->imgsys_dev->dev, "%s:NULL usrptr\n", __func__);
 	}
+
+	if (fd_tbl->fd_num > FD_MAX)
+		return -EINVAL;
 
 	size = sizeof(*kfd) * fd_tbl->fd_num;
 	kfd = vzalloc(size);
@@ -1620,7 +1673,7 @@ static int mtkdip_ioc_add_iova(struct v4l2_subdev *subdev, void *arg)
 			"[%s]%s: fd(%d) GCE buffer used\n", __func__, dmabuf->name, kfd[i]);
 		spin_unlock(&dmabuf->name_lock);
 #endif
-		attach = dma_buf_attach(dmabuf, pipe->imgsys_dev->dev);
+		attach = dma_buf_attach(dmabuf, pipe->imgsys_dev->smmu_dev);
 		if (IS_ERR(attach)) {
 			dma_buf_put(dmabuf);
 			pr_info("dma_buf_attach fail fd:%d\n", kfd[i]);
@@ -1646,7 +1699,7 @@ static int mtkdip_ioc_add_iova(struct v4l2_subdev *subdev, void *arg)
 		fd_iova->sgt = sgt;
 		dev_dbg(pipe->imgsys_dev->dev,
 				"%s:dma_buf:%lx,attach:%lx,sgt:%lx\n", __func__,
-			fd_iova->dma_buf, fd_iova->attach, fd_iova->sgt);
+			(unsigned long)fd_iova->dma_buf, (unsigned long)fd_iova->attach, (unsigned long)fd_iova->sgt);
 
 		spin_lock(&pipe->iova_cache.lock);
 		list_add_tail(&fd_iova->list_entry, &pipe->iova_cache.list);
@@ -1654,14 +1707,11 @@ static int mtkdip_ioc_add_iova(struct v4l2_subdev *subdev, void *arg)
 		spin_unlock(&pipe->iova_cache.lock);
 		fd_info.fds_size[i] = dmabuf->size;
 		fd_info.fds[i] = kfd[i];
-		pr_debug("%s: fd(%d) size (%llx) cache added\n", __func__,
+		dev_dbg(pipe->imgsys_dev->dev, "%s: fd(%d) size (%lx) cache added\n", __func__,
 					fd_info.fds[i], fd_info.fds_size[i]);
 
 	}
 
-	mtk_hcp_send_async(pipe->imgsys_dev->scp_pdev,
-				HCP_IMGSYS_IOVA_FDS_ADD_ID, (void *)&fd_info,
-				sizeof(struct fd_info), 0);
 
 	vfree(kfd);
 
@@ -1679,7 +1729,7 @@ static int mtkdip_ioc_del_iova(struct v4l2_subdev *subdev, void *arg)
 	size_t size;
 	int i, ret;
 
-	if ((!fd_tbl->fds) || (!fd_tbl->fd_num)) {
+	if ((!fd_tbl->fds) || (!fd_tbl->fd_num) || (fd_tbl->fd_num > FD_MAX)) {
 		return -EINVAL;
 		dev_dbg(pipe->imgsys_dev->dev, "%s:NULL usrptr\n", __func__);
 	}
@@ -1709,7 +1759,6 @@ static int mtkdip_ioc_del_iova(struct v4l2_subdev *subdev, void *arg)
 		dmabuf = dma_buf_get(fd);
 		if (IS_ERR(dmabuf))
 			continue;
-
 		list_for_each_entry_safe(iova_info, tmp,
 					&pipe->iova_cache.list, list_entry) {
 
@@ -1731,17 +1780,98 @@ static int mtkdip_ioc_del_iova(struct v4l2_subdev *subdev, void *arg)
 		dma_buf_put(dmabuf);
 
 		fd_info.fds[i] = kfd[i];
-		pr_debug("%s: fd(%d) size (%llx) cache invalidated\n", __func__,
-					fd_info.fds[i], fd_info.fds_size[i]);
+		dev_dbg(pipe->imgsys_dev->dev, "%s: fd(%d) size (%lx) cache invalidated\n",
+					__func__, fd_info.fds[i], fd_info.fds_size[i]);
 
 	}
 
-	mtk_hcp_send_async(pipe->imgsys_dev->scp_pdev,
-				HCP_IMGSYS_IOVA_FDS_DEL_ID, (void *)&fd_info,
-				sizeof(struct fd_info), 0);
 
 	vfree(kfd);
 
+	return 0;
+}
+
+static int mtkdip_ioc_add_fence(struct v4l2_subdev *subdev, void *arg)
+{
+	struct mtk_imgsys_pipe *pipe = mtk_imgsys_subdev_to_pipe(subdev);
+	struct fd_tbl *fd_tbl = (struct fd_tbl *)arg;
+	unsigned int *kfd;
+	size_t size;
+	int ret, get, i;
+
+	if ((!fd_tbl->fds) || (!fd_tbl->fd_num)) {
+		return -EINVAL;
+		dev_info(pipe->imgsys_dev->dev, "%s:NULL usrptr\n", __func__);
+	}
+
+	size = sizeof(*kfd) * fd_tbl->fd_num;
+	kfd = vzalloc(size);
+	ret = copy_from_user(kfd, (void *)fd_tbl->fds, size);
+	get = 1;
+	if (ret != 0) {
+		dev_info(pipe->imgsys_dev->dev,
+			"[%s]%s:copy_from_user fail !!!\n",
+			__func__,
+			pipe->desc->name);
+
+		return -EINVAL;
+	}
+
+	ret = mtk_hcp_set_KernelFence(kfd, fd_tbl->fd_num, get);
+
+	if (ret < 0)
+		return ret;
+
+	for (i = 0; i < fd_tbl->fd_num; i++)
+		pr_info("add imgsys_kernel kernel_fence(%d)\n", kfd[i]);
+
+	ret = copy_to_user((void *)fd_tbl->fds, kfd, size);
+
+	if (ret != 0) {
+		dev_info(pipe->imgsys_dev->dev,
+			"[%s]%s:copy_to_user fail !!!\n",
+			__func__,
+			pipe->desc->name);
+
+		return -EINVAL;
+	}
+	vfree(kfd);
+	return 0;
+}
+
+static int mtkdip_ioc_del_fence(struct v4l2_subdev *subdev, void *arg)
+{
+	struct mtk_imgsys_pipe *pipe = mtk_imgsys_subdev_to_pipe(subdev);
+	struct fd_tbl *fd_tbl = (struct fd_tbl *)arg;
+	unsigned int *kfd;
+	size_t size;
+	int ret, release, i;
+
+	if ((!fd_tbl->fds) || (!fd_tbl->fd_num)) {
+		dev_info(pipe->imgsys_dev->dev, "%s:NULL usrptr\n", __func__);
+		return -EINVAL;
+	}
+
+	size = sizeof(*kfd) * fd_tbl->fd_num;
+	kfd = vzalloc(size);
+	ret = copy_from_user(kfd, (void *)fd_tbl->fds, size);
+	release = 0;
+	if (ret != 0) {
+		dev_info(pipe->imgsys_dev->dev,
+			"[%s]%s:copy_from_user fail !!!\n",
+			__func__,
+			pipe->desc->name);
+
+		return -EINVAL;
+	}
+	for (i = 0; i < fd_tbl->fd_num; i++)
+		pr_info("del imgsys_kernel kernel_fence(%d)\n", kfd[i]);
+
+	ret = mtk_hcp_set_KernelFence(kfd, fd_tbl->fd_num, release);
+	if (ret < 0)
+		return ret;
+
+	vfree(kfd);
 	return 0;
 }
 
@@ -1772,12 +1902,13 @@ static int mtkdip_ioc_set_control(struct v4l2_subdev *subdev, void *arg)
 		dev_dbg(pipe->imgsys_dev->dev, "%s:NULL usrptr\n", __func__);
 	}
 
-	pr_info("%s set control:%d, %p\n", __func__, ctrl->id, ctrl->value);
+	pr_info("%s set control:%d, %d\n", __func__, ctrl->id, ctrl->value);
 
 	switch (ctrl->id) {
 	case V4L2_CID_IMGSYS_APU_DC:
 		ret = mtk_hcp_set_apu_dc(pipe->imgsys_dev->scp_pdev,
 			ctrl->value, sizeof(ctrl->value));
+		break;
 	default:
 	  pr_info("%s: non-supported ctrl id(%x)\n", __func__, ctrl->id);
 		break;
@@ -1801,6 +1932,10 @@ long mtk_imgsys_subdev_ioctl(struct v4l2_subdev *subdev, unsigned int cmd,
 		return mtkdip_ioc_add_iova(subdev, arg);
 	case MTKDIP_IOC_DEL_IOVA:
 		return mtkdip_ioc_del_iova(subdev, arg);
+	case MTKDIP_IOC_ADD_FENCE:
+		return mtkdip_ioc_add_fence(subdev, arg);
+	case MTKDIP_IOC_DEL_FENCE:
+		return mtkdip_ioc_del_fence(subdev, arg);
 	case MTKDIP_IOC_S_INIT_INFO:
 		return mtkdip_ioc_s_init_info(subdev, arg);
 	case MTKDIP_IOC_SET_CONTROL:
@@ -1838,8 +1973,12 @@ static void mtk_imgsys_request_free(struct media_request *req)
 {
 	struct mtk_imgsys_request *imgsys_req =
 					mtk_imgsys_media_req_to_imgsys_req(req);
+	long leavetime = 0;
+
 	if (imgsys_req->used)
-		wait_for_completion_timeout(&imgsys_req->done, HZ);
+		leavetime = wait_for_completion_timeout(&imgsys_req->done, HZ);
+	if (!leavetime)
+		pr_info("timeout(%ld)", leavetime);
 	vfree(imgsys_req->buf_map);
 	vfree(imgsys_req);
 
@@ -1938,6 +2077,13 @@ static void mtk_imgsys_vb2_request_queue(struct media_request *req)
 	#endif
 #endif
 	vb2_request_queue(req);
+
+	if (imgsys_req->req_stat) {
+		union request_track *req_track = (union request_track *)imgsys_req->req_stat;
+
+		req_track->subflow_kernel++;
+		req_track->mainflow_from = REQUEST_FROM_KERNEL_TO_IMGSTREAM;
+	}
 }
 
 int mtk_imgsys_v4l2_fh_open(struct file *filp)
@@ -1975,7 +2121,7 @@ int mtk_imgsys_v4l2_fh_release(struct file *filp)
 	struct mtk_imgsys_dev *imgsys_dev = pipe->imgsys_dev;
 	int ret = 0;
 
-	pr_debug("%s: filp(%x)\n", __func__, filp);
+	pr_debug("%s: filp(%lx)\n", __func__, (unsigned long)filp);
 	ret = get_user_by_file(filp, &user);
 	if (ret < 0) {
 		pr_info("%s: cannot find user\n", __func__);
@@ -1996,12 +2142,15 @@ int mtk_imgsys_dev_media_register(struct device *dev,
 			       struct media_device *media_dev)
 {
 	int ret;
+	int j = 0;
 
 	media_dev->dev = dev;
-	strlcpy(media_dev->model, MTK_DIP_DEV_DIP_MEDIA_MODEL_NAME,
+	strscpy(media_dev->model, MTK_DIP_DEV_DIP_MEDIA_MODEL_NAME,
 		sizeof(media_dev->model));
-	snprintf(media_dev->bus_info, sizeof(media_dev->bus_info),
+	j = snprintf(media_dev->bus_info, sizeof(media_dev->bus_info),
 		 "platform:%s", dev_name(dev));
+	if (j < 0)
+		pr_info("imgsys_fw: write dev name fail(%d)\n", j);
 	media_dev->hw_revision = 0;
 	media_dev->ops = &mtk_imgsys_media_req_ops;
 	media_device_init(media_dev);
@@ -2031,7 +2180,16 @@ static int mtk_imgsys_video_device_v4l2_register(struct mtk_imgsys_pipe *pipe,
 	mutex_init(&node->dev_q.lock);
 
 	vdev->device_caps = node->desc->cap;
-	vdev->ioctl_ops = node->desc->ops;
+	if (vdev->device_caps & V4L2_CAP_VIDEO_OUTPUT_MPLANE)
+		vdev->ioctl_ops = &mtk_imgsys_v4l2_video_out_ioctl_ops;
+	else if (vdev->device_caps & V4L2_CAP_VIDEO_CAPTURE_MPLANE)
+		vdev->ioctl_ops = &mtk_imgsys_v4l2_video_cap_ioctl_ops;
+	else if (vdev->device_caps & V4L2_CAP_META_OUTPUT)
+		vdev->ioctl_ops = &mtk_imgsys_v4l2_meta_out_ioctl_ops;
+	else
+		dev_info(pipe->imgsys_dev->dev, "%s unsupported cap %x\n",
+						__func__, vdev->device_caps);
+
 	node->vdev_fmt.type = node->desc->buf_type;
 	mtk_imgsys_pipe_load_default_fmt(pipe, node, &node->vdev_fmt);
 
@@ -2047,7 +2205,14 @@ static int mtk_imgsys_video_device_v4l2_register(struct mtk_imgsys_pipe *pipe,
 
 	vbq->type = node->vdev_fmt.type;
 	vbq->io_modes = VB2_MMAP | VB2_DMABUF;
-	vbq->ops = node->desc->vb2_ops;
+	if (vbq->type & V4L2_BUF_TYPE_META_OUTPUT)
+		vbq->ops = &mtk_imgsys_vb2_meta_ops;
+	else if (vbq->type & V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+		vbq->ops = &mtk_imgsys_vb2_video_ops;
+	else
+		dev_info(pipe->imgsys_dev->dev, "%s unsupported buf_type %x\n",
+						__func__, vdev->device_caps);
+
 	vbq->mem_ops = &vb2_dma_contig_memops;
 	vbq->supports_requests = true;
 	vbq->buf_struct_size = sizeof(struct mtk_imgsys_dev_buffer);
@@ -2098,7 +2263,7 @@ static int mtk_imgsys_video_device_v4l2_register(struct mtk_imgsys_pipe *pipe,
 
 	video_set_drvdata(vdev, pipe);
 
-	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+	ret = video_register_device(vdev, VFL_TYPE_VIDEO, 6);
 	if (ret) {
 		dev_info(pipe->imgsys_dev->dev,
 			"failed to register video device (%d)\n", ret);
@@ -2206,7 +2371,7 @@ int mtk_imgsys_pipe_v4l2_register(struct mtk_imgsys_pipe *pipe,
 			       struct media_device *media_dev,
 			       struct v4l2_device *v4l2_dev)
 {
-	int i, ret;
+	int i, ret, j;
 
 	ret = mtk_imgsys_pipe_v4l2_ctrl_init(pipe);
 	if (ret) {
@@ -2248,14 +2413,17 @@ int mtk_imgsys_pipe_v4l2_register(struct mtk_imgsys_pipe *pipe,
 	pipe->subdev.flags =
 		V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
 	pipe->subdev.ctrl_handler = NULL;
+	pipe->subdev.internal_ops = &mtk_imgsys_subdev_int_ops;
 
 	for (i = 0; i < pipe->desc->total_queues; i++)
 		pipe->subdev_pads[i].flags =
 			V4L2_TYPE_IS_OUTPUT(pipe->nodes[i].desc->buf_type) ?
 			MEDIA_PAD_FL_SINK : MEDIA_PAD_FL_SOURCE;
 
-	snprintf(pipe->subdev.name, sizeof(pipe->subdev.name),
+	j = snprintf(pipe->subdev.name, sizeof(pipe->subdev.name),
 		 "%s", pipe->desc->name);
+	if (j < 0)
+		pr_info("register name fail\n");
 	v4l2_set_subdevdata(&pipe->subdev, pipe);
 
 	ret = v4l2_device_register_subdev(&pipe->imgsys_dev->v4l2_dev,
@@ -2363,6 +2531,11 @@ static int mtk_imgsys_dev_v4l2_init(struct mtk_imgsys_dev *imgsys_dev)
 		goto err_release_pipe;
 	}
 
+#ifdef MTK_IOVA_SINK2KERNEL
+	imgsys_dev->imgsys_get_iova = mtk_imgsys_get_iova;
+	imgsys_dev->is_singledev_mode = is_singledev_mode;
+#endif
+
 	return 0;
 
 err_release_pipe:
@@ -2414,7 +2587,7 @@ static int mtk_imgsys_res_init(struct platform_device *pdev,
 		dev_info(imgsys_dev->dev,
 			"%s: unable to alloc mdpcb workqueue\n", __func__);
 		ret = -ENOMEM;
-		goto destroy_mdpcb_wq;
+		return ret;
 	}
 
 	imgsys_dev->enqueue_wq =
@@ -2426,7 +2599,7 @@ static int mtk_imgsys_res_init(struct platform_device *pdev,
 		dev_info(imgsys_dev->dev,
 			"%s: unable to alloc enqueue workqueue\n", __func__);
 		ret = -ENOMEM;
-		goto destroy_enqueue_wq;
+		return ret;
 	}
 
 
@@ -2439,41 +2612,26 @@ static int mtk_imgsys_res_init(struct platform_device *pdev,
 		dev_info(imgsys_dev->dev,
 			"%s: unable to alloc composer workqueue\n", __func__);
 		ret = -ENOMEM;
-		goto destroy_dip_composer_wq;
+		return ret;
 	}
 
 	for (i = 0; i < RUNNER_WQ_NR; i++) {
 		imgsys_dev->mdp_wq[i] =
-			alloc_ordered_workqueue("%s",
+			alloc_ordered_workqueue("%s_%d",
 					__WQ_LEGACY | WQ_MEM_RECLAIM |
 					WQ_FREEZABLE,
-					"imgsys_runner_%d", i);
+					"imgsys_runner", i);
 		if (!imgsys_dev->mdp_wq[i]) {
 			dev_info(imgsys_dev->dev,
 				"%s: unable to alloc imgsys_runner\n", __func__);
 			ret = -ENOMEM;
-			goto destroy_dip_runner_wq;
+			return ret;
 		}
 	}
 
 	init_waitqueue_head(&imgsys_dev->flushing_waitq);
 
 	return 0;
-
-destroy_dip_runner_wq:
-	for (i = 0; i < RUNNER_WQ_NR; i++)
-		destroy_workqueue(imgsys_dev->mdp_wq[i]);
-
-destroy_dip_composer_wq:
-	destroy_workqueue(imgsys_dev->composer_wq);
-
-destroy_mdpcb_wq:
-	destroy_workqueue(imgsys_dev->mdpcb_wq);
-
-destroy_enqueue_wq:
-	destroy_workqueue(imgsys_dev->enqueue_wq);
-
-	return ret;
 }
 
 static void mtk_imgsys_res_release(struct mtk_imgsys_dev *imgsys_dev)
@@ -2505,40 +2663,55 @@ static void mtk_imgsys_res_release(struct mtk_imgsys_dev *imgsys_dev)
 	mutex_destroy(&imgsys_dev->imgsys_users.user_lock);
 }
 
-static int __maybe_unused mtk_imgsys_pm_suspend(struct device *dev)
+static bool mtk_imgsys_idle(struct device *dev)
+{
+	int num;
+	bool idle = true;
+	struct mtk_imgsys_dev *imgsys_dev = dev_get_drvdata(dev);
+	struct mtk_imgsys_pipe *pipe = &imgsys_dev->imgsys_pipe[0];
+
+	num = atomic_read(&imgsys_dev->num_composing);
+	if (pipe->streaming || num)
+		idle = false;
+
+	return idle;
+}
+
+int __maybe_unused mtk_imgsys_pm_suspend(struct device *dev)
 {
 	struct mtk_imgsys_dev *imgsys_dev = dev_get_drvdata(dev);
 	int ret, num;
+	bool idle = true;
 
 	ret = wait_event_timeout
-		(imgsys_dev->flushing_waitq,
-		 !(num = atomic_read(&imgsys_dev->num_composing)),
+		(imgsys_dev->flushing_waitq, (idle = mtk_imgsys_idle(dev)),
 		 msecs_to_jiffies(1000 / 30 * DIP_COMPOSING_MAX_NUM * 3));
-	if (!ret && num) {
-		dev_info(dev, "%s: flushing SCP job timeout, num(%d)\n",
-			__func__, num);
+	num = atomic_read(&imgsys_dev->num_composing);
+	if (!ret && !idle) {
+		dev_info(dev, "%s: flushing SCP job timeout, num(%d), idle(%d)\n",
+			__func__, num, idle);
 
-		return -EBUSY;
+		return NOTIFY_BAD;
 	}
 #ifdef NEED_PM
 
 	if (pm_runtime_suspended(dev)) {
 		dev_info(dev, "%s: pm_runtime_suspended is true, no action\n",
 			__func__);
-		return 0;
+		return NOTIFY_DONE;
 	}
 
 	ret = pm_runtime_put_sync(dev);
 	if (ret) {
 		dev_info(dev, "%s: pm_runtime_put_sync failed:(%d)\n",
 			__func__, ret);
-		return ret;
+		return NOTIFY_BAD;
 	}
 #endif
-	return 0;
+	return NOTIFY_DONE;
 }
 
-static int __maybe_unused mtk_imgsys_pm_resume(struct device *dev)
+int __maybe_unused mtk_imgsys_pm_resume(struct device *dev)
 {
 #ifdef NEED_PM
 	int ret;
@@ -2546,17 +2719,17 @@ static int __maybe_unused mtk_imgsys_pm_resume(struct device *dev)
 	if (pm_runtime_suspended(dev)) {
 		dev_info(dev, "%s: pm_runtime_suspended is true, no action\n",
 			__func__);
-		return 0;
+		return NOTIFY_DONE;
 	}
 
 	ret = pm_runtime_get_sync(dev);
 	if (ret) {
 		dev_info(dev, "%s: pm_runtime_get_sync failed:(%d)\n",
 			__func__, ret);
-		return ret;
+		return NOTIFY_BAD;
 	}
 #endif
-	return 0;
+	return NOTIFY_DONE;
 }
 
 
@@ -2566,26 +2739,29 @@ static int imgsys_pm_event(struct notifier_block *notifier,
 {
 	struct timespec64 ts;
 	struct rtc_time tm;
-
+	int ret = NOTIFY_OK;
 	ktime_get_ts64(&ts);
 	rtc_time64_to_tm(ts.tv_sec, &tm);
 
 	switch (pm_event) {
 	case PM_HIBERNATION_PREPARE:
-		return NOTIFY_DONE;
+		ret = NOTIFY_DONE;
+		break;
 	case PM_RESTORE_PREPARE:
-		return NOTIFY_DONE;
+		ret = NOTIFY_DONE;
+		break;
 	case PM_POST_HIBERNATION:
-		return NOTIFY_DONE;
+		ret = NOTIFY_DONE;
+		break;
 	case PM_SUSPEND_PREPARE: /*enter suspend*/
-		mtk_imgsys_pm_suspend(imgsys_pm_dev);
-		return NOTIFY_DONE;
+		ret = mtk_imgsys_pm_suspend(imgsys_pm_dev);
+		break;
 	case PM_POST_SUSPEND:    /*after resume*/
-		mtk_imgsys_pm_resume(imgsys_pm_dev);
-		return NOTIFY_DONE;
+		ret = mtk_imgsys_pm_resume(imgsys_pm_dev);
+		break;
 	}
 
-	return NOTIFY_OK;
+	return ret;
 }
 
 static struct notifier_block imgsys_notifier_block = {
@@ -2624,9 +2800,10 @@ out:
 	return;
 }
 
-static int mtk_imgsys_probe(struct platform_device *pdev)
+int mtk_imgsys_probe(struct platform_device *pdev)
 {
 	struct mtk_imgsys_dev *imgsys_dev;
+	struct device **larb_devs;
 	const struct cust_data *data;
 #if MTK_CM4_SUPPORT
 	phandle rproc_phandle;
@@ -2710,11 +2887,34 @@ static int mtk_imgsys_probe(struct platform_device *pdev)
 			__func__);
 		return -EINVAL;
 	}
+	imgsys_dev->imgcmdq_pdev = mtk_imgsys_cmdq_get_plat_dev(pdev);
+	if (!imgsys_dev->imgcmdq_pdev) {
+		dev_info(imgsys_dev->dev,
+			"%s: failed to get imgsys cmdq device\n",
+			__func__);
+		return -EINVAL;
+	}
+	imgsys_dev->smmu_dev = mtk_smmu_get_shared_device(&pdev->dev);
+	if (!imgsys_dev->smmu_dev) {
+		dev_info(imgsys_dev->dev,
+			"%s: failed to get imgsys smmu device\n",
+			__func__);
+		return -EINVAL;
+	}
 #endif
 
 	larbs_num = of_count_phandle_with_args(pdev->dev.of_node,
 						"mediatek,larbs", NULL);
 	dev_info(imgsys_dev->dev, "%d larbs to be added", larbs_num);
+	if (larbs_num < 0) {
+		larbs_num = 0;
+		goto bypass_larbs;
+	}
+
+	larb_devs = devm_kzalloc(&pdev->dev, sizeof(larb_devs) * larbs_num, GFP_KERNEL);
+	if (!larb_devs)
+		return -ENOMEM;
+
 	for (i = 0; i < larbs_num; i++) {
 		struct device_node *larb_node;
 		struct platform_device *larb_pdev;
@@ -2740,7 +2940,12 @@ static int mtk_imgsys_probe(struct platform_device *pdev)
 		if (!link)
 			dev_info(imgsys_dev->dev, "unable to link SMI LARB idx %d\n", i);
 
+		larb_devs[i] = &larb_pdev->dev;
 	}
+	imgsys_dev->larbs = larb_devs;
+bypass_larbs:
+
+	imgsys_dev->larbs_num = larbs_num;
 
 	atomic_set(&imgsys_dev->imgsys_enqueue_cnt, 0);
 	atomic_set(&imgsys_dev->imgsys_user_cnt, 0);
@@ -2801,8 +3006,9 @@ err_release_working_buf_pool:
 	mtk_imgsys_hw_working_buf_pool_release(imgsys_dev);
 	return ret;
 }
+EXPORT_SYMBOL(mtk_imgsys_probe);
 
-static int mtk_imgsys_remove(struct platform_device *pdev)
+int mtk_imgsys_remove(struct platform_device *pdev)
 {
 	struct mtk_imgsys_dev *imgsys_dev = dev_get_drvdata(&pdev->dev);
 
@@ -2819,8 +3025,9 @@ static int mtk_imgsys_remove(struct platform_device *pdev)
 
 	return 0;
 }
+EXPORT_SYMBOL(mtk_imgsys_remove);
 
-static int __maybe_unused mtk_imgsys_runtime_suspend(struct device *dev)
+int mtk_imgsys_runtime_suspend(struct device *dev)
 {
 	struct mtk_imgsys_dev *imgsys_dev = dev_get_drvdata(dev);
 
@@ -2835,20 +3042,15 @@ static int __maybe_unused mtk_imgsys_runtime_suspend(struct device *dev)
 
 	return 0;
 }
+EXPORT_SYMBOL(mtk_imgsys_runtime_suspend);
 
-static int __maybe_unused mtk_imgsys_runtime_resume(struct device *dev)
+int mtk_imgsys_runtime_resume(struct device *dev)
 {
 	struct mtk_imgsys_dev *imgsys_dev = dev_get_drvdata(dev);
 	int ret;
 
 	ret = clk_bulk_prepare_enable(imgsys_dev->num_clks,
 				      imgsys_dev->clks);
-	if (ret) {
-		dev_info(imgsys_dev->dev,
-			"%s: failed to enable dip clks(%d)\n",
-			__func__, ret);
-		return ret;
-	}
 
 	dev_dbg(dev, "%s: enabled imgsys clks\n", __func__);
 
@@ -2860,6 +3062,9 @@ static int __maybe_unused mtk_imgsys_runtime_resume(struct device *dev)
 		dev_info(dev, "%s: FW load failed(rproc:%p):%d\n",
 			__func__, imgsys_dev->rproc_handle,	ret);
 #endif
+		dev_info(imgsys_dev->dev,
+			"%s: failed to enable dip clks(%d)\n",
+			__func__, ret);
 		clk_bulk_disable_unprepare(imgsys_dev->num_clks,
 					   imgsys_dev->clks);
 
@@ -2872,6 +3077,7 @@ static int __maybe_unused mtk_imgsys_runtime_resume(struct device *dev)
 
 	return 0;
 }
+EXPORT_SYMBOL(mtk_imgsys_runtime_resume);
 
 static const struct dev_pm_ops mtk_imgsys_pm_ops = {
 	SET_RUNTIME_PM_OPS(mtk_imgsys_runtime_suspend,
@@ -2899,4 +3105,6 @@ module_platform_driver(mtk_imgsys_driver);
 
 MODULE_AUTHOR("Frederic Chen <frederic.chen@mediatek.com>");
 MODULE_LICENSE("GPL v2");
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_DESCRIPTION("Mediatek DIP driver");
+

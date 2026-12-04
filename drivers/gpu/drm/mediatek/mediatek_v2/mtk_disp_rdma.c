@@ -28,10 +28,17 @@
 #include "mtk_drm_fb.h"
 #include "mtk_layering_rule.h"
 #include "mtk_drm_trace.h"
+#include "mtk_disp_rdma.h"
+#include "platform/mtk_drm_platform.h"
+#include "mtk_drm_lowpower.h"
 //#include "swpm_me.h"
+#ifdef SHARE_WROT_SRAM
+#include "mdp_event_common.h"
+#endif
 
 int disp_met_set(void *data, u64 val);
 
+#define DO_DIV_ROUND_UP(n, d) DO_COMMON_DIV(((n) + (d) - 1), (d))
 #define DISP_REG_RDMA_INT_ENABLE 0x0000
 #define DISP_REG_RDMA_INT_STATUS 0x0004
 #define RDMA_TARGET_LINE_INT BIT(5)
@@ -44,6 +51,7 @@ int disp_met_set(void *data, u64 val);
 #define RDMA_ENGINE_EN BIT(0)
 #define RDMA_SOFT_RESET BIT(4)
 #define RDMA_MODE_MEMORY BIT(1)
+#define RDMA_RG_PIXEL_10_BIT BIT(3)
 #define DISP_REG_RDMA_SIZE_CON_0 0x0014
 #define RDMA_MATRIX_ENABLE BIT(17)
 #define RDMA_MATRIX_INT_MTX_SEL (7UL << 20)
@@ -141,6 +149,10 @@ int disp_met_set(void *data, u64 val);
 #define DISP_REG_RDMA_DBG_OUT4 0x0118
 #define DISP_REG_RDMA_DBG_OUT5 0x011c
 
+#define DISP_REG_RDMA_ULTRA_SRC_SEL     0x01a0
+#define FLD_RG_PREULTRA_RDMA_SEL        REG_FLD_MSB_LSB(7, 6)
+#define FLD_RG_ULTRA_RDMA_SEL           REG_FLD_MSB_LSB(15, 14)
+
 #define DISP_REG_RDMA_GREQ_URG_NUM_SEL 0x01a8
 #define FLD_RG_LAYER_SMI_ID_EN REG_FLD_MSB_LSB(29, 29)
 
@@ -152,8 +164,8 @@ int disp_met_set(void *data, u64 val);
 #define FIFO_CON_FLD_FIFO_PSEUDO_SIZE	REG_FLD_MSB_LSB(29, 16)
 #define FIFO_CON_FLD_FIFO_UNDERFLOW_EN	REG_FLD_MSB_LSB(31, 31)
 #define RDMA_FIFO_UNDERFLOW_EN BIT(31)
-#define RDMA_FIFO_PSEUDO_SIZE(bytes) (((bytes) / 16UL) << 16)
-#define RDMA_OUTPUT_VALID_FIFO_THRESHOLD(bytes) ((bytes) / 16)
+#define RDMA_FIFO_PSEUDO_SIZE(bytes) (DO_COMMON_DIV((bytes), 16UL) << 16)
+#define RDMA_OUTPUT_VALID_FIFO_THRESHOLD(bytes) DO_COMMON_DIV((bytes), 16)
 #define RDMA_FIFO_SIZE(module) ((module)->data->fifo_size)
 
 #define MATRIX_INT_MTX_SEL_DEFAULT 0x000000
@@ -169,6 +181,7 @@ int disp_met_set(void *data, u64 val);
 
 #define GLOBAL_CON_FLD_ENGINE_EN REG_FLD_MSB_LSB(0, 0)
 #define GLOBAL_CON_FLD_MODE_SEL REG_FLD_MSB_LSB(1, 1)
+#define GLOBAL_CON_FLD_PIXEL_10_BIT REG_FLD_MSB_LSB(3, 3)
 #define GLOBAL_CON_FLD_SMI_BUSY REG_FLD_MSB_LSB(12, 12)
 #define RDMA_BG_CON_0_LEFT REG_FLD_MSB_LSB(12, 0)
 #define RDMA_BG_CON_0_RIGHT REG_FLD_MSB_LSB(28, 16)
@@ -210,26 +223,6 @@ enum GS_RDMA_FLD {
 	GS_RDMA_FLD_NUM,
 };
 
-struct mtk_disp_rdma_data {
-	/* golden setting */
-	unsigned int fifo_size;
-	unsigned int pre_ultra_low_us;
-	unsigned int pre_ultra_high_us;
-	unsigned int ultra_low_us;
-	unsigned int ultra_high_us;
-	unsigned int urgent_low_us;
-	unsigned int urgent_high_us;
-
-	void (*sodi_config)(struct drm_device *drm, enum mtk_ddp_comp_id id,
-			    struct cmdq_pkt *handle, void *data);
-	unsigned int shadow_update_reg;
-	bool support_shadow;
-	bool need_bypass_shadow;
-	bool has_greq_urg_num;
-	bool is_support_34bits;
-	bool dsi_buffer;
-};
-
 struct mtk_rdma_backup_info {
 	dma_addr_t addr;
 };
@@ -258,6 +251,7 @@ struct mtk_disp_rdma {
 	unsigned int dummy_h;
 	struct mtk_rdma_backup_info backup_info;
 	struct mtk_rdma_cfg_info cfg_info;
+	struct clk *wrot_clk;
 };
 
 static inline struct mtk_disp_rdma *comp_to_rdma(struct mtk_ddp_comp *comp)
@@ -281,7 +275,7 @@ static irqreturn_t mtk_disp_rdma_irq_handler(int irq, void *dev_id)
 	if (IS_ERR_OR_NULL(rdma))
 		return IRQ_NONE;
 
-	if (mtk_drm_top_clk_isr_get("rdma_irq") == false) {
+	if (mtk_drm_top_clk_isr_get(rdma) == false) {
 		DDPIRQ("%s, top clk off\n", __func__);
 		return IRQ_NONE;
 	}
@@ -327,8 +321,6 @@ static irqreturn_t mtk_disp_rdma_irq_handler(int irq, void *dev_id)
 			DRM_MMP_EVENT_END(rdma0, val, 0);
 		DDPIRQ("[IRQ] %s: frame done!\n", mtk_dump_comp_str(rdma));
 		if (mtk_crtc) {
-			if (mtk_crtc->esd_ctx)
-				atomic_set(&mtk_crtc->esd_ctx->target_time, 0);
 			if (rdma->id == DDP_COMPONENT_RDMA0) {
 				unsigned long long rdma_end_time = sched_clock();
 
@@ -337,7 +329,8 @@ static irqreturn_t mtk_disp_rdma_irq_handler(int irq, void *dev_id)
 			}
 			if (!mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base) &&
 				(rdma->id == DDP_COMPONENT_RDMA0 ||
-					rdma->id == DDP_COMPONENT_RDMA2)) {
+					rdma->id == DDP_COMPONENT_RDMA3) &&
+					mtk_crtc->pf_ts_type == IRQ_RDMA_EOF) {
 				mtk_crtc->pf_time = ktime_get();
 				atomic_set(&mtk_crtc->signal_irq_for_pre_fence, 1);
 				wake_up_interruptible(&(mtk_crtc->signal_irq_for_pre_fence_wq));
@@ -347,32 +340,28 @@ static irqreturn_t mtk_disp_rdma_irq_handler(int irq, void *dev_id)
 	}
 
 	if (val & (1 << 1)) {
-		struct mtk_drm_private *drm_priv = NULL;
-		struct drm_crtc *crtc;
-
 		if (rdma->id == DDP_COMPONENT_RDMA0)
 			DRM_MMP_EVENT_START(rdma0, val, 0);
 		DDPIRQ("[IRQ] %s: frame start!\n", mtk_dump_comp_str(rdma));
 		mtk_drm_refresh_tag_start(&priv->ddp_comp);
 		MMPathTraceDRM(rdma);
 
-		if (mtk_crtc && mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base) &&
-				(rdma->id == DDP_COMPONENT_RDMA0)) {
-			if (mtk_crtc->base.dev) {
+		if (mtk_crtc &&
+			mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base)) {
+			if (rdma->id == DDP_COMPONENT_RDMA0) {
+				struct mtk_drm_private *drm_priv =
+					mtk_crtc->base.dev->dev_private;
+				struct drm_crtc *crtc = &mtk_crtc->base;
+				unsigned int crtc_idx = drm_crtc_index(crtc);
 				unsigned int pf_idx;
-				unsigned int crtc_idx;
 
-				crtc = &mtk_crtc->base;
-				crtc_idx = drm_crtc_index(crtc);
-				drm_priv = mtk_crtc->base.dev->dev_private;
 				pf_idx = readl(mtk_get_gce_backup_slot_va(mtk_crtc,
 					DISP_SLOT_PRESENT_FENCE(crtc_idx)));
 				atomic_set(&drm_priv->crtc_rel_present[crtc_idx], pf_idx);
+				atomic_set(&mtk_crtc->pf_event, 1);
+				wake_up_interruptible(&mtk_crtc->present_fence_wq);
 			}
-			atomic_set(&mtk_crtc->pf_event, 1);
-			wake_up_interruptible(&mtk_crtc->present_fence_wq);
 		}
-		DDPINFO("[IRQ] %s: frame start!\n", mtk_dump_comp_str(rdma));
 	}
 
 	if (val & (1 << 3)) {
@@ -415,13 +404,11 @@ static irqreturn_t mtk_disp_rdma_irq_handler(int irq, void *dev_id)
 	if (val & (1 << 5)) {
 		DDPIRQ("[IRQ] %s: target line!\n", mtk_dump_comp_str(rdma));
 		if (mtk_crtc) {
-			if (mtk_crtc->esd_ctx &&
-				(!(val & (1 << 2)))) {
-				atomic_set(&mtk_crtc->esd_ctx->target_time, 1);
-				wake_up_interruptible(
-					&mtk_crtc->esd_ctx->check_task_wq);
-			}
-			if ((val & (1 << 2)) == 0)
+			if (!mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base) &&
+					(val & (1 << 2)) == 0 &&
+					(rdma->id == DDP_COMPONENT_RDMA0 ||
+					 rdma->id == DDP_COMPONENT_RDMA2 ||
+					 rdma->id == DDP_COMPONENT_RDMA3))
 				atomic_set(&mtk_crtc->signal_irq_for_pre_fence, 0);
 		}
 	}
@@ -432,7 +419,7 @@ static irqreturn_t mtk_disp_rdma_irq_handler(int irq, void *dev_id)
 	ret = IRQ_HANDLED;
 
 out:
-	mtk_drm_top_clk_isr_put("rdma_irq");
+	mtk_drm_top_clk_isr_put(rdma);
 
 	return ret;
 }
@@ -482,10 +469,23 @@ static void mtk_rdma_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 
 	switch (priv->data->mmsys_id) {
 	case MMSYS_MT6879:
-		mtk_ddp_write_relaxed(comp, 0x01, DISP_REG_RDMA_MEM_GMC_S4,
-			handle);
+		if ((rdma->data->dsi_buffer == true) &&
+		    (comp->id == DDP_COMPONENT_RDMA0)) {
+			mtk_ddp_write_relaxed(comp, 0x01,
+				DISP_REG_RDMA_MEM_GMC_S4,
+				handle);
+			mtk_ddp_write_mask(comp, 0x00,
+				DISP_REG_RDMA_ULTRA_SRC_SEL,
+				FLD_RG_PREULTRA_RDMA_SEL,
+				handle);
+			mtk_ddp_write_mask(comp, 0x00,
+				DISP_REG_RDMA_ULTRA_SRC_SEL,
+				FLD_RG_ULTRA_RDMA_SEL,
+				handle);
+		}
 		break;
 	case MMSYS_MT6895:
+	case MMSYS_MT6886:
 		/* mmsys0 consider dsi ultra signal if dsi buffer is enabled
 		 * mmsys1 ignore dsi ultra signal since HW unconnected
 		 */
@@ -496,7 +496,6 @@ static void mtk_rdma_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 		break;
 	default:
 		break;
-
 	}
 
 	if (data && data->sodi_config)
@@ -518,10 +517,21 @@ static void mtk_rdma_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 
 	switch (priv->data->mmsys_id) {
 	case MMSYS_MT6879:
-		mtk_ddp_write_relaxed(comp, 0x0, DISP_REG_RDMA_MEM_GMC_S4,
-			handle);
+		if ((rdma->data->dsi_buffer == true) &&
+		    (comp->id == DDP_COMPONENT_RDMA0)) {
+			mtk_ddp_write_relaxed(comp, 0x0,
+				DISP_REG_RDMA_MEM_GMC_S4,
+				handle);
+			mtk_ddp_write_mask(comp, 0x01,
+				DISP_REG_RDMA_ULTRA_SRC_SEL,
+				FLD_RG_PREULTRA_RDMA_SEL, handle);
+			mtk_ddp_write_mask(comp, 0x02,
+				DISP_REG_RDMA_ULTRA_SRC_SEL,
+				FLD_RG_ULTRA_RDMA_SEL, handle);
+		}
 		break;
 	case MMSYS_MT6895:
+	case MMSYS_MT6886:
 		/*consider dsi ultra signal if dsi buffer is enabled*/
 		if ((rdma->data->dsi_buffer == true) &&
 		    (comp->id == DDP_COMPONENT_RDMA0))
@@ -562,6 +572,43 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 
 	unsigned int fill_rate = 0;	  /* 100 times */
 	unsigned long long consume_rate = 0; /* 100 times */
+	struct mtk_drm_private *priv = comp->mtk_crtc->base.dev->dev_private;
+#ifdef SHARE_WROT_SRAM
+	/* Share MDP WROT SRAM. */
+	if (comp->id == DDP_COMPONENT_RDMA0 && can_use_wrot_sram()) {
+		unsigned int fifo_off_ultra = 0; /* 10 times */
+
+		if (height > 2340)
+			fifo_off_ultra = 400;
+		else
+			fifo_off_ultra = 500;
+
+		if (height > 2340 && if_fps == 90)
+			fifo_off_ultra = 300;
+		pre_ultra_low_us += fifo_off_ultra;
+		pre_ultra_high_us += fifo_off_ultra;
+		ultra_low_us += fifo_off_ultra;
+		ultra_high_us += fifo_off_ultra;
+
+		fifo_size = SZ_32K / 16UL;
+		gs[GS_RDMA_SRAM_SEL] = 1;
+		set_share_sram(1);
+	} else {
+		if ((priv->data->mmsys_id == MMSYS_MT6768
+			 || priv->data->mmsys_id == MMSYS_MT6765) && if_fps == 90) {
+			pre_ultra_low_us = 55;
+			pre_ultra_high_us = 65;
+			ultra_low_us = 45;
+			ultra_high_us = 55;
+			urgent_low_us = 35;
+			urgent_high_us = 44;
+		}
+		set_share_sram(0);
+		gs[GS_RDMA_SRAM_SEL] = 0;
+	}
+#else
+	gs[GS_RDMA_SRAM_SEL] = 0;
+#endif
 
 	if (if_fps == 0) {
 		DDPPR_ERR("%s invalid vrefresh %u\n",
@@ -570,7 +617,7 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 	}
 
 	if (comp->mtk_crtc->is_dual_pipe)
-		width /= 2;
+		width = DO_COMMON_DIV(width, 2);
 
 	switch (cfg->bpc) {
 	case 8:
@@ -597,9 +644,9 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 	else
 		fill_rate = 96 * mmsys_clk * 3 / 16; /* FIFO depth / us */
 
-	DDPINFO("%s,w:%llu,h:%llu,vrefresh:%d,bpc:%d,is_vdo:%d,is_dc:%d\n",
+	DDPMSG("%s,w:%llu,h:%llu,vrefresh:%d,bpc:%d,is_vdo:%d,is_dc:%d,sram:%d,fifo:%d\n",
 		__func__, width, height, if_fps, cfg->bpc,
-		gsc->is_vdo_mode, gsc->is_dc);
+		gsc->is_vdo_mode, gsc->is_dc, gs[GS_RDMA_SRAM_SEL], fifo_size);
 
 	consume_rate = width * height * if_fps * Bpp;
 	do_div(consume_rate, 1000);
@@ -609,9 +656,9 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 	/* RDMA golden setting calculation */
 	/* DISP_RDMA_MEM_GMC_SETTING_0 */
 	gs[GS_RDMA_PRE_ULTRA_TH_LOW] =
-		DIV_ROUND_UP(consume_rate * (pre_ultra_low_us), FP);
+		DO_DIV_ROUND_UP(consume_rate * (pre_ultra_low_us), FP);
 	gs[GS_RDMA_PRE_ULTRA_TH_HIGH] =
-		DIV_ROUND_UP(consume_rate * (pre_ultra_high_us), FP);
+		DO_DIV_ROUND_UP(consume_rate * (pre_ultra_high_us), FP);
 	if (gsc->is_vdo_mode) {
 		gs[GS_RDMA_VALID_TH_FORCE_PRE_ULTRA] = 0;
 		gs[GS_RDMA_VDE_FORCE_PRE_ULTRA] = 1;
@@ -622,7 +669,7 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 
 	/* DISP_RDMA_MEM_GMC_SETTING_1 */
 	gs[GS_RDMA_ULTRA_TH_LOW] =
-		DIV_ROUND_UP(consume_rate * (ultra_low_us), FP);
+		DO_DIV_ROUND_UP(consume_rate * (ultra_low_us), FP);
 	gs[GS_RDMA_ULTRA_TH_HIGH] = gs[GS_RDMA_PRE_ULTRA_TH_LOW];
 	if (gsc->is_vdo_mode)
 		gs[GS_RDMA_VALID_TH_BLOCK_ULTRA] = 0;
@@ -630,6 +677,12 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 		gs[GS_RDMA_VALID_TH_BLOCK_ULTRA] = 1;
 
 	gs[GS_RDMA_VDE_BLOCK_ULTRA] = 0;
+	if (priv->data->mmsys_id == MMSYS_MT6877) {
+		if (gsc->is_vdo_mode)
+			gs[GS_RDMA_VDE_BLOCK_ULTRA] = 1;
+		else
+			gs[GS_RDMA_VDE_BLOCK_ULTRA] = 0;
+	}
 
 	/* DISP_RDMA_FIFO_CON */
 
@@ -637,8 +690,20 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 		gs[GS_RDMA_OUTPUT_VALID_FIFO_TH] = 0;
 	else
 		gs[GS_RDMA_OUTPUT_VALID_FIFO_TH] = gs[GS_RDMA_PRE_ULTRA_TH_LOW];
-	gs[GS_RDMA_FIFO_SIZE] = fifo_size;
-	gs[GS_RDMA_FIFO_UNDERFLOW_EN] = 0;
+
+	if (rdma->data->dsi_buffer) {
+		struct mtk_drm_private *priv = comp->mtk_crtc->base.dev->dev_private;
+
+		if (priv->data->mmsys_id == MMSYS_MT6879)
+			gs[GS_RDMA_FIFO_SIZE] = 0x20;
+		else
+			gs[GS_RDMA_FIFO_SIZE] = fifo_size;
+		gs[GS_RDMA_FIFO_UNDERFLOW_EN] = 0;
+	} else {
+		gs[GS_RDMA_FIFO_SIZE] = fifo_size;
+		if (!rdma->data->disable_underflow)
+			gs[GS_RDMA_FIFO_UNDERFLOW_EN] = 1;
+	}
 
 	/* DISP_RDMA_MEM_GMC_SETTING_2 */
 	/* do not min this value with 256 to avoid hrt fail in
@@ -651,10 +716,19 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 
 	/* DISP_RDMA_THRESHOLD_FOR_SODI */
 	gs[GS_RDMA_TH_LOW_FOR_SODI] =
-		DIV_ROUND_UP(consume_rate * (ultra_low_us + 50), FP);
-	gs[GS_RDMA_TH_HIGH_FOR_SODI] = DIV_ROUND_UP(
-		gs[GS_RDMA_FIFO_SIZE] * FP - (fill_rate - consume_rate) * 12,
-		FP);
+		DO_DIV_ROUND_UP(consume_rate * (ultra_low_us + 50), FP);
+
+	if (priv->data->mmsys_id == MMSYS_MT6768 ||
+		priv->data->mmsys_id == MMSYS_MT6765 ||
+		priv->data->mmsys_id == MMSYS_MT6761)
+		gs[GS_RDMA_TH_HIGH_FOR_SODI] = DO_DIV_ROUND_UP(
+			gs[GS_RDMA_FIFO_SIZE] * FP - (fill_rate - consume_rate) * 50,
+			FP);
+	else
+		gs[GS_RDMA_TH_HIGH_FOR_SODI] = DO_DIV_ROUND_UP(
+			gs[GS_RDMA_FIFO_SIZE] * FP - (fill_rate - consume_rate) * 12,
+			FP);
+
 	if (gs[GS_RDMA_TH_HIGH_FOR_SODI] < gs[GS_RDMA_PRE_ULTRA_TH_HIGH])
 		gs[GS_RDMA_TH_HIGH_FOR_SODI] = gs[GS_RDMA_PRE_ULTRA_TH_HIGH];
 
@@ -665,36 +739,59 @@ void mtk_rdma_cal_golden_setting(struct mtk_ddp_comp *comp,
 	gs[GS_RDMA_TH_LOW_FOR_DVFS] = gs[GS_RDMA_PRE_ULTRA_TH_LOW];
 	gs[GS_RDMA_TH_HIGH_FOR_DVFS] = gs[GS_RDMA_PRE_ULTRA_TH_LOW] + 1;
 
-	/* DISP_RDMA_SRAM_SEL */
-	gs[GS_RDMA_SRAM_SEL] = 0;
+	if (priv->data->mmsys_id == MMSYS_MT6768 ||
+		priv->data->mmsys_id == MMSYS_MT6765 ||
+		priv->data->mmsys_id == MMSYS_MT6761) {
+		/* DISP_RDMA_DVFS_SETTING_PREULTRA */
+		gs[GS_RDMA_DVFS_PRE_ULTRA_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * (pre_ultra_low_us + 20), FP);
+		gs[GS_RDMA_DVFS_PRE_ULTRA_TH_HIGH] =
+			DO_DIV_ROUND_UP(consume_rate * (pre_ultra_high_us + 20), FP);
 
-	/* DISP_RDMA_DVFS_SETTING_PREULTRA */
-	gs[GS_RDMA_DVFS_PRE_ULTRA_TH_LOW] =
-		DIV_ROUND_UP(consume_rate * (pre_ultra_low_us + 40), FP);
-	gs[GS_RDMA_DVFS_PRE_ULTRA_TH_HIGH] =
-		DIV_ROUND_UP(consume_rate * (pre_ultra_high_us + 40), FP);
+		/* DISP_RDMA_DVFS_SETTING_ULTRA */
+		gs[GS_RDMA_DVFS_ULTRA_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * (ultra_low_us + 20), FP);
+		gs[GS_RDMA_DVFS_ULTRA_TH_HIGH] = gs[GS_RDMA_DVFS_PRE_ULTRA_TH_LOW];
 
-	/* DISP_RDMA_DVFS_SETTING_ULTRA */
-	gs[GS_RDMA_DVFS_ULTRA_TH_LOW] =
-		DIV_ROUND_UP(consume_rate * (ultra_low_us + 40), FP);
-	gs[GS_RDMA_DVFS_ULTRA_TH_HIGH] = gs[GS_RDMA_DVFS_PRE_ULTRA_TH_LOW];
+		/* DISP_RDMA_LEAVE_DRS_SETTING */
+		gs[GS_RDMA_IS_DRS_STATUS_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * urgent_low_us, FP);
+		gs[GS_RDMA_IS_DRS_STATUS_TH_HIGH] =
+			DO_DIV_ROUND_UP(consume_rate * urgent_high_us, FP);
 
-	/* DISP_RDMA_LEAVE_DRS_SETTING */
-	gs[GS_RDMA_IS_DRS_STATUS_TH_LOW] =
-		DIV_ROUND_UP(consume_rate * (pre_ultra_low_us + 20), FP);
-	gs[GS_RDMA_IS_DRS_STATUS_TH_HIGH] =
-		DIV_ROUND_UP(consume_rate * (pre_ultra_low_us + 20), FP);
+		/* DISP_RDMA_ENTER_DRS_SETTING */
+		gs[GS_RDMA_NOT_DRS_STATUS_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * urgent_low_us, FP);
+		gs[GS_RDMA_NOT_DRS_STATUS_TH_HIGH] =
+			DO_DIV_ROUND_UP(consume_rate * urgent_high_us, FP);
+	} else {
+		/* DISP_RDMA_DVFS_SETTING_PREULTRA */
+		gs[GS_RDMA_DVFS_PRE_ULTRA_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * (pre_ultra_low_us + 40), FP);
+		gs[GS_RDMA_DVFS_PRE_ULTRA_TH_HIGH] =
+			DO_DIV_ROUND_UP(consume_rate * (pre_ultra_high_us + 40), FP);
 
-	/* DISP_RDMA_ENTER_DRS_SETTING */
-	gs[GS_RDMA_NOT_DRS_STATUS_TH_LOW] =
-		DIV_ROUND_UP(consume_rate * (ultra_high_us + 40), FP);
-	gs[GS_RDMA_NOT_DRS_STATUS_TH_HIGH] =
-		DIV_ROUND_UP(consume_rate * (ultra_high_us + 40), FP);
+		/* DISP_RDMA_DVFS_SETTING_ULTRA */
+		gs[GS_RDMA_DVFS_ULTRA_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * (ultra_low_us + 40), FP);
+		gs[GS_RDMA_DVFS_ULTRA_TH_HIGH] = gs[GS_RDMA_DVFS_PRE_ULTRA_TH_LOW];
 
+		/* DISP_RDMA_LEAVE_DRS_SETTING */
+		gs[GS_RDMA_IS_DRS_STATUS_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * (pre_ultra_low_us + 20), FP);
+		gs[GS_RDMA_IS_DRS_STATUS_TH_HIGH] =
+			DO_DIV_ROUND_UP(consume_rate * (pre_ultra_low_us + 20), FP);
+
+		/* DISP_RDMA_ENTER_DRS_SETTING */
+		gs[GS_RDMA_NOT_DRS_STATUS_TH_LOW] =
+			DO_DIV_ROUND_UP(consume_rate * (ultra_high_us + 40), FP);
+		gs[GS_RDMA_NOT_DRS_STATUS_TH_HIGH] =
+			DO_DIV_ROUND_UP(consume_rate * (ultra_high_us + 40), FP);
+	}
 	/* DISP_RDMA_MEM_GMC_SETTING_3 */
-	gs[GS_RDMA_URGENT_TH_LOW] = DIV_ROUND_UP(consume_rate *
+	gs[GS_RDMA_URGENT_TH_LOW] = DO_DIV_ROUND_UP(consume_rate *
 		urgent_low_us, FP);
-	gs[GS_RDMA_URGENT_TH_HIGH] = DIV_ROUND_UP(consume_rate *
+	gs[GS_RDMA_URGENT_TH_HIGH] = DO_DIV_ROUND_UP(consume_rate *
 		urgent_high_us, FP);
 
 	/* DISP_RDMA_GREQ_URG_NUM_SEL */
@@ -736,7 +833,12 @@ static void mtk_rdma_set_ultra_l(struct mtk_ddp_comp *comp,
 
 	/* calculate golden setting */
 	mtk_rdma_cal_golden_setting(comp, cfg, gs);
-
+#ifdef SHARE_WROT_SRAM
+	if (use_wrot_sram())
+		cmdq_pkt_clear_event(handle, CMDQ_SYNC_RESOURCE_WROT0);
+	else
+		cmdq_pkt_set_event(handle, CMDQ_SYNC_RESOURCE_WROT0);
+#endif
 	/* set golden setting */
 	val = gs[GS_RDMA_PRE_ULTRA_TH_LOW] +
 	      (gs[GS_RDMA_PRE_ULTRA_TH_HIGH] << 16) +
@@ -832,7 +934,7 @@ static void mtk_rdma_write_mem_start_addr_cmdq(struct mtk_ddp_comp *comp,
 			handle);
 
 	if (rdma->data->is_support_34bits)
-		mtk_ddp_write_relaxed(comp, (addr >> 32),
+		mtk_ddp_write_relaxed(comp, DO_SHIFT_RIGHT(addr, 32),
 			DISP_REG_RDMA_MEM_START_ADDR_MSB, handle);
 }
 
@@ -846,6 +948,7 @@ static void mtk_rdma_config(struct mtk_ddp_comp *comp,
 	unsigned int w;
 	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
 	bool *rdma_memory_mode = comp->comp_mode;
+	struct mtk_drm_private *priv = comp->mtk_crtc->base.dev->dev_private;
 
 	//for dual pipe one layer
 	if (comp->mtk_crtc->is_dual_pipe)
@@ -879,6 +982,17 @@ static void mtk_rdma_config(struct mtk_ddp_comp *comp,
 		mtk_rdma_write_mem_start_addr_cmdq(comp, 0, handle);
 	}
 
+	/* always set disp RDMA 10bit, no by panel(8bit/10bit) */
+	/* dither setting will set by panel */
+	if (priv->data->mmsys_id == MMSYS_MT6877)
+		mtk_ddp_write_mask(comp, 0,
+				DISP_REG_RDMA_GLOBAL_CON, RDMA_RG_PIXEL_10_BIT,
+				handle);
+	else
+		mtk_ddp_write_mask(comp, RDMA_RG_PIXEL_10_BIT,
+				DISP_REG_RDMA_GLOBAL_CON, RDMA_RG_PIXEL_10_BIT,
+				handle);
+
 #ifdef IF_ZERO
 	/*
 	 * Enable FIFO underflow since DSI and DPI can't be blocked.
@@ -907,7 +1021,7 @@ static dma_addr_t mtk_rdma_read_mem_start_addr(struct mtk_ddp_comp *comp)
 
 	if (rdma->data->is_support_34bits) {
 		addr = readl(DISP_REG_RDMA_MEM_START_ADDR_MSB + baddr);
-		addr = (addr << 32);
+		addr = DO_SHIFT_LEFT(addr, 32);
 	}
 
 	addr += readl(DISP_REG_RDMA_MEM_START_ADDR + baddr);
@@ -1000,7 +1114,8 @@ static int mtk_rdma_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
 					GET_FRAME_HRT_BW_BY_DATARATE, &bw_val);
 			ret = RDMA_REQ_HRT;
 		}
-		__mtk_disp_set_module_hrt(comp->hrt_qos_req, bw_val);
+		__mtk_disp_set_module_hrt(comp->hrt_qos_req, comp->id, bw_val,
+			priv->data->respective_ostdl);
 
 		break;
 	}
@@ -1135,7 +1250,12 @@ int mtk_rdma_dump(struct mtk_ddp_comp *comp)
 	void __iomem *baddr = comp->regs;
 	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
 
-	DDPDUMP("== %s REGS:0x%x ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return 0;
+	}
+
+	DDPDUMP("== %s REGS:0x%pa ==\n", mtk_dump_comp_str(comp), &comp->regs_pa);
 	if (mtk_ddp_comp_helper_get_opt(comp,
 					MTK_DRM_OPT_REG_PARSER_RAW_DUMP)) {
 		unsigned int i = 0;
@@ -1234,12 +1354,20 @@ int mtk_rdma_dump(struct mtk_ddp_comp *comp)
 			readl(DISP_REG_RDMA_OUT_P_CNT + baddr));
 		DDPDUMP("(0x0fc)R_OUT_LINE_CNT=0x%x\n",
 			readl(DISP_REG_RDMA_OUT_LINE_CNT + baddr));
-		DDPDUMP("(0x100)0x%x\n", readl(DISP_REG_RDMA_DBG_OUT + baddr));
-		DDPDUMP("(0x10c)0x%x\n", readl(DISP_REG_RDMA_DBG_OUT1 + baddr));
-		DDPDUMP("(0x110)0x%x\n", readl(DISP_REG_RDMA_DBG_OUT2 + baddr));
-		DDPDUMP("(0x114)0x%x\n", readl(DISP_REG_RDMA_DBG_OUT3 + baddr));
-		DDPDUMP("(0x118)0x%x\n", readl(DISP_REG_RDMA_DBG_OUT4 + baddr));
-		DDPDUMP("(0x11c)0x%x\n", readl(DISP_REG_RDMA_DBG_OUT5 + baddr));
+		DDPDUMP("(0x100)DISP_REG_RDMA_DBG_OUT=0x%x\n",
+			readl(DISP_REG_RDMA_DBG_OUT + baddr));
+		DDPDUMP("(0x10c)DISP_REG_RDMA_DBG_OUT1=0x%x\n",
+			readl(DISP_REG_RDMA_DBG_OUT1 + baddr));
+		DDPDUMP("(0x110)DISP_REG_RDMA_DBG_OUT2=0x%x\n",
+			readl(DISP_REG_RDMA_DBG_OUT2 + baddr));
+		DDPDUMP("(0x114)DISP_REG_RDMA_DBG_OUT3=0x%x\n",
+			readl(DISP_REG_RDMA_DBG_OUT3 + baddr));
+		DDPDUMP("(0x118)DISP_REG_RDMA_DBG_OUT4=0x%x\n",
+			readl(DISP_REG_RDMA_DBG_OUT4 + baddr));
+		DDPDUMP("(0x11c)DISP_REG_RDMA_DBG_OUT5=0x%x\n",
+			readl(DISP_REG_RDMA_DBG_OUT5 + baddr));
+		DDPDUMP("(0x1a0)DISP_REG_RDMA_ULTRA_SRC_SEL=0x%x\n",
+			readl(DISP_REG_RDMA_ULTRA_SRC_SEL + baddr));
 	}
 
 	mtk_rdma_dump_golden_setting(comp);
@@ -1250,21 +1378,29 @@ int mtk_rdma_dump(struct mtk_ddp_comp *comp)
 int mtk_rdma_analysis(struct mtk_ddp_comp *comp)
 {
 	void __iomem *baddr = comp->regs;
-
 	unsigned int global_ctrl;
-	unsigned int bg0 = readl(baddr + DISP_REG_RDMA_BG_CON_0);
-	unsigned int bg1 = readl(baddr + DISP_REG_RDMA_BG_CON_1);
-	unsigned int fifo = readl(baddr + DISP_REG_RDMA_FIFO_CON);
+	unsigned int bg0;
+	unsigned int bg1;
+	unsigned int fifo;
 
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return 0;
+	}
+
+	bg0 = readl(baddr + DISP_REG_RDMA_BG_CON_0);
+	bg1 = readl(baddr + DISP_REG_RDMA_BG_CON_1);
+	fifo = readl(baddr + DISP_REG_RDMA_FIFO_CON);
 	global_ctrl = readl(DISP_REG_RDMA_GLOBAL_CON + baddr);
-	DDPDUMP("== %s ANALYSIS:0x%x ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
-	DDPDUMP("en=%d,mode:%s,smi_busy:%d\n",
+	DDPDUMP("== %s ANALYSIS:0x%pa ==\n", mtk_dump_comp_str(comp), &comp->regs_pa);
+	DDPDUMP("en=%d,mode:%s,smi_busy:%d,10bit:%d\n",
 		REG_FLD_VAL_GET(GLOBAL_CON_FLD_ENGINE_EN, global_ctrl),
 		REG_FLD_VAL_GET(GLOBAL_CON_FLD_MODE_SEL, global_ctrl)
 				? "mem" : "DL",
-		REG_FLD_VAL_GET(GLOBAL_CON_FLD_SMI_BUSY, global_ctrl));
+		REG_FLD_VAL_GET(GLOBAL_CON_FLD_SMI_BUSY, global_ctrl),
+		REG_FLD_VAL_GET(GLOBAL_CON_FLD_PIXEL_10_BIT, global_ctrl));
 
-	DDPDUMP("wh(%dx%d),pitch=%d,addr=0x%x\n",
+	DDPDUMP("wh(%dx%d),pitch=%d,addr=0x%llx\n",
 		readl(DISP_REG_RDMA_SIZE_CON_0 + baddr) & 0xfff,
 		readl(DISP_REG_RDMA_SIZE_CON_1 + baddr) & 0xfffff,
 		readl(DISP_REG_RDMA_MEM_SRC_PITCH + baddr),
@@ -1301,18 +1437,85 @@ int mtk_rdma_analysis(struct mtk_ddp_comp *comp)
 
 static void mtk_rdma_prepare(struct mtk_ddp_comp *comp)
 {
+	struct mtk_drm_private *private = NULL;
 	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
-
+#if IS_ENABLED(POLLING_RDMA_OUTPUT_LINE_ENABLE)
+	int crtc_id;
+#endif
 	mtk_ddp_comp_clk_prepare(comp);
 
 	/* Bypass shadow register and read shadow register */
 	if (rdma->data->need_bypass_shadow)
 		mtk_ddp_write_mask_cpu(comp, RDMA_BYPASS_SHADOW,
 			DISP_REG_RDMA_SHADOW_UPDATE(rdma), RDMA_BYPASS_SHADOW);
+	if (comp->mtk_crtc) {
+		private = comp->mtk_crtc->base.dev->dev_private;
+#ifdef SHARE_WROT_SRAM
+		if (mtk_drm_helper_get_opt(private->helper_opt,
+				MTK_DRM_OPT_SHARE_SRAM)) {
+			if (IS_ERR(rdma->wrot_clk)) {
+				DDPMSG("get mdp_wrot0 clk failed: %p ,\n", rdma->wrot_clk);
+			} else {
+				int ret = 0;
+
+				ret = clk_prepare_enable(rdma->wrot_clk);
+				if (ret)
+					DDPMSG("enable mdp_wrot0 clk failed!\n");
+				else
+					DDPMSG("enable mdp_wrot0 clk success!\n");
+			}
+		}
+#endif
+		/* SW workaround.
+		 * Enable polling RDMA output line isn't 0 && RDMA status is run,
+		 * before path resume.
+		 */
+#if IS_ENABLED(POLLING_RDMA_OUTPUT_LINE_ENABLE)
+		crtc_id = drm_crtc_index(&comp->mtk_crtc->base);
+		if (crtc_id == 0 &&
+			private->data->mmsys_id == MMSYS_MT6768 &&
+			mtk_dsi_is_cmd_mode(private->ddp_comp[DDP_COMPONENT_DSI0]))
+			polling_rdma_output_line_enable = 1;
+#endif
+	}
 }
 
 static void mtk_rdma_unprepare(struct mtk_ddp_comp *comp)
 {
+	struct mtk_drm_private *private = NULL;
+#if IS_ENABLED(POLLING_RDMA_OUTPUT_LINE_ENABLE)
+	int crtc_id;
+#endif
+#ifdef SHARE_WROT_SRAM
+	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
+#endif
+
+	if (comp->mtk_crtc) {
+		private = comp->mtk_crtc->base.dev->dev_private;
+
+#ifdef SHARE_WROT_SRAM
+		if (mtk_drm_helper_get_opt(private->helper_opt,
+				MTK_DRM_OPT_SHARE_SRAM)) {
+			if (IS_ERR(rdma->wrot_clk)) {
+				DDPMSG("get mdp_wrot0 clk failed: %p ,\n", rdma->wrot_clk);
+			} else {
+				clk_disable_unprepare(rdma->wrot_clk);
+				DDPMSG("disable mdp_wrot0 clk success!\n");
+			}
+		}
+#endif
+		/* SW workaround.
+		 * Disable polling RDMA output line isn't 0 && RDMA status is run,
+		 * before path stop.
+		 */
+#if IS_ENABLED(POLLING_RDMA_OUTPUT_LINE_ENABLE)
+		crtc_id = drm_crtc_index(&comp->mtk_crtc->base);
+		if (crtc_id == 0 &&
+			private->data->mmsys_id == MMSYS_MT6768 &&
+			mtk_dsi_is_cmd_mode(private->ddp_comp[DDP_COMPONENT_DSI0]))
+			polling_rdma_output_line_enable = 0;
+#endif
+	}
 	mtk_ddp_comp_clk_unprepare(comp);
 }
 
@@ -1449,7 +1652,26 @@ static int mtk_disp_rdma_bind(struct device *dev, struct device *master,
 						&priv->ddp_comp, "hrt_qos");
 		priv->ddp_comp.hrt_qos_req = of_mtk_icc_get(dev, buf);
 	}
+#ifdef SHARE_WROT_SRAM
+	if (mtk_drm_helper_get_opt(private->helper_opt,
+			MTK_DRM_OPT_SHARE_SRAM)) {
+		struct device_node *node = NULL;
 
+		node = of_find_node_by_name(NULL, "mdp_wrot0");
+		if (node == NULL) {
+			DDPMSG("[ERR]%s, unable to find node mdp_wrot0\n", __func__);
+			mtk_drm_helper_set_opt_by_name(private->helper_opt,
+						"MTK_DRM_OPT_SHARE_SRAM", 0);
+		} else {
+			priv->wrot_clk = of_clk_get(node, 0);
+			if (IS_ERR(priv->wrot_clk)) {
+				DDPMSG("get mdp_wrot0 clk failed: %p ,\n", priv->wrot_clk);
+				mtk_drm_helper_set_opt_by_name(private->helper_opt,
+						"MTK_DRM_OPT_SHARE_SRAM", 0);
+			}
+		}
+	}
+#endif
 	return 0;
 }
 
@@ -1498,7 +1720,9 @@ static int mtk_disp_rdma_probe(struct platform_device *pdev)
 
 	/* Disable and clear pending interrupts */
 	writel(0x0, priv->ddp_comp.regs + DISP_REG_RDMA_INT_STATUS);
+	dsb(sy);
 	writel(0x0, priv->ddp_comp.regs + DISP_REG_RDMA_INT_ENABLE);
+	dsb(sy);
 
 	ret = devm_request_irq(dev, irq, mtk_disp_rdma_irq_handler,
 			       IRQF_TRIGGER_NONE | IRQF_SHARED, dev_name(dev),
@@ -1527,14 +1751,12 @@ static int mtk_disp_rdma_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int mtk_disp_rdma_remove(struct platform_device *pdev)
+static void mtk_disp_rdma_remove(struct platform_device *pdev)
 {
 	struct mtk_disp_rdma *priv = dev_get_drvdata(&pdev->dev);
 
 	component_del(&pdev->dev, &mtk_disp_rdma_component_ops);
 	mtk_ddp_comp_pm_disable(&priv->ddp_comp);
-
-	return 0;
 }
 
 static const struct mtk_disp_rdma_data mt2701_rdma_driver_data = {
@@ -1542,6 +1764,57 @@ static const struct mtk_disp_rdma_data mt2701_rdma_driver_data = {
 	.support_shadow = false,
 	.need_bypass_shadow = false,
 	.has_greq_urg_num = true,
+};
+
+const struct mtk_disp_rdma_data mt6768_rdma_driver_data = {
+	.fifo_size = SZ_1K * 6,
+	.pre_ultra_low_us = 80,
+	.pre_ultra_high_us = 90,
+	.ultra_low_us = 60,
+	.ultra_high_us = 80,
+	.urgent_low_us = 43,
+	.urgent_high_us = 58,
+	.sodi_config = mt6768_mtk_sodi_config,
+	.shadow_update_reg = 0x00bc,
+	.support_shadow = false,
+	.need_bypass_shadow = false,
+	.has_greq_urg_num = false,
+	.is_support_34bits = false,
+	.dsi_buffer = false,
+};
+
+const struct mtk_disp_rdma_data mt6761_rdma_driver_data = {
+	.fifo_size = SZ_1K * 6,
+	.pre_ultra_low_us = 60,
+	.pre_ultra_high_us = 70,
+	.ultra_low_us = 40,
+	.ultra_high_us = 60,
+	.urgent_low_us = 30,
+	.urgent_high_us = 35,
+	.sodi_config = mt6768_mtk_sodi_config,
+	.shadow_update_reg = 0x00bc,
+	.support_shadow = false,
+	.need_bypass_shadow = false,
+	.has_greq_urg_num = false,
+	.is_support_34bits = false,
+	.dsi_buffer = false,
+};
+
+const struct mtk_disp_rdma_data mt6765_rdma_driver_data = {
+	.fifo_size = SZ_1K * 6,
+	.pre_ultra_low_us = 80,
+	.pre_ultra_high_us = 90,
+	.ultra_low_us = 60,
+	.ultra_high_us = 80,
+	.urgent_low_us = 43,
+	.urgent_high_us = 58,
+	.sodi_config = mt6768_mtk_sodi_config,
+	.shadow_update_reg = 0x00bc,
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+	.has_greq_urg_num = false,
+	.is_support_34bits = false,
+	.dsi_buffer = false,
 };
 
 static const struct mtk_disp_rdma_data mt6779_rdma_driver_data = {
@@ -1575,6 +1848,41 @@ static const struct mtk_disp_rdma_data mt6885_rdma_driver_data = {
 	.has_greq_urg_num = true,
 	.is_support_34bits = false,
 	.dsi_buffer = false,
+	.disable_underflow = true,
+};
+
+static const struct mtk_disp_rdma_data mt6877_rdma_driver_data = {
+	.fifo_size = SZ_1K * 3 + SZ_32K,
+	.pre_ultra_low_us = 250,
+	.pre_ultra_high_us = 260,
+	.ultra_low_us = 230,
+	.ultra_high_us = 250,
+	.urgent_low_us = 110,
+	.urgent_high_us = 120,
+	.sodi_config = mt6877_mtk_sodi_config,
+	.shadow_update_reg = 0x00bc,
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+	.has_greq_urg_num = true,
+	.is_support_34bits = false,
+	.dsi_buffer = false,
+};
+
+static const struct mtk_disp_rdma_data mt6781_rdma_driver_data = {
+	.fifo_size = SZ_1K * 3 + SZ_32K,
+	.pre_ultra_low_us = 250,
+	.pre_ultra_high_us = 260,
+	.ultra_low_us = 230,
+	.ultra_high_us = 250,
+	.urgent_low_us = 110,
+	.urgent_high_us = 120,
+	.sodi_config = mt6781_mtk_sodi_config,
+	.shadow_update_reg = 0x00bc,
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+	.has_greq_urg_num = false,
+	.is_support_34bits = false,
+	.dsi_buffer = false,
 };
 
 static const struct mtk_disp_rdma_data mt6983_rdma_driver_data = {
@@ -1604,6 +1912,26 @@ static const struct mtk_disp_rdma_data mt6895_rdma_driver_data = {
 	.urgent_high_us = 120,
 	.sodi_config = mt6895_mtk_sodi_config,
 	.shadow_update_reg = 0x00b8,
+	.support_shadow = false,
+	.need_bypass_shadow = false,
+	.has_greq_urg_num = true,
+	.is_support_34bits = true,
+	.dsi_buffer = true,
+};
+
+static const struct mtk_disp_rdma_data mt6886_rdma_driver_data = {
+	/* 4084 */
+	.fifo_size = SZ_4K * 15 + SZ_64 * 61,
+	/* golden setting is the same as mt6895 */
+	.pre_ultra_low_us = 250,
+	.pre_ultra_high_us = 260,
+	.ultra_low_us = 230,
+	.ultra_high_us = 250,
+	.urgent_low_us = 110,
+	.urgent_high_us = 120,
+	/* sodi is same as mt6895 */
+	.sodi_config = mt6895_mtk_sodi_config,
+	.shadow_update_reg = 0x00bc,
 	.support_shadow = false,
 	.need_bypass_shadow = false,
 	.has_greq_urg_num = true,
@@ -1698,22 +2026,36 @@ static const struct mtk_disp_rdma_data mt6855_rdma_driver_data = {
 static const struct of_device_id mtk_disp_rdma_driver_dt_match[] = {
 	{.compatible = "mediatek,mt2701-disp-rdma",
 	 .data = &mt2701_rdma_driver_data},
+	{.compatible = "mediatek,mt6761-disp-rdma",
+	 .data = &mt6761_rdma_driver_data},
+	{.compatible = "mediatek,mt6765-disp-rdma",
+	 .data = &mt6765_rdma_driver_data},
+	{.compatible = "mediatek,mt6768-disp-rdma",
+	 .data = &mt6768_rdma_driver_data},
 	{.compatible = "mediatek,mt6779-disp-rdma",
 	 .data = &mt6779_rdma_driver_data},
 	{.compatible = "mediatek,mt8173-disp-rdma",
 	 .data = &mt8173_rdma_driver_data},
 	{.compatible = "mediatek,mt6885-disp-rdma",
 	 .data = &mt6885_rdma_driver_data},
+	{.compatible = "mediatek,mt6877-disp-rdma",
+	 .data = &mt6877_rdma_driver_data},
+	{.compatible = "mediatek,mt6781-disp-rdma",
+	 .data = &mt6781_rdma_driver_data},
 	{.compatible = "mediatek,mt6983-disp-rdma",
 	 .data = &mt6983_rdma_driver_data},
 	{.compatible = "mediatek,mt6895-disp-rdma",
 	 .data = &mt6895_rdma_driver_data},
+	{.compatible = "mediatek,mt6886-disp-rdma",
+	 .data = &mt6886_rdma_driver_data},
 	{.compatible = "mediatek,mt6873-disp-rdma",
 	 .data = &mt6873_rdma_driver_data},
 	{.compatible = "mediatek,mt6853-disp-rdma",
 	 .data = &mt6853_rdma_driver_data},
 	{.compatible = "mediatek,mt6833-disp-rdma",
 	 .data = &mt6833_rdma_driver_data},
+	{.compatible = "mediatek,mt6789-disp-rdma",
+	 .data = &mt6789_rdma_driver_data},
 	{.compatible = "mediatek,mt6879-disp-rdma",
 	 .data = &mt6879_rdma_driver_data},
 	{.compatible = "mediatek,mt6855-disp-rdma",

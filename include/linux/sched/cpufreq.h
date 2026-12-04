@@ -26,13 +26,13 @@ bool cpufreq_this_cpu_can_update(struct cpufreq_policy *policy);
 static inline unsigned long map_util_freq(unsigned long util,
 					unsigned long freq, unsigned long cap)
 {
-	return (freq + (freq >> 2)) * util / cap;
+	return freq * util / cap;
 }
-/* ESK CPUFreq governor helpers - GKI 5.10 */
-void esk_get_util_gki510(int cpu, unsigned long boost,
-			 unsigned long *out_util, unsigned long *out_bw_min);
-bool esk_dl_bw_exceeded_gki510(int cpu, unsigned long bw_min);
-int esk_setattr_sugov_gki510(struct task_struct *t);
+
+static inline unsigned long map_util_perf(unsigned long util)
+{
+	return util + (util >> 2);
+}
 #endif /* CONFIG_CPU_FREQ */
 
 #endif /* _LINUX_SCHED_CPUFREQ_H */

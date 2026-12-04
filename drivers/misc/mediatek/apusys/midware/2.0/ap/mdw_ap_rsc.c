@@ -170,7 +170,7 @@ static struct mdw_rsc_tab *mdw_rsc_add_tab(int type)
 	if (mdw_rsc_get_name(type, name))
 		return NULL;
 
-	strncpy(tab->name, name, sizeof(tab->name)-1);
+	strscpy(tab->name, name, sizeof(tab->name));
 
 	/* dbgfs */
 	if (!mdw_dbg_device)
@@ -334,7 +334,7 @@ static void mdw_rsc_dump_tab(struct seq_file *s, struct mdw_rsc_tab *tab)
 				"",
 				" device idx",
 				d->idx);
-			mdw_con_info(s, "|%-24s|%-18s= 0x%-39x|\n",
+			mdw_con_info(s, "|%-24s|%-18s= 0x%-39llx|\n",
 				"",
 				" cmd id",
 				sc == NULL ? 0 : sc->parent->c->kid);
@@ -648,7 +648,7 @@ static int mdw_rsc_add_dev(struct apusys_device *dev)
 	d->lock = mdw_rsc_lock_dev;
 	d->unlock = mdw_rsc_unlock_dev;
 	/* create kthd */
-	d->thd = kthread_run(mdw_sched_dev_routine, d, thd_name);
+	d->thd = kthread_run(mdw_sched_dev_routine, d, "%s", thd_name);
 
 	goto out;
 

@@ -11,6 +11,8 @@
 #include <linux/sched/clock.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <mtk_heap.h>
+#include <mtk-smmu-v3.h>
 
 #if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
 #include "mdp_def.h"
@@ -31,10 +33,21 @@
 
 #include "mdp_rdma_ex.h"
 
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+#include "mtk_heap.h"
+#endif
+
 #define MDP_TASK_PAENDING_TIME_MAX	100000000
+
+#define RDMA_CPR_PREBUILT(mod, pipe, index) \
+	((index) < CMDQ_CPR_PREBUILT_REG_CNT ? \
+	CMDQ_CPR_PREBUILT(mod, (pipe & 0x1), index) : \
+	CMDQ_CPR_PREBUILT_EXT(mod, (pipe & 0x1), (index) - CMDQ_CPR_PREBUILT_REG_CNT))
 
 struct mdpsys_con_context {
 	struct device *dev;
+	struct device *mmu_dev;
+	struct device *mmu_dev_sec;
 };
 struct mdpsys_con_context mdpsys_con_ctx;
 
@@ -223,19 +236,21 @@ static bool mdp_ion_get_dma_buf(struct device *dev, int fd,
 
 	buf = dma_buf_get(fd);
 	if (IS_ERR(buf)) {
-		CMDQ_ERR("ion buf get fail %d\n", PTR_ERR(buf));
+		CMDQ_ERR("ion buf get fail %ld\n", PTR_ERR(buf));
 		goto err;
 	}
 
+	mtk_dma_buf_set_name(buf, "mdp");
+
 	attach = dma_buf_attach(buf, dev);
 	if (IS_ERR(attach)) {
-		CMDQ_ERR("ion buf attach fail %d", PTR_ERR(attach));
+		CMDQ_ERR("ion buf attach fail %ld", PTR_ERR(attach));
 		goto err_attach;
 	}
 
-	sgt =  dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
+	sgt =  dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(sgt)) {
-		CMDQ_ERR("ion buf map fail %d", PTR_ERR(sgt));
+		CMDQ_ERR("ion buf map fail %ld", PTR_ERR(sgt));
 		goto err_map;
 	}
 
@@ -257,22 +272,33 @@ err:
 static void mdp_ion_free_dma_buf(struct dma_buf *buf,
 	struct dma_buf_attachment *attach, struct sg_table *sgt)
 {
-	dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
+	mtk_dma_buf_set_name(buf, NULL);
+	dma_buf_unmap_attachment_unlocked(attach, sgt, DMA_BIDIRECTIONAL);
 	dma_buf_detach(buf, attach);
 	dma_buf_put(buf);
 }
 
 static unsigned long translate_fd(struct op_meta *meta,
-				struct mdp_job_mapping *mapping_job)
+				struct mdp_job_mapping *mapping_job,
+				struct cmdqRecStruct *handle)
 {
 	struct dma_buf *buf = NULL;
 	struct dma_buf_attachment *attach = NULL;
 	struct sg_table *sgt = NULL;
+	struct device *dev = NULL;
 	dma_addr_t ion_addr;
 	u32 i;
 
 	if (!mdpsys_con_ctx.dev) {
 		CMDQ_ERR("%s mdpsys_config not ready\n", __func__);
+		return -EINVAL;
+	}
+
+	dev = mdpsys_con_ctx.mmu_dev;
+	if ((handle->secData.is_secure || handle->pkt_sec) && mdpsys_con_ctx.mmu_dev_sec)
+		dev = mdpsys_con_ctx.mmu_dev_sec;
+	if (!dev) {
+		CMDQ_ERR("%s mmu_dev not ready\n", __func__);
 		return -EINVAL;
 	}
 
@@ -286,8 +312,7 @@ static unsigned long translate_fd(struct op_meta *meta,
 			return 0;
 		}
 		/* need to map ion fd to iova */
-		if (!mdp_ion_get_dma_buf(mdpsys_con_ctx.dev, meta->fd, &buf,
-			&attach, &sgt))
+		if (!mdp_ion_get_dma_buf(dev, meta->fd, &buf, &attach, &sgt))
 			return 0;
 
 		ion_addr = sg_dma_address(sgt->sgl);
@@ -299,6 +324,8 @@ static unsigned long translate_fd(struct op_meta *meta,
 			mapping_job->mvas[i] = ion_addr;
 			mapping_job->handle_count++;
 
+			CMDQ_MME_MSG("%s op:%u fd_offset:%d fd:%d -> iova:%#llx\n",
+				__func__, meta->op, meta->fd_offset, meta->fd, (u64)ion_addr);
 			CMDQ_MSG("%s fd:%d -> iova:%#llx\n",
 				__func__, meta->fd, (u64)ion_addr);
 		} else {
@@ -327,7 +354,7 @@ static s32 translate_meta(struct op_meta *meta,
 	case CMDQ_MOP_WRITE_FD:
 	{
 		u32 reg_addr_msb = 0;
-		unsigned long mva = translate_fd(meta, mapping_job);
+		unsigned long mva = translate_fd(meta, mapping_job, handle);
 
 		if (!mva) {
 			CMDQ_ERR("%s: op:%u, get mva fail, engine %d, fd 0x%x, fd_offset 0x%x\n",
@@ -337,16 +364,36 @@ static s32 translate_meta(struct op_meta *meta,
 
 		/* check platform support LSB/MSB or not */
 		if (gMdpRegMSBSupport) {
+
 			reg_addr = cmdq_mdp_get_hw_reg(meta->engine, meta->offset);
+			if (reg_addr) {
+				status = cmdq_op_write_reg_ex(
+					handle, cmd_buf, reg_addr, mva & U32_MAX, ~0);
+			} else {
+				CMDQ_ERR("%s: op:%u, get reg_addr fail, eng:%d, offset 0x%x\n",
+					__func__, meta->op, meta->engine, meta->offset);
+				return -EINVAL;
+			}
+
 			reg_addr_msb = cmdq_mdp_get_hw_reg_msb(meta->engine, meta->offset);
-
-			status = cmdq_op_write_reg_ex(handle, cmd_buf, reg_addr, mva & U32_MAX, ~0);
-			status = cmdq_op_write_reg_ex(handle, cmd_buf, reg_addr_msb, mva >> 32, ~0);
-
+			if (reg_addr_msb) {
+				status = cmdq_op_write_reg_ex(
+					handle, cmd_buf, reg_addr_msb, DO_SHIFT_RIGHT(mva, 32), ~0);
+			} else {
+				CMDQ_ERR("%s: op:%u, get reg_addr_msb fail, eng:%d, offset 0x%x\n",
+					__func__, meta->op, meta->engine, meta->offset);
+				return -EINVAL;
+			}
 		} else {
 			reg_addr = cmdq_mdp_get_hw_reg(meta->engine, meta->offset);
-
-			status = cmdq_op_write_reg_ex(handle, cmd_buf, reg_addr, mva, ~0);
+			if (reg_addr) {
+				status = cmdq_op_write_reg_ex(
+					handle, cmd_buf, reg_addr, mva, ~0);
+			} else {
+				CMDQ_ERR("%s: op:%u, get reg_addr fail, eng:%d, offset 0x%x\n",
+					__func__, meta->op, meta->engine, meta->offset);
+				return -EINVAL;
+			}
 		}
 
 		break;
@@ -363,10 +410,9 @@ static s32 translate_meta(struct op_meta *meta,
 	}
 	case CMDQ_MOP_WRITE_FD_RDMA:
 	{
-		u32 rdma_idx, src_base_lsb, src_base_msb;
-		unsigned long mva = translate_fd(meta, mapping_job);
-
-		rdma_idx = translate_engine_rdma(meta->engine);
+		u32 src_base_lsb, src_base_msb;
+		unsigned long mva = translate_fd(meta, mapping_job, handle);
+		s32 rdma_idx = translate_engine_rdma(meta->engine);
 
 		if (!mva) {
 			CMDQ_ERR("%s: op:%u, get mva fail, engine %d, fd 0x%x, fd_offset 0x%x\n",
@@ -380,25 +426,31 @@ static s32 translate_meta(struct op_meta *meta,
 			return -EINVAL;
 		}
 
-		if ((meta->cpr_idx >= CPR_IDX_MDP_RDMA_SRC_BASE_0) &&
-		    (meta->cpr_idx <= CPR_IDX_MDP_RDMA_UFO_DEC_LENGTH_BASE_C)) {
+		if ((meta->cpr_idx >= CPR_MDP_RDMA_SRC_BASE_0) &&
+		    (meta->cpr_idx <= CPR_MDP_RDMA_UFO_DEC_LENGTH_BASE_C)) {
 
 			/* check platform support LSB/MSB or not */
 			if (gMdpRegMSBSupport) {
-				src_base_msb = mva >> 32;
+				src_base_msb = DO_SHIFT_RIGHT(mva, 32);
 				src_base_lsb = mva & U32_MAX;
 			} else {
 				src_base_msb = 0;
-				src_base_lsb = mva;
+				if (mva <= U32_MAX)
+					src_base_lsb = mva;
+				else {
+					CMDQ_ERR("%s: op:%u, mva overflowed\n",
+						__func__, meta->op);
+					return -EINVAL;
+				}
 			}
 
 			status = cmdq_op_assign_reg_idx_ex(handle, cmd_buf,
-					CMDQ_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
+					RDMA_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
 							  meta->pipe_idx, meta->cpr_idx),
 					src_base_lsb);
 
 			status = cmdq_op_assign_reg_idx_ex(handle, cmd_buf,
-					CMDQ_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
+					RDMA_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
 							  meta->pipe_idx, meta->cpr_idx + 5),
 					src_base_msb);
 		} else {
@@ -419,36 +471,57 @@ static s32 translate_meta(struct op_meta *meta,
 			return -EINVAL;
 		}
 
-		if (meta->cpr_idx > CPR_IDX_MDP_RDMA_PIPE_IDX) {
-			CMDQ_ERR("%s: op:%u, engine %d, rdma_idx, cpr_idx %d invalid\n",
+		if (meta->cpr_idx > CPR_MDP_RDMA_PIPE_IDX) {
+			CMDQ_ERR("%s: op:%u, engine %d, rdma_idx %d, cpr_idx %d invalid\n",
 				 __func__, meta->op, meta->engine, rdma_idx, meta->cpr_idx);
 			return -EINVAL;
 		}
 
-		if (meta->cpr_idx == CPR_IDX_MDP_RDMA_PIPE_IDX) {
+		if (meta->cpr_idx == CPR_MDP_RDMA_PIPE_IDX) {
 			status = cmdq_op_assign_reg_idx_ex(handle, cmd_buf,
 					CMDQ_CPR_PREBUILT_PIPE(CMDQ_PREBUILT_MDP), meta->pipe_idx);
-		} else if ((meta->cpr_idx >= CPR_IDX_MDP_RDMA_SRC_BASE_0) &&
-			   (meta->cpr_idx <= CPR_IDX_MDP_RDMA_UFO_DEC_LENGTH_BASE_C)) {
+		} else if ((meta->cpr_idx >= CPR_MDP_RDMA_SRC_BASE_0) &&
+			   (meta->cpr_idx <= CPR_MDP_RDMA_UFO_DEC_LENGTH_BASE_C)) {
 
 			src_base_msb = 0x0;
 			src_base_lsb = meta->value;
 
 			status = cmdq_op_assign_reg_idx_ex(handle, cmd_buf,
-					CMDQ_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
+					RDMA_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
 							  meta->pipe_idx, meta->cpr_idx),
 					src_base_lsb);
 
 			status = cmdq_op_assign_reg_idx_ex(handle, cmd_buf,
-					CMDQ_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
+					RDMA_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
 							  meta->pipe_idx, meta->cpr_idx + 5),
 					src_base_msb);
 		} else {
 			status = cmdq_op_assign_reg_idx_ex(handle, cmd_buf,
-					CMDQ_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
+					RDMA_CPR_PREBUILT(CMDQ_PREBUILT_MDP,
 							  meta->pipe_idx, meta->cpr_idx),
 					meta->value);
 		}
+		break;
+	}
+	case CMDQ_MOP_WRITE_CPR:
+	{
+		u16 cpr_idx = CMDQ_CPR_STRAT_ID + meta->cpr_idx;
+		u16 path_idx;
+
+		if (cpr_idx != CMDQ_CPR_MDP_INDEX) {
+			CMDQ_ERR("%s: op:%u, engine %d, cpr_idx %d invalid\n",
+				 __func__, meta->op, meta->engine, meta->cpr_idx);
+			return -EINVAL;
+		}
+
+		path_idx = cmdq_mdp_get_func()->mdpGetSecPath(handle->engineFlag);
+		if (!path_idx) {
+			CMDQ_ERR("%s: op:%u, engine %d, path 0x%llx invalid\n",
+				 __func__, meta->op, meta->engine, handle->engineFlag);
+			return -EINVAL;
+		}
+
+		status = cmdq_op_assign_reg_idx_ex(handle, cmd_buf, cpr_idx, path_idx);
 		break;
 	}
 	case CMDQ_MOP_READ:
@@ -470,11 +543,23 @@ static s32 translate_meta(struct op_meta *meta,
 		u32 offset;
 		u32 vcp_offset = 0;
 
+		if (!cmdq_mdp_eng_readback_support(meta->engine)) {
+			CMDQ_ERR("Asking readback from ENG those not support readback %d\n",
+				meta->engine);
+			return -EINVAL;
+		}
+
 		if (!cmdq_mdp_vcp_pq_readback_support()) {
 			dram_addr = translate_read_id_ex(meta->readback_id, &offset);
 			if (!dram_addr)
 				return -EINVAL;
 
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+			if (handle->secData.is_secure) {
+				cmdq_op_set_event(handle, mdp_get_rb_event_lock());
+				cmdq_op_wait(handle, mdp_get_rb_event_unlock());
+			}
+#endif
 			/* flush first since readback add commands to pkt */
 			cmdq_handle_flush_cmd_buf(handle, cmd_buf);
 
@@ -495,7 +580,7 @@ static s32 translate_meta(struct op_meta *meta,
 				&dram_addr, offset);
 			CMDQ_LOG_PQ("%s: engine:%d, rb_id:0x%x, vcp_offset:0x%x, vcp_pa:%#llx\n",
 				__func__, meta->engine, meta->readback_id,
-				vcp_offset, vcp_paStart + vcp_offset);
+				vcp_offset, (u64)(vcp_paStart + vcp_offset));
 
 			cmdq_mdp_vcp_pq_readback(handle, meta->engine,
 				vcp_offset, MAX_COUNT_IN_RB_SLOT);
@@ -504,13 +589,40 @@ static s32 translate_meta(struct op_meta *meta,
 		break;
 	}
 	case CMDQ_MOP_POLL:
+	{
 		reg_addr = cmdq_mdp_get_hw_reg(meta->engine, meta->offset);
 		if (!reg_addr)
 			return -EINVAL;
 
-		status = cmdq_op_poll_ex(handle, cmd_buf, reg_addr,
-					meta->value, meta->mask);
+		if (cmdq_mdp_poll_sleep_support() && !handle->secData.is_secure) {
+			if (!handle->use_gpr) {
+				handle->use_gpr = cmdq_mdp_get_input_engine_gpr(handle->engineFlag);
+				if (!handle->use_gpr)
+					handle->use_gpr = cmdq_mdp_get_poll_gpr(meta->engine, reg_addr);
+				if (!handle->use_gpr)
+					return -EINVAL;
+			}
+
+			CMDQ_MSG("poll %#x val %#x mask %#x gpr %u engine flag %#llx\n",
+				reg_addr, meta->value, meta->mask, handle->use_gpr,
+				handle->engineFlag);
+			cmdq_handle_flush_cmd_buf(handle, cmd_buf);
+			status = cmdq_pkt_poll_timeout(handle->pkt, meta->value, SUBSYS_NO_SUPPORT,
+				reg_addr, meta->mask, ~0, handle->use_gpr);
+		} else {
+			u32 gpr;
+
+			/* get gpr based on meta->engine */
+			gpr = cmdq_mdp_get_poll_gpr(meta->engine, reg_addr);
+			if (!gpr)
+				return -EINVAL;
+
+			status = cmdq_op_poll_ex(handle, cmd_buf, reg_addr,
+				meta->value, meta->mask, gpr);
+		}
+
 		break;
+	}
 	case CMDQ_MOP_WAIT:
 		status = cmdq_op_wait_ex(handle, cmd_buf, meta->event);
 		break;
@@ -557,6 +669,40 @@ static s32 translate_meta(struct op_meta *meta,
 	}
 	case CMDQ_MOP_NOP:
 		break;
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+	case CMDQ_MOP_WRITE_SEC_FD:
+	{
+		struct dma_buf *buf;
+
+		/* secure fd -> secure handle */
+		buf = dma_buf_get(meta->fd);
+		if (IS_ERR(buf)) {
+			CMDQ_ERR("%s: fail to get dma_buf:%ld, meta->fd:%d\n",
+				__func__, PTR_ERR(buf), meta->fd);
+			return -EINVAL;
+		}
+		meta->sec_handle = dmabuf_to_secure_handle(buf);
+		CMDQ_MSG("CMDQ_MOP_WRITE_SEC_FD: translate fd %d to sec_handle %d\n",
+			meta->fd, meta->sec_handle);
+		dma_buf_put(buf);
+
+		reg_addr = cmdq_mdp_get_hw_reg(meta->engine, meta->offset);
+		if (!reg_addr)
+			return -EINVAL;
+		status = cmdq_op_write_reg_ex(handle, cmd_buf, reg_addr,
+					meta->sec_handle, ~0);
+
+		/* use total buffer size count in translation */
+		if (!status) {
+			/* flush to make sure count is correct */
+			cmdq_handle_flush_cmd_buf(handle, cmd_buf);
+			status = cmdq_mdp_update_sec_addr_index(handle,
+				meta->sec_handle, meta->sec_index,
+				cmdq_mdp_handle_get_instr_count(handle) - 1);
+		}
+		break;
+	}
+#endif
 	default:
 		CMDQ_ERR("invalid meta op:%u\n", meta->op);
 		status = -EINVAL;
@@ -697,7 +843,8 @@ static int mdp_implement_read_v1(struct mdp_submit *user_job,
 			CMDQ_ERR("%s read:%d engine:%d offset:%#x addr:%#x\n",
 				__func__, i, hw_metas[i].engine,
 				hw_metas[i].offset, reg_addr);
-			continue;
+			status = -EINVAL;
+			break;
 		}
 		CMDQ_MSG("%s read:%d engine:%d offset:%#x addr:%#x\n",
 			__func__, i, hw_metas[i].engine,
@@ -784,6 +931,12 @@ s32 mdp_ioctl_async_exec(struct file *pf, unsigned long param)
 		kfree(cmd_buf.va_base);
 		goto done;
 	}
+
+#if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
+	/* add perf begin for this handle->pkt while non-secure case */
+	if (!handle->secData.is_secure)
+		cmdq_pkt_perf_begin(handle->pkt);
+#endif
 
 	/* Make command from user job */
 	CMDQ_TRACE_FORCE_BEGIN("mdp_translate_user_job\n");
@@ -925,6 +1078,9 @@ s32 mdp_ioctl_async_wait(unsigned long param)
 		goto done;
 	}
 
+	/* prevent ioctl release when waiting for task done */
+	cmdq_remove_handle_from_handle_active(handle);
+
 	do {
 		/* wait for task done */
 		status = cmdq_mdp_wait(handle, NULL);
@@ -983,8 +1139,7 @@ static s32 mdp_get_free_slots(u32 *rb_slot_index)
 	u32 free_slot, free_slot_group;
 
 	mutex_lock(&rb_slot_list_mutex);
-
-	CMDQ_MSG("%s: start, rb_slot_vcp[0]:0x%x, rb_slot_vcp[1]:0x%x\n",
+	CMDQ_MSG("%s: start, rb_slot_vcp[0]:0x%llx, rb_slot_vcp[1]:0x%llx\n",
 		__func__, rb_slot_vcp[0], rb_slot_vcp[1]);
 
 	if (rb_slot_vcp[0] != ULLONG_MAX) {
@@ -1023,7 +1178,7 @@ s32 mdp_ioctl_alloc_readback_slots(void *fp, unsigned long param)
 	s32 status;
 	u32 free_slot, free_slot_group, alloc_slot_index;
 	u64 exec_cost = sched_clock(), alloc;
-	dma_addr_t vcp_iova_base;
+	dma_addr_t vcp_iova_base = 0;
 	void *vcp_va_base;
 
 	if (copy_from_user(&rb_req, (void *)param, sizeof(rb_req))) {
@@ -1398,7 +1553,7 @@ void mdp_ioctl_free_job_by_node(void *node)
 
 void mdp_ioctl_free_readback_slots_by_node(void *fp)
 {
-	u32 i, free_slot_group, free_slot;
+	u32 i, free_slot_group = 0, free_slot = 0;
 	dma_addr_t paStart = 0;
 	u32 count = 0;
 
@@ -1466,23 +1621,76 @@ int mdp_limit_dev_create(struct platform_device *device)
 	return 0;
 }
 
+static void mdp_smmu_put_shared_device(void *data)
+{
+	put_device(data);
+}
+
+static struct device *mdp_smmu_get_shared_device(struct device *dev, const char *name)
+{
+	struct device_node *node;
+	struct platform_device *shared_pdev;
+	int ret;
+
+	/* A missing optional route retains the original local-device fallback. */
+	if (!of_find_property(dev->of_node, name, NULL))
+		return dev;
+
+	node = of_parse_phandle(dev->of_node, name, 0);
+	if (!node)
+		return ERR_PTR(-EINVAL);
+
+	shared_pdev = of_find_device_by_node(node);
+	of_node_put(node);
+	if (!shared_pdev)
+		return ERR_PTR(-EPROBE_DEFER);
+
+	/* of_find_device_by_node() returns a device reference. */
+	ret = devm_add_action_or_reset(dev, mdp_smmu_put_shared_device,
+		&shared_pdev->dev);
+	if (ret)
+		return ERR_PTR(ret);
+
+	return &shared_pdev->dev;
+}
+
 static int mdpsys_con_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct device *mmu_dev, *mmu_dev_sec = NULL;
 	u32 dma_mask_bit = 0;
 	s32 ret;
 
 	CMDQ_LOG("%s\n", __func__);
 
-	ret = of_property_read_u32(dev->of_node, "dma_mask_bit",
-		&dma_mask_bit);
-	/* if not assign from dts, give default */
-	if (ret != 0 || !dma_mask_bit)
-		dma_mask_bit = MDP_DEFAULT_MASK_BITS;
-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(dma_mask_bit));
-	CMDQ_LOG("%s set dma mask bit:%u result:%d\n",
-		__func__, dma_mask_bit, ret);
+	if (smmu_v3_enabled()) {
+		CMDQ_LOG("smmu on\n");
+		mmu_dev = mdp_smmu_get_shared_device(dev, "mtk,smmu-shared");
+		if (IS_ERR(mmu_dev))
+			return PTR_ERR(mmu_dev);
+		mmu_dev_sec = mdp_smmu_get_shared_device(dev, "mtk,smmu-shared-sec");
+		if (IS_ERR(mmu_dev_sec))
+			return PTR_ERR(mmu_dev_sec);
+	} else {
+		mmu_dev = dev;
+		ret = of_property_read_u32(dev->of_node, "dma-mask-bit",
+			&dma_mask_bit);
+		/* Preserve the platform default for missing or zero properties. */
+		if (ret != 0 || !dma_mask_bit)
+			dma_mask_bit = MDP_DEFAULT_MASK_BITS;
+		if (dma_mask_bit > 64)
+			return -EINVAL;
 
+		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(dma_mask_bit));
+		CMDQ_LOG("%s set dma mask bit:%u result:%d\n",
+			__func__, dma_mask_bit, ret);
+		if (ret)
+			return ret;
+	}
+
+	/* Do not expose an importer whose DMA setup failed. */
+	mdpsys_con_ctx.mmu_dev = mmu_dev;
+	mdpsys_con_ctx.mmu_dev_sec = mmu_dev_sec;
 	mdpsys_con_ctx.dev = dev;
 
 	CMDQ_LOG("%s done\n", __func__);
@@ -1490,15 +1698,15 @@ static int mdpsys_con_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int mdpsys_con_remove(struct platform_device *pdev)
+static void mdpsys_con_remove(struct platform_device *pdev)
 {
 	CMDQ_LOG("%s\n", __func__);
 
 	mdpsys_con_ctx.dev = NULL;
+	mdpsys_con_ctx.mmu_dev = NULL;
+	mdpsys_con_ctx.mmu_dev_sec = NULL;
 
 	CMDQ_LOG("%s done\n", __func__);
-
-	return 0;
 }
 
 static const struct of_device_id mdpsyscon_of_ids[] = {
@@ -1533,4 +1741,5 @@ void mdpsyscon_deinit(void)
 	platform_driver_unregister(&mdpsyscon);
 }
 
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL");

@@ -405,14 +405,14 @@ static int mtk_dai_tdm_cal_mclk(struct mtk_base_afe *afe,
 	apll_rate = mt6853_get_apll_rate(afe, apll);
 
 	if (freq > apll_rate) {
-		dev_warn(afe->dev,
+		dev_info(afe->dev,
 			 "%s(), freq(%d Hz) invalid\n", __func__, freq);
 		return -EINVAL;
 	}
 
 
 	if (apll_rate % freq != 0) {
-		dev_warn(afe->dev,
+		dev_info(afe->dev,
 			 "%s(), APLL cannot generate %d Hz", __func__, freq);
 		return -EINVAL;
 	}
@@ -451,11 +451,11 @@ static int mtk_dai_tdm_hw_params(struct snd_pcm_substream *substream,
 			     snd_pcm_format_physical_width(format);
 
 	if (tdm_priv->bck_rate > tdm_priv->mclk_rate)
-		dev_err(afe->dev, "%s(), bck_rate > mclk_rate rate\n",
+		dev_info(afe->dev, "%s(), bck_rate > mclk_rate rate\n",
 			__func__);
 
 	if (tdm_priv->mclk_rate % tdm_priv->bck_rate != 0)
-		dev_err(afe->dev, "%s(), bck cannot generate\n",
+		dev_info(afe->dev, "%s(), bck cannot generate\n",
 			__func__);
 
 	dev_info(afe->dev, "%s(), id %d, rate %d, channels %d, format %d, mclk_rate %d, bck_rate %d\n",
@@ -558,12 +558,12 @@ static int mtk_dai_tdm_set_sysclk(struct snd_soc_dai *dai,
 	struct mtk_afe_tdm_priv *tdm_priv = afe_priv->dai_priv[dai->id];
 
 	if (!tdm_priv) {
-		dev_err(afe->dev, "%s(), tdm_priv == NULL\n", __func__);
+		dev_info(afe->dev, "%s(), tdm_priv == NULL\n", __func__);
 		return -EINVAL;
 	}
 
 	if (dir != SND_SOC_CLOCK_OUT) {
-		dev_err(afe->dev, "%s(), dir != SND_SOC_CLOCK_OUT\n", __func__);
+		dev_info(afe->dev, "%s(), dir != SND_SOC_CLOCK_OUT\n", __func__);
 		return -EINVAL;
 	}
 
@@ -626,7 +626,7 @@ int mt6853_dai_tdm_register(struct mtk_base_afe *afe)
 	struct mtk_afe_tdm_priv *tdm_priv;
 	struct mtk_base_afe_dai *dai;
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info(afe->dev, "%s() afe %p\n", __func__, afe);
 
 	dai = devm_kzalloc(afe->dev, sizeof(*dai), GFP_KERNEL);
 	if (!dai)

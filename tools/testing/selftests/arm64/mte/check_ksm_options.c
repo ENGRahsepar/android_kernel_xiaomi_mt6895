@@ -48,7 +48,10 @@ static unsigned long read_sysfs(char *str)
 		ksft_print_msg("ERR: missing %s\n", str);
 		return 0;
 	}
-	fscanf(f, "%lu", &val);
+	if (fscanf(f, "%lu", &val) != 1) {
+		ksft_print_msg("ERR: parsing %s\n", str);
+		val = 0;
+	}
 	fclose(f);
 	return val;
 }
@@ -146,6 +149,8 @@ madvise_err:
 int main(int argc, char *argv[])
 {
 	int err;
+
+	ksft_print_header();
 
 	err = mte_default_setup();
 	if (err)

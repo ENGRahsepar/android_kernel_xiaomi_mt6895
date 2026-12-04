@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2021 MediaTek Inc.
+ * Copyright (c) 2022 MediaTek Inc.
  */
 
 #include "mtk-mml-rsz-fw.h"
@@ -12,6 +12,33 @@
 #define RSZ_RATIO_SHIFT 10
 #define RSZ_ALG_TH0 1
 #define RSZ_ALG_TH1 24
+
+struct rsz_cal_param {
+	u32 yuv_422_t_yuv_444;
+	s32 hori_luma_int_ofst;
+	s32 hori_luma_sub_ofst;
+	s32 vert_luma_int_ofst;
+	s32 vert_luma_sub_ofst;
+	bool int_wclr_en;
+	bool tap_adapt_en;
+	s32 tap_adapt_slope;
+	u32 tap_adapt_fallback_ratio;
+	u32 tap_adapt_var_coring;
+	u32 tap_adapt_dc_coring;
+	u32 tap_adapt_edge_thr;
+	u32 signal_enhance_mode;
+	u32 hori_tbl;
+	u32 vert_tbl;
+	u32 hori_alpha_tbl;
+	u32 vert_alpha_tbl;
+	bool hori_cubic_trunc_en;
+	u32 hori_luma_cubic_trunc_bit;
+	u32 hori_chroma_cubic_trunc_bit;
+	u32 vert_luma_cubic_trunc_bit;
+	u32 vert_chroma_cubic_trunc_bit;
+	s32 hori_trunc_bit;
+	s32 vert_trunc_bit;
+};
 
 static void rsz_init(struct rsz_fw_out *out,
 	struct rsz_cal_param *cal_param)
@@ -78,7 +105,7 @@ static void rsz_config(struct rsz_fw_in *in, struct rsz_fw_out *out,
 	u32 crop_subpix_w = in->crop.w_sub_px;
 	u32 crop_height = in->crop.r.height;
 	u32 crop_subpix_h = in->crop.h_sub_px;
-	s32 alg;
+	u32 alg;
 
 	if (is_hor)
 		alg = out->hori_algo;
@@ -117,7 +144,7 @@ static void rsz_config(struct rsz_fw_in *in, struct rsz_fw_out *out,
 		max_nm = 1;
 		max_nm_prec = max_nm * prec;
 
-		coeff_step = mult_frac(max_nm_prec, m_m1_zoom, n_m1_zoom);
+		coeff_step = mult_frac((s64)max_nm_prec, m_m1_zoom, n_m1_zoom);
 
 		shift = offset >> RSZ_PREC_SHIFT;
 		coeff_index_approx_ini = (offset * prec -
@@ -132,8 +159,8 @@ static void rsz_config(struct rsz_fw_in *in, struct rsz_fw_out *out,
 		if (n_m1_zoom == m_m1_zoom) {
 			coeff_step = max_nm_prec;
 		} else {
-			coeff_step = mult_frac(max_nm_prec, n_m1_zoom, m_m1_zoom);
-			if (max_nm_prec != mult_frac(coeff_step, m_m1_zoom, n_m1_zoom))
+			coeff_step = mult_frac((s64)max_nm_prec, n_m1_zoom, m_m1_zoom);
+			if (max_nm_prec != mult_frac((s64)coeff_step, m_m1_zoom, n_m1_zoom))
 				coeff_step += 1; /* ceiling */
 		}
 
@@ -196,7 +223,7 @@ static void rsz_config(struct rsz_fw_in *in, struct rsz_fw_out *out,
 	}
 }
 
-static u32 rsz_tbl_sel(u32 alg, u32 step)
+static u32 rsz_tbl_sel(u32 alg, u32 step, bool alpha)
 {
 	u32 table = 0;
 
@@ -206,7 +233,7 @@ static u32 rsz_tbl_sel(u32 alg, u32 step)
 		else
 			table = 9;
 	} else if (alg == 1 || alg == 2) {
-		table = 17;
+		table = alpha ? 19 : 17;
 	}
 
 	return table;
@@ -216,13 +243,13 @@ static void rsz_auto_align(struct rsz_fw_in *in, struct rsz_fw_out *out,
 	bool is_hor, struct rsz_cal_param *cal_param)
 {
 	s32 prec, max_nm, max_nm_prec, offset = 0;
-	u32 dst_width = in->out_width;
-	u32 dst_height = in->out_height;
-	u32 crop_width = in->crop.r.width;
-	u32 crop_subpix_w = in->crop.w_sub_px;
-	u32 crop_height = in->crop.r.height;
-	u32 crop_subpix_h = in->crop.h_sub_px;
-	s32 alg;
+	s64 dst_width = in->out_width;
+	s64 dst_height = in->out_height;
+	s64 crop_width = in->crop.r.width;
+	s64 crop_subpix_w = in->crop.w_sub_px;
+	s64 crop_height = in->crop.r.height;
+	s64 crop_subpix_h = in->crop.h_sub_px;
+	u32 alg;
 
 	if (is_hor)
 		alg = out->hori_algo;
@@ -440,7 +467,7 @@ static void rsz_auto_coef_trunc(struct rsz_fw_in *in, struct rsz_fw_out *out,
 			cal_param->vert_luma_cubic_trunc_bit = 7;
 			cal_param->vert_chroma_cubic_trunc_bit = 5;
 		} else if (vert_ratio >= 32 && vert_ratio <= 64) {
-			out->vert_algo = 1;
+			out->vert_cubic_trunc = 0;
 		}
 	}
 }
@@ -490,7 +517,7 @@ static void rsz_ultra_res(struct rsz_fw_out *out,
 	if (max_step < 4096) /* scaling ratio > 8x */
 		ratio = 1 << 13; /* ratio = 8196: 8x */
 	else /* 1x < scaling ratio < 8x */
-		ratio = ((prec << RSZ_PREC_SHIFT) / max_step) >>
+		ratio = (u32)(div_u64((prec << RSZ_PREC_SHIFT), max_step)) >>
 			(RSZ_PREC_SHIFT - 10);
 
 	cal_param->tap_adapt_slope = rsz_ultra_res_reg(
@@ -555,8 +582,10 @@ void rsz_fw(struct rsz_fw_in *in, struct rsz_fw_out *out, bool en_ur)
 		cal_param.signal_enhance_mode = 0;
 	}
 
-	cal_param.hori_tbl = rsz_tbl_sel(out->hori_algo, out->hori_step);
-	cal_param.vert_tbl = rsz_tbl_sel(out->vert_algo, out->vert_step);
+	cal_param.hori_tbl = rsz_tbl_sel(out->hori_algo, out->hori_step, false);
+	cal_param.vert_tbl = rsz_tbl_sel(out->vert_algo, out->vert_step, false);
+	cal_param.hori_alpha_tbl = rsz_tbl_sel(out->hori_algo, out->hori_step, true);
+	cal_param.vert_alpha_tbl = rsz_tbl_sel(out->vert_algo, out->vert_step, true);
 	rsz_auto_align(in, out, true, &cal_param);
 	rsz_auto_align(in, out, false, &cal_param);
 	rsz_ofst_check(out, &cal_param);
@@ -567,38 +596,96 @@ void rsz_fw(struct rsz_fw_in *in, struct rsz_fw_out *out, bool en_ur)
 	else
 		cal_param.tap_adapt_slope = 8;
 
+	/*
+	 * Transfer FW parameter back to input parameter for tile calculation
+	 * -------|-----------------|-----------------------------|
+	 * Common | Meaning         | Variable(s)                 |
+	 * -------|-----------------|-----------------------------|
+	 *   c    | coeff. step     | hori/vert_step              |
+	 *   p    | precision unit  | precision_x/y               |
+	 *   s    | source offset   | subpix_x/y                  |
+	 *    si  |   integer part  | hori/vert_int_ofst          |
+	 *    sf  |   fraction part | hori/vert_sub_ofst          |
+	 *   U    | tile unit: 2^20 | 1 << RSZ_TILE_SUBPIXEL_BITS |
+	 *   C()  | ceiling round   | ceil()                      |
+	 *   F()  | floor round     | floor()                     |
+	 *
+	 ********* 6-tap (zoom in) ********
+	 * In source domain, transfer to tile unit
+	 * -------|-----------------|------------------------------|
+	 * Symbol | Meaning         | Variable(s)                  |
+	 * -------|-----------------|------------------------------|
+	 *   s    | source offset   |                              |
+	 *    si  |   integer part  | hori/vert_luma_int_ofst (FW) |
+	 *    sf  |   fraction part | hori/vert_luma_sub_ofst (FW) |
+	 *
+	 * Formula:
+	 *   coeff = floor(source / target * precision)
+	 *    => source * precision = target * coeff
+	 *
+	 * Transfer process:
+	 * ------------|-------------------|----------------------|---------------------|
+	 * SW input    | FW (as HW) param  | Back to input (here) | In tile calculation |
+	 * ------------|-------------------|----------------------|---------------------|
+	 * offset si   | si         = si   |   si          = si   | si   * p   +        |
+	 * subpix sf*U | sf*U * p/U = sf*p | F(sf*p * U/p) = sf*U | sf*U * p/U    = s*p |
+	 *
+	 ********* 4n-/n-tap (zoom out) ********
+	 * In target domain, transfer to source domain
+	 * -------|-----------------|------------------------------|
+	 * Symbol | Meaning         | Variable(s)                  |
+	 * -------|-----------------|------------------------------|
+	 *   t    | target offset   |                              |
+	 *    ti  |   integer part  | hori/vert_luma_int_ofst (FW) |
+	 *    tf  |   fraction part | hori/vert_luma_sub_ofst (FW) |
+	 *
+	 * Formula:
+	 *   coeff = ceil(target / source * precision)
+	 *    => source * coeff = target * precision
+	 *    => [s*U] = C((ti * p + tf) * U / c)
+	 *    => [s*U] = int((ti * p + tf) * U + c - 1) / c, then
+	 *   src_off = [s*U] / U
+	 *   src_sub = [s*U] - si * U
+	 *
+	 * Transfer process:
+	 * ------------|-------------------|----------------------|---------------------|
+	 * SW input    | FW (as HW) param  | Back to input (here) | In tile calculation |
+	 * ------------|-------------------|----------------------|---------------------|
+	 * offset si   | si   * c/p = ti   | calc src_off  ~ si   | si   * c   +        |
+	 * subpix sf*U | sf*U * c/U = tf*p | calc src_sub  ~ sf*U | sf*U * c/U    = t*p |
+	 */
 	if (out->hori_algo == SCALER_6_TAPS) {
 		out->hori_int_ofst = cal_param.hori_luma_int_ofst;
 		out->hori_sub_ofst = ((s64)cal_param.hori_luma_sub_ofst <<
-			TILE_SCALER_SUBPIXEL_SHIFT) / out->precision_x;
-	} else { /* (1 << TILE_SCALER_SUBPIXEL_SHIFT) == out->precision_x */
+			RSZ_TILE_SUBPIXEL_BITS) / out->precision_x;
+	} else { /* (1 << RSZ_TILE_SUBPIXEL_BITS) == out->precision_x */
 		s64 subpix_x;
 
 		subpix_x = ((s64)cal_param.hori_luma_int_ofst <<
-			TILE_SCALER_SUBPIXEL_SHIFT) + cal_param.hori_luma_sub_ofst;
-		subpix_x = ((subpix_x << TILE_SCALER_SUBPIXEL_SHIFT) +
-			out->hori_step - 1) / out->hori_step;
+			RSZ_TILE_SUBPIXEL_BITS) + cal_param.hori_luma_sub_ofst;
+		subpix_x = (s64)div_s64(((subpix_x << RSZ_TILE_SUBPIXEL_BITS) +
+			out->hori_step - 1), out->hori_step);
 
-		out->hori_int_ofst = subpix_x >> TILE_SCALER_SUBPIXEL_SHIFT;
+		out->hori_int_ofst = subpix_x >> RSZ_TILE_SUBPIXEL_BITS;
 		out->hori_sub_ofst = subpix_x -
-			((s64)out->hori_int_ofst << TILE_SCALER_SUBPIXEL_SHIFT);
+			((s64)out->hori_int_ofst << RSZ_TILE_SUBPIXEL_BITS);
 	}
 
 	if (out->vert_algo == SCALER_6_TAPS) {
 		out->vert_int_ofst = cal_param.vert_luma_int_ofst;
 		out->vert_sub_ofst = ((s64)cal_param.vert_luma_sub_ofst <<
-			TILE_SCALER_SUBPIXEL_SHIFT) / out->precision_y;
-	} else { /* (1 << TILE_SCALER_SUBPIXEL_SHIFT) == out->precision_y */
+			RSZ_TILE_SUBPIXEL_BITS) / out->precision_y;
+	} else { /* (1 << RSZ_TILE_SUBPIXEL_BITS) == out->precision_y */
 		s64 subpix_y;
 
 		subpix_y = ((s64)cal_param.vert_luma_int_ofst <<
-			TILE_SCALER_SUBPIXEL_SHIFT) + cal_param.vert_luma_sub_ofst;
-		subpix_y = ((subpix_y << TILE_SCALER_SUBPIXEL_SHIFT) +
+			RSZ_TILE_SUBPIXEL_BITS) + cal_param.vert_luma_sub_ofst;
+		subpix_y = ((subpix_y << RSZ_TILE_SUBPIXEL_BITS) +
 			out->vert_step - 1) / out->vert_step;
 
-		out->vert_int_ofst = subpix_y >> TILE_SCALER_SUBPIXEL_SHIFT;
+		out->vert_int_ofst = subpix_y >> RSZ_TILE_SUBPIXEL_BITS;
 		out->vert_sub_ofst = subpix_y -
-			((s64)out->vert_int_ofst << TILE_SCALER_SUBPIXEL_SHIFT);
+			((s64)out->vert_int_ofst << RSZ_TILE_SUBPIXEL_BITS);
 	}
 
 	/* always enable hor and ver */
@@ -627,6 +714,8 @@ void rsz_fw(struct rsz_fw_in *in, struct rsz_fw_out *out, bool en_ur)
 		    cal_param.vert_chroma_cubic_trunc_bit << 21 |
 		    cal_param.vert_luma_cubic_trunc_bit << 24 |
 		    out->vert_cubic_trunc << 27;
+	out->con3 = cal_param.vert_alpha_tbl << 5 |
+		    cal_param.hori_alpha_tbl;
 	out->tap_adapt = cal_param.tap_adapt_slope |
 			 cal_param.tap_adapt_fallback_ratio << 4 |
 			 cal_param.tap_adapt_var_coring << 10 |

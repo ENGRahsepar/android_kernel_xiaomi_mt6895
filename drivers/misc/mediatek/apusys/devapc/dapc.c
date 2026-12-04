@@ -602,7 +602,7 @@ err_iomap:
 	return ret;
 }
 
-static int apusys_devapc_remove(struct platform_device *pdev)
+static void apusys_devapc_remove(struct platform_device *pdev)
 {
 	struct dapc_driver *drv = platform_get_drvdata(pdev);
 
@@ -612,8 +612,6 @@ static int apusys_devapc_remove(struct platform_device *pdev)
 	apusys_devapc_debug_exit(drv);
 	apu_power_callback_device_unregister(DEVAPC);
 	dapc_drv_put();
-
-	return 0;
 }
 
 static const struct of_device_id apusys_devapc_of_match[] = {
@@ -621,6 +619,7 @@ static const struct of_device_id apusys_devapc_of_match[] = {
 	{ .compatible = "mediatek,mt6873-apusys_devapc", &dapc_cfg_mt6873 },
 	{ .compatible = "mediatek,mt6853-apusys_devapc", &dapc_cfg_mt6853 },
 	{ .compatible = "mediatek,mt6893-apusys_devapc", &dapc_cfg_mt6885 },
+	{ .compatible = "mediatek,mt6877-apusys_devapc", &dapc_cfg_mt6877 },
 	{},
 };
 

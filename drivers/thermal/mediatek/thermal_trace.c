@@ -12,9 +12,13 @@
 #include <linux/sysfs.h>
 #include <linux/timer.h>
 #include <linux/types.h>
+// MIUI ADD: Game_LogEnhance
+#include <trace/events/power.h>
+#include <linux/topology.h>
+// END Game_LogEnhance
 #define CREATE_TRACE_POINTS
 #include "thermal_trace.h"
-
+#include <linux/math64.h>
 /*==================================================
  * trace point API export
  *==================================================
@@ -28,6 +32,12 @@ EXPORT_TRACEPOINT_SYMBOL_GPL(network_tput);
 #if IS_ENABLED(CONFIG_MTK_THERMAL_INTERFACE)
 EXPORT_TRACEPOINT_SYMBOL_GPL(cpu_hr_info_0);
 EXPORT_TRACEPOINT_SYMBOL_GPL(cpu_hr_info_1);
+#endif
+#if IS_ENABLED(CONFIG_MTK_THERMAL_JATM)
+EXPORT_TRACEPOINT_SYMBOL_GPL(jatm_enable);
+EXPORT_TRACEPOINT_SYMBOL_GPL(jatm_disable);
+EXPORT_TRACEPOINT_SYMBOL_GPL(not_start_reason);
+EXPORT_TRACEPOINT_SYMBOL_GPL(try_enable_jatm);
 #endif
 
 /*==================================================
@@ -74,6 +84,13 @@ static struct thermal_cpu_info cpu_info;
 static struct thermal_gpu_info gpu_info;
 static struct thermal_apu_info apu_info;
 
+// MIUI ADD: Game_LogEnhance
+#define LL_CLUSTER_ID	0
+#define BL_CLUSTER_ID	1
+#define B_CLUSTER_ID	2
+#define MAX_CLUSTERS	3
+// END Game_LogEnhance
+
 /*==================================================
  * Throughput calculator local function
  *==================================================
@@ -82,11 +99,11 @@ static void thermal_info_timer_add(int enable)
 {
 	mutex_lock(&thermal_info_data.lock);
 	if (enable)
-        mod_delayed_work(system_freezable_power_efficient_wq,
-                 &thermal_info_data.poll_queue,
-                 msecs_to_jiffies(TIMER_INTERVAL_MS));
+		mod_delayed_work(system_freezable_power_efficient_wq,
+			&thermal_info_data.poll_queue,
+			msecs_to_jiffies(TIMER_INTERVAL_MS));
 	else
-        cancel_delayed_work(&thermal_info_data.poll_queue);
+		cancel_delayed_work(&thermal_info_data.poll_queue);
 
 	mutex_unlock(&thermal_info_data.lock);
 }
@@ -100,7 +117,7 @@ static void get_tx_bytes(struct thermal_info *data)
 	for_each_tput_instance(i)
 		data->stats[i].cur_tx_bytes = 0;
 
-	read_lock(&dev_base_lock);
+	rcu_read_lock();
 	for_each_net(net) {
 		for_each_netdev(net, dev) {
 			struct rtnl_link_stats64 temp;
@@ -110,21 +127,25 @@ static void get_tx_bytes(struct thermal_info *data)
 			if (!strncmp(dev->name, "ccmni", 5)) {
 				tput_stat = &data->stats[TPUT_MD];
 				stats =	dev_get_stats(dev, &temp);
-				tput_stat->cur_tx_bytes =
-					tput_stat->cur_tx_bytes +
-					stats->tx_bytes;
+				if (tput_stat && stats) {
+					tput_stat->cur_tx_bytes =
+						tput_stat->cur_tx_bytes +
+						stats->tx_bytes;
+				}
 			} else if (!strncmp(dev->name, "wlan", 4)
 				|| !strncmp(dev->name, "ap", 2)
 				|| !strncmp(dev->name, "p2p", 3)) {
 				tput_stat = &data->stats[TPUT_WIFI];
 				stats =	dev_get_stats(dev, &temp);
-				tput_stat->cur_tx_bytes =
+				if (tput_stat && stats) {
+					tput_stat->cur_tx_bytes =
 					tput_stat->cur_tx_bytes +
 					stats->tx_bytes;
+				}
 			}
 		}
 	}
-	read_unlock(&dev_base_lock);
+	rcu_read_unlock();
 }
 
 static void thermal_trace_timer_cancel(void)
@@ -165,9 +186,9 @@ static void thermal_info_work(struct work_struct *work)
 				: (0xffffffff - stat->pre_tx_bytes
 				+ stat->cur_tx_bytes);
 			stat->cur_tput =
-				(diff / (cur_time.tv_sec - pre_time)) >> 7;
+				(div_u64(diff, (cur_time.tv_sec - pre_time))) >> 7;
 
-			pr_debug("[%s] %d:time/tx/tput=%lu/%lu/%luKb/s\n",
+			pr_debug("[%s] %d:time/tx/tput=%llu/%lu/%luKb/s\n",
 				__func__, i, cur_time.tv_sec,
 				stat->cur_tx_bytes, stat->cur_tput);
 			stat->pre_tx_bytes = stat->cur_tx_bytes;
@@ -175,7 +196,7 @@ static void thermal_info_work(struct work_struct *work)
 	}
 
 	trace_data->last_update_time = cur_time.tv_sec;
-	pr_debug("[%s] pre_time=%lu, tv_sec=%lu\n", __func__,
+	pr_debug("[%s] pre_time=%lu, tv_sec=%llu\n", __func__,
 				pre_time, cur_time.tv_sec);
 
 	trace_network_tput(trace_data->stats[0].cur_tput,
@@ -187,48 +208,130 @@ static void thermal_info_work(struct work_struct *work)
 
 static void get_cpu_info(void)
 {
-	cpu_info.ttj = sign_extend32(
-			readl(thermal_csram_base + CPU_TTJ_OFFSET), 31);
-	cpu_info.limit_powerbudget = sign_extend32(
-			readl(thermal_csram_base + CPU_POWERBUDGET_OFFSET), 31);
-	cpu_info.LL_min_opp_hint = sign_extend32(
-			readl(thermal_csram_base + CPU_LL_MIN_OPP_HINT_OFFSET), 31);
-	cpu_info.BL_min_opp_hint = sign_extend32(
-			readl(thermal_csram_base + CPU_BL_MIN_OPP_HINT_OFFSET), 31);
-	cpu_info.B_min_opp_hint = sign_extend32(
-			readl(thermal_csram_base + CPU_B_MIN_OPP_HINT_OFFSET), 31);
-	cpu_info.LL_limit_opp = sign_extend32(
-			readl(thermal_csram_base + CPU_LL_LIMIT_OPP_OFFSET), 31);
-	cpu_info.BL_limit_opp = sign_extend32(
-			readl(thermal_csram_base + CPU_BL_LIMIT_OPP_OFFSET), 31);
-	cpu_info.B_limit_opp = sign_extend32(
-			readl(thermal_csram_base + CPU_B_LIMIT_OPP_OFFSET), 31);
-	cpu_info.LL_limit_freq = readl(thermal_csram_base + CPU_LL_LIMIT_FREQ_OFFSET);
-	cpu_info.BL_limit_freq = readl(thermal_csram_base + CPU_BL_LIMIT_FREQ_OFFSET);
-	cpu_info.B_limit_freq = readl(thermal_csram_base + CPU_B_LIMIT_FREQ_OFFSET);
-	cpu_info.LL_cur_freq = readl(thermal_csram_base + CPU_LL_CUR_FREQ_OFFSET);
-	cpu_info.BL_cur_freq = readl(thermal_csram_base + CPU_BL_CUR_FREQ_OFFSET);
-	cpu_info.B_cur_freq = readl(thermal_csram_base + CPU_B_CUR_FREQ_OFFSET);
-	cpu_info.LL_max_temp = sign_extend32(
-			readl(thermal_csram_base + CPU_LL_MAX_TEMP_OFFSET), 31);
-	cpu_info.BL_max_temp = sign_extend32(
-			readl(thermal_csram_base + CPU_BL_MAX_TEMP_OFFSET), 31);
-	cpu_info.B_max_temp = sign_extend32(
-			readl(thermal_csram_base + CPU_B_MAX_TEMP_OFFSET), 31);
+	int is_tcm_ready = 0;
+
+	if (thermal_cputcm_base)
+		is_tcm_ready = readl(thermal_cputcm_base + TCM_BUF_OFFSET);
+
+	if (is_tcm_ready) {
+		cpu_info.ttj = sign_extend32(
+				readl(thermal_cputcm_base + CPU_TTJ_TCM_OFFSET), 31);
+		cpu_info.limit_powerbudget = sign_extend32(
+				readl(thermal_cputcm_base + CPU_POWERBUDGET_TCM_OFFSET), 31);
+		cpu_info.LL_min_opp_hint = sign_extend32(
+				readl(thermal_cputcm_base + CPU_LL_MIN_OPP_HINT_TCM_OFFSET), 31);
+		cpu_info.BL_min_opp_hint = sign_extend32(
+				readl(thermal_cputcm_base + CPU_BL_MIN_OPP_HINT_TCM_OFFSET), 31);
+		cpu_info.B_min_opp_hint = sign_extend32(
+				readl(thermal_cputcm_base + CPU_B_MIN_OPP_HINT_TCM_OFFSET), 31);
+		cpu_info.LL_limit_opp = sign_extend32(
+				readl(thermal_cputcm_base + CPU_LL_LIMIT_OPP_TCM_OFFSET), 31);
+		cpu_info.BL_limit_opp = sign_extend32(
+				readl(thermal_cputcm_base + CPU_BL_LIMIT_OPP_TCM_OFFSET), 31);
+		cpu_info.B_limit_opp = sign_extend32(
+				readl(thermal_cputcm_base + CPU_B_LIMIT_OPP_TCM_OFFSET), 31);
+		cpu_info.LL_limit_freq = readl(thermal_cputcm_base + CPU_LL_LIMIT_FREQ_TCM_OFFSET);
+		cpu_info.BL_limit_freq = readl(thermal_cputcm_base + CPU_BL_LIMIT_FREQ_TCM_OFFSET);
+		cpu_info.B_limit_freq = readl(thermal_cputcm_base + CPU_B_LIMIT_FREQ_TCM_OFFSET);
+		cpu_info.LL_cur_freq = readl(thermal_cputcm_base + CPU_LL_CUR_FREQ_TCM_OFFSET);
+		cpu_info.BL_cur_freq = readl(thermal_cputcm_base + CPU_BL_CUR_FREQ_TCM_OFFSET);
+		cpu_info.B_cur_freq = readl(thermal_cputcm_base + CPU_B_CUR_FREQ_TCM_OFFSET);
+		cpu_info.LL_max_temp = sign_extend32(
+				readl(thermal_cputcm_base + CPU_LL_MAX_TEMP_TCM_OFFSET), 31);
+		cpu_info.BL_max_temp = sign_extend32(
+				readl(thermal_cputcm_base + CPU_BL_MAX_TEMP_TCM_OFFSET), 31);
+		cpu_info.B_max_temp = sign_extend32(
+				readl(thermal_cputcm_base + CPU_B_MAX_TEMP_TCM_OFFSET), 31);
+	} else {
+		cpu_info.ttj = sign_extend32(
+				readl(thermal_csram_base + CPU_TTJ_OFFSET), 31);
+		cpu_info.limit_powerbudget = sign_extend32(
+				readl(thermal_csram_base + CPU_POWERBUDGET_OFFSET), 31);
+		cpu_info.LL_min_opp_hint = sign_extend32(
+				readl(thermal_csram_base + CPU_LL_MIN_OPP_HINT_OFFSET), 31);
+		cpu_info.BL_min_opp_hint = sign_extend32(
+				readl(thermal_csram_base + CPU_BL_MIN_OPP_HINT_OFFSET), 31);
+		cpu_info.B_min_opp_hint = sign_extend32(
+				readl(thermal_csram_base + CPU_B_MIN_OPP_HINT_OFFSET), 31);
+		cpu_info.LL_limit_opp = sign_extend32(
+				readl(thermal_csram_base + CPU_LL_LIMIT_OPP_OFFSET), 31);
+		cpu_info.BL_limit_opp = sign_extend32(
+				readl(thermal_csram_base + CPU_BL_LIMIT_OPP_OFFSET), 31);
+		cpu_info.B_limit_opp = sign_extend32(
+				readl(thermal_csram_base + CPU_B_LIMIT_OPP_OFFSET), 31);
+		cpu_info.LL_limit_freq = readl(thermal_csram_base + CPU_LL_LIMIT_FREQ_OFFSET);
+		cpu_info.BL_limit_freq = readl(thermal_csram_base + CPU_BL_LIMIT_FREQ_OFFSET);
+		cpu_info.B_limit_freq = readl(thermal_csram_base + CPU_B_LIMIT_FREQ_OFFSET);
+		cpu_info.LL_cur_freq = readl(thermal_csram_base + CPU_LL_CUR_FREQ_OFFSET);
+		cpu_info.BL_cur_freq = readl(thermal_csram_base + CPU_BL_CUR_FREQ_OFFSET);
+		cpu_info.B_cur_freq = readl(thermal_csram_base + CPU_B_CUR_FREQ_OFFSET);
+		cpu_info.LL_max_temp = sign_extend32(
+				readl(thermal_csram_base + CPU_LL_MAX_TEMP_OFFSET), 31);
+		cpu_info.BL_max_temp = sign_extend32(
+				readl(thermal_csram_base + CPU_BL_MAX_TEMP_OFFSET), 31);
+		cpu_info.B_max_temp = sign_extend32(
+				readl(thermal_csram_base + CPU_B_MAX_TEMP_OFFSET), 31);
+	}
 }
+
+// MIUI ADD: Game_LogEnhance
+static int get_cluster_limit_info(unsigned int cluster_id, unsigned int *new_max)
+{
+	int is_tcm_ready = 0;
+	void __iomem *base;
+	int ret = 0;
+
+	if (thermal_cputcm_base)
+		is_tcm_ready = readl(thermal_cputcm_base + TCM_BUF_OFFSET);
+
+	base = is_tcm_ready ? thermal_cputcm_base : thermal_csram_base;
+	switch (cluster_id) {
+		case LL_CLUSTER_ID:
+			*new_max = readl(base + CPU_LL_LIMIT_FREQ_TCM_OFFSET);
+			break;
+		case BL_CLUSTER_ID:
+			*new_max = readl(base + CPU_BL_LIMIT_FREQ_TCM_OFFSET);
+			break;
+		case B_CLUSTER_ID:
+			*new_max = readl(base + CPU_B_LIMIT_FREQ_TCM_OFFSET);
+			break;
+		default:
+			pr_err("[%s] invalid cluster_id=%d\n", __func__, cluster_id);
+			ret = -1;
+			break;
+	}
+
+	return ret;
+}
+// END Game_LogEnhance
+
 static void get_gpu_info(void)
 {
+
 	gpu_info.ttj = sign_extend32(
 			readl(thermal_csram_base + GPU_TTJ_OFFSET), 31);
 	gpu_info.limit_powerbudget = sign_extend32(
 			readl(thermal_csram_base + GPU_POWERBUDGET_OFFSET), 31);
-	gpu_info.temp = sign_extend32(
-			readl(thermal_csram_base + GPU_TEMP_OFFSET), 31);
 	gpu_info.limit_freq = readl(thermal_csram_base + GPU_LIMIT_FREQ_OFFSET);
 	gpu_info.cur_freq = readl(thermal_csram_base + GPU_CUR_FREQ_OFFSET);
+
+	gpu_info.temp = sign_extend32(
+			readl(thermal_csram_base + GPU_TEMP_OFFSET), 31);
+	if (gpu_info.temp == THERMAL_TEMP_INVALID)
+		gpu_info.temp_noinvalid = gpu_info.pre_temp;
+	else
+		gpu_info.temp_noinvalid = gpu_info.temp;
+	gpu_info.pre_temp = gpu_info.temp_noinvalid;
+	gpu_info.vtskin = sign_extend32(
+			readl(thermal_csram_base + GPU_VTSKIN_OFFSET), 31);
+	gpu_info.ppm_limiter = readl(thermal_csram_base + GPU_PPM_LIMITER_OFFSET);
+	gpu_info.ppm_limit_freq = readl(thermal_csram_base + GPU_PPM_LIMIT_OFFSET);
+	gpu_info.ctt_avg_scale = readl(thermal_csram_base + GPU_CTT_SCALE_OFFSET);
 }
+
 static void get_apu_info(void)
 {
+
 	if (thermal_apu_mbox_base) {
 		apu_info.ttj = sign_extend32(
 				readl(thermal_apu_mbox_base + APUMBOX_TTJ_OFFSET), 31);
@@ -259,24 +362,47 @@ static enum hrtimer_restart thermal_trace_work(struct hrtimer *timer)
 	ktime_t ktime;
 	int i;
 	struct headroom_info hr_info[NR_CPUS];
+	int is_tcm_ready = 0;
 
 	if (!thermal_csram_base)
 		goto skip;
 
+	if (thermal_cputcm_base)
+		is_tcm_ready = readl(thermal_csram_base + TCM_BUF_OFFSET);
+
 	/* parse hr info */
 	for_each_possible_cpu(i) {
-		hr_info[i].temp = sign_extend32(
-			readl(thermal_csram_base + CPU_TEMP_OFFSET + 4 * i), 31);
-		hr_info[i].predict_temp = sign_extend32(
-			readl(thermal_csram_base + CPU_PREDICT_TEMP_OFFSET + 4 * i), 31);
-		hr_info[i].headroom = sign_extend32(
-			readl(thermal_csram_base + CPU_HEADROOM_OFFSET + 4 * i), 31);
-		hr_info[i].ratio = readl(thermal_csram_base + CPU_HEADROOM_RATIO_OFFSET + 4 * i);
-
-		pr_debug("[%d] temp=%d, predict_temp=%d, headroom=%d, ratio=%d\n", i, hr_info[i].temp,
-			hr_info[i].predict_temp,
-			hr_info[i].headroom, hr_info[i].ratio);
+		if (is_tcm_ready) {
+			hr_info[i].temp = sign_extend32(
+				readl(thermal_cputcm_base +
+				CPU_TEMP_TCM_OFFSET + 4 * i), 31);
+			hr_info[i].predict_temp = sign_extend32(
+				readl(thermal_cputcm_base +
+				CPU_PREDICT_TEMP_TCM_OFFSET + 4 * i), 31);
+			hr_info[i].headroom = sign_extend32(
+				readl(thermal_cputcm_base +
+				CPU_HEADROOM_TCM_OFFSET + 4 * i), 31);
+			hr_info[i].ratio = readl(thermal_cputcm_base +
+				CPU_HEADROOM_RATIO_TCM_OFFSET + 4 * i);
+		} else {
+			hr_info[i].temp = sign_extend32(
+				readl(thermal_csram_base +
+				CPU_TEMP_OFFSET + 4 * i), 31);
+			hr_info[i].predict_temp = sign_extend32(
+				readl(thermal_csram_base +
+				CPU_PREDICT_TEMP_OFFSET + 4 * i), 31);
+			hr_info[i].headroom = sign_extend32(
+				readl(thermal_csram_base +
+				CPU_HEADROOM_OFFSET + 4 * i), 31);
+			hr_info[i].ratio = readl(thermal_csram_base +
+				CPU_HEADROOM_RATIO_OFFSET + 4 * i);
+		}
+		pr_debug("[%d] temp=%d, predict_temp=%d, headroom=%d, ratio=%d\n", i,
+		hr_info[i].temp, hr_info[i].predict_temp, hr_info[i].headroom,
+		hr_info[i].ratio);
 	}
+
+
 
 	get_cpu_info();
 	get_gpu_info();
@@ -353,11 +479,11 @@ static ssize_t hr_enable_store(struct kobject *kobj,
 
 	mutex_lock(&thermal_trace_data.lock);
 	thermal_trace_data.hr_enable = hr_enable;
-	if (thermal_trace_data.hr_enable) {
+	if (thermal_trace_data.hr_enable)
 		thermal_trace_timer_add();
-	} else {
+	else
 		thermal_trace_timer_cancel();
-	}
+
 	mutex_unlock(&thermal_trace_data.lock);
 
 	return count;
@@ -368,7 +494,7 @@ static ssize_t hr_period_show(struct kobject *kobj,
 {
 	int len = 0;
 
-	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n",
+	len += snprintf(buf + len, PAGE_SIZE - len, "%lu\n",
 		thermal_trace_data.hr_period);
 
 	return len;
@@ -385,8 +511,6 @@ static ssize_t hr_period_store(struct kobject *kobj,
 	if (period < 1000000)
 		return -EINVAL;
 
-	period = (period > 0) ? period : 0;
-
 	if (period == thermal_trace_data.hr_period)
 		return count;
 
@@ -402,7 +526,7 @@ static ssize_t mdtput_show(struct kobject *kobj,
 {
 	int len = 0;
 
-	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n",
+	len += snprintf(buf + len, PAGE_SIZE - len, "%lu\n",
 		thermal_info_data.stats[TPUT_MD].cur_tput);
 
 	return len;
@@ -413,7 +537,7 @@ static ssize_t wifitput_show(struct kobject *kobj,
 {
 	int len = 0;
 
-	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n",
+	len += snprintf(buf + len, PAGE_SIZE - len, "%lu\n",
 		thermal_info_data.stats[TPUT_WIFI].cur_tput);
 
 	return len;
@@ -438,6 +562,23 @@ static struct attribute_group thermal_trace_attr_group = {
 	.attrs	= thermal_trace_attrs,
 };
 
+// MIUI ADD: Game_LogEnhance
+static void thermal_trace_cpu_frequency(void *unused, unsigned int frequency, unsigned int cpu_id) {
+	unsigned int cid = MAX_CLUSTERS;
+	unsigned int max = 0;
+
+	if (trace_thermal_cluster_limit_enabled()) {
+		cid = topology_cluster_id(cpu_id);
+		if (unlikely(cid >= MAX_CLUSTERS))
+			return;
+
+		if (unlikely(get_cluster_limit_info(cid, &max)))
+			return;
+		trace_thermal_cluster_limit(cid, max);
+	}
+}
+// END Game_LogEnhance
+
 static int __init thermal_trace_init(void)
 {
 	int i, ret;
@@ -457,6 +598,11 @@ static int __init thermal_trace_init(void)
 	ret = sysfs_create_group(kernel_kobj, &thermal_trace_attr_group);
 	if (ret)
 		pr_info("failed to create thermal_trace sysfs, ret=%d!\n", ret);
+
+// MIUI ADD: Game_LogEnhance
+	if (register_trace_cpu_frequency(thermal_trace_cpu_frequency, NULL))
+		pr_info("failed to register trace_cpu_frequency!\n");
+// END Game_LogEnhance
 
 	return ret;
 }

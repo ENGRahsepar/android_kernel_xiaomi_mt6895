@@ -405,7 +405,7 @@ static ssize_t gt1x_tool_read(struct file *filp, char __user *buffer,
 		cmd_head.data_len = DATA_LENGTH;
 	mutex_lock(&rw_mutex);
 	if (cmd_head.wr % 2) {
-		GTP_ERROR("[READ] invaild operator fail!");
+		GTP_ERROR("[READ] invalid operator fail!");
 		ret = -1;
 		goto out;
 	} else if (!cmd_head.wr) {

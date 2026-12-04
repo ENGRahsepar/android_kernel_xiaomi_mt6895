@@ -4,7 +4,8 @@
  * Copyright (C) 2020 XiaoMi, Inc.
  */
 
-#define pr_fmt(fmt)	"mi-disp-procfs:[%s:%d] " fmt, __func__, __LINE__
+//#define pr_fmt(fmt)	"mi-disp-procfs:[%s:%d] " fmt, __func__, __LINE__
+#define pr_fmt(fmt) "[mi-disp-procfs]" fmt
 #include <linux/slab.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -16,6 +17,7 @@
 #include "mi_disp_feature.h"
 #include "mi_dsi_panel.h"
 #include "mi_dsi_display.h"
+#include "mtk_dsi.h"
 
 #define DSI_RW_PRIM_PROC_NAME "dsi_rw_prim"
 #define DSI_RW_SEC_PROC_NAME  "dsi_rw_sec"
@@ -34,7 +36,7 @@ static ssize_t mi_disp_procfs_mipi_rw_write(struct file *filp,
 				const char __user *buf,
 				size_t count, loff_t *ppos)
 {
-	struct disp_display *dd_ptr = PDE_DATA(file_inode(filp));
+	struct disp_display *dd_ptr = pde_data(file_inode(filp));
 	char *input = NULL;
 	int ret = 0;
 
@@ -85,7 +87,7 @@ static int mi_disp_procfs_mipi_rw_show(struct seq_file *m, void *v)
 
 static int mi_disp_procfs_mipi_rw_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, mi_disp_procfs_mipi_rw_show, PDE_DATA(inode));
+	return single_open(file, mi_disp_procfs_mipi_rw_show, pde_data(inode));
 }
 
 
@@ -182,3 +184,5 @@ int mi_disp_procfs_deinit(void *d_display, int disp_id)
 
 	return ret;
 }
+
+

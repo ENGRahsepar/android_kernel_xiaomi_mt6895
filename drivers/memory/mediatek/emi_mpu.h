@@ -9,6 +9,18 @@
 #include <linux/types.h>
 #include <soc/mediatek/emi.h>
 
+#define WRITE_SRINFO		0
+#define READ_SRINFO		1
+#define WRITE_AXI		2
+#define READ_AXI		3
+#define WRITE_AXI_MSB		4
+#define READ_AXI_MSB		5
+#define AXI_SET_NUM(num)	(num/3)
+
+#ifndef CHECK_BIT
+#define CHECK_BIT(var, pos) ((var) & (1<<(pos)))
+#endif
+
 typedef irqreturn_t (*emimpu_isr_hook)(
 	unsigned int emi_id, struct reg_info_t *dump, unsigned int leng);
 
@@ -19,16 +31,21 @@ struct emi_mpu {
 	unsigned int domain_cnt;
 	unsigned int addr_align;
 	unsigned int ctrl_intf;
-
+	unsigned int bypass;
 	unsigned int dump_cnt;
 	unsigned int miukp_dump_cnt;
 	unsigned int miumpu_dump_cnt;
+	unsigned int miumpu_vio_dump_cnt;
+	unsigned int kp_vio_dump_cnt;
 
 	struct emimpu_region_t *ap_rg_info;
 
 	struct reg_info_t *dump_reg;
 	struct reg_info_t *miukp_dump_reg;
 	struct reg_info_t *miumpu_dump_reg;
+
+	struct vio_dump_info_t *miumpu_vio_dump_info;
+	struct vio_dump_info_t *kp_vio_dump_info;
 
 	struct reg_info_t *clear_reg;
 	struct reg_info_t *clear_md_reg;
@@ -55,12 +72,12 @@ struct emi_mpu {
 	emimpu_pre_handler pre_handler;
 	emimpu_post_clear post_clear;
 	emimpu_md_handler md_handler;
+	emimpu_tmem_handler tmem_handler;
 	emimpu_iommu_handler iommu_handler;
 	emimpu_isr_hook by_plat_isr_hook;
 
 	/* debugging log for EMI MPU violation */
 	char *vio_msg;
-	char *md_msg;
 	unsigned int in_msg_dump;
 
 	/* hook functions in worker thread */
@@ -68,6 +85,16 @@ struct emi_mpu {
 
 	/* EMIMPU VERSION */
 	unsigned int version;
+
+	/* bypass list*/
+	unsigned int *bypass_miu_reg;
+	unsigned int bypass_miu_reg_num;
+	struct bypass_aix_info_t *bypass_axi;
+	unsigned int bypass_axi_num;
+
+	/* bypass for legacy emimpu */
+	unsigned int bypass_r_cnt;
+	unsigned int *bypass_r_axi;
 };
 
 extern struct emi_mpu *global_emi_mpu;

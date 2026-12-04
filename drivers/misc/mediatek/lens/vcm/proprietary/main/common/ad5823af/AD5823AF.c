@@ -36,52 +36,6 @@ static unsigned long g_u4AF_INF;
 static unsigned long g_u4AF_MACRO = 1023;
 static unsigned long g_u4CurrPosition;
 
-static int s4AF_ReadReg(unsigned short *a_pu2Result)
-{
-	int i4RetValue = 0;
-	char pBuff[2];
-	char VCMMSB[1] = {(char)(0x04)};
-	char VCMLSB[1] = {(char)(0x05)};
-
-	g_pstAF_I2Cclient->addr = AF_I2C_SLAVE_ADDR;
-
-	g_pstAF_I2Cclient->addr = g_pstAF_I2Cclient->addr >> 1;
-
-	/* Read MSB */
-	i4RetValue = i2c_master_send(g_pstAF_I2Cclient, VCMMSB, 1);
-
-	if (i4RetValue < 0) {
-		LOG_INF("I2C read MSB send failed!!\n");
-		return -1;
-	}
-
-	i4RetValue = i2c_master_recv(g_pstAF_I2Cclient, &pBuff[1], 1);
-
-	if (i4RetValue < 0) {
-		LOG_INF("I2C read MSB recv failed!!\n");
-		return -1;
-	}
-
-	/* Read LSB */
-	i4RetValue = i2c_master_send(g_pstAF_I2Cclient, VCMLSB, 1);
-
-	if (i4RetValue < 0) {
-		LOG_INF("I2C read LSB send failed!!\n");
-		return -1;
-	}
-
-	i4RetValue = i2c_master_recv(g_pstAF_I2Cclient, &pBuff[0], 1);
-
-	if (i4RetValue < 0) {
-		LOG_INF("I2C read LSB recv failed!!\n");
-		return -1;
-	}
-
-	*a_pu2Result = ((u16)pBuff[0] + (u16)(pBuff[1] << 8));
-
-	return 0;
-}
-
 static int s4AF_WriteReg(u16 a_u2Data)
 {
 	int i4RetValue = 0;
@@ -117,10 +71,12 @@ static inline int getAFInfo(__user struct stAF_MotorInfo *pstMotorInfo)
 
 	stMotorInfo.bIsMotorMoving = 1;
 
+	spin_lock(g_pAF_SpinLock);
 	if (*g_pAF_Opened >= 1)
 		stMotorInfo.bIsMotorOpen = 1;
 	else
 		stMotorInfo.bIsMotorOpen = 0;
+	spin_unlock(g_pAF_SpinLock);
 
 	if (copy_to_user(pstMotorInfo, &stMotorInfo,
 			 sizeof(struct stAF_MotorInfo)))
@@ -134,7 +90,9 @@ static int initAF(void)
 {
 	LOG_INF("+\n");
 
+	spin_lock(g_pAF_SpinLock);
 	if (*g_pAF_Opened == 1) {
+		spin_unlock(g_pAF_SpinLock);
 
 		int i4RetValue = 0;
 		char Mode[2] = {(char)(0x02), (char)(0x01)};
@@ -156,7 +114,8 @@ static int initAF(void)
 		spin_lock(g_pAF_SpinLock);
 		*g_pAF_Opened = 2;
 		spin_unlock(g_pAF_SpinLock);
-	}
+	} else
+		spin_unlock(g_pAF_SpinLock);
 
 	LOG_INF("-\n");
 
@@ -237,21 +196,24 @@ int AD5823AF_Release(struct inode *a_pstInode, struct file *a_pstFile)
 {
 	LOG_INF("Start\n");
 
+	spin_lock(g_pAF_SpinLock);
 	if (*g_pAF_Opened == 2) {
+		spin_unlock(g_pAF_SpinLock);
 		LOG_INF("Wait\n");
 		s4AF_WriteReg(200);
 		msleep(20);
 		s4AF_WriteReg(100);
 		msleep(20);
-	}
+	} else
+		spin_unlock(g_pAF_SpinLock);
 
+	spin_lock(g_pAF_SpinLock);
 	if (*g_pAF_Opened) {
 		LOG_INF("Free\n");
 
-		spin_lock(g_pAF_SpinLock);
 		*g_pAF_Opened = 0;
-		spin_unlock(g_pAF_SpinLock);
 	}
+	spin_unlock(g_pAF_SpinLock);
 
 	LOG_INF("End\n");
 
@@ -263,7 +225,9 @@ int AD5823AF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
 {
 	g_pstAF_I2Cclient = pstAF_I2Cclient;
 	g_pAF_SpinLock = pAF_SpinLock;
+	spin_lock(g_pAF_SpinLock);
 	g_pAF_Opened = pAF_Opened;
+	spin_unlock(g_pAF_SpinLock);
 
 	initAF();
 

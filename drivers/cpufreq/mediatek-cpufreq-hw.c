@@ -10,12 +10,11 @@
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
-#include <linux/of_address.h>
+#include <linux/of.h>
 #include <linux/of_platform.h>
-#include <linux/pm_qos.h>
+#include <linux/platform_device.h>
+#include <linux/regulator/consumer.h>
 #include <linux/slab.h>
-#include <trace/hooks/sched.h>
-#include "sched.h"
 
 #define LUT_MAX_ENTRIES			32U
 #define LUT_FREQ			GENMASK(11, 0)
@@ -24,12 +23,6 @@
 #define SVS_HW_STATUS			BIT(1)
 #define POLL_USEC			1000
 #define TIMEOUT_USEC			300000
-
-#define EAS_NODE_NAME "eas_info"
-#define EAS_PROP_CSRAM "csram-base"
-#define EAS_PROP_OFFS_CAP "offs-cap"
-#define EAS_PROP_OFFS_THERMAL_S "offs-thermal-limit"
-#define THERMAL_INFO_SIZE 200
 
 enum {
 	REG_FREQ_LUT_TABLE,
@@ -42,20 +35,13 @@ enum {
 	REG_ARRAY_SIZE,
 };
 
-struct cpufreq_mtk {
+struct mtk_cpufreq_data {
 	struct cpufreq_frequency_table *table;
 	void __iomem *reg_bases[REG_ARRAY_SIZE];
+	struct resource *res;
+	void __iomem *base;
 	int nr_opp;
-	cpumask_t related_cpus;
 };
-
-
-static struct eas_info {
-        unsigned int csram_base;
-        unsigned int offs_cap;
-        unsigned int offs_thermal_limit_s;
-        bool available;
-} eas_node;
 
 static const u16 cpufreq_mtk_offsets[REG_ARRAY_SIZE] = {
 	[REG_FREQ_LUT_TABLE]	= 0x0,
@@ -63,43 +49,33 @@ static const u16 cpufreq_mtk_offsets[REG_ARRAY_SIZE] = {
 	[REG_FREQ_PERF_STATE]	= 0x88,
 	[REG_FREQ_HW_STATE]	= 0x8c,
 	[REG_EM_POWER_TBL]	= 0x90,
-	[REG_FREQ_LATENCY]	= 0x114,
+	[REG_FREQ_LATENCY]	= 0x110,
 };
 
-static struct cpufreq_mtk *mtk_freq_domain_map[NR_CPUS];
-
-static void __iomem *sram_base_addr;
-
-static int look_up_cpu(struct device *cpu_dev)
-{
-	int i = 0;
-
-	for (i = 0; i < NR_CPUS; i++) {
-		if (cpu_dev == get_cpu_device(i))
-			return i;
-	}
-
-	return 0; /* fallback to cpu0 */
-}
-
-
 static int __maybe_unused
-mtk_cpufreq_get_cpu_power(unsigned long *power, unsigned long *KHz,
-		struct device *cpu_dev)
+mtk_cpufreq_get_cpu_power(struct device *cpu_dev, unsigned long *uW,
+			  unsigned long *KHz)
 {
-	int cpu = look_up_cpu(cpu_dev);
-	struct cpufreq_mtk *c = mtk_freq_domain_map[cpu];
+	struct mtk_cpufreq_data *data;
+	struct cpufreq_policy *policy;
 	int i;
 
-	for (i = 0; i < c->nr_opp; i++) {
-		if (c->table[i].frequency < *KHz)
+	policy = cpufreq_cpu_get_raw(cpu_dev->id);
+	if (!policy)
+		return -EINVAL;
+
+	data = policy->driver_data;
+
+	for (i = 0; i < data->nr_opp; i++) {
+		if (data->table[i].frequency < *KHz)
 			break;
 	}
 	i--;
 
-	*KHz = c->table[i].frequency;
-	*power = readl_relaxed(c->reg_bases[REG_EM_POWER_TBL] +
-			    i * LUT_ROW_SIZE) / 1000;
+	*KHz = data->table[i].frequency;
+	/* Provide micro-Watts value to the Energy Model */
+	*uW = readl_relaxed(data->reg_bases[REG_EM_POWER_TBL] +
+			    i * LUT_ROW_SIZE);
 
 	return 0;
 }
@@ -107,88 +83,169 @@ mtk_cpufreq_get_cpu_power(unsigned long *power, unsigned long *KHz,
 static int mtk_cpufreq_hw_target_index(struct cpufreq_policy *policy,
 				       unsigned int index)
 {
-	struct cpufreq_mtk *c = policy->driver_data;
+	struct mtk_cpufreq_data *data = policy->driver_data;
 
-	writel_relaxed(index, c->reg_bases[REG_FREQ_PERF_STATE]);
+	writel_relaxed(index, data->reg_bases[REG_FREQ_PERF_STATE]);
 
 	return 0;
 }
 
 static unsigned int mtk_cpufreq_hw_get(unsigned int cpu)
 {
-	struct cpufreq_mtk *c;
+	struct mtk_cpufreq_data *data;
+	struct cpufreq_policy *policy;
 	unsigned int index;
 
-	c = mtk_freq_domain_map[cpu];
+	policy = cpufreq_cpu_get_raw(cpu);
+	if (!policy)
+		return 0;
 
-	index = readl_relaxed(c->reg_bases[REG_FREQ_PERF_STATE]);
+	data = policy->driver_data;
+
+	index = readl_relaxed(data->reg_bases[REG_FREQ_PERF_STATE]);
 	index = min(index, LUT_MAX_ENTRIES - 1);
 
-	return c->table[index].frequency;
+	return data->table[index].frequency;
 }
 
 static unsigned int mtk_cpufreq_hw_fast_switch(struct cpufreq_policy *policy,
 					       unsigned int target_freq)
 {
-	struct cpufreq_mtk *c = policy->driver_data;
+	struct mtk_cpufreq_data *data = policy->driver_data;
 	unsigned int index;
 
-	if (policy->cached_target_freq == target_freq)
-		index = policy->cached_resolved_idx;
-	else
-		index = cpufreq_table_find_index_dl(policy, target_freq);
+	index = cpufreq_table_find_index_dl(policy, target_freq, false);
 
-	writel_relaxed(index, c->reg_bases[REG_FREQ_PERF_STATE]);
+	writel_relaxed(index, data->reg_bases[REG_FREQ_PERF_STATE]);
 
 	return policy->freq_table[index].frequency;
 }
 
-static int mtk_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
+static int mtk_cpu_create_freq_table(struct platform_device *pdev,
+				     struct mtk_cpufreq_data *data)
 {
-	struct cpufreq_mtk *c;
-	struct device *cpu_dev;
-	struct em_data_callback em_cb = EM_DATA_CB(mtk_cpufreq_get_cpu_power);
-	struct pm_qos_request *qos_request;
-	int sig, pwr_hw = CPUFREQ_HW_STATUS | SVS_HW_STATUS;
-	unsigned int latency;
+	struct device *dev = &pdev->dev;
+	u32 temp, i, freq, prev_freq = 0;
+	void __iomem *base_table;
 
-	qos_request = kzalloc(sizeof(*qos_request), GFP_KERNEL);
-	if (!qos_request)
+	data->table = devm_kcalloc(dev, LUT_MAX_ENTRIES + 1,
+				   sizeof(*data->table), GFP_KERNEL);
+	if (!data->table)
 		return -ENOMEM;
 
-	cpu_dev = get_cpu_device(policy->cpu);
-	if (!cpu_dev) {
-		pr_info("failed to get cpu%d device\n", policy->cpu);
+	base_table = data->reg_bases[REG_FREQ_LUT_TABLE];
+
+	for (i = 0; i < LUT_MAX_ENTRIES; i++) {
+		temp = readl_relaxed(base_table + (i * LUT_ROW_SIZE));
+		freq = FIELD_GET(LUT_FREQ, temp) * 1000;
+
+		if (freq == prev_freq)
+			break;
+
+		data->table[i].frequency = freq;
+
+		dev_dbg(dev, "index=%d freq=%d\n", i, data->table[i].frequency);
+
+		prev_freq = freq;
+	}
+
+	data->table[i].frequency = CPUFREQ_TABLE_END;
+	data->nr_opp = i;
+
+	return 0;
+}
+
+static int mtk_cpu_resources_init(struct platform_device *pdev,
+				  struct cpufreq_policy *policy,
+				  const u16 *offsets)
+{
+	struct mtk_cpufreq_data *data;
+	struct device *dev = &pdev->dev;
+	struct resource *res;
+	struct of_phandle_args args;
+	void __iomem *base;
+	int ret, i;
+	int index;
+
+	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
+	if (!data)
+		return -ENOMEM;
+
+	ret = of_perf_domain_get_sharing_cpumask(policy->cpu, "performance-domains",
+						 "#performance-domain-cells",
+						 policy->cpus, &args);
+	if (ret < 0)
+		return ret;
+
+	index = args.args[0];
+	of_node_put(args.np);
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, index);
+	if (!res) {
+		dev_err(dev, "failed to get mem resource %d\n", index);
 		return -ENODEV;
 	}
 
-	c = mtk_freq_domain_map[policy->cpu];
-	if (!c) {
-		pr_info("No scaling support for CPU%d\n", policy->cpu);
-		return -ENODEV;
+	if (!request_mem_region(res->start, resource_size(res), res->name)) {
+		dev_err(dev, "failed to request resource %pR\n", res);
+		return -EBUSY;
 	}
 
-	cpumask_copy(policy->cpus, &c->related_cpus);
+	base = ioremap(res->start, resource_size(res));
+	if (!base) {
+		dev_err(dev, "failed to map resource %pR\n", res);
+		ret = -ENOMEM;
+		goto release_region;
+	}
 
-	policy->freq_table = c->table;
-	policy->driver_data = c;
+	data->base = base;
+	data->res = res;
 
-	latency = readl_relaxed(c->reg_bases[REG_FREQ_LATENCY]);
+	for (i = REG_FREQ_LUT_TABLE; i < REG_ARRAY_SIZE; i++)
+		data->reg_bases[i] = base + offsets[i];
+
+	ret = mtk_cpu_create_freq_table(pdev, data);
+	if (ret) {
+		dev_info(dev, "Domain-%d failed to create freq table\n", index);
+		return ret;
+	}
+
+	policy->freq_table = data->table;
+	policy->driver_data = data;
+
+	return 0;
+release_region:
+	release_mem_region(res->start, resource_size(res));
+	return ret;
+}
+
+static int mtk_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
+{
+	struct platform_device *pdev = cpufreq_get_driver_data();
+	int sig, pwr_hw = CPUFREQ_HW_STATUS | SVS_HW_STATUS;
+	struct mtk_cpufreq_data *data;
+	unsigned int latency;
+	int ret;
+
+	/* Get the bases of cpufreq for domains */
+	ret = mtk_cpu_resources_init(pdev, policy, platform_get_drvdata(pdev));
+	if (ret) {
+		dev_info(&pdev->dev, "CPUFreq resource init failed\n");
+		return ret;
+	}
+
+	data = policy->driver_data;
+
+	latency = readl_relaxed(data->reg_bases[REG_FREQ_LATENCY]) * 1000;
 	if (!latency)
-		latency = CPUFREQ_ETERNAL;
+		latency = CPUFREQ_DEFAULT_TRANSITION_LATENCY_NS;
 
-	/* us convert to ns */
-	policy->cpuinfo.transition_latency = latency * 1000;
-
+	policy->cpuinfo.transition_latency = latency;
 	policy->fast_switch_possible = true;
 
-	/* Let CPUs leave idle-off state for SVS CPU initializing */
-	cpu_latency_qos_add_request(qos_request, PM_QOS_DEFAULT_VALUE);
-
 	/* HW should be in enabled state to proceed now */
-	writel_relaxed(0x1, c->reg_bases[REG_FREQ_ENABLE]);
-
-	if (readl_poll_timeout(c->reg_bases[REG_FREQ_HW_STATE], sig,
+	writel_relaxed(0x1, data->reg_bases[REG_FREQ_ENABLE]);
+	if (readl_poll_timeout(data->reg_bases[REG_FREQ_HW_STATE], sig,
 			       (sig & pwr_hw) == pwr_hw, POLL_USEC,
 			       TIMEOUT_USEC)) {
 		if (!(sig & CPUFREQ_HW_STATUS)) {
@@ -200,32 +257,32 @@ static int mtk_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
 		pr_info("SVS of CPU%d is not enabled\n", policy->cpu);
 	}
 
-	em_dev_register_perf_domain(cpu_dev, c->nr_opp, &em_cb, policy->cpus,
-			true);
-	cpu_latency_qos_remove_request(qos_request);
-	kfree(qos_request);
-
 	return 0;
 }
 
-static int mtk_cpufreq_hw_cpu_exit(struct cpufreq_policy *policy)
+static void mtk_cpufreq_hw_cpu_exit(struct cpufreq_policy *policy)
 {
-	struct cpufreq_mtk *c;
-
-	c = mtk_freq_domain_map[policy->cpu];
-	if (!c) {
-		pr_info("No scaling support for CPU%d\n", policy->cpu);
-		return -ENODEV;
-	}
+	struct mtk_cpufreq_data *data = policy->driver_data;
+	struct resource *res = data->res;
+	void __iomem *base = data->base;
 
 	/* HW should be in paused state now */
-	writel_relaxed(0x0, c->reg_bases[REG_FREQ_ENABLE]);
+	writel_relaxed(0x0, data->reg_bases[REG_FREQ_ENABLE]);
+	iounmap(base);
+	release_mem_region(res->start, resource_size(res));
+}
 
-	return 0;
+static void mtk_cpufreq_register_em(struct cpufreq_policy *policy)
+{
+	struct em_data_callback em_cb = EM_DATA_CB(mtk_cpufreq_get_cpu_power);
+	struct mtk_cpufreq_data *data = policy->driver_data;
+
+	em_dev_register_perf_domain(get_cpu_device(policy->cpu), data->nr_opp,
+				    &em_cb, policy->cpus, true);
 }
 
 static struct cpufreq_driver cpufreq_mtk_hw_driver = {
-	.flags		= CPUFREQ_STICKY | CPUFREQ_NEED_INITIAL_FREQ_CHECK |
+	.flags		= CPUFREQ_NEED_INITIAL_FREQ_CHECK |
 			  CPUFREQ_HAVE_GOVERNOR_PER_POLICY |
 			  CPUFREQ_IS_COOLING_DEV,
 	.verify		= cpufreq_generic_frequency_table_verify,
@@ -233,226 +290,61 @@ static struct cpufreq_driver cpufreq_mtk_hw_driver = {
 	.get		= mtk_cpufreq_hw_get,
 	.init		= mtk_cpufreq_hw_cpu_init,
 	.exit		= mtk_cpufreq_hw_cpu_exit,
+	.register_em	= mtk_cpufreq_register_em,
 	.fast_switch	= mtk_cpufreq_hw_fast_switch,
 	.name		= "mtk-cpufreq-hw",
 	.attr		= cpufreq_generic_attr,
 };
 
-static int mtk_cpu_create_freq_table(struct platform_device *pdev,
-				     struct cpufreq_mtk *c)
-{
-	struct device *dev = &pdev->dev;
-	void __iomem *base_table;
-	u32 data, i, freq, prev_freq = 0;
-
-	c->table = devm_kcalloc(dev, LUT_MAX_ENTRIES + 1,
-				sizeof(*c->table), GFP_KERNEL);
-	if (!c->table)
-		return -ENOMEM;
-
-	base_table = c->reg_bases[REG_FREQ_LUT_TABLE];
-
-	for (i = 0; i < LUT_MAX_ENTRIES; i++) {
-		data = readl_relaxed(base_table + (i * LUT_ROW_SIZE));
-		freq = FIELD_GET(LUT_FREQ, data) * 1000;
-
-		if (freq == prev_freq)
-			break;
-
-		c->table[i].frequency = freq;
-
-		dev_dbg(dev, "index=%d freq=%d\n",
-			i, c->table[i].frequency);
-
-		prev_freq = freq;
-	}
-
-	c->table[i].frequency = CPUFREQ_TABLE_END;
-	c->nr_opp = i;
-
-	return 0;
-}
-
-static int mtk_get_related_cpus(int index, struct cpufreq_mtk *c)
-{
-	struct device_node *cpu_np;
-	struct of_phandle_args args;
-	int cpu, ret;
-
-	for_each_possible_cpu(cpu) {
-		cpu_np = of_cpu_device_node_get(cpu);
-		if (!cpu_np)
-			continue;
-
-		ret = of_parse_phandle_with_args(cpu_np, "performance-domains",
-						 "#performance-domain-cells", 0,
-						 &args);
-		of_node_put(cpu_np);
-		if (ret < 0)
-			continue;
-
-		if (index == args.args[0]) {
-			cpumask_set_cpu(cpu, &c->related_cpus);
-			mtk_freq_domain_map[cpu] = c;
-		}
-	}
-
-	return 0;
-}
-
-static int init_sram_info(void)
-{
-	struct device_node *dn = NULL;
-
-	dn = of_find_node_by_name(NULL, EAS_NODE_NAME);
-
-	of_property_read_u32(dn, EAS_PROP_CSRAM, &eas_node.csram_base);
-	of_property_read_u32(dn, EAS_PROP_OFFS_CAP, &eas_node.offs_cap);
-	of_property_read_u32_index(dn, EAS_PROP_OFFS_THERMAL_S, 0,
-				   &eas_node.offs_thermal_limit_s);
-
-	sram_base_addr = ioremap(eas_node.csram_base + eas_node.offs_thermal_limit_s,
-				 THERMAL_INFO_SIZE);
-
-	if (!sram_base_addr) {
-		pr_info("Remap thermal info failed\n");
-		return -EIO;
-	}
-
-	return 0;
-}
-
-static void mtk_cpufreq_tick_entry(void *data, struct rq *rq)
-{
-	void __iomem *base = sram_base_addr;
-	struct em_perf_domain *pd;
-	int this_cpu, gear_id, opp_idx, offset;
-	unsigned int freq_thermal;
-	unsigned long max_capacity, capacity;
-	u32 opp_ceiling;
-
-	this_cpu = cpu_of(rq);
-
-	pd = em_cpu_get(this_cpu);
-	if (!pd)
-		return;
-
-	if (this_cpu != cpumask_first(to_cpumask(pd->cpus)))
-		return;
-
-	gear_id = topology_physical_package_id(this_cpu);
-	offset = gear_id << 2;
-	opp_ceiling = ioread32(base + offset);
-	opp_idx = pd->nr_perf_states - opp_ceiling - 1;
-
-	freq_thermal = pd->table[opp_idx].frequency;
-	max_capacity = arch_scale_cpu_capacity(this_cpu);
-	capacity = freq_thermal * max_capacity;
-	capacity /= pd->table[pd->nr_perf_states-1].frequency;
-
-	arch_set_thermal_pressure(to_cpumask(pd->cpus), max_capacity - capacity);
-}
-
-static int mtk_cpu_resources_init(struct platform_device *pdev,
-				  unsigned int cpu, int index,
-				  const u16 *offsets)
-{
-	struct cpufreq_mtk *c;
-	struct device *dev = &pdev->dev;
-	int ret, i;
-	void __iomem *base;
-
-	if (mtk_freq_domain_map[cpu])
-		return 0;
-
-	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
-	if (!c)
-		return -ENOMEM;
-
-	base = devm_platform_ioremap_resource(pdev, index);
-	if (IS_ERR(base))
-		return PTR_ERR(base);
-
-	for (i = REG_FREQ_LUT_TABLE; i < REG_ARRAY_SIZE; i++)
-		c->reg_bases[i] = base + offsets[i];
-
-	ret = mtk_get_related_cpus(index, c);
-	if (ret) {
-		dev_info(dev, "Domain-%d failed to get related CPUs\n", index);
-		return ret;
-	}
-
-	ret = mtk_cpu_create_freq_table(pdev, c);
-	if (ret) {
-		dev_info(dev, "Domain-%d failed to create freq table\n", index);
-		return ret;
-	}
-
-	return 0;
-}
-
 static int mtk_cpufreq_hw_driver_probe(struct platform_device *pdev)
 {
-	struct device_node *cpu_np;
-	struct of_phandle_args args;
-	const u16 *offsets;
-	unsigned int cpu;
-	int ret;
+	const void *data;
+	int ret, cpu;
+	struct device *cpu_dev;
+	struct regulator *cpu_reg;
 
-	offsets = of_device_get_match_data(&pdev->dev);
-	if (!offsets)
+	/* Make sure that all CPU supplies are available before proceeding. */
+	for_each_possible_cpu(cpu) {
+		cpu_dev = get_cpu_device(cpu);
+		if (!cpu_dev)
+			return dev_err_probe(&pdev->dev, -EPROBE_DEFER,
+					     "Failed to get cpu%d device\n", cpu);
+
+		cpu_reg = devm_regulator_get(cpu_dev, "cpu");
+		if (IS_ERR(cpu_reg))
+			return dev_err_probe(&pdev->dev, PTR_ERR(cpu_reg),
+					     "CPU%d regulator get failed\n", cpu);
+	}
+
+
+	data = of_device_get_match_data(&pdev->dev);
+	if (!data)
 		return -EINVAL;
 
-	for_each_possible_cpu(cpu) {
-		cpu_np = of_cpu_device_node_get(cpu);
-		if (!cpu_np) {
-			dev_info(&pdev->dev, "Failed to get cpu %d device\n",
-				cpu);
-			return -ENODEV;
-		}
-
-		ret = of_parse_phandle_with_args(cpu_np, "performance-domains",
-						 "#performance-domain-cells", 0,
-						 &args);
-		if (ret < 0)
-			return ret;
-
-		/* Get the bases of cpufreq for domains */
-		ret = mtk_cpu_resources_init(pdev, cpu, args.args[0], offsets);
-		if (ret) {
-			dev_info(&pdev->dev, "CPUFreq resource init failed\n");
-			return ret;
-		}
-	}
+	platform_set_drvdata(pdev, (void *) data);
+	cpufreq_mtk_hw_driver.driver_data = pdev;
 
 	ret = cpufreq_register_driver(&cpufreq_mtk_hw_driver);
-	if (ret) {
-		dev_info(&pdev->dev, "CPUFreq HW driver failed to register\n");
-		return ret;
-	}
-
-	ret = init_sram_info();
 	if (ret)
-		return ret;
+		dev_err(&pdev->dev, "CPUFreq HW driver failed to register\n");
 
-	BUG_ON(register_trace_android_rvh_tick_entry(mtk_cpufreq_tick_entry, NULL));
-
-	return 0;
+	return ret;
 }
 
-static int mtk_cpufreq_hw_driver_remove(struct platform_device *pdev)
+static void mtk_cpufreq_hw_driver_remove(struct platform_device *pdev)
 {
-	return cpufreq_unregister_driver(&cpufreq_mtk_hw_driver);
+	cpufreq_unregister_driver(&cpufreq_mtk_hw_driver);
 }
 
 static const struct of_device_id mtk_cpufreq_hw_match[] = {
 	{ .compatible = "mediatek,cpufreq-hw", .data = &cpufreq_mtk_offsets },
 	{}
 };
+MODULE_DEVICE_TABLE(of, mtk_cpufreq_hw_match);
 
 static struct platform_driver mtk_cpufreq_hw_driver = {
 	.probe = mtk_cpufreq_hw_driver_probe,
-	.remove = mtk_cpufreq_hw_driver_remove,
+	.remove_new = mtk_cpufreq_hw_driver_remove,
 	.driver = {
 		.name = "mtk-cpufreq-hw",
 		.of_match_table = mtk_cpufreq_hw_match,
@@ -460,5 +352,6 @@ static struct platform_driver mtk_cpufreq_hw_driver = {
 };
 module_platform_driver(mtk_cpufreq_hw_driver);
 
+MODULE_AUTHOR("Hector Yuan <hector.yuan@mediatek.com>");
 MODULE_DESCRIPTION("Mediatek cpufreq-hw driver");
 MODULE_LICENSE("GPL v2");

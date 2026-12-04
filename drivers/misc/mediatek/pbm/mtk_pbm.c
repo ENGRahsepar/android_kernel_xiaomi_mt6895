@@ -12,16 +12,18 @@
 #include <linux/proc_fs.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
+#include <linux/sched/clock.h>
 #include <trace/events/power.h>
 #include <linux/tracepoint.h>
 #include <linux/kallsyms.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/platform_device.h>
 
 #include "mtk_dynamic_loading_throttling.h"
 #include "mtk_pbm.h"
 #include "mtk_pbm_common.h"
-#if IS_ENABLED(CONFIG_MTK_MDPM)
+#if IS_ENABLED(CONFIG_MTK_MDPM) || IS_ENABLED(CONFIG_MTK_MDPM_LEGACY)
 #include "mtk_mdpm.h"
 #endif
 #if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
@@ -43,7 +45,7 @@ static bool mt_pbm_debug;
 #define DLPTCB_MAX_NUM 16
 static struct pbm_callback_table pbmcb_tb[DLPTCB_MAX_NUM] = { {0} };
 #if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
-static struct pbm_gpu_callback_table pbm_gpu_cb = {0,0,0,0,0,0};
+static struct pbm_gpu_callback_table pbm_gpu_cb = {0, 0, 0, 0, 0};
 #endif
 
 struct hpf hpf_ctrl = {
@@ -78,13 +80,13 @@ static struct pbm pbm_ctrl = {
 };
 
 static int g_dlpt_need_do = 1;
-static int g_start_polling = 0;
+static int g_start_polling;
 static DEFINE_MUTEX(pbm_mutex);
 static struct delayed_work poll_queue;
 static struct notifier_block pbm_nb;
-static bool g_pbm_update = false;
-static unsigned int gpu_max_pb = 0;
-static unsigned int gpu_min_pb = 0;
+static bool g_pbm_update;
+static unsigned int gpu_max_pb;
+static unsigned int gpu_min_pb;
 static int uisoc = -1;
 
 static unsigned int ma_to_mw(unsigned int bat_cur)
@@ -154,7 +156,7 @@ static unsigned long hpf_get_power_md1(void)
 	struct hpf *hpfmgr = &hpf_ctrl;
 
 	if (hpfmgr->switch_md1)
-#if IS_ENABLED(CONFIG_MTK_MDPM)
+#if IS_ENABLED(CONFIG_MTK_MDPM) || IS_ENABLED(CONFIG_MTK_MDPM_LEGACY)
 		hpfmgr->loading_md1 = get_md1_power(MAX_POWER, true);
 #else
 		hpfmgr->loading_md1 = MAX_MD1_POWER;
@@ -167,32 +169,36 @@ static unsigned long hpf_get_power_md1(void)
 
 static u32 cpu_power_to_freq(struct cpu_pbm_policy *pbm_policy, u32 power)
 {
+	struct em_perf_state *table;
 	int i;
 
 	if (!pbm_policy->em)
 		return 0;
 
+	table = em_perf_state_from_pd(pbm_policy->em);
 	for (i = pbm_policy->max_perf_state - 1; i > 0; i--) {
-		if (power >= pbm_policy->em->table[i].power)
+		if (power >= table[i].power)
 			break;
 	}
 
-	return pbm_policy->em->table[i].frequency;
+	return table[i].frequency;
 }
 
 static u32 cpu_freq_to_power(struct cpu_pbm_policy *pbm_policy, u32 freq)
 {
+	struct em_perf_state *table;
 	int i;
 
 	if (!pbm_policy->em)
 		return 0;
 
+	table = em_perf_state_from_pd(pbm_policy->em);
 	for (i = pbm_policy->max_perf_state - 1; i > 0; i--) {
-		if (freq >= pbm_policy->em->table[i].frequency)
+		if (freq >= table[i].frequency)
 			break;
 	}
 
-	return pbm_policy->em->table[i].power;
+	return table[i].power;
 }
 
 static void mtk_cpu_dlpt_set_limit_by_pbm(unsigned int limit_power)
@@ -260,7 +266,7 @@ static void mtk_gpufreq_get_max_min_pb(void)
 static void pbm_allocate_budget_manager(void)
 {
 	int _dlpt, md1, dlpt, cpu, gpu, flash, tocpu, togpu;
-	int multiple;
+	int multiple = 0;
 	int cpu_lower_bound = MIN_CPU_POWER;
 	static int pre_tocpu, pre_togpu;
 
@@ -326,8 +332,6 @@ static void pbm_allocate_budget_manager(void)
 		if (togpu < gpu_min_pb)
 			togpu = gpu_min_pb;
 
-		if (tocpu <= 0)
-			tocpu = 1;
 		if (togpu <= 0)
 			togpu = 1;
 
@@ -368,7 +372,7 @@ static bool pbm_func_enable_check(void)
 	struct pbm *pwrctrl = &pbm_ctrl;
 
 	if (!pwrctrl->pbm_drv_done) {
-		pr_info("pwrctrl->pbm_drv_done: %d\n", pwrctrl->pbm_drv_done);
+		pr_info_ratelimited("pwrctrl->pbm_drv_done: %d\n", pwrctrl->pbm_drv_done);
 		return false;
 	}
 
@@ -460,6 +464,12 @@ static void pbm_timer_add(int enable)
 
 void pbm_check_and_run_polling(int uisoc, int pbm_stop)
 {
+	bool pbm_enable = false;
+
+	pbm_enable = pbm_func_enable_check();
+	if (!pbm_enable)
+		return;
+
 	if (((uisoc <= BAT_PERCENT_LIMIT && uisoc >= 0 && pbm_stop == 0)
 				|| pbm_stop == 2) && g_start_polling == 0) {
 		g_start_polling = 1;
@@ -518,6 +528,7 @@ void kicker_pbm_by_cpu(unsigned int loading)
 	mrpmgr.loading_cpu = loading;
 	mtk_power_budget_manager(KR_CPU, &mrpmgr);
 }
+EXPORT_SYMBOL(kicker_pbm_by_cpu);
 
 void kicker_pbm_by_gpu(bool status, unsigned int loading, int voltage)
 {
@@ -528,6 +539,7 @@ void kicker_pbm_by_gpu(bool status, unsigned int loading, int voltage)
 
 	mtk_power_budget_manager(KR_GPU, &mrpmgr);
 }
+EXPORT_SYMBOL(kicker_pbm_by_gpu);
 
 void kicker_pbm_by_flash(bool status)
 {
@@ -541,7 +553,6 @@ EXPORT_SYMBOL(kicker_pbm_by_flash);
 
 static void pbm_thread_handle(struct work_struct *work)
 {
-	int g_dlpt_state_sync = 0;
 	unsigned int gpu_cur_pb = 0, gpu_cur_volt = 0;
 	struct cpu_pbm_policy *pbm_policy;
 	unsigned int req_total_power = 0;
@@ -569,7 +580,6 @@ static void pbm_thread_handle(struct work_struct *work)
 	if (g_dlpt_need_do == 1 && g_pbm_update == true) {
 		g_pbm_update = false;
 		pbm_allocate_budget_manager();
-		g_dlpt_state_sync = 0;
 	}
 	pbm_timer_add(g_start_polling);
 	mutex_unlock(&pbm_mutex);
@@ -626,9 +636,14 @@ static void pbm_cpu_frequency_tracer(void *ignore, unsigned int frequency, unsig
 {
 	struct cpufreq_policy *policy = NULL;
 	struct cpu_pbm_policy *pbm_policy;
-	unsigned int cpu;
+	unsigned int cpu, num_cpus, freq;
 
-	if (!g_start_polling)
+#if IS_ENABLED(CONFIG_MTK_IRQ_MONITOR_DEBUG)
+	u64 ts[2];
+
+	ts[0] = sched_clock();
+#endif
+	if (uisoc > BAT_PERCENT_LIMIT + 1 || uisoc < 0)
 		return;
 
 	policy = cpufreq_cpu_get(cpu_id);
@@ -643,18 +658,19 @@ static void pbm_cpu_frequency_tracer(void *ignore, unsigned int frequency, unsig
 		cpu = pbm_policy->policy->cpu;
 
 		if (cpu == cpu_id)
-			pbm_policy->freq = frequency;
-		else if (pbm_policy->freq == 0)
-			pbm_policy->freq = cpufreq_quick_get(cpu);
+			freq = frequency;
 		else
-			continue;
+			freq = cpufreq_quick_get(cpu);
 
-		pbm_policy->num_cpus = cpumask_weight(pbm_policy->policy->cpus);
-		pbm_policy->power = cpu_freq_to_power(pbm_policy, pbm_policy->freq) *
-			pbm_policy->num_cpus;
+		num_cpus = cpumask_weight(pbm_policy->policy->cpus);
+		pbm_policy->power = cpu_freq_to_power(pbm_policy, freq) * num_cpus;
 	}
 
 	cpufreq_cpu_put(policy);
+
+#if IS_ENABLED(CONFIG_MTK_IRQ_MONITOR_DEBUG)
+	ts[1] = sched_clock();
+#endif
 }
 
 struct tracepoints_table pbm_tracepoints[] = {
@@ -674,7 +690,7 @@ static void lookup_tracepoints(struct tracepoint *tp, void *ignore)
 	}
 }
 
-void tracepoint_cleanup(void)
+static void tracepoint_cleanup(void)
 {
 	int i;
 
@@ -690,16 +706,15 @@ void tracepoint_cleanup(void)
 
 void register_pbm_notify(void *oc_cb, enum PBM_PRIO_TAG prio_val)
 {
-	if (prio_val == PBM_PRIO_GPU)
-	{
+	if (prio_val == PBM_PRIO_GPU) {
 #if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
 		struct pbm_gpu_callback_table *gpu_cb;
+
 		gpu_cb = (struct pbm_gpu_callback_table *) oc_cb;
 		pbm_gpu_cb.get_max_pb = gpu_cb->get_max_pb;
 		pbm_gpu_cb.get_min_pb = gpu_cb->get_min_pb;
 		pbm_gpu_cb.get_cur_pb = gpu_cb->get_cur_pb;
 		pbm_gpu_cb.get_cur_vol = gpu_cb->get_cur_vol;
-		pbm_gpu_cb.get_opp_by_pb = gpu_cb->get_opp_by_pb;
 		pbm_gpu_cb.set_limit = gpu_cb->set_limit;
 #else
 		return;
@@ -783,8 +798,9 @@ static int mt_pbm_manual_mode_proc_show(struct seq_file *m, void *v)
 static ssize_t mt_pbm_manual_mode_proc_write
 (struct file *file, const char __user *buffer, size_t count, loff_t *data)
 {
-	char desc[64], cmd[20];
-	int len = 0, manual_mode = 0;
+	char desc[64], cmd[21];
+	unsigned int len = 0;
+	int manual_mode = 0;
 	int loading_dlpt, loading_md1;
 	int loading_cpu, loading_gpu, loading_flash;
 
@@ -793,7 +809,7 @@ static ssize_t mt_pbm_manual_mode_proc_write
 		return 0;
 	desc[len] = '\0';
 
-	if (sscanf(desc, "%19s %d %d %d %d %d %d", cmd, &manual_mode, &loading_dlpt,
+	if (sscanf(desc, "%20s %d %d %d %d %d %d", cmd, &manual_mode, &loading_dlpt,
 		&loading_md1, &loading_cpu, &loading_gpu, &loading_flash) != 7) {
 		pr_notice("parameter number not correct\n");
 		return -EPERM;
@@ -827,15 +843,16 @@ static int mt_pbm_stop_proc_show(struct seq_file *m, void *v)
 static ssize_t mt_pbm_stop_proc_write
 (struct file *file, const char __user *buffer, size_t count, loff_t *data)
 {
-	char desc[64], cmd[20];
-	int len = 0, stop = 0;
+	char desc[64], cmd[21];
+	unsigned int len = 0;
+	int stop = 0;
 
 	len = (count < (sizeof(desc) - 1)) ? count : (sizeof(desc) - 1);
 	if (copy_from_user(desc, buffer, len))
 		return 0;
 	desc[len] = '\0';
 
-	if (sscanf(desc, "%19s %d", cmd, &stop) != 2) {
+	if (sscanf(desc, "%20s %d", cmd, &stop) != 2) {
 		pr_notice("parameter number not correct\n");
 		return -EPERM;
 	}
@@ -855,7 +872,7 @@ static ssize_t mt_pbm_stop_proc_write
 #define PROC_FOPS_RW(name)						\
 static int mt_ ## name ## _proc_open(struct inode *inode, struct file *file)\
 {									\
-	return single_open(file, mt_ ## name ## _proc_show, PDE_DATA(inode));\
+	return single_open(file, mt_ ## name ## _proc_show, pde_data(inode));\
 }									\
 static const struct proc_ops mt_ ## name ## _proc_fops = {	\
 	.proc_open		= mt_ ## name ## _proc_open,			\
@@ -868,7 +885,7 @@ static const struct proc_ops mt_ ## name ## _proc_fops = {	\
 #define PROC_FOPS_RO(name)						\
 static int mt_ ## name ## _proc_open(struct inode *inode, struct file *file)\
 {									\
-	return single_open(file, mt_ ## name ## _proc_show, PDE_DATA(inode));\
+	return single_open(file, mt_ ## name ## _proc_show, pde_data(inode));\
 }									\
 static const struct proc_ops mt_ ## name ## _proc_fops = {	\
 	.proc_open		= mt_ ## name ## _proc_open,		\
@@ -974,6 +991,7 @@ static int pbm_probe(struct platform_device *pdev)
 			if (!i) {
 				pr_info("%s: CPUFreq table not found or has no valid entries\n",
 					 __func__);
+				kfree(pbm_policy);
 				return -ENODEV;
 			}
 
@@ -995,6 +1013,7 @@ static int pbm_probe(struct platform_device *pdev)
 			if (ret < 0) {
 				pr_notice("%s: Fail to add freq constraint (%d)\n",
 					__func__, ret);
+				kfree(pbm_policy);
 				return ret;
 			}
 			list_add_tail(&pbm_policy->cpu_pbm_list, &pbm_policy_list);
@@ -1007,7 +1026,7 @@ static int pbm_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int pbm_remove(struct platform_device *pdev)
+static void pbm_remove(struct platform_device *pdev)
 {
 	struct cpu_pbm_policy *pbm_policy, *pbm_policy_t;
 
@@ -1022,8 +1041,6 @@ static int pbm_remove(struct platform_device *pdev)
 		list_del(&pbm_policy->cpu_pbm_list);
 		kfree(pbm_policy);
 	}
-
-	return 0;
 }
 
 static const struct of_device_id pbm_of_match[] = {

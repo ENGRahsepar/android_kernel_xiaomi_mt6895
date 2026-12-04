@@ -15,13 +15,14 @@
 #include <linux/types.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
 
 #include "mtk-interconnect.h"
 #include "inc/cam_qos.h"
-#include "inc/cam_common.h"
+#include "cam_common.h"
 
 #define CONFIG_MTK_QOS_SUPPORT_ENABLE
 //#define EP_STAGE
@@ -129,8 +130,8 @@ void mtk_pmqos_remove(enum ISP_IRQ_TYPE_ENUM module)
 /* if module and portID are valid, return true. */
 bool check_module_and_portID(enum ISP_IRQ_TYPE_ENUM module, u32 portID)
 {
-	if (IS_MT6853(g_cam_qos_platform_id)) {
-		if (ISP_IRQ_TYPE_INT_CAM_C_ST)
+	if (IS_2RAW_PLATFORM(g_cam_qos_platform_id)) {
+		if (module == ISP_IRQ_TYPE_INT_CAM_C_ST)
 			return false;
 	}
 
@@ -171,14 +172,7 @@ void mtk_pmqos_add(struct device *dev, enum ISP_IRQ_TYPE_ENUM module, u32 portID
 	if (check_module_and_portID(module, portID) == false)
 		return;
 
-	if (IS_MT6893(g_cam_qos_platform_id)) {
-		/* mt6893 exists 2 slave_common. Larb13/16/18 must use slave_common(1);
-		 * Others use slave_common(0).
-		 */
-		slave_common_id = SLAVE_COMMON(1);
-	} else {
-		slave_common_id = SLAVE_COMMON(0);
-	}
+	SET_2ND_SLAVE_COMMON(g_cam_qos_platform_id, slave_common_id);
 
 	switch (module) {
 	case ISP_IRQ_TYPE_INT_CAMSV_0_ST:
@@ -189,6 +183,7 @@ void mtk_pmqos_add(struct device *dev, enum ISP_IRQ_TYPE_ENUM module, u32 portID
 				SLAVE_COMMON(0));
 			break;
 		case _camsv_ufeo_:
+			/* isp6s HW exists, but sw no supports. */
 			gSV_BW_REQ[module][portID] = mtk_icc_get(dev,
 				MASTER_LARB_PORT(m4u_port.l13_cam_camsv1),
 				slave_common_id);
@@ -649,8 +644,8 @@ void mtk_pmqos_add(struct device *dev, enum ISP_IRQ_TYPE_ENUM module, u32 portID
 
 void mtk_pmqos_set(enum ISP_IRQ_TYPE_ENUM module, u32 portID, struct ISP_BW bw)
 {
-	if (IS_MT6853(g_cam_qos_platform_id)) {
-		if (ISP_IRQ_TYPE_INT_CAM_C_ST)
+	if (IS_2RAW_PLATFORM(g_cam_qos_platform_id)) {
+		if (module == ISP_IRQ_TYPE_INT_CAM_C_ST)
 			return;
 	}
 
@@ -770,6 +765,11 @@ void mtk_pmqos_clr(enum ISP_IRQ_TYPE_ENUM module)
 {
 	unsigned short portID = 0;
 
+	if (IS_2RAW_PLATFORM(g_cam_qos_platform_id)) {
+		if (module == ISP_IRQ_TYPE_INT_CAM_C_ST)
+			return;
+	}
+
 	switch (module) {
 	case ISP_IRQ_TYPE_INT_CAM_A_ST:
 	case ISP_IRQ_TYPE_INT_CAM_B_ST:
@@ -814,19 +814,12 @@ void mtk_pmqos_clr(enum ISP_IRQ_TYPE_ENUM module)
 
 unsigned int mtk_dfs_get_cur_freq(void)
 {
-	unsigned long freq = 0;
-	int volt = regulator_get_voltage(mmdvfsRegulator);
-	struct dev_pm_opp *opp =
-		dev_pm_opp_find_freq_ceil_by_volt(mmdvfsDev, volt);
+	/* dev_pm_opp_find_freq_ceil_by_volt is not supported since kernel-6.1.
+	 * So, phase-out this function.
+	 */
+	LOG_NOTICE("Query freq is not supported. Force return 0 Hz.\n");
 
-	if (IS_ERR(opp))
-		LOG_NOTICE("Error get current freq fail\n");
-	else {
-		freq = dev_pm_opp_get_freq(opp);
-		dev_pm_opp_put(opp);
-	}
-
-	return (unsigned int)freq;
+	return 0;
 }
 
 #define mtk_dfs_clr()	do { \
@@ -892,10 +885,11 @@ int ISP_SetPMQOS(
 		for (; i < _cam_max_; i++) {
 			ptr = (struct ISP_BW *)pvalue;
 			mtk_pmqos_set(module, i, ptr[i]);
+
+			LOG_DBG(
+				"PM_QoS: module[%d] port[%d]-bw_update, bw(peak avg)(%d %d) MB/s\n",
+				module, i, ptr[i].peak, ptr[i].avg);
 		}
-		LOG_DBG(
-			"PM_QoS: module[%d]-bw_update, bw(peak avg)(%d %d) MB/s\n",
-			module, ptr[_rrzo_].peak, ptr[_rrzo_].avg);
 	}
 		break;
 	case E_BW_CLR:
@@ -915,10 +909,20 @@ int ISP_SetPMQOS(
 	case E_CLK_UPDATE:
 	{
 		unsigned long freq = 0;
+#ifndef CONFIG_ARM64
+		unsigned long long freq64 = 0;
+#endif
 
 		freq = (*(u32 *)pvalue) * 1000000; /* MHz to Hz */
 		mtk_dfs_update(freq);
+
+#ifndef CONFIG_ARM64
+		freq64 = freq;
+		do_div(freq64, 1000000); /* Hz to MHz*/
+		freq = (unsigned long)freq64;
+#else
 		do_div(freq, 1000000); /* Hz to MHz*/
+#endif
 		target_clk = (u32)freq;
 		LOG_INF("DFS Set clock :(%d, %d) MHz\n", *pvalue, target_clk);
 	}
@@ -963,10 +967,21 @@ int ISP_SetPMQOS(
 				LOG_INF("Error: kcalloc speeds(%d) failed\n", num_available);
 		}
 		if (speeds) {
+#ifndef CONFIG_ARM64
+			u64 speed_64 = 0;
+
+			for (i = 0; i < num_available; i++) {
+				speed_64 = speeds[i];
+				do_div(speed_64, 1000000); /* Hz to MHz */
+				speeds[i] = (u32)speed_64;
+				pvalue[i] = speeds[i];
+			}
+#else
 			for (i = 0; i < num_available; i++) {
 				do_div(speeds[i], 1000000); /* Hz to MHz */
 				pvalue[i] = speeds[i];
 			}
+#endif
 			kfree(speeds);
 		}
 
@@ -998,15 +1013,27 @@ int ISP_SetPMQOS(
 		}
 		break;
 	case E_CLK_CUR:
+	{
 #ifdef EP_PMQOS
 		pvalue[0] = (unsigned int)target_clk;
+#else
+#ifndef CONFIG_ARM64
+		u64 pvalue64 = 0;
+
+		pvalue[0] = mtk_dfs_cur();
+		/* Hz to MHz */
+		pvalue64 = pvalue[0];
+		do_div(pvalue64, 1000000);
+		pvalue[0] = pvalue64;
 #else
 		pvalue[0] = mtk_dfs_cur();
 		/* Hz to MHz */
 		do_div(pvalue[0], 1000000);
 #endif
+#endif
 		pvalue[1] = (unsigned int)target_clk;
 		LOG_INF("cur clk:%d MHz,tar clk:%d MHz\n", pvalue[0], pvalue[1]);
+	}
 		break;
 	case E_QOS_UNKNOWN:
 	default:
@@ -1076,25 +1103,46 @@ int SV_SetPMQOS(
 	case E_CLK_UPDATE:
 	{
 		unsigned long freq;
+#ifndef CONFIG_ARM64
+		unsigned long long freq64 = 0;
+#endif
 
 		freq = (*(u32 *)pvalue) * 1000000; // MHz to Hz
 		LOG_INF("E_CLK_UPDATE %d MHz\n", *pvalue);
 		mtk_dfs_update(freq);
+#ifndef CONFIG_ARM64
+		freq64 = freq;
+		do_div(freq64, 1000000); // Hz to MHz
+		freq = freq64;
+#else
 		do_div(freq, 1000000); // Hz to MHz
+#endif
 		target_clk = (u32)freq;
 		LOG_INF("DFS Set clock :%d MHz\n", target_clk);
 	}
 		break;
 	case E_CLK_CUR:
+	{
 #ifdef EP_PMQOS
 		pvalue[0] = (unsigned int)target_clk;
+#else
+#ifndef CONFIG_ARM64
+		u64 pvalue64 = 0;
+
+		pvalue[0] = mtk_dfs_cur();
+		/* Hz to MHz */
+		pvalue64 = pvalue[0];
+		do_div(pvalue64, 1000000);
+		pvalue[0] = pvalue64;
 #else
 		pvalue[0] = mtk_dfs_cur();
 		/* Hz to MHz */
 		do_div(pvalue[0], 1000000);
 #endif
+#endif
 		pvalue[1] = (unsigned int)target_clk;
 		LOG_INF("cur clk:%d MHz,tar clk:%d MHz\n", pvalue[0], pvalue[1]);
+	}
 		break;
 	case E_CLK_SUPPORTED:
 	{
@@ -1132,10 +1180,21 @@ int SV_SetPMQOS(
 				LOG_INF("Error: kcalloc speeds(%d) failed\n", num_available);
 		}
 		if (speeds) {
+#ifndef CONFIG_ARM64
+			u64 speed64;
+
+			for (i = 0; i < num_available; i++) {
+				speed64 = speeds[i];
+				do_div(speed64, 1000000); /* Hz to MHz */
+				speeds[i] = speed64;
+				pvalue[i] = speeds[i];
+			}
+#else
 			for (i = 0; i < num_available; i++) {
 				do_div(speeds[i], 1000000); /* Hz to MHz */
 				pvalue[i] = speeds[i];
 			}
+#endif
 			kfree(speeds);
 		}
 		if (num_available > 0)
@@ -1250,47 +1309,54 @@ static void cam_qos_parse_m4u_port(struct platform_device *pdev)
 	of_property_read_u32(pdev->dev.of_node,
 		"l17_cam_lsci_r1_b", &(m4u_port.l17_cam_lsci_r1_b));
 
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_imgo_r1_c", &(m4u_port.l18_cam_imgo_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_rrzo_r1_c", &(m4u_port.l18_cam_rrzo_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_cqi_r1_c", &(m4u_port.l18_cam_cqi_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_bpci_r1_c", &(m4u_port.l18_cam_bpci_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_yuvo_r1_c", &(m4u_port.l18_cam_yuvo_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_ufdi_r2_c", &(m4u_port.l18_cam_ufdi_r2_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_rawi_r2_c", &(m4u_port.l18_cam_rawi_r2_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_rawi_r3_c", &(m4u_port.l18_cam_rawi_r3_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_aao_r1_c", &(m4u_port.l18_cam_aao_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_afo_r1_c", &(m4u_port.l18_cam_afo_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_flko_r1_c", &(m4u_port.l18_cam_flko_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_lceso_r1_c", &(m4u_port.l18_cam_lceso_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_crzo_r1_c", &(m4u_port.l18_cam_crzo_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_ltmso_r1_c", &(m4u_port.l18_cam_ltmso_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_rsso_r1_c", &(m4u_port.l18_cam_rsso_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_aaho_r1_c", &(m4u_port.l18_cam_aaho_r1_c));
-	of_property_read_u32(pdev->dev.of_node,
-		"l18_cam_lsci_r1_c", &(m4u_port.l18_cam_lsci_r1_c));
+	if (IS_3RAW_PLATFORM(g_cam_qos_platform_id)) {
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_imgo_r1_c", &(m4u_port.l18_cam_imgo_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_rrzo_r1_c", &(m4u_port.l18_cam_rrzo_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_cqi_r1_c", &(m4u_port.l18_cam_cqi_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_bpci_r1_c", &(m4u_port.l18_cam_bpci_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_yuvo_r1_c", &(m4u_port.l18_cam_yuvo_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_ufdi_r2_c", &(m4u_port.l18_cam_ufdi_r2_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_rawi_r2_c", &(m4u_port.l18_cam_rawi_r2_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_rawi_r3_c", &(m4u_port.l18_cam_rawi_r3_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_aao_r1_c", &(m4u_port.l18_cam_aao_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_afo_r1_c", &(m4u_port.l18_cam_afo_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_flko_r1_c", &(m4u_port.l18_cam_flko_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_lceso_r1_c", &(m4u_port.l18_cam_lceso_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_crzo_r1_c", &(m4u_port.l18_cam_crzo_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_ltmso_r1_c", &(m4u_port.l18_cam_ltmso_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_rsso_r1_c", &(m4u_port.l18_cam_rsso_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_aaho_r1_c", &(m4u_port.l18_cam_aaho_r1_c));
+		of_property_read_u32(pdev->dev.of_node,
+			"l18_cam_lsci_r1_c", &(m4u_port.l18_cam_lsci_r1_c));
+	}
 }
 
 static int cam_qos_probe(struct platform_device *pdev)
 {
+	int ret;
 	LOG_INF("CAM QOS probe.\n");
 #ifndef EP_STAGE
-	dev_pm_opp_of_add_table(&pdev->dev);
+	ret = dev_pm_opp_of_add_table(&pdev->dev);
+	if (ret < 0) {
+		LOG_NOTICE("fail to add opp table: %d\n", ret);
+		return ret;
+	}
 	mmdvfsDev = &pdev->dev;
 	mmdvfsRegulator = devm_regulator_get(&pdev->dev, "dvfsrc-vcore");
 #endif

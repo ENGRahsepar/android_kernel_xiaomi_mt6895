@@ -35,6 +35,7 @@ enum sensor_comm_notify_cmd {
 	SENS_COMM_NOTIFY_DEBUG_CMD,
 	SENS_COMM_NOTIFY_CUSTOM_CMD,
 	SENS_COMM_NOTIFY_FAST_CUST_CMD,
+	SENS_COMM_NOTIFY_SHARE_BUFFER,
 	MAX_SENS_COMM_NOTIFY_CMD,
 };
 
@@ -69,7 +70,7 @@ struct sensor_comm_ctrl {
 	uint8_t command;
 	uint8_t length;
 	uint8_t crc8;
-	uint8_t data[0] __aligned(4);
+	uint8_t data[] __aligned(4);
 } __packed __aligned(4);
 
 struct sensor_comm_ack {

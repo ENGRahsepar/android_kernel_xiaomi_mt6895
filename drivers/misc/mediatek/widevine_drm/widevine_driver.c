@@ -47,7 +47,7 @@ int wv_release(struct inode *inode, struct file *filep)
 static long wv_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
 {
 	int ret = 0;
-	uint32_t sec_handle = 0;
+	uint64_t sec_handle = 0;
 	struct WV_FD_TO_SEC_HANDLE in_out_param;
 	struct dma_buf *dmabuf = NULL;
 
@@ -65,7 +65,7 @@ static long wv_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
 		// get dma buf
 		dmabuf = dma_buf_get(in_out_param.share_fd);
 		if (IS_ERR_OR_NULL(dmabuf)) {
-			WV_LOG(0, "dma_buf_get fail: %d\n", PTR_ERR(dmabuf));
+			WV_LOG(0, "dma_buf_get fail: %ld\n", PTR_ERR(dmabuf));
 			ret = -EFAULT;
 			goto err_quit;
 		}
@@ -146,7 +146,7 @@ static int wv_probe(struct platform_device *pdev)
 		goto out;
 	}
 
-	wv_class = class_create(THIS_MODULE, WV_DEVNAME);
+	wv_class = class_create(WV_DEVNAME);
 	if (!wv_class) {
 		ret = -1;
 		WV_LOG(0, "class_create error\n");
@@ -173,7 +173,7 @@ out:
 	return ret;
 }
 
-static int wv_remove(struct platform_device *pdev)
+static void wv_remove(struct platform_device *pdev)
 {
 	WV_LOG(0, "remove device\n");
 
@@ -185,8 +185,6 @@ static int wv_remove(struct platform_device *pdev)
 		wv_cdev = NULL;
 	}
 	unregister_chrdev_region(wv_devt, 1);
-
-	return 0;
 }
 
 #if IS_ENABLED(CONFIG_OF)
@@ -233,4 +231,5 @@ module_init(mtk_wv_init);
 module_exit(mtk_wv_exit);
 MODULE_AUTHOR("Shan Zhang <shan.zhang@mediatek.com>");
 MODULE_DESCRIPTION("Widevine Drm Driver");
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL");

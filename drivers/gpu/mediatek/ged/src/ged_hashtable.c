@@ -344,3 +344,4 @@ unsigned long ged_hashtable_get_count(GED_HASHTABLE_HANDLE hHashTable)
 		return psHT->ulCount;
 	return 0;
 }
+

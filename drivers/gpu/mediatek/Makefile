@@ -11,6 +11,11 @@
 # GNU General Public License for more details.
 #
 
+ifneq ($(CONFIG_MTK_GPU_VERSION),"")
+MTK_GPU_VERSION = $(subst ",,$(CONFIG_MTK_GPU_VERSION))
+
+$(info [MTK GPU] MTK_GPU_VERSION = $(MTK_GPU_VERSION))
+
 ifneq ($(CONFIG_MTK_PLATFORM),)
 export MTK_PLATFORM = $(subst ",,$(CONFIG_MTK_PLATFORM))
 else
@@ -23,18 +28,42 @@ else ifeq ($(MTK_PLATFORM),mt6893)
 subdir-ccflags-y += -DCONFIG_GPU_MT6893
 else ifeq ($(MTK_PLATFORM),mt6853)
 subdir-ccflags-y += -DCONFIG_GPU_MT6853
+else ifeq ($(MTK_PLATFORM),mt6768)
+subdir-ccflags-y += -DCONFIG_GPU_MT6768
+else ifeq ($(MTK_PLATFORM),mt6877)
+subdir-ccflags-y += -DCONFIG_GPU_MT6877
+else ifeq ($(MTK_PLATFORM),mt6761)
+subdir-ccflags-y += -DCONFIG_GPU_MT6761
+else ifeq ($(MTK_PLATFORM),mt6765)
+subdir-ccflags-y += -DCONFIG_GPU_MT6765
+else ifeq ($(MTK_PLATFORM),mt6781)
+subdir-ccflags-y += -DCONFIG_GPU_MT6781
+else ifeq ($(MTK_PLATFORM),mt6853)
+subdir-ccflags-y += -DCONFIG_GPU_MT6853
+else ifeq ($(MTK_PLATFORM),mt6833)
+subdir-ccflags-y += -DCONFIG_GPU_MT6833
+else ifeq ($(MTK_PLATFORM),mt6789)
+subdir-ccflags-y += -DCONFIG_GPU_MT6789
+endif
 endif
 
-obj-$(CONFIG_MTK_GPU_SUPPORT) += hal/
-obj-$(CONFIG_MTK_GPU_SUPPORT) += gpufreq/
-obj-$(CONFIG_MTK_GPU_SUPPORT) += gpu_bm/
+ifneq ($(CONFIG_MTK_GPU_SUPPORT),)
+    obj-y += ged/
+    obj-y += gpufreq/
+    obj-y += gpu_bm/
+    obj-y += gpu_iommu/
+    obj-y += gpueb/
+    obj-y += gpu_pdma/
 
-ifeq ($(CONFIG_MTK_GPU_R54P1),y)
-obj-$(CONFIG_MTK_GPU_SUPPORT) += ged612/
-obj-$(CONFIG_MTK_GPU_SUPPORT) += gpueb612/
-obj-$(CONFIG_MTK_GPU_SUPPORT) += mali-r54-test/
-else
-obj-$(CONFIG_MTK_GPU_SUPPORT) += ged/
-obj-$(CONFIG_MTK_GPU_SUPPORT) += gpueb/
-obj-$(CONFIG_MTK_GPU_SUPPORT) += mali-valhall/
+ifneq ($(CONFIG_MTK_GPU_VERSION),"")
+# GPU R5P0
+ifeq ($(CONFIG_MTK_GPU_R5P0),y)
+    obj-y += $(subst ",,$(CONFIG_MTK_PLATFORM))/
+else ifneq ($(word 1,$(MTK_GPU_VERSION)),)
+    obj-y += gpu_$(word 1,$(MTK_GPU_VERSION))/
+else ifneq ($(CONFIG_MTK_PLATFORM),)
+    obj-y += $(subst ",,$(CONFIG_MTK_PLATFORM))/
+endif
+endif
+
 endif

@@ -11,11 +11,11 @@
 #include <linux/platform_device.h>
 #include <linux/string.h>
 #include <linux/slab.h>
-#include "clk-fhctl.h"
+#include "clk-fhctl-mtk.h"
 #include "clk-fhctl-pll.h"
 #include "clk-fhctl-util.h"
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
-#include <include/mcupm_ipi_id.h>
+#include <mcupm_ipi_id.h>
 
 #define FHCTL_TARGET FHCTL_MCUPM
 #define IPI_TIMEOUT_MS 10
@@ -29,7 +29,7 @@ struct match {
 };
 struct id_map {
 	char *name;
-	int base;
+	unsigned int base;
 };
 struct hdlr_data_v1 {
 	struct pll_dts *array;
@@ -55,7 +55,7 @@ struct fhctl_ipi_data {
 	unsigned int cmd;
 	union {
 		struct freqhopping_ioctl fh_ctl;
-		unsigned int args[8];
+		int args[8];
 	} u;
 };
 enum FH_DEVCTL_CMD_ID {
@@ -76,14 +76,15 @@ enum FH_DEVCTL_CMD_ID {
 	FH_DBG_CMD_TR_END32 = 0x2008,
 };
 #define FHCTL_D_LEN (sizeof(struct fhctl_ipi_data)/\
-	sizeof(unsigned int))
+	sizeof(int))
 static unsigned int ack_data;
 
-static int id_to_mcupm(struct id_map *map, char *domain, int fh_id) {
+static unsigned int id_to_mcupm(struct id_map *map, char *domain, unsigned int fh_id)
+{
 	if (!map)
 		return fh_id;
 
-	while ( map->name != NULL ) {
+	while (map->name != NULL) {
 		if (strcmp(map->name,
 					domain) == 0) {
 			return (map->base + fh_id);
@@ -123,7 +124,7 @@ static void dump_hw(struct fh_pll_regs *regs,
 			readl(regs->reg_con_pcw));
 }
 
-static int mcupm_hopping_v1(void *priv_data, char *domain_name, int fh_id,
+static int mcupm_hopping_v1(void *priv_data, char *domain_name, unsigned int fh_id,
 		unsigned int new_dds, int postdiv)
 {
 	int ret;
@@ -189,7 +190,7 @@ static int mcupm_hopping_v1(void *priv_data, char *domain_name, int fh_id,
 		dump_hw(regs, data);
 
 		/* tr/time via HW */
-		FHDBG("time_ns<%lx>\n", time_ns);
+		FHDBG("time_ns<%llx>\n", time_ns);
 		if (d->reg_tr) {
 			val = readl(d->reg_tr);
 			FHDBG("reg_tr<%x>\n", val);
@@ -223,7 +224,7 @@ static int mcupm_hopping_v1(void *priv_data, char *domain_name, int fh_id,
 }
 
 static int mcupm_ssc_enable_v1(void *priv_data,
-		char *domain_name, int fh_id, int rate)
+		char *domain_name, unsigned int fh_id, int rate)
 {
 	struct freqhopping_ioctl fh_ctl;
 	struct fhctl_ipi_data ipi_data;
@@ -262,7 +263,7 @@ static int mcupm_ssc_enable_v1(void *priv_data,
 }
 
 static int mcupm_ssc_disable_v1(void *priv_data,
-		char *domain_name, int fh_id)
+		char *domain_name, unsigned int fh_id)
 {
 	struct freqhopping_ioctl fh_ctl;
 	struct fhctl_ipi_data ipi_data;
@@ -302,8 +303,8 @@ static int mcupm_init_v1(struct pll_dts *array, struct match *match)
 	struct hdlr_data_v1 *priv_data, *match_data;
 	struct fh_hdlr *hdlr;
 
-	FHDBG("array<%x>, %s\n",
-			array,
+	FHDBG("array<%lx>, %s\n",
+			(unsigned long)array,
 			array->pll_name);
 
 	if (!ipi_inited) {
@@ -364,6 +365,7 @@ static struct fh_operation mcupm_ops_v1 = {
 	.ssc_disable = mcupm_ssc_disable_v1,
 };
 
+/*mt6853 begin*/
 struct hdlr_data_v1 hdlr_data_6853 = {
 	.reg_tr = (void __iomem *)(0xC8 + 0x4),
 };
@@ -376,7 +378,9 @@ static struct match mt6853_match = {
 	.hdlr = &mcupm_hdlr_6853,
 	.init = &mcupm_init_v1,
 };
+/*mt6853 end*/
 
+/*mt6855 begin*/
 struct hdlr_data_v1 hdlr_data_6855 = {
 	.reg_tr = (void __iomem *)(0x90), /* MEMPL Up/Down Limit */
 };
@@ -389,22 +393,31 @@ static struct match mt6855_match = {
 	.hdlr = &mcupm_hdlr_6855,
 	.init = &mcupm_init_v1,
 };
+/*mt6855 end*/
 
-struct hdlr_data_v1 hdlr_data_6879 = {
-	.reg_tr = (void __iomem *)(0x90), /* MEMPL Up/Down Limit */
+/*mt6858 begin*/
+static struct id_map map_6858[] = {
+	{"top1", 1000},
+	{}
 };
-static struct fh_hdlr mcupm_hdlr_6879 = {
+struct hdlr_data_v1 hdlr_data_6858 = {
+	.reg_tr = NULL,
+	.map = map_6858,
+};
+static struct fh_hdlr mcupm_hdlr_6858 = {
 	.ops = &mcupm_ops_v1,
-	.data = &hdlr_data_6879,
+	.data = &hdlr_data_6858,
 };
-static struct match mt6879_match = {
-	.name = "mediatek,mt6879-fhctl",
-	.hdlr = &mcupm_hdlr_6879,
+static struct match mt6858_match = {
+	.name = "mediatek,mt6858-fhctl",
+	.hdlr = &mcupm_hdlr_6858,
 	.init = &mcupm_init_v1,
 };
+/*mt6858 end*/
 
+/*mt6877 begin*/
 struct hdlr_data_v1 hdlr_data_6877 = {
-	.reg_tr = (void __iomem *)(0x90), /* MEMPL Up/Down Limit */
+	.reg_tr = (void __iomem *)(0x90),
 };
 static struct fh_hdlr mcupm_hdlr_6877 = {
 	.ops = &mcupm_ops_v1,
@@ -415,22 +428,34 @@ static struct match mt6877_match = {
 	.hdlr = &mcupm_hdlr_6877,
 	.init = &mcupm_init_v1,
 };
+/*mt6877 end*/
 
-struct hdlr_data_v1 hdlr_data_6873 = {
+/*mt6881 begin*/
+static struct id_map map_6881[] = {
+	{"mcu0", 1000},
+	{"mcu1", 2000},
+	{"mcu2", 3000},
+	{"mcu3", 4000},
+	{}
+};
+struct hdlr_data_v1 hdlr_data_6881 = {
 	.reg_tr = NULL,
+	.map = map_6881,
 };
-static struct fh_hdlr mcupm_hdlr_6873 = {
+static struct fh_hdlr mcupm_hdlr_6881 = {
 	.ops = &mcupm_ops_v1,
-	.data = &hdlr_data_6873,
+	.data = &hdlr_data_6881,
 };
-static struct match mt6873_match = {
-	.name = "mediatek,mt6873-fhctl",
-	.hdlr = &mcupm_hdlr_6873,
+static struct match mt6881_match = {
+	.name = "mediatek,mt6881-fhctl",
+	.hdlr = &mcupm_hdlr_6881,
 	.init = &mcupm_init_v1,
 };
+/*mt6881 end*/
 
+/*mt6885 begin*/
 struct hdlr_data_v1 hdlr_data_6885 = {
-	.reg_tr = NULL,
+	.reg_tr = (void __iomem *)(0xC8 + 0x4),
 };
 static struct fh_hdlr mcupm_hdlr_6885 = {
 	.ops = &mcupm_ops_v1,
@@ -441,7 +466,9 @@ static struct match mt6885_match = {
 	.hdlr = &mcupm_hdlr_6885,
 	.init = &mcupm_init_v1,
 };
+/*mt6885 end*/
 
+/*mt6895 begin*/
 struct hdlr_data_v1 hdlr_data_6895 = {
 	.reg_tr = (void __iomem *)(0x90), /* MEMPL Up/Down Limit */
 };
@@ -454,38 +481,84 @@ static struct match mt6895_match = {
 	.hdlr = &mcupm_hdlr_6895,
 	.init = &mcupm_init_v1,
 };
+/*mt6895 end*/
 
-static struct id_map map_6983[] = {
+/*mt6897 begin*/
+static struct id_map map_6897[] = {
 	{"mcu0", 1000},
 	{"mcu1", 2000},
 	{"mcu2", 3000},
 	{"mcu3", 4000},
+	{"mcu4", 5000},
 	{}
 };
-
-struct hdlr_data_v1 hdlr_data_6983 = {
+struct hdlr_data_v1 hdlr_data_6897 = {
 	.reg_tr = NULL,
-	.map = map_6983,
+	.map = map_6897,
 };
-static struct fh_hdlr mcupm_hdlr_6983 = {
+static struct fh_hdlr mcupm_hdlr_6897 = {
 	.ops = &mcupm_ops_v1,
-	.data = &hdlr_data_6983,
+	.data = &hdlr_data_6897,
 };
-static struct match mt6983_match = {
-	.name = "mediatek,mt6983-fhctl",
-	.hdlr = &mcupm_hdlr_6983,
+static struct match mt6897_match = {
+	.name = "mediatek,mt6897-fhctl",
+	.hdlr = &mcupm_hdlr_6897,
 	.init = &mcupm_init_v1,
 };
+/*mt6897 end*/
+
+/*mt6985 begin*/
+static struct id_map map_6985[] = {
+	{"mcu0", 1000},
+	{"mcu1", 2000},
+	{"mcu2", 3000},
+	{"mcu3", 4000},
+	{"mcu4", 5000},
+	{}
+};
+struct hdlr_data_v1 hdlr_data_6985 = {
+	.reg_tr = NULL,
+	.map = map_6985,
+};
+static struct fh_hdlr mcupm_hdlr_6985 = {
+	.ops = &mcupm_ops_v1,
+	.data = &hdlr_data_6985,
+};
+static struct match mt6985_match = {
+	.name = "mediatek,mt6985-fhctl",
+	.hdlr = &mcupm_hdlr_6985,
+	.init = &mcupm_init_v1,
+};
+/*mt6985 end*/
+
+/*mt6989 begin*/
+static struct match mt6989_match = {
+	.name = "mediatek,mt6989-fhctl",
+	.hdlr = &mcupm_hdlr_6985,
+	.init = &mcupm_init_v1,
+};
+/*mt6989 end*/
+
+/*mt6991 begin*/
+static struct match mt6991_match = {
+	.name = "mediatek,mt6991-fhctl",
+	.hdlr = &mcupm_hdlr_6985,
+	.init = &mcupm_init_v1,
+};
+/*mt6991 end*/
 
 static struct match *matches[] = {
 	&mt6853_match,
 	&mt6855_match,
-	&mt6879_match,
+	&mt6858_match,
 	&mt6877_match,
-	&mt6873_match,
+	&mt6881_match,
 	&mt6885_match,
 	&mt6895_match,
-	&mt6983_match,
+	&mt6897_match,
+	&mt6985_match,
+	&mt6989_match,
+	&mt6991_match,
 	NULL,
 };
 

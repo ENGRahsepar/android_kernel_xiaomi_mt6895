@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2018 MediaTek Inc.
+ * Copyright (c) 2020 MediaTek Inc.
  *
- * Author: Frederic Chen <frederic.chen@mediatek.com>
- *         Holmes Chiou <holmes.chiou@mediatek.com>
+ * Author: Marvin Lin <Marvin.Lin@mediatek.com>
  *
  */
 #include <linux/platform_device.h>
 #include <linux/module.h>
 #include <linux/device.h>
 #include <linux/of_address.h>
-#include <linux/dma-iommu.h>
 #include <linux/pm_runtime.h>
 #include <linux/remoteproc.h>
 #include <linux/dma-mapping.h>
@@ -83,6 +81,7 @@ void ipesys_me_set_initial_value(struct mtk_imgsys_dev *imgsys_dev)
 		return;
 	}
 	#endif
+#ifndef CONFIG_FPGA_EARLY_PORTING
 #if defined(TF_DUMP_71_1)
 	mtk_iommu_register_fault_callback(M4U_PORT_L12_IPE_ME_RDMA,
 	(mtk_iommu_fault_callback_t)ME_TranslationFault_callback,
@@ -97,6 +96,7 @@ void ipesys_me_set_initial_value(struct mtk_imgsys_dev *imgsys_dev)
 	mtk_iommu_register_fault_callback(M4U_LARB12_PORT5,
 	(mtk_iommu_fault_callback_t)ME_TranslationFault_callback,
 	NULL, false);
+#endif
 #endif
 	pr_info("%s: -\n", __func__);
 }
@@ -119,7 +119,6 @@ void ipesys_me_debug_dump(struct mtk_imgsys_dev *imgsys_dev,
 	void __iomem *meRegBA = 0L;
 	unsigned int i;
 
-	pr_info("%s\n", __func__);
 	/* iomap registers */
 	meRegBA = me_dev->regs;
 	if (!meRegBA) {
@@ -145,7 +144,6 @@ void ipesys_me_debug_dump_local(void)
 	void __iomem *meRegBA = 0L;
 	unsigned int i;
 
-	pr_info("%s\n", __func__);
 	/* iomap registers */
 	meRegBA = me_dev->regs;
 	if (!meRegBA) {
@@ -190,9 +188,8 @@ static int mtk_ipesys_me_probe(struct platform_device *pdev)
 	me_dev->me_clk.clks = imgsys_isp7_me_clks;
 	me_dev->regs = of_iomap(pdev->dev.of_node, 0);
 	ret = devm_clk_bulk_get(&pdev->dev, me_dev->me_clk.clk_num, me_dev->me_clk.clks);
-	if (ret) {
+	if (ret)
 		pr_info("failed to get raw clock:%d\n", ret);
-	}
 
 	larbs_num = of_count_phandle_with_args(pdev->dev.of_node,
 						"mediatek,larb", NULL);
@@ -235,25 +232,21 @@ static int mtk_ipesys_me_remove(struct platform_device *pdev)
 
 static int __maybe_unused mtk_ipesys_me_runtime_suspend(struct device *dev)
 {
-	pr_info("%s\n", __func__);
 	return 0;
 }
 
 static int __maybe_unused mtk_ipesys_me_runtime_resume(struct device *dev)
 {
-	pr_info("%s\n", __func__);
 	return 0;
 }
 
 static int __maybe_unused mtk_ipesys_me_pm_suspend(struct device *dev)
 {
-	pr_info("%s\n", __func__);
 	return 0;
 }
 
 static int __maybe_unused mtk_ipesys_me_pm_resume(struct device *dev)
 {
-	pr_info("%s\n", __func__);
 	return 0;
 }
 
@@ -291,3 +284,4 @@ module_platform_driver(mtk_ipesys_me_driver);
 MODULE_AUTHOR("Marvin Lin <marvin.lin@mediatek.com>");
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("Mediatek ME driver");
+

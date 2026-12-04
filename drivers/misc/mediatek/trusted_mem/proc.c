@@ -33,11 +33,17 @@
 #include "private/ut_cmd.h"
 #include "tee_impl/tee_invoke.h"
 #include "public/mtee_regions.h"
-#include "mtee_impl/tmem_carveout_heap.h"
+#include "mtee_impl/tmem_ffa.h"
 
 #include "memory_ssmr.h"
 #include "memory_ssheap.h"
 
+#if IS_ENABLED(CONFIG_ALLOC_TMEM_WITH_HIGH_FREQ)
+u32 tmem_high_freq;
+u32 cpu_map;
+#endif
+
+#if IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY)
 static int tmem_open(struct inode *inode, struct file *file)
 {
 	UNUSED(inode);
@@ -56,7 +62,7 @@ static int tmem_release(struct inode *ino, struct file *file)
 	return TMEM_OK;
 }
 
-static u32 g_common_mem_handle[TRUSTED_MEM_MAX];
+static u64 g_common_mem_handle[TRUSTED_MEM_MAX];
 static void trusted_mem_device_chunk_alloc(enum TRUSTED_MEM_TYPE mem_type)
 {
 	int ret = TMEM_OK;
@@ -68,7 +74,7 @@ static void trusted_mem_device_chunk_alloc(enum TRUSTED_MEM_TYPE mem_type)
 			mem_type, alignment, min_chunk_sz, &ref_count,
 			&g_common_mem_handle[mem_type], NULL, 0, 0);
 	else
-		pr_info("%d chunk is already allocated, handle:0x%x\n",
+		pr_info("%d chunk is already allocated, handle:0x%llx\n",
 			mem_type, g_common_mem_handle[mem_type]);
 
 	if (ret)
@@ -240,6 +246,7 @@ static void trusted_mem_create_proc_entry(void)
 {
 	proc_create("tmem0", 0664, NULL, &tmem_fops);
 }
+#endif
 
 #if IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY)
 #define UT_MULTITHREAD_TEST_DEFAULT_WAIT_COMPLETION_TIMEOUT_MS (900000)
@@ -272,6 +279,13 @@ MODULE_PARM_DESC(ut_saturation_stress_pmem_min_chunk_size,
 
 static int trusted_mem_init(struct platform_device *pdev)
 {
+#if IS_ENABLED(CONFIG_ALLOC_TMEM_WITH_HIGH_FREQ)
+	struct device_node *node = pdev->dev.of_node;
+	int ret = 0;
+
+	tmem_high_freq = 1;
+#endif
+
 	pr_info("%s:%d\n", __func__, __LINE__);
 
 #if WITH_SSHEAP_PROC
@@ -279,7 +293,13 @@ static int trusted_mem_init(struct platform_device *pdev)
 		return ssheap_init(pdev);
 #endif
 
-	ssmr_init(pdev);
+	if (strncmp(dev_name(&pdev->dev), "apmd_ssmr", 10) == 0)
+		return apmd_ssmr_init(pdev);
+
+	if (strncmp(dev_name(&pdev->dev), "apscp_ssmr", 10) == 0)
+		return apscp_ssmr_init(pdev);
+
+	sec_ssmr_init(pdev);
 
 	trusted_mem_subsys_init();
 
@@ -293,27 +313,43 @@ static int trusted_mem_init(struct platform_device *pdev)
 #endif
 
 #ifdef MTEE_DEVICES_SUPPORT
-	mtee_mchunks_init();
+	mtee_mchunks_init(pdev);
 #endif
 
-	if (IS_ENABLED(CONFIG_TMEM_MEMORY_POOL_ALLOCATOR))
-		tmem_carveout_init();
-
+#if IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY)
 	trusted_mem_create_proc_entry();
+#endif
+
+	if (is_ffa_enabled()) {
+		tmem_register_ffa_module();
+	}
+
+#if IS_ENABLED(CONFIG_ALLOC_TMEM_WITH_HIGH_FREQ)
+	if (IS_ERR(node)) {
+		pr_info("ALLOC_TMEM_WITH_HIGH_FREQ: cannot find device node\n");
+		tmem_high_freq = 0;
+	}
+
+	ret = of_property_read_u32(node, "cpu-map", &cpu_map);
+	if (ret || !cpu_map) {
+		pr_info("ALLOC_TMEM_WITH_HIGH_FREQ: invalid cpu map\n");
+		tmem_high_freq = 0;
+	}
+#endif
 
 	pr_info("%s:%d (end)\n", __func__, __LINE__);
 	return TMEM_OK;
 }
 
-static int trusted_mem_exit(struct platform_device *pdev)
+static void trusted_mem_exit(struct platform_device *pdev)
 {
 #if WITH_SSHEAP_PROC
 	if (strncmp(dev_name(&pdev->dev), "ssheap", 6) == 0)
-		return ssheap_exit(pdev);
+		ssheap_exit(pdev);
 #endif
 
 #ifdef MTEE_DEVICES_SUPPORT
-	mtee_mchunks_exit();
+	mtee_mchunks_exit(pdev);
 #endif
 
 #ifdef TEE_DEVICES_SUPPORT
@@ -327,7 +363,6 @@ static int trusted_mem_exit(struct platform_device *pdev)
 
 	trusted_mem_subsys_exit();
 
-	return 0;
 }
 
 static const struct of_device_id tm_of_match_table[] = {

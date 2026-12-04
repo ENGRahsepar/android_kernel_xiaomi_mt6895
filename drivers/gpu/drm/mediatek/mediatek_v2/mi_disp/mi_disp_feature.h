@@ -92,6 +92,15 @@ struct disp_feature_ctl {
 	u8 *rx_ptr;
 };
 
+struct disp_count_info {
+	u32 count_info_type;
+	int count_info_val;
+	u32 tx_len;
+	u8 *tx_ptr;
+	u32 rx_len;
+	u8 *rx_ptr;
+};
+
 struct dsi_cmd_rw_ctl {
 	u8 tx_state;
 	u32 tx_len;
@@ -170,3 +179,4 @@ static inline void mi_disp_feature_exit(void) {}
 #endif
 
 #endif /* _MI_DISP_FEATURE_H_ */
+

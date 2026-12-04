@@ -212,7 +212,7 @@ irqreturn_t trusty_irq_handler(int irq, void *data)
 	}
 	spin_unlock(&is->normal_irqs_lock);
 
-	trusty_enqueue_nop(is->trusty_dev, NULL, smp_processor_id());
+	gz_trusty_enqueue_nop(is->trusty_dev, NULL, smp_processor_id());
 
 #ifdef IRQ_DEBUG_LOG_EN
 	dev_dbg(is->dev, "%s: irq %d done\n", __func__, irq);
@@ -393,7 +393,8 @@ static int trusty_irq_init_normal_irq(struct trusty_irq_state *is, int tirq)
 		oirq.args[1] = irq - 32;
 		oirq.args[2] = IRQ_TYPE_LEVEL_HIGH;
 
-		irq = irq_create_of_mapping(&oirq);
+		irq = irq_find_mapping(irq_find_host(spi_node), irq);
+		irq = !irq ? irq_create_of_mapping(&oirq) : irq;
 		if (irq == 0) {
 			ret = -EINVAL;
 			goto err_request_irq;
@@ -412,7 +413,7 @@ static int trusty_irq_init_normal_irq(struct trusty_irq_state *is, int tirq)
 	dev_dbg(is->dev, "%s: tirq=%d, virq=%d\n", __func__, tirq, irq);
 #endif
 
-	ret = request_irq(irq, trusty_irq_handler, IRQF_NO_THREAD,
+	ret = request_irq(irq, trusty_irq_handler, IRQF_NO_THREAD | IRQF_SHARED | IRQF_PROBE_SHARED,
 			  "trusty", trusty_irq);
 	if (ret) {
 		dev_info(is->dev, "request_irq failed %d\n", ret);
@@ -487,7 +488,8 @@ static int trusty_irq_init_per_cpu_irq(struct trusty_irq_state *is, int tirq)
 		oirq.args[1] = irq - 16;
 		oirq.args[2] = IRQ_TYPE_LEVEL_HIGH;
 
-		irq = irq_create_of_mapping(&oirq);
+		irq = irq_find_mapping(irq_find_host(ppi_node), irq);
+		irq = !irq ? irq_create_of_mapping(&oirq) : irq;
 		if (irq == 0) {
 			ret = -EINVAL;
 			goto err_request_percpu_irq;
@@ -526,7 +528,7 @@ err_request_percpu_irq:
 static int trusty_smc_get_next_irq(struct trusty_irq_state *is,
 				   unsigned long min_irq, bool per_cpu)
 {
-	return trusty_fast_call32(is->trusty_dev,
+	return gz_trusty_fast_call32(is->trusty_dev,
 			MTEE_SMCNR(SMCF_FC_GET_NEXT_IRQ, is->trusty_dev),
 			min_irq, per_cpu, is->tee_id);
 }
@@ -649,7 +651,7 @@ static int trusty_irq_probe(struct platform_device *pdev)
 	}
 
 	is->trusty_call_notifier.notifier_call = trusty_irq_call_notify;
-	ret = trusty_call_notifier_register(is->trusty_dev,
+	ret = gz_trusty_call_notifier_register(is->trusty_dev,
 					    &is->trusty_call_notifier);
 	if (ret) {
 		dev_info(&pdev->dev,
@@ -679,7 +681,7 @@ err_add_cpuhp_instance:
 	trusty_irq_disable_irqset(is, &is->normal_irqs);
 	spin_unlock_irqrestore(&is->normal_irqs_lock, irq_flags);
 	trusty_irq_free_irqs(is);
-	trusty_call_notifier_unregister(is->trusty_dev,
+	gz_trusty_call_notifier_unregister(is->trusty_dev,
 					&is->trusty_call_notifier);
 err_trusty_call_notifier_register:
 	free_percpu(is->percpu_irqs);
@@ -689,7 +691,7 @@ err_alloc_is:
 	return ret;
 }
 
-static int trusty_irq_remove(struct platform_device *pdev)
+static void trusty_irq_remove(struct platform_device *pdev)
 {
 	int ret;
 	unsigned long irq_flags;
@@ -702,7 +704,7 @@ static int trusty_irq_remove(struct platform_device *pdev)
 	ret = cpuhp_state_remove_instance(trusty_irq_cpuhp_slot,
 					  &is->cpuhp_node);
 	if (WARN_ON(ret))
-		return ret;
+		return;
 
 	spin_lock_irqsave(&is->normal_irqs_lock, irq_flags);
 	trusty_irq_disable_irqset(is, &is->normal_irqs);
@@ -710,13 +712,11 @@ static int trusty_irq_remove(struct platform_device *pdev)
 
 	trusty_irq_free_irqs(is);
 
-	trusty_call_notifier_unregister(is->trusty_dev,
+	gz_trusty_call_notifier_unregister(is->trusty_dev,
 					&is->trusty_call_notifier);
 	free_percpu(is->percpu_irqs);
 
 	kfree(is);
-
-	return 0;
 }
 
 /* for trusty */

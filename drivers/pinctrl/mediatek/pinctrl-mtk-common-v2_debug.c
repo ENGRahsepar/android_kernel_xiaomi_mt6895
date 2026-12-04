@@ -12,11 +12,10 @@
 #include <linux/gpio.h>
 #include <linux/gpio/consumer.h>
 #include <../../gpio/gpiolib.h>
-#include <asm-generic/gpio.h>
 #include <linux/delay.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
-#include "pinctrl-paris.h"
+#include "pinctrl-paris-mtk.h"
 
 #define PULL_DELAY 50 /* in ms */
 #define FUN_3STATE "gpio_get_value_tristate"
@@ -26,12 +25,13 @@ static struct mtk_pinctrl *g_hw;
 
 static void mtk_gpio_find_mtk_pinctrl_dev(void)
 {
-	unsigned int pin = ARCH_NR_GPIOS - 1;
+	unsigned int pin = GPIO_DYNAMIC_BASE;
 	struct gpio_desc *gdesc;
 	struct mtk_pinctrl *hw;
 
 	do {
 		gdesc = gpio_to_desc(pin);
+
 		if (gdesc
 		 && !strncmp(pinctrl_paris_modname,
 				gdesc->gdev->chip->label,
@@ -46,11 +46,11 @@ static void mtk_gpio_find_mtk_pinctrl_dev(void)
 				}
 			}
 		}
+
 		if (gdesc)
-			pin = gdesc->gdev->chip->base - 1;
-		if (pin == 0 || !gdesc)
-			break;
-	} while (1);
+			pin += gdesc->gdev->chip->ngpio;
+
+	} while (gdesc);
 
 	pr_notice("[pinctrl]cannot find %s gpiochip\n", pinctrl_paris_modname);
 }
@@ -72,15 +72,10 @@ int gpio_get_tristate_input(unsigned int pin)
 		return -EINVAL;
 	}
 
-	if (pin < hw->chip.base) {
-		pr_notice(FUN_3STATE ": please use virtual pin number\n");
-		return -EINVAL;
-	}
-
-	pin -= hw->chip.base;
-	if (pin >= hw->soc->npins) {
-		pr_notice(FUN_3STATE ": invalid pin number: %u\n",
-			pin);
+	if ((pin < hw->chip.base) || (pin - hw->chip.base >= hw->soc->npins)) {
+		pr_notice(FUN_3STATE ": invalid pin number: %u , "
+			"valid range: %u ~ %u\n",
+			pin, hw->chip.base, hw->chip.base + hw->soc->npins - 1);
 		return -EINVAL;
 	}
 
@@ -103,7 +98,7 @@ int gpio_get_tristate_input(unsigned int pin)
 			pin);
 		return gpio_get_value(pin);
 	}
-	if (pullen > MTK_PUPD_SET_R1R0_00)
+	if ((pullen > MTK_PUPD_SET_R1R0_00) && (pullen <= MTK_PUPD_SET_R1R0_11))
 		pull_type = 1;
 	else
 		pull_type = 0;
@@ -154,7 +149,7 @@ static int mtk_hw_set_value_wrap(struct mtk_pinctrl *hw, unsigned int gpio,
 	if (gpio > hw->soc->npins)
 		return -EINVAL;
 
-	if (!strncmp(hw->dev->kobj.name, "mt63", strlen("mt63")))
+	if (hw->soc->capability_flags & (FLAG_MT63XX | FLAG_MT66XX))
 		return mt63xx_hw_set_value(hw, gpio, field, value);
 
 	desc = (const struct mtk_pin_desc *)&hw->soc->pins[gpio];
@@ -241,7 +236,7 @@ static int mtk_gpio_proc_show(struct seq_file *file, void *v)
 		return 0;
 	}
 
-	if (!strncmp(hw->dev->kobj.name, "mt63", strlen("mt63")))
+	if (hw->soc->capability_flags & (FLAG_MT63XX | FLAG_MT66XX))
 		mt63xx = 1;
 	else
 		mt63xx = 0;
@@ -249,7 +244,10 @@ static int mtk_gpio_proc_show(struct seq_file *file, void *v)
 	chip = &hw->chip;
 
 	seq_printf(file, "pins base: %d\n", chip->base);
-	seq_puts(file, "PIN: (MODE)(DIR)(DOUT)(DIN)(DRIVE)(SMT)(IES)(PULL_EN)(PULL_SEL)(R1 R0)\n");
+	if (!mt63xx)
+		seq_puts(file, "PIN: (MODE)(DIR)(DOUT)(DIN)(DRIVE)(SMT)(IES)(PULL_EN)(PULL_SEL)(R1 R0)\n");
+	else
+		seq_puts(file, "PIN: (MODE)(DIR)(DOUT)(DIN)(DRIVE)(SMT)(PULL_EN)(PULL_SEL)(SR)\n");
 
 	if (hw->soc->capability_flags & FLAG_GPIO_START_IDX_1)
 		start = 1;
@@ -270,7 +268,6 @@ static ssize_t mtk_gpio_write(struct file *file, const char __user *ubuf,
 {
 	const struct mtk_pin_desc *desc;
 	struct mtk_pinctrl *hw;
-	struct gpio_chip *chip;
 	int i, gpio, val, val2, vals[12];
 	int pullup = 0, pullen = 0;
 	char attrs[12], buf[64];
@@ -287,12 +284,10 @@ static ssize_t mtk_gpio_write(struct file *file, const char __user *ubuf,
 		return count;
 	}
 
-	if (!strncmp(hw->dev->kobj.name, "mt63", strlen("mt63")))
+	if (hw->soc->capability_flags & (FLAG_MT63XX | FLAG_MT66XX))
 		mt63xx = 1;
 	else
 		mt63xx = 0;
-
-	chip = &hw->chip;
 
 	if (count == 0)
 		return -1;
@@ -482,7 +477,7 @@ out:
 
 static int mtk_gpio_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, mtk_gpio_proc_show, PDE_DATA(inode));
+	return single_open(file, mtk_gpio_proc_show, pde_data(inode));
 }
 
 static const struct proc_ops mtk_gpio_fops = {
@@ -497,10 +492,10 @@ static struct proc_dir_entry *mtk_gpio_debug_root;
 
 static int mtk_gpio_init_procfs(void)
 {
-	struct proc_dir_entry *proc_entry;
+	struct proc_dir_entry *proc_entry = NULL;
 	struct mtk_pinctrl *hw = NULL;
 	struct gpio_desc *gdesc;
-	unsigned int pin = ARCH_NR_GPIOS - 1;
+	unsigned int pin = GPIO_DYNAMIC_BASE;
 	kuid_t uid;
 	kgid_t gid;
 
@@ -508,13 +503,15 @@ static int mtk_gpio_init_procfs(void)
 	gid = make_kgid(&init_user_ns, 1001);
 
 	mtk_gpio_debug_root = proc_mkdir("mtk_gpio", NULL);
+	if (!mtk_gpio_debug_root) {
+		pr_notice("[pinctrl]error create mtk_gpio\n");
+		return -1;
+	}
 
 	do {
 		gdesc = gpio_to_desc(pin);
-		if (!gdesc)
-			break;
 
-		if (!strncmp(pinctrl_paris_modname,
+		if (gdesc && !strncmp(pinctrl_paris_modname,
 				gdesc->gdev->chip->label,
 				strlen(pinctrl_paris_modname))) {
 			hw = gpiochip_get_data(gdesc->gdev->chip);
@@ -536,17 +533,14 @@ static int mtk_gpio_init_procfs(void)
 					S_IFREG | 0444, mtk_gpio_debug_root,
 					&mtk_gpio_fops, hw);
 
-			if (proc_entry) {
+			if (proc_entry)
 				proc_set_user(proc_entry, uid, gid);
-			} else {
-				pr_notice("[pinctrl]error create mtk_gpio\n");
-				return -1;
-			}
-
 		}
 
-		pin = gdesc->gdev->chip->base - 1;
-	} while (pin > 0);
+		if (gdesc)
+			pin += gdesc->gdev->chip->ngpio;
+
+	} while (gdesc);
 
 	return 0;
 }
@@ -556,7 +550,15 @@ static int __init pinctrl_mtk_debug_v2_init(void)
 	return mtk_gpio_init_procfs();
 }
 
+
+static void __exit pinctrl_mtk_debug_v2_exit(void)
+{
+	if (mtk_gpio_debug_root)
+		remove_proc_subtree("mtk_gpio", NULL);
+}
+
 late_initcall(pinctrl_mtk_debug_v2_init);
+module_exit(pinctrl_mtk_debug_v2_exit);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("MediaTek Pinctrl DEBUG Driver");

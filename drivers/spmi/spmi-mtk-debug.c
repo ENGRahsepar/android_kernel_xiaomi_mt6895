@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (C) 2019 MediaTek Inc.
+ * Copyright (C) 2023 MediaTek Inc.
  * Author: Argus Lin <argus.lin@mediatek.com>
  */
 #define DEBUG
@@ -47,10 +47,15 @@ enum pmif_dbg_regs {
 	PMIF_IRQ_EVENT_EN_4,
 	PMIF_IRQ_FLAG_4,
 	PMIF_IRQ_CLR_4,
+	PMIF_IRQ_EVENT_EN_5,
+	PMIF_IRQ_FLAG_5,
+	PMIF_IRQ_CLR_5,
 	PMIF_WDT_EVENT_EN_0,
 	PMIF_WDT_FLAG_0,
 	PMIF_WDT_EVENT_EN_1,
 	PMIF_WDT_FLAG_1,
+	PMIF_WDT_EVENT_EN_2,
+	PMIF_WDT_FLAG_2,
 	PMIF_MONITOR_CTRL,
 	PMIF_MONITOR_TARGET_CHAN_0,
 	PMIF_MONITOR_TARGET_CHAN_1,
@@ -296,7 +301,8 @@ enum pmif_dbg_regs {
 	PMIC_ACC_SSPM_VIO_INFO_3,
 	PMIC_ACC_SSPM_VIO_INFO_4,
 	PMIC_ACC_SSPM_VIO_INFO_5,
-	PMIC_ALL_ACC_VIO_INFO_2
+	PMIC_ALL_ACC_VIO_INFO_2,
+	PMIC_ALL_ACC_VIO_INFO_3
 
 };
 
@@ -821,6 +827,273 @@ static const u32 mt6833_pmif_dbg_regs[] = {
 	[PMIC_ALL_ACC_VIO_INFO_2] =		0x09AC,
 };
 
+static const u32 mt6993_pmif_dbg_regs[] = {
+	[PMIF_INIT_DONE] =			0x0000,
+	[PMIF_INF_BUSY_STA] =			0x0018,
+	[PMIF_OTHER_BUSY_STA_0] =		0x001C,
+	[PMIF_OTHER_BUSY_STA_1] =		0x0020,
+	[PMIF_IRQ_EVENT_EN_0] =                 0x0420,
+	[PMIF_IRQ_FLAG_0] =                     0x0428,
+	[PMIF_IRQ_CLR_0] =                      0x042C,
+	[PMIF_IRQ_EVENT_EN_1] =                 0x0430,
+	[PMIF_IRQ_FLAG_1] =                     0x0438,
+	[PMIF_IRQ_CLR_1] =                      0x043C,
+	[PMIF_IRQ_EVENT_EN_2] =                 0x0440,
+	[PMIF_IRQ_FLAG_2] =                     0x0448,
+	[PMIF_IRQ_CLR_2] =                      0x044C,
+	[PMIF_IRQ_EVENT_EN_3] =                 0x0450,
+	[PMIF_IRQ_FLAG_3] =                     0x0458,
+	[PMIF_IRQ_CLR_3] =                      0x045C,
+	[PMIF_IRQ_EVENT_EN_4] =                 0x0460,
+	[PMIF_IRQ_FLAG_4] =                     0x0468,
+	[PMIF_IRQ_CLR_4] =                      0x046C,
+	[PMIF_IRQ_EVENT_EN_5] =                 0x07E0,
+	[PMIF_IRQ_FLAG_5] =                     0x07E8,
+	[PMIF_IRQ_CLR_5] =                      0x07EC,
+	[PMIF_WDT_EVENT_EN_0] =			0x0474,
+	[PMIF_WDT_FLAG_0] =			0x0478,
+	[PMIF_WDT_EVENT_EN_1] =			0x047C,
+	[PMIF_WDT_FLAG_1] =			0x0480,
+	[PMIF_WDT_EVENT_EN_2] =                 0x07F0,
+	[PMIF_WDT_FLAG_2] =                     0x07F4,
+	[PMIF_MONITOR_CTRL] =			0x0484,
+	[PMIF_MONITOR_TARGET_CHAN_0] =		0x0488,
+	[PMIF_MONITOR_TARGET_CHAN_1] =		0x048C,
+	[PMIF_MONITOR_TARGET_CHAN_2] =		0x0490,
+	[PMIF_MONITOR_TARGET_CHAN_3] =		0x0494,
+	[PMIF_MONITOR_TARGET_CHAN_4] =		0x0498,
+	[PMIF_MONITOR_TARGET_CHAN_5] =		0x049C,
+	[PMIF_MONITOR_TARGET_CHAN_6] =		0x04A0,
+	[PMIF_MONITOR_TARGET_CHAN_7] =		0x04A4,
+	[PMIF_MONITOR_TARGET_WRITE] =		0x04A8,
+	[PMIF_MONITOR_TARGET_SLVID_0] =		0x04AC,
+	[PMIF_MONITOR_TARGET_SLVID_1] =		0x04B0,
+	[PMIF_MONITOR_TARGET_ADDR_0] =		0x04B4,
+	[PMIF_MONITOR_TARGET_ADDR_1] =		0x04B8,
+	[PMIF_MONITOR_TARGET_ADDR_2] =		0x04BC,
+	[PMIF_MONITOR_TARGET_ADDR_3] =		0x04C0,
+	[PMIF_MONITOR_TARGET_ADDR_4] =		0x04C4,
+	[PMIF_MONITOR_TARGET_ADDR_5] =		0x04C8,
+	[PMIF_MONITOR_TARGET_ADDR_6] =		0x04CC,
+	[PMIF_MONITOR_TARGET_ADDR_7] =		0x04D0,
+	[PMIF_MONITOR_TARGET_WDATA_0] =		0x04D4,
+	[PMIF_MONITOR_TARGET_WDATA_1] =		0x04D8,
+	[PMIF_MONITOR_TARGET_WDATA_2] =		0x04DC,
+	[PMIF_MONITOR_TARGET_WDATA_3] =		0x04E0,
+	[PMIF_MONITOR_TARGET_WDATA_4] =		0x04E4,
+	[PMIF_MONITOR_TARGET_WDATA_5] =		0x04E8,
+	[PMIF_MONITOR_TARGET_WDATA_6] =		0x04EC,
+	[PMIF_MONITOR_TARGET_WDATA_7] =		0x04F0,
+	[PMIF_MONITOR_STA] =			0x04F4,
+	[PMIF_MONITOR_RECORD_0_0] =		0x04F8,
+	[PMIF_MONITOR_RECORD_0_1] =		0x04FC,
+	[PMIF_MONITOR_RECORD_0_2] =		0x0500,
+	[PMIF_MONITOR_RECORD_0_3] =		0x0504,
+	[PMIF_MONITOR_RECORD_0_4] =		0x0508,
+	[PMIF_MONITOR_RECORD_1_0] =		0x050C,
+	[PMIF_MONITOR_RECORD_1_1] =		0x0510,
+	[PMIF_MONITOR_RECORD_1_2] =		0x0514,
+	[PMIF_MONITOR_RECORD_1_3] =		0x0518,
+	[PMIF_MONITOR_RECORD_1_4] =		0x051C,
+	[PMIF_MONITOR_RECORD_2_0] =		0x0520,
+	[PMIF_MONITOR_RECORD_2_1] =		0x0524,
+	[PMIF_MONITOR_RECORD_2_2] =		0x0528,
+	[PMIF_MONITOR_RECORD_2_3] =		0x052C,
+	[PMIF_MONITOR_RECORD_2_4] =		0x0530,
+	[PMIF_MONITOR_RECORD_3_0] =		0x0534,
+	[PMIF_MONITOR_RECORD_3_1] =		0x0538,
+	[PMIF_MONITOR_RECORD_3_2] =		0x053C,
+	[PMIF_MONITOR_RECORD_3_3] =		0x0540,
+	[PMIF_MONITOR_RECORD_3_4] =		0x0544,
+	[PMIF_MONITOR_RECORD_4_0] =		0x0548,
+	[PMIF_MONITOR_RECORD_4_1] =		0x054C,
+	[PMIF_MONITOR_RECORD_4_2] =		0x0550,
+	[PMIF_MONITOR_RECORD_4_3] =		0x0554,
+	[PMIF_MONITOR_RECORD_4_4] =		0x0558,
+	[PMIF_MONITOR_RECORD_5_0] =		0x055C,
+	[PMIF_MONITOR_RECORD_5_1] =		0x0560,
+	[PMIF_MONITOR_RECORD_5_2] =		0x0564,
+	[PMIF_MONITOR_RECORD_5_3] =		0x0568,
+	[PMIF_MONITOR_RECORD_5_4] =		0x056C,
+	[PMIF_MONITOR_RECORD_6_0] =		0x0570,
+	[PMIF_MONITOR_RECORD_6_1] =		0x0574,
+	[PMIF_MONITOR_RECORD_6_2] =		0x0578,
+	[PMIF_MONITOR_RECORD_6_3] =		0x057C,
+	[PMIF_MONITOR_RECORD_6_4] =		0x0580,
+	[PMIF_MONITOR_RECORD_7_0] =		0x0584,
+	[PMIF_MONITOR_RECORD_7_1] =		0x0588,
+	[PMIF_MONITOR_RECORD_7_2] =		0x058C,
+	[PMIF_MONITOR_RECORD_7_3] =		0x0590,
+	[PMIF_MONITOR_RECORD_7_4] =		0x0594,
+	[PMIF_MONITOR_RECORD_8_0] =		0x0598,
+	[PMIF_MONITOR_RECORD_8_1] =		0x059C,
+	[PMIF_MONITOR_RECORD_8_2] =		0x05A0,
+	[PMIF_MONITOR_RECORD_8_3] =		0x05A4,
+	[PMIF_MONITOR_RECORD_8_4] =		0x05A8,
+	[PMIF_MONITOR_RECORD_9_0] =		0x05AC,
+	[PMIF_MONITOR_RECORD_9_1] =		0x05B0,
+	[PMIF_MONITOR_RECORD_9_2] =		0x05B4,
+	[PMIF_MONITOR_RECORD_9_3] =		0x05B8,
+	[PMIF_MONITOR_RECORD_9_4] =		0x05BC,
+	[PMIF_MONITOR_RECORD_10_0] =		0x05C0,
+	[PMIF_MONITOR_RECORD_10_1] =		0x05C4,
+	[PMIF_MONITOR_RECORD_10_2] =		0x05C8,
+	[PMIF_MONITOR_RECORD_10_3] =		0x05CC,
+	[PMIF_MONITOR_RECORD_10_4] =		0x05D0,
+	[PMIF_MONITOR_RECORD_11_0] =		0x05D4,
+	[PMIF_MONITOR_RECORD_11_1] =		0x05D8,
+	[PMIF_MONITOR_RECORD_11_2] =		0x05DC,
+	[PMIF_MONITOR_RECORD_11_3] =		0x05E0,
+	[PMIF_MONITOR_RECORD_11_4] =		0x05E4,
+	[PMIF_MONITOR_RECORD_12_0] =		0x05E8,
+	[PMIF_MONITOR_RECORD_12_1] =		0x05EC,
+	[PMIF_MONITOR_RECORD_12_2] =		0x05F0,
+	[PMIF_MONITOR_RECORD_12_3] =		0x05F4,
+	[PMIF_MONITOR_RECORD_12_4] =		0x05F8,
+	[PMIF_MONITOR_RECORD_13_0] =		0x05FC,
+	[PMIF_MONITOR_RECORD_13_1] =		0x0600,
+	[PMIF_MONITOR_RECORD_13_2] =		0x0604,
+	[PMIF_MONITOR_RECORD_13_3] =		0x0608,
+	[PMIF_MONITOR_RECORD_13_4] =		0x060C,
+	[PMIF_MONITOR_RECORD_14_0] =		0x0610,
+	[PMIF_MONITOR_RECORD_14_1] =		0x0614,
+	[PMIF_MONITOR_RECORD_14_2] =		0x0618,
+	[PMIF_MONITOR_RECORD_14_3] =		0x061C,
+	[PMIF_MONITOR_RECORD_14_4] =		0x0620,
+	[PMIF_MONITOR_RECORD_15_0] =		0x0624,
+	[PMIF_MONITOR_RECORD_15_1] =		0x0628,
+	[PMIF_MONITOR_RECORD_15_2] =		0x062C,
+	[PMIF_MONITOR_RECORD_15_3] =		0x0630,
+	[PMIF_MONITOR_RECORD_15_4] =		0x0634,
+	[PMIF_MONITOR_RECORD_16_0] =		0x0638,
+	[PMIF_MONITOR_RECORD_16_1] =		0x063C,
+	[PMIF_MONITOR_RECORD_16_2] =		0x0640,
+	[PMIF_MONITOR_RECORD_16_3] =		0x0644,
+	[PMIF_MONITOR_RECORD_16_4] =		0x0648,
+	[PMIF_MONITOR_RECORD_17_0] =		0x064C,
+	[PMIF_MONITOR_RECORD_17_1] =		0x0650,
+	[PMIF_MONITOR_RECORD_17_2] =		0x0654,
+	[PMIF_MONITOR_RECORD_17_3] =		0x0658,
+	[PMIF_MONITOR_RECORD_17_4] =		0x065C,
+	[PMIF_MONITOR_RECORD_18_0] =		0x0660,
+	[PMIF_MONITOR_RECORD_18_1] =		0x0664,
+	[PMIF_MONITOR_RECORD_18_2] =		0x0668,
+	[PMIF_MONITOR_RECORD_18_3] =		0x066C,
+	[PMIF_MONITOR_RECORD_18_4] =		0x0670,
+	[PMIF_MONITOR_RECORD_19_0] =		0x0674,
+	[PMIF_MONITOR_RECORD_19_1] =		0x0678,
+	[PMIF_MONITOR_RECORD_19_2] =		0x067C,
+	[PMIF_MONITOR_RECORD_19_3] =		0x0680,
+	[PMIF_MONITOR_RECORD_19_4] =		0x0684,
+	[PMIF_MONITOR_RECORD_20_0] =		0x0688,
+	[PMIF_MONITOR_RECORD_20_1] =		0x068C,
+	[PMIF_MONITOR_RECORD_20_2] =		0x0690,
+	[PMIF_MONITOR_RECORD_20_3] =		0x0694,
+	[PMIF_MONITOR_RECORD_20_4] =		0x0698,
+	[PMIF_MONITOR_RECORD_21_0] =		0x069C,
+	[PMIF_MONITOR_RECORD_21_1] =		0x06A0,
+	[PMIF_MONITOR_RECORD_21_2] =		0x06A4,
+	[PMIF_MONITOR_RECORD_21_3] =		0x06A8,
+	[PMIF_MONITOR_RECORD_21_4] =		0x06AC,
+	[PMIF_MONITOR_RECORD_22_0] =		0x06B0,
+	[PMIF_MONITOR_RECORD_22_1] =		0x06B4,
+	[PMIF_MONITOR_RECORD_22_2] =		0x06B8,
+	[PMIF_MONITOR_RECORD_22_3] =		0x06BC,
+	[PMIF_MONITOR_RECORD_22_4] =		0x06C0,
+	[PMIF_MONITOR_RECORD_23_0] =		0x06C4,
+	[PMIF_MONITOR_RECORD_23_1] =		0x06C8,
+	[PMIF_MONITOR_RECORD_23_2] =		0x06CC,
+	[PMIF_MONITOR_RECORD_23_3] =		0x06D0,
+	[PMIF_MONITOR_RECORD_23_4] =		0x06D4,
+	[PMIF_MONITOR_RECORD_24_0] =		0x06D8,
+	[PMIF_MONITOR_RECORD_24_1] =		0x06DC,
+	[PMIF_MONITOR_RECORD_24_2] =		0x06E0,
+	[PMIF_MONITOR_RECORD_24_3] =		0x06E4,
+	[PMIF_MONITOR_RECORD_24_4] =		0x06E8,
+	[PMIF_MONITOR_RECORD_25_0] =		0x06EC,
+	[PMIF_MONITOR_RECORD_25_1] =		0x06F0,
+	[PMIF_MONITOR_RECORD_25_2] =		0x06F4,
+	[PMIF_MONITOR_RECORD_25_3] =		0x06F8,
+	[PMIF_MONITOR_RECORD_25_4] =		0x06FC,
+	[PMIF_MONITOR_RECORD_26_0] =		0x0700,
+	[PMIF_MONITOR_RECORD_26_1] =		0x0704,
+	[PMIF_MONITOR_RECORD_26_2] =		0x0708,
+	[PMIF_MONITOR_RECORD_26_3] =		0x070C,
+	[PMIF_MONITOR_RECORD_26_4] =		0x0710,
+	[PMIF_MONITOR_RECORD_27_0] =		0x0714,
+	[PMIF_MONITOR_RECORD_27_1] =		0x0718,
+	[PMIF_MONITOR_RECORD_27_2] =		0x071C,
+	[PMIF_MONITOR_RECORD_27_3] =		0x0720,
+	[PMIF_MONITOR_RECORD_27_4] =		0x0724,
+	[PMIF_MONITOR_RECORD_28_0] =		0x0728,
+	[PMIF_MONITOR_RECORD_28_1] =		0x072C,
+	[PMIF_MONITOR_RECORD_28_2] =		0x0730,
+	[PMIF_MONITOR_RECORD_28_3] =		0x0734,
+	[PMIF_MONITOR_RECORD_28_4] =		0x0738,
+	[PMIF_MONITOR_RECORD_29_0] =		0x073C,
+	[PMIF_MONITOR_RECORD_29_1] =		0x0740,
+	[PMIF_MONITOR_RECORD_29_2] =		0x0744,
+	[PMIF_MONITOR_RECORD_29_3] =		0x0748,
+	[PMIF_MONITOR_RECORD_29_4] =		0x074C,
+	[PMIF_MONITOR_RECORD_30_0] =		0x0750,
+	[PMIF_MONITOR_RECORD_30_1] =		0x0754,
+	[PMIF_MONITOR_RECORD_30_2] =		0x0758,
+	[PMIF_MONITOR_RECORD_30_3] =		0x075C,
+	[PMIF_MONITOR_RECORD_30_4] =		0x0760,
+	[PMIF_MONITOR_RECORD_31_0] =		0x0764,
+	[PMIF_MONITOR_RECORD_31_1] =		0x0768,
+	[PMIF_MONITOR_RECORD_31_2] =		0x076C,
+	[PMIF_MONITOR_RECORD_31_3] =		0x0770,
+	[PMIF_MONITOR_RECORD_31_4] =		0x0774,
+	[PMIF_DEBUG_CTRL] =			0x0778,
+	[PMIF_RESERVED_0] =			0x0780,
+	[PMIF_SWINF_0_ACC] =			0x0800,
+	[PMIF_SWINF_0_WDATA_31_0] =		0x0804,
+	[PMIF_SWINF_0_RDATA_31_0] =		0x0814,
+	[PMIF_SWINF_0_VLD_CLR] =		0x0824,
+	[PMIF_SWINF_0_STA] =			0x0828,
+	[PMIF_SWINF_1_ACC] =			0x0840,
+	[PMIF_SWINF_1_WDATA_31_0] =		0x0844,
+	[PMIF_SWINF_1_RDATA_31_0] =		0x0854,
+	[PMIF_SWINF_1_VLD_CLR] =		0x0864,
+	[PMIF_SWINF_1_STA] =			0x0868,
+	[PMIF_SWINF_2_ACC] =			0x0880,
+	[PMIF_SWINF_2_WDATA_31_0] =		0x0884,
+	[PMIF_SWINF_2_RDATA_31_0] =		0x0894,
+	[PMIF_SWINF_2_VLD_CLR] =		0x08A4,
+	[PMIF_SWINF_2_STA] =			0x08A8,
+	[PMIF_SWINF_3_ACC] =			0x08C0,
+	[PMIF_SWINF_3_WDATA_31_0] =		0x08C4,
+	[PMIF_SWINF_3_RDATA_31_0] =		0x08D4,
+	[PMIF_SWINF_3_VLD_CLR] =		0x08E4,
+	[PMIF_SWINF_3_STA] =			0x08E8,
+	[PMIC_ACC_VIO_INFO_0] =			0x0950,
+	[PMIC_ACC_VIO_INFO_1] =			0x0954,
+	[PMIC_ACC_VIO_INFO_2] =			0x0958,
+	[PMIC_ACC_VIO_INFO_3] =			0x095C,
+	[PMIC_ACC_VIO_INFO_4] =			0x0960,
+	[PMIC_ACC_VIO_INFO_5] =			0x0964,
+	[PMIC_ACC_SCP_VIO_INFO_0] =		0x0968,
+	[PMIC_ACC_SCP_VIO_INFO_1] =		0x096C,
+	[PMIC_ACC_SCP_VIO_INFO_2] =		0x0970,
+	[PMIC_ACC_SCP_VIO_INFO_3] =		0x0974,
+	[PMIC_ACC_SCP_VIO_INFO_4] =		0x0978,
+	[PMIC_ACC_SCP_VIO_INFO_5] =		0x097C,
+	[PMIF_ACC_VIO_INFO_0] =			0x0980,
+	[PMIF_ACC_VIO_INFO_1] =			0x0984,
+	[PMIF_ACC_VIO_INFO_2] =			0x0988,
+	[PMIC_ACC_SSPM_VIO_INFO_0] =		0x098C,
+	[PMIC_ACC_SSPM_VIO_INFO_1] =		0x0990,
+	[PMIC_ACC_SSPM_VIO_INFO_2] =		0x0994,
+	[PMIC_ACC_SSPM_VIO_INFO_3] =		0x0998,
+	[PMIC_ACC_SSPM_VIO_INFO_4] =		0x099C,
+	[PMIC_ACC_SSPM_VIO_INFO_5] =		0x09A0,
+	[PMIC_ALL_ACC_VIO_INFO_0] =		0x1108,
+	[PMIC_ALL_ACC_VIO_INFO_1] =		0x110C,
+	[PMIC_ALL_ACC_VIO_INFO_2] =		0x1110,
+	[PMIC_ALL_ACC_VIO_INFO_3] =		0x1114,
+};
+
 static const u32 mt6853_pmif_dbg_regs[] = {
 	[PMIF_INIT_DONE] =			0x0000,
 	[PMIF_INF_BUSY_STA] =			0x0018,
@@ -1341,9 +1614,278 @@ static const u32 mt6885_pmif_dbg_regs[] = {
 	[PMIF_ACC_VIO_INFO_2] =			0x0F88,
 };
 
-static char d_log_buf[1280];
+static const u32 mt6881_pmif_dbg_regs[] = {
+	[PMIF_INIT_DONE] =			0x0000,
+	[PMIF_INF_BUSY_STA] =			0x0018,
+	[PMIF_OTHER_BUSY_STA_0] =		0x001C,
+	[PMIF_OTHER_BUSY_STA_1] =		0x0020,
+	[PMIF_IRQ_EVENT_EN_0] =			0x1420,
+	[PMIF_IRQ_FLAG_0] =				0x1428,
+	[PMIF_IRQ_CLR_0] =				0x142C,
+	[PMIF_IRQ_EVENT_EN_1] =			0x1430,
+	[PMIF_IRQ_FLAG_1] =				0x1438,
+	[PMIF_IRQ_CLR_1] =				0x143C,
+	[PMIF_IRQ_EVENT_EN_2] =			0x1440,
+	[PMIF_IRQ_FLAG_2] =				0x1448,
+	[PMIF_IRQ_CLR_2] =				0x144C,
+	[PMIF_IRQ_EVENT_EN_3] =			0x1450,
+	[PMIF_IRQ_FLAG_3] =				0x1458,
+	[PMIF_IRQ_CLR_3] =				0x145C,
+	[PMIF_IRQ_EVENT_EN_4] =			0x1460,
+	[PMIF_IRQ_FLAG_4] =				0x1468,
+	[PMIF_IRQ_CLR_4] =				0x146C,
+	[PMIF_IRQ_EVENT_EN_5] =                 0x17E0,
+	[PMIF_IRQ_FLAG_5] =                     0x17E8,
+	[PMIF_IRQ_CLR_5] =                      0x17EC,
+	[PMIF_WDT_EVENT_EN_0] =			0x1474,
+	[PMIF_WDT_FLAG_0] =			0x1478,
+	[PMIF_WDT_EVENT_EN_1] =			0x147C,
+	[PMIF_WDT_FLAG_1] =			0x1480,
+	[PMIF_WDT_EVENT_EN_2] =                 0x17F0,
+	[PMIF_WDT_FLAG_2] =                     0x27F4,
+	[PMIF_MONITOR_CTRL] = 0x1484,
+	[PMIF_MONITOR_TARGET_CHAN_0] =			0x1488,
+	[PMIF_MONITOR_TARGET_CHAN_1] =			0x148c,
+	[PMIF_MONITOR_TARGET_CHAN_2] =			0x1490,
+	[PMIF_MONITOR_TARGET_CHAN_3] =			0x1494,
+	[PMIF_MONITOR_TARGET_CHAN_4] =			0x1498,
+	[PMIF_MONITOR_TARGET_CHAN_5] =			0x149c,
+	[PMIF_MONITOR_TARGET_CHAN_6] =			0x14a0,
+	[PMIF_MONITOR_TARGET_CHAN_7] =			0x14a4,
+	[PMIF_MONITOR_TARGET_WRITE] =			0x14a8,
+	[PMIF_MONITOR_TARGET_SLVID_0] =			0x14ac,
+	[PMIF_MONITOR_TARGET_SLVID_1] =			0x14b0,
+	[PMIF_MONITOR_TARGET_ADDR_0] =			0x14b4,
+	[PMIF_MONITOR_TARGET_ADDR_1] =			0x14b8,
+	[PMIF_MONITOR_TARGET_ADDR_2] =			0x14bc,
+	[PMIF_MONITOR_TARGET_ADDR_3] =			0x14c0,
+	[PMIF_MONITOR_TARGET_ADDR_4] =			0x14c4,
+	[PMIF_MONITOR_TARGET_ADDR_5] =			0x14c8,
+	[PMIF_MONITOR_TARGET_ADDR_6] =			0x14cc,
+	[PMIF_MONITOR_TARGET_ADDR_7] =			0x14d0,
+	[PMIF_MONITOR_TARGET_WDATA_0] =			0x14d4,
+	[PMIF_MONITOR_TARGET_WDATA_1] =			0x14d8,
+	[PMIF_MONITOR_TARGET_WDATA_2] =			0x14dc,
+	[PMIF_MONITOR_TARGET_WDATA_3] =			0x14e0,
+	[PMIF_MONITOR_TARGET_WDATA_4] =			0x14e4,
+	[PMIF_MONITOR_TARGET_WDATA_5] =			0x14e8,
+	[PMIF_MONITOR_TARGET_WDATA_6] =			0x14ec,
+	[PMIF_MONITOR_TARGET_WDATA_7] =			0x14f0,
+	[PMIF_MONITOR_STA] =					0x14f4,
+	[PMIF_MONITOR_RECORD_0_0] =				0x14f8,
+	[PMIF_MONITOR_RECORD_0_1] =				0x14fc,
+	[PMIF_MONITOR_RECORD_0_2] =				0x1500,
+	[PMIF_MONITOR_RECORD_0_3] =				0x1504,
+	[PMIF_MONITOR_RECORD_0_4] =				0x1508,
+	[PMIF_MONITOR_RECORD_1_0] =				0x150c,
+	[PMIF_MONITOR_RECORD_1_1] =				0x1510,
+	[PMIF_MONITOR_RECORD_1_2] =				0x1514,
+	[PMIF_MONITOR_RECORD_1_3] =				0x1518,
+	[PMIF_MONITOR_RECORD_1_4] =				0x151c,
+	[PMIF_MONITOR_RECORD_2_0] =				0x1520,
+	[PMIF_MONITOR_RECORD_2_1] =				0x1524,
+	[PMIF_MONITOR_RECORD_2_2] =				0x1528,
+	[PMIF_MONITOR_RECORD_2_3] =				0x152c,
+	[PMIF_MONITOR_RECORD_2_4] =				0x1530,
+	[PMIF_MONITOR_RECORD_3_0] =				0x1534,
+	[PMIF_MONITOR_RECORD_3_1] =				0x1538,
+	[PMIF_MONITOR_RECORD_3_2] =				0x153c,
+	[PMIF_MONITOR_RECORD_3_3] =				0x1540,
+	[PMIF_MONITOR_RECORD_3_4] =				0x1544,
+	[PMIF_MONITOR_RECORD_4_0] =				0x1548,
+	[PMIF_MONITOR_RECORD_4_1] =				0x154c,
+	[PMIF_MONITOR_RECORD_4_2] =				0x1550,
+	[PMIF_MONITOR_RECORD_4_3] =				0x1554,
+	[PMIF_MONITOR_RECORD_4_4] =				0x1558,
+	[PMIF_MONITOR_RECORD_5_0] =				0x155c,
+	[PMIF_MONITOR_RECORD_5_1] =				0x1560,
+	[PMIF_MONITOR_RECORD_5_2] =				0x1564,
+	[PMIF_MONITOR_RECORD_5_3] =				0x1568,
+	[PMIF_MONITOR_RECORD_5_4] =				0x156c,
+	[PMIF_MONITOR_RECORD_6_0] =				0x1570,
+	[PMIF_MONITOR_RECORD_6_1] =				0x1574,
+	[PMIF_MONITOR_RECORD_6_2] =				0x1578,
+	[PMIF_MONITOR_RECORD_6_3] =				0x157c,
+	[PMIF_MONITOR_RECORD_6_4] =				0x1580,
+	[PMIF_MONITOR_RECORD_7_0] =				0x1584,
+	[PMIF_MONITOR_RECORD_7_1] =				0x1588,
+	[PMIF_MONITOR_RECORD_7_2] =				0x158c,
+	[PMIF_MONITOR_RECORD_7_3] =				0x1590,
+	[PMIF_MONITOR_RECORD_7_4] =				0x1594,
+	[PMIF_MONITOR_RECORD_8_0] =				0x1598,
+	[PMIF_MONITOR_RECORD_8_1] =				0x159c,
+	[PMIF_MONITOR_RECORD_8_2] =				0x15a0,
+	[PMIF_MONITOR_RECORD_8_3] =				0x15a4,
+	[PMIF_MONITOR_RECORD_8_4] =				0x15a8,
+	[PMIF_MONITOR_RECORD_9_0] =				0x15ac,
+	[PMIF_MONITOR_RECORD_9_1] =				0x15b0,
+	[PMIF_MONITOR_RECORD_9_2] =				0x15b4,
+	[PMIF_MONITOR_RECORD_9_3] =				0x15b8,
+	[PMIF_MONITOR_RECORD_9_4] =				0x15bc,
+	[PMIF_MONITOR_RECORD_10_0] =			0x15c0,
+	[PMIF_MONITOR_RECORD_10_1] =			0x15c4,
+	[PMIF_MONITOR_RECORD_10_2] =			0x15c8,
+	[PMIF_MONITOR_RECORD_10_3] =			0x15cc,
+	[PMIF_MONITOR_RECORD_10_4] =			0x15d0,
+	[PMIF_MONITOR_RECORD_11_0] =			0x15d4,
+	[PMIF_MONITOR_RECORD_11_1] =			0x15d8,
+	[PMIF_MONITOR_RECORD_11_2] =			0x15dc,
+	[PMIF_MONITOR_RECORD_11_3] =			0x15e0,
+	[PMIF_MONITOR_RECORD_11_4] =			0x15e4,
+	[PMIF_MONITOR_RECORD_12_0] =			0x15e8,
+	[PMIF_MONITOR_RECORD_12_1] =			0x15ec,
+	[PMIF_MONITOR_RECORD_12_2] =			0x15f0,
+	[PMIF_MONITOR_RECORD_12_3] =			0x15f4,
+	[PMIF_MONITOR_RECORD_12_4] =			0x15f8,
+	[PMIF_MONITOR_RECORD_13_0] =			0x15fc,
+	[PMIF_MONITOR_RECORD_13_1] =			0x1600,
+	[PMIF_MONITOR_RECORD_13_2] =			0x1604,
+	[PMIF_MONITOR_RECORD_13_3] =			0x1608,
+	[PMIF_MONITOR_RECORD_13_4] =			0x160c,
+	[PMIF_MONITOR_RECORD_14_0] =			0x1610,
+	[PMIF_MONITOR_RECORD_14_1] =			0x1614,
+	[PMIF_MONITOR_RECORD_14_2] =			0x1618,
+	[PMIF_MONITOR_RECORD_14_3] =			0x161c,
+	[PMIF_MONITOR_RECORD_14_4] =			0x1620,
+	[PMIF_MONITOR_RECORD_15_0] =			0x1624,
+	[PMIF_MONITOR_RECORD_15_1] =			0x1628,
+	[PMIF_MONITOR_RECORD_15_2] =			0x162c,
+	[PMIF_MONITOR_RECORD_15_3] =			0x1630,
+	[PMIF_MONITOR_RECORD_15_4] =			0x1634,
+	[PMIF_MONITOR_RECORD_16_0] =			0x1638,
+	[PMIF_MONITOR_RECORD_16_1] =			0x163c,
+	[PMIF_MONITOR_RECORD_16_2] =			0x1640,
+	[PMIF_MONITOR_RECORD_16_3] =			0x1644,
+	[PMIF_MONITOR_RECORD_16_4] =			0x1648,
+	[PMIF_MONITOR_RECORD_17_0] =			0x164c,
+	[PMIF_MONITOR_RECORD_17_1] =			0x1650,
+	[PMIF_MONITOR_RECORD_17_2] =			0x1654,
+	[PMIF_MONITOR_RECORD_17_3] =			0x1658,
+	[PMIF_MONITOR_RECORD_17_4] =			0x165c,
+	[PMIF_MONITOR_RECORD_18_0] =			0x1660,
+	[PMIF_MONITOR_RECORD_18_1] =			0x1664,
+	[PMIF_MONITOR_RECORD_18_2] =			0x1668,
+	[PMIF_MONITOR_RECORD_18_3] =			0x166c,
+	[PMIF_MONITOR_RECORD_18_4] =			0x1670,
+	[PMIF_MONITOR_RECORD_19_0] =			0x1674,
+	[PMIF_MONITOR_RECORD_19_1] =			0x1678,
+	[PMIF_MONITOR_RECORD_19_2] =			0x167c,
+	[PMIF_MONITOR_RECORD_19_3] =			0x1680,
+	[PMIF_MONITOR_RECORD_19_4] =			0x1684,
+	[PMIF_MONITOR_RECORD_20_0] =			0x1688,
+	[PMIF_MONITOR_RECORD_20_1] =			0x168c,
+	[PMIF_MONITOR_RECORD_20_2] =			0x1690,
+	[PMIF_MONITOR_RECORD_20_3] =			0x1694,
+	[PMIF_MONITOR_RECORD_20_4] =			0x1698,
+	[PMIF_MONITOR_RECORD_21_0] =			0x169c,
+	[PMIF_MONITOR_RECORD_21_1] =			0x16a0,
+	[PMIF_MONITOR_RECORD_21_2] =			0x16a4,
+	[PMIF_MONITOR_RECORD_21_3] =			0x16a8,
+	[PMIF_MONITOR_RECORD_21_4] =			0x16ac,
+	[PMIF_MONITOR_RECORD_22_0] =			0x16b0,
+	[PMIF_MONITOR_RECORD_22_1] =			0x16b4,
+	[PMIF_MONITOR_RECORD_22_2] =			0x16b8,
+	[PMIF_MONITOR_RECORD_22_3] =			0x16bc,
+	[PMIF_MONITOR_RECORD_22_4] =			0x16c0,
+	[PMIF_MONITOR_RECORD_23_0] =			0x16c4,
+	[PMIF_MONITOR_RECORD_23_1] =			0x16c8,
+	[PMIF_MONITOR_RECORD_23_2] =			0x16cc,
+	[PMIF_MONITOR_RECORD_23_3] =			0x16d0,
+	[PMIF_MONITOR_RECORD_23_4] =			0x16d4,
+	[PMIF_MONITOR_RECORD_24_0] =			0x16d8,
+	[PMIF_MONITOR_RECORD_24_1] =			0x16dc,
+	[PMIF_MONITOR_RECORD_24_2] =			0x16e0,
+	[PMIF_MONITOR_RECORD_24_3] =			0x16e4,
+	[PMIF_MONITOR_RECORD_24_4] =			0x16e8,
+	[PMIF_MONITOR_RECORD_25_0] =			0x16ec,
+	[PMIF_MONITOR_RECORD_25_1] =			0x16f0,
+	[PMIF_MONITOR_RECORD_25_2] =			0x16f4,
+	[PMIF_MONITOR_RECORD_25_3] =			0x16f8,
+	[PMIF_MONITOR_RECORD_25_4] =			0x16fc,
+	[PMIF_MONITOR_RECORD_26_0] =			0x1700,
+	[PMIF_MONITOR_RECORD_26_1] =			0x1704,
+	[PMIF_MONITOR_RECORD_26_2] =			0x1708,
+	[PMIF_MONITOR_RECORD_26_3] =			0x170c,
+	[PMIF_MONITOR_RECORD_26_4] =			0x1710,
+	[PMIF_MONITOR_RECORD_27_0] =			0x1714,
+	[PMIF_MONITOR_RECORD_27_1] =			0x1718,
+	[PMIF_MONITOR_RECORD_27_2] =			0x171c,
+	[PMIF_MONITOR_RECORD_27_3] =			0x1720,
+	[PMIF_MONITOR_RECORD_27_4] =			0x1724,
+	[PMIF_MONITOR_RECORD_28_0] =			0x1728,
+	[PMIF_MONITOR_RECORD_28_1] =			0x172c,
+	[PMIF_MONITOR_RECORD_28_2] =			0x1730,
+	[PMIF_MONITOR_RECORD_28_3] =			0x1734,
+	[PMIF_MONITOR_RECORD_28_4] =			0x1738,
+	[PMIF_MONITOR_RECORD_29_0] =			0x173c,
+	[PMIF_MONITOR_RECORD_29_1] =			0x1740,
+	[PMIF_MONITOR_RECORD_29_2] =			0x1744,
+	[PMIF_MONITOR_RECORD_29_3] =			0x1748,
+	[PMIF_MONITOR_RECORD_29_4] =			0x174c,
+	[PMIF_MONITOR_RECORD_30_0] =			0x1750,
+	[PMIF_MONITOR_RECORD_30_1] =			0x1754,
+	[PMIF_MONITOR_RECORD_30_2] =			0x1758,
+	[PMIF_MONITOR_RECORD_30_3] =			0x175c,
+	[PMIF_MONITOR_RECORD_30_4] =			0x1760,
+	[PMIF_MONITOR_RECORD_31_0] =			0x1764,
+	[PMIF_MONITOR_RECORD_31_1] =			0x1768,
+	[PMIF_MONITOR_RECORD_31_2] =			0x176c,
+	[PMIF_MONITOR_RECORD_31_3] =			0x1770,
+	[PMIF_MONITOR_RECORD_31_4] =			0x1774,
+	[PMIF_DEBUG_CTRL] =			0x0778,
+	[PMIF_RESERVED_0] =			0x0780,
+	[PMIF_SWINF_0_ACC] =			0x2800,
+	[PMIF_SWINF_0_WDATA_31_0] =		0x2804,
+	[PMIF_SWINF_0_RDATA_31_0] =		0x2814,
+	[PMIF_SWINF_0_VLD_CLR] =		0x2824,
+	[PMIF_SWINF_0_STA] =			0x2828,
+	[PMIF_SWINF_1_ACC] =			0x3800,
+	[PMIF_SWINF_1_WDATA_31_0] =		0x3804,
+	[PMIF_SWINF_1_RDATA_31_0] =		0x3814,
+	[PMIF_SWINF_1_VLD_CLR] =		0x3824,
+	[PMIF_SWINF_1_STA] =			0x3828,
+	[PMIF_SWINF_2_ACC] =			0x4800,
+	[PMIF_SWINF_2_WDATA_31_0] =		0x4804,
+	[PMIF_SWINF_2_RDATA_31_0] =		0x4814,
+	[PMIF_SWINF_2_VLD_CLR] =		0x4824,
+	[PMIF_SWINF_2_STA] =			0x4828,
+	[PMIF_SWINF_3_ACC] =			0x5800,
+	[PMIF_SWINF_3_WDATA_31_0] =		0x5804,
+	[PMIF_SWINF_3_RDATA_31_0] =		0x5814,
+	[PMIF_SWINF_3_VLD_CLR] =		0x5824,
+	[PMIF_SWINF_3_STA] =			0x5828,
+	[PMIC_ACC_VIO_INFO_0] =			0x0950,/* Does not exist in newer platform start */
+	[PMIC_ACC_VIO_INFO_1] =			0x0954,
+	[PMIC_ACC_VIO_INFO_2] =			0x0958,
+	[PMIC_ACC_VIO_INFO_3] =			0x095C,
+	[PMIC_ACC_VIO_INFO_4] =			0x0960,
+	[PMIC_ACC_VIO_INFO_5] =			0x0964,
+	[PMIC_ACC_SCP_VIO_INFO_0] =		0x0968,
+	[PMIC_ACC_SCP_VIO_INFO_1] =		0x096C,
+	[PMIC_ACC_SCP_VIO_INFO_2] =		0x0970,
+	[PMIC_ACC_SCP_VIO_INFO_3] =		0x0974,
+	[PMIC_ACC_SCP_VIO_INFO_4] =		0x0978,
+	[PMIC_ACC_SCP_VIO_INFO_5] =		0x097C,
+	[PMIF_ACC_VIO_INFO_0] =			0x0980,
+	[PMIF_ACC_VIO_INFO_1] =			0x0984,
+	[PMIF_ACC_VIO_INFO_2] =			0x0988,
+	[PMIC_ACC_SSPM_VIO_INFO_0] =		0x098C,
+	[PMIC_ACC_SSPM_VIO_INFO_1] =		0x0990,
+	[PMIC_ACC_SSPM_VIO_INFO_2] =		0x0994,
+	[PMIC_ACC_SSPM_VIO_INFO_3] =		0x0998,
+	[PMIC_ACC_SSPM_VIO_INFO_4] =		0x099C,
+	[PMIC_ACC_SSPM_VIO_INFO_5] =		0x09A0,/* Does not exist in newer platform end */
+	[PMIC_ALL_ACC_VIO_INFO_0] =		0x6708,
+	[PMIC_ALL_ACC_VIO_INFO_1] =		0x670C,
+	[PMIC_ALL_ACC_VIO_INFO_2] =		0x6710,
+	[PMIC_ALL_ACC_VIO_INFO_3] =		0x6714,
+};
+
+static char d_log_buf[2560];
 static struct spmi_controller *dbg_ctrl;
 static char *wp;
+static unsigned int slvid_nack_cnt[spmi_nack_idx_cnt] = {0};
+static size_t wp_size;
 
 /* spmi & pmif debug mechanism */
 void spmi_dump_wdt_reg(void)
@@ -1355,87 +1897,204 @@ void spmi_dump_wdt_reg(void)
 	start = arb->dbgregs[PMIF_WDT_EVENT_EN_0];
 	end = arb->dbgregs[PMIF_WDT_FLAG_1];
 
-	log_size += sprintf(wp, "");
+	log_size += snprintf(wp + log_size, wp_size - log_size, "");
 	for (offset = start; offset <= end; offset += 4) {
-		tmp_dat = readl(arb->base + offset);
-		log_size += sprintf(wp + log_size, "(0x%x)=0x%x ",
-				    offset, tmp_dat);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"(0x%x)=0x%x ", offset, tmp_dat);
 	}
-	log_size += sprintf(wp + log_size, "\n");
+	if (!IS_ERR_OR_NULL(arb->pmif_base[1])) {
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(0x%x)=0x%x ", offset, tmp_dat);
+		}
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[2])) {
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[2] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(0x%x)=0x%x ", offset, tmp_dat);
+		}
+	}
+	log_size += snprintf(wp + log_size, wp_size - log_size, "\n");
 	if (log_size < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf  failed\n");
 	pr_info("[PMIF] %s", wp);
 }
 EXPORT_SYMBOL_GPL(spmi_dump_wdt_reg);
 
-void spmi_dump_pmif_acc_vio_reg(void)
+struct spmi_acc_vio_info spmi_dump_pmif_acc_vio_reg(void)
 {
 	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
 	unsigned int offset, tmp_dat;
 	unsigned int start, end, log_size = 0;
-	unsigned int chan, cmd, is_write, slvid, bytecnt, addr, wdata, rgn, type, has_vio;
+	unsigned int chan, cmd, is_write, slvid, bytecnt, addr, wdata, rgn0, type, has_vio;
+	unsigned int rgn1 = 0;
+	struct spmi_acc_vio_info vio_info = {
+		.chan = 0xFFFFFFFF,
+		.slvid = 16,
+	};
 
 	if (arb->dbgver == 2) {
 		start = arb->dbgregs[PMIC_ALL_ACC_VIO_INFO_0];
 		end = arb->dbgregs[PMIC_ALL_ACC_VIO_INFO_1];
-	} else if (arb->dbgver == 3) {
+	} else if (arb->dbgver == 3 || arb->dbgver == 4) {
 		start = arb->dbgregs[PMIC_ALL_ACC_VIO_INFO_0];
 		end = arb->dbgregs[PMIC_ALL_ACC_VIO_INFO_2];
+	} else if (arb->dbgver == 5){
+		start = arb->dbgregs[PMIC_ALL_ACC_VIO_INFO_0];
+		end = arb->dbgregs[PMIC_ALL_ACC_VIO_INFO_3];
 	} else {
 		start = arb->dbgregs[PMIF_ACC_VIO_INFO_0];
 		end = arb->dbgregs[PMIF_ACC_VIO_INFO_2];
 	}
-	log_size += sprintf(wp, "");
+	log_size += snprintf(wp + log_size, wp_size - log_size, "");
 
-	if (arb->dbgver != 3) {
+	if (arb->dbgver != 3 && arb->dbgver != 4 && arb->dbgver != 5) {
 		for (offset = start; offset <= end; offset += 4) {
-			tmp_dat = readl(arb->base + offset);
-			log_size += sprintf(wp + log_size, "(0x%x)=0x%x ",
-					    offset, tmp_dat);
+			tmp_dat = readl(arb->pmif_base[0] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(0x%x)=0x%x ", offset, tmp_dat);
 		}
-		log_size += sprintf(wp + log_size, "\n");
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"\n");
 	} else {
+		/* PMIF-M VIOLATION INFO */
 		offset = start;
-		tmp_dat = readl(arb->base + offset);
-		chan = (tmp_dat & (0x1f << 0)) >> 0;
-		bytecnt = (tmp_dat & (0x1 << 5)) >> 5;
-		slvid = (tmp_dat & (0xf << 6)) >> 6;
-		is_write = (tmp_dat & (0x1 << 10)) >> 10;
-		cmd = (tmp_dat & (0x3 << 11)) >> 11;
-		if (arb->dbgver == 3)
+		tmp_dat = readl(arb->pmif_base[0] + offset);
+		if (arb->dbgver == 3) {
+			chan = (tmp_dat & (0x1f << 0)) >> 0;
+			bytecnt = (tmp_dat & (0x1 << 5)) >> 5;
+			slvid = (tmp_dat & (0xf << 6)) >> 6;
+			is_write = (tmp_dat & (0x1 << 10)) >> 10;
+			cmd = (tmp_dat & (0x3 << 11)) >> 11;
 			type = (tmp_dat & (0x1 << 13)) >> 13;
-		else
+		} else if ((arb->dbgver == 4) || (arb->dbgver == 5)) {
+			chan = (tmp_dat & (0x1f << 0)) >> 0;
+			bytecnt = (tmp_dat & (0xf << 5)) >> 5;
+			slvid = (tmp_dat & (0xf << 9)) >> 9;
+			is_write = (tmp_dat & (0x1 << 13)) >> 13;
+			cmd = (tmp_dat & (0x3 << 14)) >> 14;
+			type = (tmp_dat & (0x1 << 16)) >> 16;
+		} else {
+			chan = (tmp_dat & (0x1f << 0)) >> 0;
+			bytecnt = (tmp_dat & (0x1 << 5)) >> 5;
+			slvid = (tmp_dat & (0xf << 6)) >> 6;
+			is_write = (tmp_dat & (0x1 << 10)) >> 10;
+			cmd = (tmp_dat & (0x3 << 11)) >> 11;
 			type = (tmp_dat & (0x1 << 22)) >> 22;
+		}
 		has_vio = (tmp_dat & (0x1 << 31)) >> 31;
 
 		offset += 4;
-		tmp_dat = readl(arb->base + offset);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
 		addr = (tmp_dat & (0xffff << 0)) >> 0;
 		wdata = (tmp_dat & (0xffff << 16)) >> 16;
+		if (!bytecnt)
+			wdata &= 0xff;
 
-		offset += 4;
-		rgn = readl(arb->base + offset);
-		log_size += sprintf(wp + log_size,
-			"[VIO_INFO] [vio:%d, type:%d, chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, ",
-				has_vio, type, chan, cmd, is_write, slvid);
-		log_size += sprintf(wp + log_size,
-			"bytecnt:%d, rgn:0x%x, ", bytecnt, rgn);
-		if (is_write) {
-			if (!bytecnt)
-				wdata &= 0xff;
-			log_size += sprintf(wp + log_size, "(addr 0x%x=0x%x)]\n",
-					addr, wdata);
+		if (arb->dbgver == 5) {
+			offset += 4;
+			rgn0 = readl(arb->pmif_base[0] + offset);
+			offset += 4;
+			rgn1 = readl(arb->pmif_base[0] + offset);
 		} else {
-			log_size += sprintf(wp + log_size, "addr 0x%x]\n", addr);
+			offset += 4;
+			rgn0 = readl(arb->pmif_base[0] + offset);
+		}
+
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+			"[VIO_INFO-M] [vio:%d, type:%d, chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, ",
+				has_vio, type, chan, cmd, is_write, slvid);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+			"bytecnt:%d, rgn0:0x%x, rgn1:0x%x, ", bytecnt, rgn0, rgn1);
+		if (is_write)
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(addr 0x%x=0x%x)]\n", addr, wdata);
+		else
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"addr 0x%x]\n", addr);
+
+		if (has_vio) {
+			vio_info.chan = chan;
+			vio_info.slvid = slvid;
 		}
 
 		/* Clear violation information */
-		writel(BIT(31), arb->base + start);
+		writel(BIT(31), arb->pmif_base[0] + start);
+
+		/* PMIF-P VIOLATION INFO */
+		if (!IS_ERR_OR_NULL(arb->pmif_base[1])) {
+			offset = start;
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			if (arb->dbgver == 3) {
+				chan = (tmp_dat & (0x1f << 0)) >> 0;
+				bytecnt = (tmp_dat & (0x1 << 5)) >> 5;
+				slvid = (tmp_dat & (0xf << 6)) >> 6;
+				is_write = (tmp_dat & (0x1 << 10)) >> 10;
+				cmd = (tmp_dat & (0x3 << 11)) >> 11;
+				type = (tmp_dat & (0x1 << 13)) >> 13;
+			} else if ((arb->dbgver == 4) || (arb->dbgver == 5)) {
+				chan = (tmp_dat & (0x1f << 0)) >> 0;
+				bytecnt = (tmp_dat & (0xf << 5)) >> 5;
+				slvid = (tmp_dat & (0xf << 9)) >> 9;
+				is_write = (tmp_dat & (0x1 << 13)) >> 13;
+				cmd = (tmp_dat & (0x3 << 14)) >> 14;
+				type = (tmp_dat & (0x1 << 16)) >> 16;
+			} else {
+				chan = (tmp_dat & (0x1f << 0)) >> 0;
+				bytecnt = (tmp_dat & (0x1 << 5)) >> 5;
+				slvid = (tmp_dat & (0xf << 6)) >> 6;
+				is_write = (tmp_dat & (0x1 << 10)) >> 10;
+				cmd = (tmp_dat & (0x3 << 11)) >> 11;
+				type = (tmp_dat & (0x1 << 22)) >> 22;
+			}
+			has_vio = (tmp_dat & (0x1 << 31)) >> 31;
+
+			offset += 4;
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			addr = (tmp_dat & (0xffff << 0)) >> 0;
+			wdata = (tmp_dat & (0xffff << 16)) >> 16;
+			if (!bytecnt)
+				wdata &= 0xff;
+
+			if (arb->dbgver == 5) {
+				offset += 4;
+				rgn0 = readl(arb->pmif_base[1] + offset);
+				offset += 4;
+				rgn1 = readl(arb->pmif_base[1] + offset);
+			} else {
+				offset += 4;
+				rgn0 = readl(arb->pmif_base[1] + offset);
+			}
+
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+				"[VIO_INFO-P] [vio:%d, type:%d, chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, ",
+					has_vio, type, chan, cmd, is_write, slvid);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+				"bytecnt:%d, rgn0:0x%x, rgn1:0x%x, ", bytecnt, rgn0, rgn1);
+			if (is_write)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"(addr 0x%x=0x%x)]\n", addr, wdata);
+			else
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"addr 0x%x]\n", addr);
+
+			if (has_vio) {
+				vio_info.chan = chan;
+				vio_info.slvid = slvid;
+			}
+			/* Clear violation information */
+			writel(BIT(31), arb->pmif_base[1] + start);
+		}
 	}
 
 	if (log_size < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	pr_info("[PMIF] %s %s", __func__, wp);
+
+	return vio_info;
 }
 EXPORT_SYMBOL_GPL(spmi_dump_pmif_acc_vio_reg);
 
@@ -1448,15 +2107,16 @@ void spmi_dump_pmic_acc_vio_reg(void)
 	start = arb->dbgregs[PMIC_ACC_VIO_INFO_0];
 	end = arb->dbgregs[PMIC_ACC_VIO_INFO_5];
 
-	log_size += sprintf(wp, "");
+	log_size += snprintf(wp + log_size, wp_size - log_size, "");
 	for (offset = start; offset <= end; offset += 4) {
-		tmp_dat = readl(arb->base + offset);
-		log_size += sprintf(wp + log_size, "(0x%x)=0x%x ",
-				    offset, tmp_dat);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"(0x%x)=0x%x ", offset, tmp_dat);
 	}
-	log_size += sprintf(wp + log_size, "\n");
+	log_size += snprintf(wp + log_size,  wp_size - log_size,
+				"\n");
 	if (log_size < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	pr_info("[PMIF] %s %s", __func__, wp);
 }
 EXPORT_SYMBOL_GPL(spmi_dump_pmic_acc_vio_reg);
@@ -1470,15 +2130,34 @@ static char *get_pmif_busy_reg_dump(void)
 	start = arb->dbgregs[PMIF_INF_BUSY_STA];
 	end = arb->dbgregs[PMIF_OTHER_BUSY_STA_1];
 
-	log_size += sprintf(wp, "");
+	log_size += snprintf(wp + log_size, wp_size - log_size,
+				"\n[PMIF-0] ");
 	for (offset = start; offset <= end; offset += 4) {
-		tmp_dat = readl(arb->base + offset);
-		log_size += sprintf(wp + log_size, "(0x%x)=0x%x ",
-				    offset, tmp_dat);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"(0x%x)=0x%x ", offset, tmp_dat);
 	}
-	log_size += sprintf(wp + log_size, "\n");
+	if (!IS_ERR_OR_NULL(arb->pmif_base[1])) {
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"\n[PMIF-1] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(0x%x)=0x%x ", offset, tmp_dat);
+		}
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[2])) {
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"\n[PMIF-2] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[2] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(0x%x)=0x%x ", offset, tmp_dat);
+		}
+	}
+	log_size += snprintf(wp + log_size, wp_size - log_size, "\n");
 	if (log_size < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	return wp;
 }
 EXPORT_SYMBOL_GPL(spmi_dump_pmif_busy_reg);
@@ -1493,10 +2172,10 @@ static char *get_pmif_swinf_reg_dump(void)
 	unsigned int req, fsm, en;
 
 	step = arb->dbgregs[PMIF_SWINF_1_ACC] - arb->dbgregs[PMIF_SWINF_0_ACC];
-	log_size += sprintf(wp, "");
+	log_size += snprintf(wp + log_size, wp_size - log_size, "\n[PMIF-M] ");
 	for (swinf = 0; swinf < 4; swinf++) {
 		offset = arb->dbgregs[PMIF_SWINF_0_ACC] + swinf * step;
-		tmp_dat = readl(arb->base + offset);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
 		cmd = (tmp_dat & (0x3 << 30)) >> 30;
 		is_write = (tmp_dat & (0x1 << 29)) >> 29;
 		slvid = (tmp_dat & (0xf << 24)) >> 24;
@@ -1504,13 +2183,17 @@ static char *get_pmif_swinf_reg_dump(void)
 		addr = (tmp_dat & (0xffff << 0)) >> 0;
 
 		offset = arb->dbgregs[PMIF_SWINF_0_WDATA_31_0] + swinf * step;
-		wd_31_0 = readl(arb->base + offset);
+		wd_31_0 = readl(arb->pmif_base[0] + offset);
+		if (!bytecnt)
+			wd_31_0 &= 0xff;
 
 		offset = arb->dbgregs[PMIF_SWINF_0_RDATA_31_0] + swinf * step;
-		rd_31_0 = readl(arb->base + offset);
+		rd_31_0 = readl(arb->pmif_base[0] + offset);
+		if (!bytecnt)
+			rd_31_0 &= 0xff;
 
 		offset = arb->dbgregs[PMIF_SWINF_0_STA] + swinf * step;
-		tmp_dat = readl(arb->base + offset);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
 		err = (tmp_dat & (0x1 << 18)) >> 18;
 		sbusy = (tmp_dat & (0x1 << 17)) >> 17;
 		done = (tmp_dat & (0x1 << 15)) >> 15;
@@ -1522,34 +2205,98 @@ static char *get_pmif_swinf_reg_dump(void)
 		fsm = (tmp_dat & (0x7 << 1)) >> 1;
 		en = (tmp_dat & (0x1 << 0)) >> 0;
 
-		log_size += sprintf(
-			wp + log_size,
+		log_size += snprintf(
+			wp + log_size, wp_size - log_size,
 			"[swinf:%d, cmd:0x%x, is_write:%d, slvid:%d ",
 			swinf, cmd, is_write, slvid);
 		if (is_write) {
-			log_size += sprintf(
-				wp + log_size,
+			log_size += snprintf(
+				wp + log_size, wp_size - log_size,
 				"bytecnt:%d (write addr 0x%x=0x%x)]\n",
 				bytecnt, addr, wd_31_0);
 		} else {
-			log_size += sprintf(
-				wp + log_size,
+			log_size += snprintf(
+				wp + log_size, wp_size - log_size,
 				"bytecnt:%d (read addr 0x%x=0x%x)]\n",
 				bytecnt, addr, rd_31_0);
 		}
-		log_size += sprintf(
-			wp + log_size,
+		log_size += snprintf(
+			wp + log_size, wp_size - log_size,
 			"[err:%d, sbusy:%d, done:%d, qfillcnt:%d ",
 			err, sbusy, done, qfillcnt);
-		log_size += sprintf(
-			wp + log_size,
+		log_size += snprintf(
+			wp + log_size, wp_size - log_size,
 			"qfreecnt:%d, qempty:%d, qfull:%d, req:%d ",
 			qfreecnt, qempty, qfull, req);
-		log_size += sprintf(wp + log_size, "fsm:%d, en:%d]\n", fsm, en);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"fsm:%d, en:%d]\n", fsm, en);
 	}
-	log_size += sprintf(wp + log_size, "\n");
+
+	if (!IS_ERR_OR_NULL(arb->pmif_base[1])) {
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"\n[PMIF-P] ");
+		for (swinf = 0; swinf < 4; swinf++) {
+			offset = arb->dbgregs[PMIF_SWINF_0_ACC] + swinf * step;
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			cmd = (tmp_dat & (0x3 << 30)) >> 30;
+			is_write = (tmp_dat & (0x1 << 29)) >> 29;
+			slvid = (tmp_dat & (0xf << 24)) >> 24;
+			bytecnt = (tmp_dat & (0xf << 16)) >> 16;
+			addr = (tmp_dat & (0xffff << 0)) >> 0;
+
+			offset = arb->dbgregs[PMIF_SWINF_0_WDATA_31_0] + swinf * step;
+			wd_31_0 = readl(arb->pmif_base[1] + offset);
+			if (!bytecnt)
+				wd_31_0 &= 0xff;
+
+			offset = arb->dbgregs[PMIF_SWINF_0_RDATA_31_0] + swinf * step;
+			rd_31_0 = readl(arb->pmif_base[1] + offset);
+			if (!bytecnt)
+				rd_31_0 &= 0xff;
+
+			offset = arb->dbgregs[PMIF_SWINF_0_STA] + swinf * step;
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			err = (tmp_dat & (0x1 << 18)) >> 18;
+			sbusy = (tmp_dat & (0x1 << 17)) >> 17;
+			done = (tmp_dat & (0x1 << 15)) >> 15;
+			qfillcnt = (tmp_dat & (0xf << 11)) >> 11;
+			qfreecnt = (tmp_dat & (0xf << 7)) >> 7;
+			qempty = (tmp_dat & (0x1 << 6)) >> 6;
+			qfull = (tmp_dat & (0x1 << 5)) >> 5;
+			req = (tmp_dat & (0x1 << 4)) >> 4;
+			fsm = (tmp_dat & (0x7 << 1)) >> 1;
+			en = (tmp_dat & (0x1 << 0)) >> 0;
+
+			log_size += snprintf(
+				wp + log_size, wp_size - log_size,
+				"[swinf:%d, cmd:0x%x, is_write:%d, slvid:%d ",
+				swinf, cmd, is_write, slvid);
+			if (is_write) {
+				log_size += snprintf(
+					wp + log_size, wp_size - log_size,
+					"bytecnt:%d (write addr 0x%x=0x%x)]\n",
+					bytecnt, addr, wd_31_0);
+			} else {
+				log_size += snprintf(
+					wp + log_size, wp_size - log_size,
+					"bytecnt:%d (read addr 0x%x=0x%x)]\n",
+					bytecnt, addr, rd_31_0);
+			}
+			log_size += snprintf(
+				wp + log_size, wp_size - log_size,
+				"[err:%d, sbusy:%d, done:%d, qfillcnt:%d ",
+				err, sbusy, done, qfillcnt);
+			log_size += snprintf(
+				wp + log_size, wp_size - log_size,
+				"qfreecnt:%d, qempty:%d, qfull:%d, req:%d ",
+				qfreecnt, qempty, qfull, req);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"fsm:%d, en:%d]\n", fsm, en);
+		}
+	}
+	log_size += snprintf(wp + log_size, wp_size - log_size, "\n");
 	if (log_size < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	return wp;
 }
 
@@ -1561,28 +2308,69 @@ static char *get_spmimst_all_reg_dump(void)
 	int i = 0;
 
 	start = arb->spmimst_regs[SPMI_OP_ST_CTRL];
-	end = arb->spmimst_regs[SPMI_REC4];
+	end = arb->spmimst_regs[SPMI_SLV_F_C_NACK_COUNT];
 
-	log_size += sprintf(wp, "\n[SPMI] ");
+	log_size += snprintf(wp + log_size, wp_size - log_size,
+				"\n[SPMI-0] ");
 	for (offset = start; offset <= end; offset += 4) {
-		tmp_dat = readl(arb->spmimst_base + offset);
-		log_size += sprintf(wp + log_size,
+		tmp_dat = readl(arb->spmimst_base[0] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
 				    "(0x%x)=0x%x ", offset, tmp_dat);
 		i++;
 		if (i % 8 == 0)
-			log_size += sprintf(wp + log_size, "\n[SPMI] ");
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"\n[SPMI-0] ");
 	}
 	if (arb->dbgver != 0x1) {
 		offset = arb->spmimst_regs[SPMI_DEC_DBG];
-		tmp_dat = readl(arb->spmimst_base + offset);
-		log_size += sprintf(wp + log_size, "(0x%x)=0x%x ",
-				offset, tmp_dat);
+		tmp_dat = readl(arb->spmimst_base[0] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"(0x%x)=0x%x ", offset, tmp_dat);
 	}
 	offset = arb->spmimst_regs[SPMI_MST_DBG];
-	tmp_dat = readl(arb->spmimst_base + offset);
-	log_size += sprintf(wp + log_size, "(0x%x)=0x%x\n", offset, tmp_dat);
+	tmp_dat = readl(arb->spmimst_base[0] + offset);
+	log_size += snprintf(wp + log_size, wp_size - log_size,
+				"(0x%x)=0x%x\n", offset, tmp_dat);
+
+	if (!IS_ERR_OR_NULL(arb->spmimst_base[1])) {
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"\n[SPMI-1] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->spmimst_base[1] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+					    "(0x%x)=0x%x ", offset, tmp_dat);
+			i++;
+			if (i % 8 == 0)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"\n[SPMI-1] ");
+		}
+
+		offset = arb->spmimst_regs[SPMI_MST_DBG];
+		tmp_dat = readl(arb->spmimst_base[1] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"(0x%x)=0x%x\n", offset, tmp_dat);
+	}
+
+	if (!IS_ERR_OR_NULL(arb->spmimst_base[2])) {
+		log_size += snprintf(wp + log_size, wp_size - log_size, "\n[SPMI-2] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->spmimst_base[2] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+					    "(0x%x)=0x%x ", offset, tmp_dat);
+			i++;
+			if (i % 8 == 0)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"\n[SPMI-2] ");
+		}
+
+		offset = arb->spmimst_regs[SPMI_MST_DBG];
+		tmp_dat = readl(arb->spmimst_base[2] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"(0x%x)=0x%x\n", offset, tmp_dat);
+	}
+	get_spmi_slvid_nack_cnt(NULL);
 	if (log_size < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	return wp;
 }
 
@@ -1617,20 +2405,54 @@ void spmi_dump_pmif_all_reg(void)
 	start = arb->dbgregs[PMIF_INIT_DONE];
 	end = arb->dbgregs[PMIF_RESERVED_0];
 
-	log_size += sprintf(wp, "");
+	log_size += snprintf(wp + log_size, wp_size - log_size,
+				"\n[PMIF-0] ");
 	for (offset = start; offset <= end; offset += 4) {
-		tmp_dat = readl(arb->base + offset);
-		log_size += sprintf(wp + log_size, "(0x%x)=0x%x ",
-				    offset, tmp_dat);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"(0x%x)=0x%x ", offset, tmp_dat);
 		i++;
 		if (i % 64 == 0) {
-			pr_notice("\n[PMIF] %s", wp);
+			pr_notice("\n[PMIF-0] %s", wp);
 			log_size = 0;
 		} else if (i % 8 == 0)
-			log_size += sprintf(wp + log_size, "\n[PMIF] ");
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"\n[PMIF] ");
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[1])) {
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"\n[PMIF-1] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(0x%x)=0x%x ", offset, tmp_dat);
+			i++;
+			if (i % 64 == 0) {
+				pr_notice("\n[PMIF-1] %s", wp);
+				log_size = 0;
+			} else if (i % 8 == 0)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"\n[PMIF-P] ");
+		}
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[2])) {
+		log_size += snprintf(wp + log_size, wp_size - log_size,
+					"\n[PMIF-2] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[2] + offset);
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+						"(0x%x)=0x%x ", offset, tmp_dat);
+			i++;
+			if (i % 64 == 0) {
+				pr_notice("\n[PMIF-2] %s", wp);
+				log_size = 0;
+			} else if (i % 8 == 0)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"\n[PMIF-P] ");
+		}
 	}
 	if (log_size < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	pr_notice("\n[PMIF] %s", wp);
 }
 EXPORT_SYMBOL_GPL(spmi_dump_pmif_all_reg);
@@ -1644,60 +2466,181 @@ static void spmi_dump_pmif_all_reg_d(struct seq_file *m)
 	start = arb->dbgregs[PMIF_INIT_DONE];
 	end = arb->dbgregs[PMIF_RESERVED_0];
 
+	seq_puts(m, "\n[PMIF-0] ");
 	for (offset = start; offset <= end; offset += 4) {
-		tmp_dat = readl(arb->base + offset);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
 		seq_printf(m, "(0x%x)=0x%x ", offset, tmp_dat);
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[1])) {
+		seq_puts(m, "\n[PMIF-1] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			seq_printf(m, "(0x%x)=0x%x ", offset, tmp_dat);
+		}
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[2])) {
+		seq_puts(m, "\n[PMIF-2] ");
+		for (offset = start; offset <= end; offset += 4) {
+			tmp_dat = readl(arb->pmif_base[2] + offset);
+			seq_printf(m, "(0x%x)=0x%x ", offset, tmp_dat);
+		}
 	}
 	seq_puts(m, "\n");
 }
 
-void spmi_dump_pmif_record_reg(void)
+void spmi_dump_pmif_record_reg(int irq_0, int irq_1, int irq_2)
 {
 	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
-	unsigned int i = 0, step, offset, tmp_dat;
+	unsigned int i = 0, step, offset, tmp_dat, dump = 0;
 	unsigned int chan, cmd, is_write, slvid, bytecnt, addr;
 	unsigned int wd_31_0, log_size = 0;
 
-	/* disable monitor channel 0 before dump */
-	tmp_dat = readl(arb->base + arb->dbgregs[PMIF_MONITOR_CTRL]);
-	writel(tmp_dat & (~BIT(2)), arb->base + arb->dbgregs[PMIF_MONITOR_CTRL]);
+	if ((irq_0 == 0) && (irq_1 == 0) && (irq_2 == 0))
+		dump = 1;
 
-	step = arb->dbgregs[PMIF_MONITOR_RECORD_1_0] -
-		arb->dbgregs[PMIF_MONITOR_RECORD_0_0];
+	if (irq_0 || dump) {
+		/* disable monitor channel 0 before dump */
+		tmp_dat = readl(arb->pmif_base[0] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+		writel(tmp_dat & (~BIT(2)), arb->pmif_base[0] + arb->dbgregs[PMIF_MONITOR_CTRL]);
 
-	log_size += sprintf(wp, "");
-	for (i = 0; i < 32; i++) {
-		offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_0] + i * step;
-		tmp_dat = readl(arb->base + offset);
-		chan = (tmp_dat & (0x1f << 27)) >> 27;
-		cmd = (tmp_dat & (0x3 << 25)) >> 25;
-		is_write = (tmp_dat & (0x1 << 24)) >> 24;
-		slvid = (tmp_dat & (0xf << 20)) >> 20;
-		bytecnt = (tmp_dat & (0xf << 16)) >> 16;
-		addr = (tmp_dat & (0xffff << 0)) >> 0;
+		step = arb->dbgregs[PMIF_MONITOR_RECORD_1_0] -
+			arb->dbgregs[PMIF_MONITOR_RECORD_0_0];
 
-		offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_1] + i * step;
-		wd_31_0 = readl(arb->base + offset);
+		log_size += snprintf(wp + log_size, wp_size - log_size, "");
+		for (i = 0; i < 32; i++) {
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_0] + i * step;
+			tmp_dat = readl(arb->pmif_base[0] + offset);
+			chan = (tmp_dat & (0x1f << 27)) >> 27;
+			cmd = (tmp_dat & (0x3 << 25)) >> 25;
+			is_write = (tmp_dat & (0x1 << 24)) >> 24;
+			slvid = (tmp_dat & (0xf << 20)) >> 20;
+			bytecnt = (tmp_dat & (0xf << 16)) >> 16;
+			addr = (tmp_dat & (0xffff << 0)) >> 0;
 
-		log_size += sprintf(wp + log_size,
-			"[PMIF] (%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, ",
-			i, chan, cmd, is_write, slvid);
-		log_size += sprintf(wp + log_size,
-			"bytecnt:%d, (addr 0x%x=0x%x)]\n",
-			bytecnt, addr, wd_31_0);
-		if ((i + 1) % 8 == 0) {
-			pr_info("\n%s", wp);
-			log_size = 0;
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_1] + i * step;
+			wd_31_0 = readl(arb->pmif_base[0] + offset);
+			if (!bytecnt)
+				wd_31_0 &= 0xff;
+
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+				"[PMIF-0] (%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, bytecnt:%d, ",
+				i, chan, cmd, is_write, slvid, bytecnt);
+			if (is_write)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"(addr 0x%x=0x%x)]\n", addr, wd_31_0);
+			else
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"(addr 0x%x)]\n", addr);
+
+			if ((i + 1) % 8 == 0) {
+				pr_info("\n%s", wp);
+				log_size = 0;
+			}
 		}
+		/* logging mode no need to clear record */
+		if (log_size < 0)
+			pr_notice("snprintf failed\n");
+
+		/* enable monitor channel 0 after dump */
+		tmp_dat = readl(arb->pmif_base[0] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+		writel(tmp_dat | BIT(2), arb->pmif_base[0] + arb->dbgregs[PMIF_MONITOR_CTRL]);
 	}
-	/* logging mode no need to clear record */
-	if (log_size < 0)
-		pr_notice("sprintf failed\n");
 
-	/* enable monitor channel 0 after dump */
-	tmp_dat = readl(arb->base + arb->dbgregs[PMIF_MONITOR_CTRL]);
-	writel(tmp_dat | BIT(2), arb->base + arb->dbgregs[PMIF_MONITOR_CTRL]);
+	if ((!IS_ERR_OR_NULL(arb->pmif_base[1])) && (irq_1 || dump)) {
+		/* disable monitor channel 0 before dump */
+		tmp_dat = readl(arb->pmif_base[1] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+		writel(tmp_dat & (~BIT(2)), arb->pmif_base[1] + arb->dbgregs[PMIF_MONITOR_CTRL]);
 
+		step = arb->dbgregs[PMIF_MONITOR_RECORD_1_0] -
+			arb->dbgregs[PMIF_MONITOR_RECORD_0_0];
+
+		log_size += snprintf(wp + log_size, wp_size - log_size, "");
+		for (i = 0; i < 32; i++) {
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_0] + i * step;
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			chan = (tmp_dat & (0x1f << 27)) >> 27;
+			cmd = (tmp_dat & (0x3 << 25)) >> 25;
+			is_write = (tmp_dat & (0x1 << 24)) >> 24;
+			slvid = (tmp_dat & (0xf << 20)) >> 20;
+			bytecnt = (tmp_dat & (0xf << 16)) >> 16;
+			addr = (tmp_dat & (0xffff << 0)) >> 0;
+
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_1] + i * step;
+			wd_31_0 = readl(arb->pmif_base[1] + offset);
+			if (!bytecnt)
+				wd_31_0 &= 0xff;
+
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+				"[PMIF-1] (%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, bytecnt:%d, ",
+				i, chan, cmd, is_write, slvid, bytecnt);
+			if (is_write)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"(addr 0x%x=0x%x)]\n", addr, wd_31_0);
+			else
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"(addr 0x%x)]\n", addr);
+
+			if ((i + 1) % 8 == 0) {
+				pr_info("\n%s", wp);
+				log_size = 0;
+			}
+		}
+		/* logging mode no need to clear record */
+		if (log_size < 0)
+			pr_notice("snprintf failed\n");
+
+		/* enable monitor channel 0 after dump */
+		tmp_dat = readl(arb->pmif_base[1] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+		writel(tmp_dat | BIT(2), arb->pmif_base[1] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+	}
+
+	if ((!IS_ERR_OR_NULL(arb->pmif_base[2])) && (irq_2 || dump)) {
+		/* disable monitor channel 0 before dump */
+		tmp_dat = readl(arb->pmif_base[2] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+		writel(tmp_dat & (~BIT(2)), arb->pmif_base[2] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+
+		step = arb->dbgregs[PMIF_MONITOR_RECORD_1_0] -
+			arb->dbgregs[PMIF_MONITOR_RECORD_0_0];
+
+		log_size += snprintf(wp + log_size, wp_size - log_size, "");
+		for (i = 0; i < 32; i++) {
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_0] + i * step;
+			tmp_dat = readl(arb->pmif_base[2] + offset);
+			chan = (tmp_dat & (0x1f << 27)) >> 27;
+			cmd = (tmp_dat & (0x3 << 25)) >> 25;
+			is_write = (tmp_dat & (0x1 << 24)) >> 24;
+			slvid = (tmp_dat & (0xf << 20)) >> 20;
+			bytecnt = (tmp_dat & (0xf << 16)) >> 16;
+			addr = (tmp_dat & (0xffff << 0)) >> 0;
+
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_1] + i * step;
+			wd_31_0 = readl(arb->pmif_base[2] + offset);
+			if (!bytecnt)
+				wd_31_0 &= 0xff;
+
+			log_size += snprintf(wp + log_size, wp_size - log_size,
+				"[PMIF-2] (%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, bytecnt:%d, ",
+				i, chan, cmd, is_write, slvid, bytecnt);
+			if (is_write)
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"(addr 0x%x=0x%x)]\n", addr, wd_31_0);
+			else
+				log_size += snprintf(wp + log_size, wp_size - log_size,
+							"(addr 0x%x)]\n", addr);
+
+			if ((i + 1) % 8 == 0) {
+				pr_info("\n%s", wp);
+				log_size = 0;
+			}
+		}
+		/* logging mode no need to clear record */
+		if (log_size < 0)
+			pr_notice("snprintf failed\n");
+
+		/* enable monitor channel 0 after dump */
+		tmp_dat = readl(arb->pmif_base[2] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+		writel(tmp_dat | BIT(2), arb->pmif_base[2] + arb->dbgregs[PMIF_MONITOR_CTRL]);
+	}
 }
 EXPORT_SYMBOL_GPL(spmi_dump_pmif_record_reg);
 
@@ -1711,9 +2654,10 @@ static void spmi_dump_pmif_record_reg_d(struct seq_file *m)
 	step = arb->dbgregs[PMIF_MONITOR_RECORD_1_0] -
 		arb->dbgregs[PMIF_MONITOR_RECORD_0_0];
 
+	seq_puts(m, "\n[PMIF-0] ");
 	for (i = 0; i < 32; i++) {
 		offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_0] + i * step;
-		tmp_dat = readl(arb->base + offset);
+		tmp_dat = readl(arb->pmif_base[0] + offset);
 		chan = (tmp_dat & (0x1f << 27)) >> 27;
 		cmd = (tmp_dat & (0x3 << 25)) >> 25;
 		is_write = (tmp_dat & (0x1 << 24)) >> 24;
@@ -1722,12 +2666,66 @@ static void spmi_dump_pmif_record_reg_d(struct seq_file *m)
 		addr = (tmp_dat & (0xffff << 0)) >> 0;
 
 		offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_1] + i * step;
-		wd_31_0 = readl(arb->base + offset);
+		wd_31_0 = readl(arb->pmif_base[0] + offset);
+		if (!bytecnt)
+			wd_31_0 &= 0xff;
 
-		seq_printf(m, "(%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, ",
-			   i, chan, cmd, is_write, slvid);
-		seq_printf(m, "bytecnt:%d, (addr 0x%x=0x%x)]\n",
-			   bytecnt, addr, wd_31_0);
+		seq_printf(m, "(%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, bytecnt:%d, ",
+			   i, chan, cmd, is_write, slvid, bytecnt);
+		if (is_write)
+			seq_printf(m, "(addr 0x%x=0x%x)]\n", addr, wd_31_0);
+		else
+			seq_printf(m, "(addr 0x%x)]\n", addr);
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[1])) {
+		seq_puts(m, "\n[PMIF-1] ");
+		for (i = 0; i < 32; i++) {
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_0] + i * step;
+			tmp_dat = readl(arb->pmif_base[1] + offset);
+			chan = (tmp_dat & (0x1f << 27)) >> 27;
+			cmd = (tmp_dat & (0x3 << 25)) >> 25;
+			is_write = (tmp_dat & (0x1 << 24)) >> 24;
+			slvid = (tmp_dat & (0xf << 20)) >> 20;
+			bytecnt = (tmp_dat & (0xf << 16)) >> 16;
+			addr = (tmp_dat & (0xffff << 0)) >> 0;
+
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_1] + i * step;
+			wd_31_0 = readl(arb->pmif_base[1] + offset);
+			if (!bytecnt)
+				wd_31_0 &= 0xff;
+
+			seq_printf(m, "(%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, bytecnt:%d, ",
+				   i, chan, cmd, is_write, slvid, bytecnt);
+			if (is_write)
+				seq_printf(m, "(addr 0x%x=0x%x)]\n", addr, wd_31_0);
+			else
+				seq_printf(m, "(addr 0x%x)]\n", addr);
+		}
+	}
+	if (!IS_ERR_OR_NULL(arb->pmif_base[2])) {
+		seq_puts(m, "\n[PMIF-2] ");
+		for (i = 0; i < 32; i++) {
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_0] + i * step;
+			tmp_dat = readl(arb->pmif_base[2] + offset);
+			chan = (tmp_dat & (0x1f << 27)) >> 27;
+			cmd = (tmp_dat & (0x3 << 25)) >> 25;
+			is_write = (tmp_dat & (0x1 << 24)) >> 24;
+			slvid = (tmp_dat & (0xf << 20)) >> 20;
+			bytecnt = (tmp_dat & (0xf << 16)) >> 16;
+			addr = (tmp_dat & (0xffff << 0)) >> 0;
+
+			offset = arb->dbgregs[PMIF_MONITOR_RECORD_0_1] + i * step;
+			wd_31_0 = readl(arb->pmif_base[2] + offset);
+			if (!bytecnt)
+				wd_31_0 &= 0xff;
+
+			seq_printf(m, "(%d)[chan:%d, cmd:0x%x, rw:0x%x, slvid:%d, bytecnt:%d, ",
+				   i, chan, cmd, is_write, slvid, bytecnt);
+			if (is_write)
+				seq_printf(m, "(addr 0x%x=0x%x)]\n", addr, wd_31_0);
+			else
+				seq_printf(m, "(addr 0x%x)]\n", addr);
+		}
 	}
 	/* logging mode no need to clear record */
 }
@@ -1763,6 +2761,7 @@ static int proc_dump_pmif_busy_reg_open(struct inode *inode, struct file *file)
 static const struct file_operations dump_pmif_busy_reg_proc_fops = {
 	.open = proc_dump_pmif_busy_reg_open,
 	.read = seq_read,
+	.release = single_release,
 };
 
 /*
@@ -1786,6 +2785,7 @@ static int proc_dump_pmif_swinf_open(struct inode *inode, struct file *file)
 static const struct file_operations dump_pmif_swinf_proc_fops = {
 	.open = proc_dump_pmif_swinf_open,
 	.read = seq_read,
+	.release = single_release,
 };
 
 /*
@@ -1808,6 +2808,7 @@ static int proc_dump_pmif_all_reg_open(struct inode *inode, struct file *file)
 static const struct file_operations dump_pmif_all_reg_proc_fops = {
 	.open = proc_dump_pmif_all_reg_open,
 	.read = seq_read,
+	.release = single_release,
 };
 
 /*
@@ -1816,8 +2817,7 @@ static const struct file_operations dump_pmif_all_reg_proc_fops = {
 static int proc_dump_pmif_record_reg_show(struct seq_file *m, void *v)
 {
 	seq_puts(m, "********** PMIF dump record register**********\n");
-	seq_puts(m, "*swinf:8=MD,swinf:9:GZ,swinf:10:AP,swinf:11:TF-A\n");
-	spmi_dump_pmif_record_reg();
+	spmi_dump_pmif_record_reg(0, 0, 0);
 	spmi_dump_pmif_record_reg_d(m);
 
 	return 0;
@@ -1832,6 +2832,7 @@ static int proc_dump_pmif_record_reg_open(struct inode *inode,
 static const struct file_operations dump_pmif_record_reg_proc_fops = {
 	.open = proc_dump_pmif_record_reg_open,
 	.read = seq_read,
+	.release = single_release,
 };
 
 /*
@@ -1855,133 +2856,11 @@ static int proc_dump_spmimst_all_reg_open(struct inode *inode,
 static const struct file_operations dump_spmimst_all_reg_proc_fops = {
 	.open = proc_dump_spmimst_all_reg_open,
 	.read = seq_read,
-};
-
-static u32 gpmif_of;
-static u32 gpmif_val;
-static ssize_t pmif_access_show(struct device_driver *ddri, char *buf)
-{
-	int ret = 0;
-
-	if (buf == NULL) {
-		pr_notice("[%s] *buf is NULL!\n",  __func__);
-		return -EINVAL;
-	}
-	ret = sprintf(buf, "[%s] [0x%x]=0x%x\n", __func__, gpmif_of, gpmif_val);
-	if (ret < 0)
-		pr_notice("sprintf failed\n");
-
-	return strlen(buf);
-}
-static ssize_t pmif_access_store(struct device_driver *ddri,
-	const char *buf, size_t count)
-{
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
-	int ret = 0;
-	u32 offset = 0;
-	u32 value = 0;
-
-	pr_info("[%s]\n", __func__);
-	if (buf != NULL && count != 0) {
-		pr_info("[%s] size is %d, buf is %s\n",
-			__func__, (int)count, buf);
-
-		if (strlen(buf) < 3) {
-			pr_notice("%s() Invalid input!!\n", __func__);
-			return -EINVAL;
-		}
-
-		ret = sscanf(buf, "0x%x 0x%x", &offset, &value);
-		if (ret < 0)
-			return ret;
-		if (offset % 4 != 0) {
-			pr_notice("%s() Invalid offset!\n", __func__);
-			return -EINVAL;
-		}
-
-		if (ret == 2) {
-			if (offset > arb->dbgregs[PMIF_SWINF_3_STA]) {
-				pr_notice("%s() Illegal offset[0x%x]!!\n",
-					__func__, offset);
-			} else {
-				pr_info("%s() set offset[0x%x]=0x%x\n",
-					__func__, arb->base + offset, value);
-				writel(value, arb->base + offset);
-			}
-		}
-
-		gpmif_of = offset;
-		gpmif_val = readl(arb->base + offset);
-	}
-	return count;
-}
-static u32 gspmi_of;
-static u32 gspmi_val;
-static ssize_t spmi_access_show(struct device_driver *ddri, char *buf)
-{
-	int ret = 0;
-
-	if (buf == NULL) {
-		pr_notice("[%s] *buf is NULL!\n",  __func__);
-		return -EINVAL;
-	}
-	ret = sprintf(buf, "[%s] [0x%x]=0x%x\n", __func__, gspmi_of, gspmi_val);
-	if (ret < 0)
-		pr_notice("sprintf failed\n");
-
-	return strlen(buf);
-}
-static ssize_t spmi_access_store(struct device_driver *ddri,
-	const char *buf, size_t count)
-{
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
-	int ret = 0;
-	u32 offset = 0;
-	u32 value = 0;
-
-	pr_info("[%s]\n", __func__);
-	if (buf != NULL && count != 0) {
-		pr_info("[%s] size is %d, buf is %s\n",
-			__func__, (int)count, buf);
-
-		if (strlen(buf) < 3) {
-			pr_notice("%s() Invalid input!!\n", __func__);
-			return -EINVAL;
-		}
-
-		ret = sscanf(buf, "0x%x 0x%x", &offset, &value);
-		if (ret < 0)
-			return ret;
-
-		if (value) {
-			if (offset > arb->spmimst_regs[SPMI_MST_DBG]) {
-				pr_notice("%s() Illegal offset[0x%x]!!\n",
-					__func__, offset);
-			} else {
-				pr_info("%s() set offset[0x%x]=0x%x\n",
-					__func__, arb->spmimst_base + offset,
-					value);
-				writel(value, arb->spmimst_base + offset);
-			}
-		}
-
-		gspmi_of = offset;
-		gspmi_val = readl(arb->spmimst_base + offset);
-	}
-	return count;
-}
-static DRIVER_ATTR_RW(pmif_access);
-static DRIVER_ATTR_RW(spmi_access);
-
-static struct driver_attribute *spmi_pmif_attr_list[] = {
-	&driver_attr_pmif_access,
-	&driver_attr_spmi_access,
+	.release = single_release,
 };
 
 int spmi_pmif_create_attr(struct device_driver *driver)
 {
-	int idx, err;
-	int num = ARRAY_SIZE(spmi_pmif_attr_list);
 	struct dentry *mtk_spmi_dir;
 
 	mtk_spmi_dir = debugfs_create_dir("mtk_spmi", NULL);
@@ -2010,18 +2889,68 @@ int spmi_pmif_create_attr(struct device_driver *driver)
 	if (driver == NULL)
 		return -EINVAL;
 
-	/* /sys/bus/platform/drivers/spmi-mtk/ */
-	for (idx = 0; idx < num; idx++) {
-		err = driver_create_file(driver, spmi_pmif_attr_list[idx]);
-		if (err) {
-			pr_notice("%s() driver_create_file %s err:%d\n",
-			__func__, spmi_pmif_attr_list[idx]->attr.name, err);
-			break;
-		}
-	}
-	return err;
+	return 0;
 }
 EXPORT_SYMBOL_GPL(spmi_pmif_create_attr);
+
+void spmi_slvid_nack_cnt_add(unsigned int nack_m, unsigned int nack_p)
+{
+	(nack_m != 0) ? slvid_nack_cnt[((nack_m & 0x0f00)>>8)]++ :
+		slvid_nack_cnt[((nack_p & 0x0f00)>>8)]++;
+}
+EXPORT_SYMBOL_GPL(spmi_slvid_nack_cnt_add);
+
+void get_spmi_slvid_nack_cnt(unsigned int *buf)
+{
+	int i = 0;
+	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	unsigned int offset = 0, rdata_soc = 0;
+
+	/* Version number */
+	slvid_nack_cnt[0] = 0;
+
+	/* Fill in SPMI-M NACK count */
+	for (i = 0; i < slvid_cnt; i++) {
+		/* Read HW NACK counter register */
+		offset = arb->spmimst_regs[SPMI_SLV_3_0_NACK_COUNT] + (i/4)*0x4;
+		rdata_soc = readl(arb->spmimst_base[0] + offset);
+		/* Add to accumulation array */
+		slvid_nack_cnt[i + 1] += (rdata_soc >> ((i % 4)*8)) & 0xFF;
+		/* Clear HW NACK count */
+		if (i % 4 == 3)
+			writel(0xFFFFFFFF, arb->spmimst_base[0] + offset);
+	}
+
+	/* Fill in SPMI-P NACK count */
+	for (i = 0; i < slvid_cnt; i++) {
+		/* Read HW NACK counter register */
+		offset = arb->spmimst_regs[SPMI_SLV_3_0_NACK_COUNT] + (i / 4) * 0x4;
+		rdata_soc = readl(arb->spmimst_base[1] + offset);
+		/* Add to accumulation array */
+		slvid_nack_cnt[i + slvid_cnt + 1] += (rdata_soc >> ((i % 4) * 8)) & 0xFF;
+		/* Clear HW NACK count */
+		if (i % 4 == 3)
+			writel(0xFFFFFFFF, arb->spmimst_base[1] + offset);
+	}
+
+	if (buf != NULL) {
+		memcpy(buf, slvid_nack_cnt, spmi_nack_idx_cnt*sizeof(unsigned int));
+	} else {
+		/* Dump accumulated NACK count */
+		pr_notice("[SPMI] HW NACK count Version: %d\n", slvid_nack_cnt[0]);
+		for (i = 1; i < slvid_cnt + 1; i++) {
+			if (slvid_nack_cnt[i] != 0)
+				pr_notice("[SPMI-M] SLVID: %d, NACK Count: %d\n",
+							i - 1, slvid_nack_cnt[i]);
+		}
+		for (i = slvid_cnt + 1; i < spmi_nack_idx_cnt; i++) {
+			if (slvid_nack_cnt[i] != 0)
+				pr_notice("[SPMI-P] SLVID: %d, NACK Count: %d\n",
+							i - 1 - slvid_cnt, slvid_nack_cnt[i]);
+		}
+	}
+}
+EXPORT_SYMBOL_GPL(get_spmi_slvid_nack_cnt);
 
 int spmi_pmif_dbg_init(struct spmi_controller *ctrl)
 {
@@ -2029,6 +2958,7 @@ int spmi_pmif_dbg_init(struct spmi_controller *ctrl)
 
 	dbg_ctrl = ctrl;
 	wp = d_log_buf;
+	wp_size = sizeof(d_log_buf);
 	if (of_device_is_compatible(ctrl->dev.parent->of_node,
 				    "mediatek,mt6893-spmi")) {
 		arb->dbgregs = mt6885_pmif_dbg_regs;
@@ -2058,13 +2988,53 @@ int spmi_pmif_dbg_init(struct spmi_controller *ctrl)
 		arb->dbgregs = mt6833_pmif_dbg_regs;
 		arb->dbgver = 3;
 	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6858-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 4;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6878-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 4;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6881-spmi")) {
+		arb->dbgregs = mt6881_pmif_dbg_regs;
+		arb->dbgver = 5;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6886-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 3;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
 				    "mediatek,mt6895-spmi")) {
 		arb->dbgregs = mt6833_pmif_dbg_regs;
 		arb->dbgver = 3;
 	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6897-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 3;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6899-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 4;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
 				    "mediatek,mt6983-spmi")) {
 		arb->dbgregs = mt6833_pmif_dbg_regs;
 		arb->dbgver = 3;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6985-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 3;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6989-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 4;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6991-spmi")) {
+		arb->dbgregs = mt6833_pmif_dbg_regs;
+		arb->dbgver = 4;
+	} else if (of_device_is_compatible(ctrl->dev.parent->of_node,
+				    "mediatek,mt6993-spmi")) {
+		arb->dbgregs = mt6993_pmif_dbg_regs;
+		arb->dbgver = 5;
 	} else {
 		arb->dbgregs = mt6xxx_pmif_dbg_regs;
 		arb->dbgver = 1;

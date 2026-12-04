@@ -17,6 +17,8 @@ MTK_GPU_DVFS_TYPE_ITEM(TIMERBASED) \
 MTK_GPU_DVFS_TYPE_ITEM(FASTDVFS) \
 MTK_GPU_DVFS_TYPE_ITEM(TOUCHBOOST) \
 MTK_GPU_DVFS_TYPE_ITEM(THERMAL) \
+MTK_GPU_DVFS_TYPE_ITEM(SKIPFALLBACK) \
+MTK_GPU_DVFS_TYPE_ITEM(IDLE) \
 MTK_GPU_DVFS_TYPE_ITEM(CUSTOMIZATION)}
 
 enum MTK_GPU_DVFS_TYPE
@@ -43,9 +45,11 @@ extern "C"
 
 /* unit: x bytes */
 bool mtk_get_gpu_memory_usage(unsigned int *pMemUsage);
+bool mtk_get_gpu_memory_pool(size_t *pMemPool);
 
 /* unit: 0~100 % */
 bool mtk_get_gpu_loading(unsigned int *pLoading);
+bool mtk_get_gpu_loading_avg(unsigned int *pLoading);
 bool mtk_get_gpu_block(unsigned int *pBlock);
 bool mtk_get_gpu_idle(unsigned int *pIlde);
 bool mtk_set_bottom_gpu_freq(unsigned int ui32FreqLevel);
@@ -78,10 +82,13 @@ bool mtk_timer_base_dvfs_margin(int i32MarginValue);
 bool mtk_get_timer_base_dvfs_margin(int *pi32MaginValue);
 bool mtk_dvfs_loading_mode(int i32LoadingMode);
 bool mtk_get_dvfs_loading_mode(unsigned int *pui32LoadingMode);
+bool mtk_dvfs_workload_mode(int i32WorkloadMode);
+bool mtk_get_dvfs_workload_mode(unsigned int *pui32WorkloadMode);
 bool mtk_set_fastdvfs_mode(unsigned int u32Mode);
-bool mtk_get_fastdvfs_mode(unsigned int *pui32Mode);
+bool mtk_get_fastdvfs_mode(void *ipi_data);
 bool mtk_set_gpu_idle(unsigned int val);
-
+bool mtk_adaptive_power_notify(void);
+bool mtk_get_system_timer(u64 *psys_timer);
 
 /* GPU PMU should be implemented by GPU IP-dep code */
 struct GPU_PMU {

@@ -11,22 +11,16 @@
 #include "ccci_fsm.h"
 #include "ccci_hif.h"
 #include "ccci_modem.h"
+#include "ccmni.h"
 
-//#if (MD_GENERATION >= 6295)
 #define MAX_TXQ_NUM 16
 #define MAX_RXQ_NUM 16
-//#else
-//#define MAX_TXQ_NUM 8
-//#define MAX_RXQ_NUM 8
-//#endif
 
 #define PACKET_HISTORY_DEPTH 16	/* must be power of 2 */
 
 extern void *ccci_hif[CCCI_HIF_NUM];
 extern struct ccci_hif_ops *ccci_hif_op[CCCI_HIF_NUM];
-#if IS_ENABLED(CONFIG_MTK_NET_RPS)
 extern void set_ccmni_rps(unsigned long value);
-#endif
 
 struct ccci_log {
 	struct ccci_header msg;
@@ -36,33 +30,24 @@ struct ccci_log {
 
 struct ccci_hif_traffic {
 #if PACKET_HISTORY_DEPTH
-		struct ccci_log tx_history[MAX_TXQ_NUM][PACKET_HISTORY_DEPTH];
-		struct ccci_log rx_history[MAX_RXQ_NUM][PACKET_HISTORY_DEPTH];
-		int tx_history_ptr[MAX_TXQ_NUM];
-		int rx_history_ptr[MAX_RXQ_NUM];
+	struct ccci_log tx_history[MAX_TXQ_NUM][PACKET_HISTORY_DEPTH];
+	struct ccci_log rx_history[MAX_RXQ_NUM][PACKET_HISTORY_DEPTH];
+	int tx_history_ptr[MAX_TXQ_NUM];
+	int rx_history_ptr[MAX_RXQ_NUM];
 #endif
-		unsigned long logic_ch_pkt_cnt[CCCI_MAX_CH_NUM];
-		unsigned long logic_ch_pkt_pre_cnt[CCCI_MAX_CH_NUM];
-		short seq_nums[2][CCCI_MAX_CH_NUM];
+	unsigned long logic_ch_pkt_cnt[CCCI_MAX_CH_NUM];
+	unsigned long logic_ch_pkt_pre_cnt[CCCI_MAX_CH_NUM];
+	short seq_nums[2][CCCI_MAX_CH_NUM];
 
-		unsigned long long latest_isr_time;
-		unsigned long long latest_q_rx_isr_time[MAX_RXQ_NUM];
-		unsigned long long latest_q_rx_time[MAX_RXQ_NUM];
-#ifdef DPMAIF_DEBUG_LOG
-		unsigned long long isr_time_bak;
-		unsigned long long rx_done_isr_cnt[MAX_RXQ_NUM];
-		unsigned long long rx_other_isr_cnt[MAX_RXQ_NUM];
-		unsigned long long rx_full_cnt;
-		unsigned long long rx_tasket_cnt;
-		unsigned long long tx_done_isr_cnt[MAX_TXQ_NUM];
-		unsigned long long tx_other_isr_cnt[MAX_TXQ_NUM];
-#endif
-		unsigned long long isr_cnt;
+	unsigned long long latest_isr_time;
+	unsigned long long latest_q_rx_isr_time[MAX_RXQ_NUM];
+	unsigned long long latest_q_rx_time[MAX_RXQ_NUM];
+	unsigned long long isr_cnt;
 #ifdef DEBUG_FOR_CCB
-		unsigned long long latest_ccb_isr_time;
-		unsigned int last_ccif_r_ch;
+	unsigned long long latest_ccb_isr_time;
+	unsigned int last_ccif_r_ch;
 #endif
-		struct work_struct traffic_work_struct;
+	struct work_struct traffic_work_struct;
 };
 
 
@@ -82,7 +67,7 @@ struct ccci_hif_ops {
 	int (*suspend)(unsigned char hif_id);
 	int (*resume)(unsigned char hif_id);
 
-	int (*init)(unsigned char md_id, unsigned int hif_flag);
+	int (*init)(unsigned int hif_flag);
 	int (*late_init)(unsigned char hif_id);
 	int (*start)(unsigned char hif_id);
 	int (*pre_stop)(unsigned char hif_id);
@@ -97,9 +82,8 @@ struct ccci_hif_ops {
 	int (*all_q_reset)(unsigned char hif_id);
 	int (*clear_all_queue)(unsigned char hif_id, enum DIRECTION dir);
 	int (*clear)(unsigned char hif_id);
-	void (*set_clk_cg)(unsigned char md_id, unsigned int on);
-	void (*hw_reset)(unsigned char md_id);
-	int (*empty_query)(int qno);
+	void (*set_clk_cg)(unsigned int on);
+	void (*hw_reset)(void);
 };
 
 enum RX_COLLECT_RESULT {
@@ -109,31 +93,17 @@ enum RX_COLLECT_RESULT {
 	ERROR_STOP,
 };
 
-void ccci_md_dump_log_history(unsigned char md_id,
-		struct ccci_hif_traffic *tinfo, int dump_multi_rec,
-		int tx_queue_num, int rx_queue_num);
+void ccci_md_dump_log_history(
+	struct ccci_hif_traffic *tinfo, int dump_multi_rec,
+	int tx_queue_num, int rx_queue_num);
 void ccci_md_add_log_history(struct ccci_hif_traffic *tinfo,
-		enum DIRECTION dir, int queue_index,
-		struct ccci_header *msg, int is_dropped);
+	enum DIRECTION dir, int queue_index,
+	struct ccci_header *msg, int is_dropped);
 
-#ifndef CCCI_KMODULE_ENABLE
-static inline void *ccci_hif_get_by_id(unsigned char hif_id)
-{
-	if (hif_id >= CCCI_HIF_NUM) {
-		CCCI_ERROR_LOG(-1, CORE,
-		"%s  hif_id = %u\n", __func__, hif_id);
-		return NULL;
-	} else
-		return ccci_hif[hif_id];
-}
-#else
-extern void *ccci_hif_get_by_id(unsigned char hif_id);
-#endif
-
-static inline void ccci_hif_queue_status_notify(int md_id, int hif_id,
+static inline void ccci_hif_queue_status_notify(int hif_id,
 	int qno, int dir, int state)
 {
-	return ccci_port_queue_status_notify(md_id, hif_id, qno,
+	return ccci_port_queue_status_notify(hif_id, qno,
 		dir, state);
 }
 
@@ -155,13 +125,12 @@ static inline void ccci_reset_seq_num(struct ccci_hif_traffic *traffic_info)
  * so it's safe we call this function in hardware
  * queue's lock protection
  */
-static inline void ccci_md_inc_tx_seq_num(unsigned char md_id,
+static inline void ccci_md_inc_tx_seq_num(
 	struct ccci_hif_traffic *traffic_info,
 	struct ccci_header *ccci_h)
 {
-	if (ccci_h->channel >= ARRAY_SIZE(traffic_info->seq_nums[OUT])
-		|| ccci_h->channel < 0) {
-		CCCI_NORMAL_LOG(md_id, CORE,
+	if (ccci_h->channel >= ARRAY_SIZE(traffic_info->seq_nums[OUT])) {
+		CCCI_NORMAL_LOG(0, CORE,
 			"ignore seq inc on channel %x\n",
 			*(((u32 *) ccci_h) + 2));
 		return;		/* for force assert channel, etc. */
@@ -177,21 +146,21 @@ static inline void ccci_md_inc_tx_seq_num(unsigned char md_id,
 	 */
 	if ((ccci_h->channel == CCCI_RPC_TX
 		|| ccci_h->channel == CCCI_FS_TX)
-		&& ccci_fsm_get_md_state(md_id) != BOOT_WAITING_FOR_HS2)
+		&& ccci_fsm_get_md_state() != BOOT_WAITING_FOR_HS2)
 		ccci_h->assert_bit = 0;
 }
 
 static inline void ccci_channel_update_packet_counter(
 	unsigned long *logic_ch_pkt_cnt, struct ccci_header *ccci_h)
 {
-	if ((ccci_h->channel & 0xFF) < CCCI_MAX_CH_NUM)
+	if (ccci_h->channel < CCCI_MAX_CH_NUM)
 		logic_ch_pkt_cnt[ccci_h->channel]++;
 }
 
 static inline void ccci_channel_dump_packet_counter(
-	unsigned char md_id, struct ccci_hif_traffic *traffic_info)
+	struct ccci_hif_traffic *traffic_info)
 {
-	CCCI_REPEAT_LOG(md_id, CORE,
+	CCCI_REPEAT_LOG(0, CORE,
 	"traffic(ch): tx:[%d]%ld, [%d]%ld, [%d]%ld rx:[%d]%ld, [%d]%ld, [%d]%ld\n",
 	CCCI_PCM_TX, traffic_info->logic_ch_pkt_cnt[CCCI_PCM_TX],
 	CCCI_UART2_TX, traffic_info->logic_ch_pkt_cnt[CCCI_UART2_TX],
@@ -199,7 +168,7 @@ static inline void ccci_channel_dump_packet_counter(
 	CCCI_PCM_RX, traffic_info->logic_ch_pkt_cnt[CCCI_PCM_RX],
 	CCCI_UART2_RX, traffic_info->logic_ch_pkt_cnt[CCCI_UART2_RX],
 	CCCI_FS_RX, traffic_info->logic_ch_pkt_cnt[CCCI_FS_RX]);
-	CCCI_REPEAT_LOG(md_id, CORE,
+	CCCI_REPEAT_LOG(0, CORE,
 	"traffic(net): tx: [%d]%ld %ld, [%d]%ld %ld, [%d]%ld %ld, rx:[%d]%ld, [%d]%ld, [%d]%ld\n",
 	CCCI_CCMNI1_TX, traffic_info->logic_ch_pkt_pre_cnt[CCCI_CCMNI1_TX],
 	traffic_info->logic_ch_pkt_cnt[CCCI_CCMNI1_TX],

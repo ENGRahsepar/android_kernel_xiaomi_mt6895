@@ -50,9 +50,9 @@ static void mdw_ap_sc_print(struct mdw_ap_sc *sc)
 	mdw_cmd_debug(" num_cmdbufs = %u\n", sc->hdr->info->num_cmdbufs);
 	mdw_cmd_debug(" driver_time = %u\n", sc->hdr->info->driver_time);
 	mdw_cmd_debug(" ip time = %u\n", sc->hdr->info->ip_time);
-	mdw_cmd_debug(" runtime = %u\n", sc->runtime);
-	mdw_cmd_debug(" deadline = %u\n", sc->deadline);
-	mdw_cmd_debug(" period = %u\n", sc->period);
+	mdw_cmd_debug(" runtime = %llu\n", sc->runtime);
+	mdw_cmd_debug(" deadline = %llu\n", sc->deadline);
+	mdw_cmd_debug(" period = %llu\n", sc->period);
 	mdw_cmd_debug("-------------------------\n");
 }
 
@@ -195,8 +195,7 @@ free_ac:
 	kfree(ac);
 	ac = NULL;
 out:
-	mdw_trace_end("ap cmd create|c(0x%llx) num_subcmds(%u)",
-		c->kid, c->num_subcmds);
+	mdw_trace_end();
 	return ac;
 }
 
@@ -223,7 +222,6 @@ int mdw_ap_cmd_exec(struct mdw_cmd *c)
 	struct mdw_ap_sc *sc = NULL;
 	int ret = 0;
 
-	mutex_lock(&c->mtx);
 	ac = mdw_ap_cmd_create(c);
 	if (!ac) {
 		ret = -ENOMEM;
@@ -243,7 +241,6 @@ int mdw_ap_cmd_exec(struct mdw_cmd *c)
 	mdw_flw_debug("cmd(0x%llx) parse done\n", ac->c->kid);
 
 out:
-	mutex_unlock(&c->mtx);
 	return ret;
 }
 

@@ -14,10 +14,10 @@
 
 #define AFE_AGENT_SET_OFFSET 4
 #define AFE_AGENT_CLR_OFFSET 8
-
 /* don't use this directly if not necessary */
 static struct mtk_base_afe *local_scp_ultra_afe;
 static void *ipi_recv_private;
+bool ultra_sema_support;
 
 int ultra_set_dsp_afe(struct mtk_base_afe *afe)
 {
@@ -73,32 +73,35 @@ void set_afe_dl_irq_target(int scp_enable)
 		&afe->memif[scp_ultra->ultra_mem.ultra_dl_memif_id];
 	struct mtk_base_afe_irq *irqs = &afe->irqs[memif->irq_usage];
 	const struct mtk_base_irq_data *irq_data = irqs->irq_data;
-
+	unsigned int mcu_en = 0;
+	unsigned int mcu_scp_en = 0;
 	if (scp_enable) {
 		regmap_update_bits(afe->regmap,
-				irq_data->irq_ap_en_reg,
-				0x1 << irq_data->irq_ap_en_shift,
-				0x0);
+				   irq_data->irq_ap_en_reg,
+				   0x1 << irq_data->id,
+				   0x0);
 		regmap_update_bits(afe->regmap,
-				irq_data->irq_scp_en_reg,
-				0x1 << irq_data->irq_scp_en_shift,
-				0x1 << irq_data->irq_scp_en_shift);
+				   irq_data->irq_scp_en_reg,
+				   0x1 << irq_data->irq_scp_en_shift,
+				   0x1 << irq_data->irq_scp_en_shift);
 	} else {
 		regmap_update_bits(afe->regmap,
-				irq_data->irq_scp_en_reg,
-				0x1 << irq_data->irq_scp_en_shift,
-				0);
+				   irq_data->irq_scp_en_reg,
+				   0x1 << irq_data->irq_scp_en_shift,
+				   0);
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_ap_en_reg,
-				   0x1 << irq_data->irq_ap_en_shift,
-				   0x1 << irq_data->irq_ap_en_shift);
+				   0x1 << irq_data->id,
+				   0x1 << irq_data->id);
 	}
-	pr_debug("%s(), scp_en=%d,memif=%d,ap_en_reg:0x%x,scp_en_reg:0x%x\n",
+	regmap_read(afe->regmap, irq_data->irq_ap_en_reg, &mcu_en);
+	regmap_read(afe->regmap, irq_data->irq_scp_en_reg, &mcu_scp_en);
+	pr_debug("%s(), DL:scp_en=%d,memif=%d,ap_en_reg:0x%x,scp_en_reg:0x%x\n",
 		 __func__,
 		 scp_enable,
 		 scp_ultra->ultra_mem.ultra_dl_memif_id,
-		 irq_data->irq_ap_en_reg,
-		 irq_data->irq_scp_en_reg);
+		 mcu_en,
+		 mcu_scp_en);
 }
 void set_afe_ul_irq_target(int scp_enable)
 {
@@ -108,11 +111,12 @@ void set_afe_ul_irq_target(int scp_enable)
 		&afe->memif[scp_ultra->ultra_mem.ultra_ul_memif_id];
 	struct mtk_base_afe_irq *irqs = &afe->irqs[memif->irq_usage];
 	const struct mtk_base_irq_data *irq_data = irqs->irq_data;
-
+	unsigned int mcu_en = 0;
+	unsigned int mcu_scp_en = 0;
 	if (scp_enable) {
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_ap_en_reg,
-				   0x1 << irq_data->irq_ap_en_shift,
+				   0x1 << irq_data->id,
 				   0x0);
 
 		regmap_update_bits(afe->regmap,
@@ -127,15 +131,17 @@ void set_afe_ul_irq_target(int scp_enable)
 
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_ap_en_reg,
-				   0x1 << irq_data->irq_ap_en_shift,
-				   0x1 << irq_data->irq_ap_en_shift);
+				   0x1 << irq_data->id,
+				   0x1 << irq_data->id);
 	}
-	pr_debug("%s(),scp_en=%d,memif=%d,ap_en_reg:0x%x,scp_en_reg:0x%x\n",
+	regmap_read(afe->regmap, irq_data->irq_ap_en_reg, &mcu_en);
+	regmap_read(afe->regmap, irq_data->irq_scp_en_reg, &mcu_scp_en);
+	pr_debug("%s(),UL:scp_en=%d,memif=%d,ap_en_reg:0x%x,scp_en_reg:0x%x\n",
 		 __func__,
 		 scp_enable,
 		 scp_ultra->ultra_mem.ultra_ul_memif_id,
-		 irq_data->irq_ap_en_reg,
-		 irq_data->irq_scp_en_reg);
+		 mcu_en,
+		 mcu_scp_en);
 }
 
 int ultra_memif_set_enable(struct mtk_base_afe *afe, int afe_id)
@@ -325,3 +331,27 @@ int ultra_irq_set_disable_hw_sema(struct mtk_base_afe *afe,
 
 	return ret;
 }
+
+int ultra_irq_set_target_hw_sema(int scp_enable)
+{
+	int scp_sem_ret = NOTIFY_STOP;
+
+	if (ultra_sema_support) {
+		scp_sem_ret =
+			notify_3way_semaphore_control(NOTIFIER_SCP_3WAY_SEMAPHORE_GET, NULL);
+		if (scp_sem_ret != NOTIFY_STOP) {
+			pr_info("%s error, sem_ret[%d]\n", __func__, scp_sem_ret);
+			return -EBUSY;
+		}
+		// Set dl&ul irq to ap
+		set_afe_dl_irq_target(scp_enable);
+		set_afe_ul_irq_target(scp_enable);
+		notify_3way_semaphore_control(
+			NOTIFIER_SCP_3WAY_SEMAPHORE_RELEASE, NULL);
+	} else {
+		set_afe_dl_irq_target(scp_enable);
+		set_afe_ul_irq_target(scp_enable);
+	}
+	return 0;
+}
+

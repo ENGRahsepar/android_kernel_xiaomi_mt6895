@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+// SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2021 MediaTek Inc.
  * Author: Chris-YC Chen <chris-yc.chen@mediatek.com>
@@ -10,12 +10,14 @@
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <cmdq-util.h>
+#include <mtk-smmu-v3.h>
 
 #include "mtk-mml-rdma-golden.h"
 #include "mtk-mml-buf.h"
 #include "mtk-mml-color.h"
 #include "mtk-mml-core.h"
 #include "mtk-mml-driver.h"
+#include "mtk-mml-mat-fw.h"
 #include "tile_driver.h"
 #include "mtk-mml-tile.h"
 #include "tile_mdp_func.h"
@@ -35,6 +37,7 @@
 #define RDMA_GMCIF_CON			0x028
 #define RDMA_SRC_CON			0x030
 #define RDMA_COMP_CON			0x038
+#define RDMA_UFBDC_CONFIG_STASH_CTRL	0x03c
 #define RDMA_PVRIC_CRYUVAL_0		0x040
 #define RDMA_PVRIC_CRYUVAL_1		0x048
 #define RDMA_PVRIC_CRCH0123VAL_0	0x050
@@ -46,13 +49,25 @@
 #define RDMA_MF_OFFSET_1		0x080
 #define RDMA_SF_BKGD_SIZE_IN_BYTE	0x090
 #define RDMA_MF_BKGD_H_SIZE_IN_PXL	0x098
+#define RDMA_PREFETCH_CONTROL		0x0a8
+#define RDMA_UYVY10B_DUMMY		0x0b0
+#define RDMA_DDREN			0x0dc
 #define RDMA_VC1_RANGE			0x0f0
 #define RDMA_SRC_OFFSET_0		0x118
 #define RDMA_SRC_OFFSET_1		0x120
 #define RDMA_SRC_OFFSET_2		0x128
 #define RDMA_SRC_OFFSET_WP		0x148
 #define RDMA_SRC_OFFSET_HP		0x150
+#define APU_DIRECT_COUPLE_CONTROL_EN	0x154	/* APU_DIRECT_COUPLE_CONTROL_ENABLE */
+#define APU_DIRECT_COUPLE_CONTROL	0x158
 #define RDMA_TRANSFORM_0		0x200
+#define RDMA_TRANSFORM_1		0x208
+#define RDMA_TRANSFORM_2		0x210
+#define RDMA_TRANSFORM_3		0x218
+#define RDMA_TRANSFORM_4		0x220
+#define RDMA_TRANSFORM_5		0x228
+#define RDMA_TRANSFORM_6		0x230
+#define RDMA_TRANSFORM_7		0x238
 #define RDMA_DMABUF_CON_0		0x240
 #define RDMA_URGENT_TH_CON_0		0x244
 #define RDMA_ULTRA_TH_CON_0		0x248
@@ -85,6 +100,7 @@
 #define RDMA_CHKS_SROV			0x348
 #define RDMA_CHKS_VUPI			0x350
 #define RDMA_CHKS_VUPO			0x358
+#define RDMA_DUMMY_REG			0x35c
 #define RDMA_DEBUG_CON			0x380
 #define RDMA_MON_STA_0			0x400
 #define RDMA_MON_STA_1			0x408
@@ -129,8 +145,28 @@
 #define RDMA_SRC_OFFSET_1_MSB		0xf48
 #define RDMA_SRC_OFFSET_2_MSB		0xf4c
 #define RDMA_AFBC_PAYLOAD_OST		0xf50
+#define APU_SRC_BASE_0_A		0xf60
+#define APU_SRC_BASE_0_B		0xf64
+#define APU_SRC_BASE_0_C		0xf68
+#define APU_SRC_BASE_0_D		0xf6c
+#define APU_SRC_OFFSET_0_A		0xf70
+#define APU_SRC_OFFSET_0_B		0xf74
+#define APU_SRC_OFFSET_0_C		0xf78
+#define APU_SRC_OFFSET_0_D		0xf7c
+#define APU_SRC_BASE_0_A_MSB		0xf80
+#define APU_SRC_BASE_0_B_MSB		0xf84
+#define APU_SRC_BASE_0_C_MSB		0xf88
+#define APU_SRC_BASE_0_D_MSB		0xf8c
+#define APU_SRC_OFFSET_0_A_MSB		0xf90
+#define APU_SRC_OFFSET_0_B_MSB		0xf94
+#define APU_SRC_OFFSET_0_C_MSB		0xf98
+#define APU_SRC_OFFSET_0_D_MSB		0xf9c
+
+/* RDMA debug monitor register count */
+#define RDMA_MON_COUNT 29
 
 enum cpr_reg_idx {
+	/* CMDQ_CPR_PREBUILT_REG_CNT = 20 */
 	CPR_RDMA_SRC_OFFSET_0 = 0,
 	CPR_RDMA_SRC_OFFSET_1,
 	CPR_RDMA_SRC_OFFSET_2,
@@ -151,9 +187,43 @@ enum cpr_reg_idx {
 	CPR_RDMA_SRC_OFFSET_1_MSB,
 	CPR_RDMA_SRC_OFFSET_2_MSB,
 	CPR_RDMA_AFBC_PAYLOAD_OST,
-	CPR_RDMA_PIPE_IDX = 20,
-	CPR_RDMA_COUNT = 21,
+	/* CMDQ_CPR_PREBUILT_EXT_REG_CNT = 30 */
+	CPR_RDMA_CON,
+	CPR_RDMA_GMCIF_CON,
+	CPR_RDMA_SRC_CON,
+	CPR_RDMA_COMP_CON,
+	CPR_RDMA_MF_BKGD_SIZE_IN_BYTE,
+	CPR_RDMA_MF_BKGD_SIZE_IN_PXL,
+	CPR_RDMA_MF_SRC_SIZE,
+	CPR_RDMA_MF_CLIP_SIZE,
+	CPR_RDMA_MF_OFFSET_1,
+	CPR_RDMA_SF_BKGD_SIZE_IN_BYTE,
+	CPR_RDMA_MF_BKGD_H_SIZE_IN_PXL,
+	CPR_RDMA_DMABUF_CON_0,
+	CPR_RDMA_URGENT_TH_CON_0,
+	CPR_RDMA_ULTRA_TH_CON_0,
+	CPR_RDMA_PREULTRA_TH_CON_0,
+	CPR_RDMA_DMABUF_CON_1,
+	CPR_RDMA_URGENT_TH_CON_1,
+	CPR_RDMA_ULTRA_TH_CON_1,
+	CPR_RDMA_PREULTRA_TH_CON_1,
+	CPR_RDMA_DMABUF_CON_2,
+	CPR_RDMA_URGENT_TH_CON_2,
+	CPR_RDMA_ULTRA_TH_CON_2,
+	CPR_RDMA_PREULTRA_TH_CON_2,
+	CPR_RDMA_DMABUF_CON_3,
+	CPR_RDMA_URGENT_TH_CON_3,
+	CPR_RDMA_ULTRA_TH_CON_3,
+	CPR_RDMA_PREULTRA_TH_CON_3,
+	CPR_RDMA_DITHER_CON,
+
+	CPR_RDMA_COUNT,	/* 50 */
 };
+
+#define RDMA_CPR_PREBUILT(mod, pipe, index) \
+	((index) < CMDQ_CPR_PREBUILT_REG_CNT ? \
+	CMDQ_CPR_PREBUILT(mod, pipe, index) : \
+	CMDQ_CPR_PREBUILT_EXT(mod, pipe, (index) - CMDQ_CPR_PREBUILT_REG_CNT))
 
 static const dma_addr_t reg_idx_to_ofst[CPR_RDMA_COUNT] = {
 	[CPR_RDMA_SRC_OFFSET_0] = RDMA_SRC_OFFSET_0,
@@ -176,6 +246,35 @@ static const dma_addr_t reg_idx_to_ofst[CPR_RDMA_COUNT] = {
 	[CPR_RDMA_SRC_OFFSET_1_MSB] = RDMA_SRC_OFFSET_1_MSB,
 	[CPR_RDMA_SRC_OFFSET_2_MSB] = RDMA_SRC_OFFSET_2_MSB,
 	[CPR_RDMA_AFBC_PAYLOAD_OST] = RDMA_AFBC_PAYLOAD_OST,
+
+	[CPR_RDMA_CON] = RDMA_CON,
+	[CPR_RDMA_GMCIF_CON] = RDMA_GMCIF_CON,
+	[CPR_RDMA_SRC_CON] = RDMA_SRC_CON,
+	[CPR_RDMA_COMP_CON] = RDMA_COMP_CON,
+	[CPR_RDMA_MF_BKGD_SIZE_IN_BYTE] = RDMA_MF_BKGD_SIZE_IN_BYTE,
+	[CPR_RDMA_MF_BKGD_SIZE_IN_PXL] = RDMA_MF_BKGD_SIZE_IN_PXL,
+	[CPR_RDMA_MF_SRC_SIZE] = RDMA_MF_SRC_SIZE,
+	[CPR_RDMA_MF_CLIP_SIZE] = RDMA_MF_CLIP_SIZE,
+	[CPR_RDMA_MF_OFFSET_1] = RDMA_MF_OFFSET_1,
+	[CPR_RDMA_SF_BKGD_SIZE_IN_BYTE] = RDMA_SF_BKGD_SIZE_IN_BYTE,
+	[CPR_RDMA_MF_BKGD_H_SIZE_IN_PXL] = RDMA_MF_BKGD_H_SIZE_IN_PXL,
+	[CPR_RDMA_DMABUF_CON_0] = RDMA_DMABUF_CON_0,
+	[CPR_RDMA_URGENT_TH_CON_0] = RDMA_URGENT_TH_CON_0,
+	[CPR_RDMA_ULTRA_TH_CON_0] = RDMA_ULTRA_TH_CON_0,
+	[CPR_RDMA_PREULTRA_TH_CON_0] = RDMA_PREULTRA_TH_CON_0,
+	[CPR_RDMA_DMABUF_CON_1] = RDMA_DMABUF_CON_1,
+	[CPR_RDMA_URGENT_TH_CON_1] = RDMA_URGENT_TH_CON_1,
+	[CPR_RDMA_ULTRA_TH_CON_1] = RDMA_ULTRA_TH_CON_1,
+	[CPR_RDMA_PREULTRA_TH_CON_1] = RDMA_PREULTRA_TH_CON_1,
+	[CPR_RDMA_DMABUF_CON_2] = RDMA_DMABUF_CON_2,
+	[CPR_RDMA_URGENT_TH_CON_2] = RDMA_URGENT_TH_CON_2,
+	[CPR_RDMA_ULTRA_TH_CON_2] = RDMA_ULTRA_TH_CON_2,
+	[CPR_RDMA_PREULTRA_TH_CON_2] = RDMA_PREULTRA_TH_CON_2,
+	[CPR_RDMA_DMABUF_CON_3] = RDMA_DMABUF_CON_3,
+	[CPR_RDMA_URGENT_TH_CON_3] = RDMA_URGENT_TH_CON_3,
+	[CPR_RDMA_ULTRA_TH_CON_3] = RDMA_ULTRA_TH_CON_3,
+	[CPR_RDMA_PREULTRA_TH_CON_3] = RDMA_PREULTRA_TH_CON_3,
+	[CPR_RDMA_DITHER_CON] = RDMA_DITHER_CON,
 };
 
 static const enum cpr_reg_idx lsb_to_msb[CPR_RDMA_COUNT] = {
@@ -189,36 +288,43 @@ static const enum cpr_reg_idx lsb_to_msb[CPR_RDMA_COUNT] = {
 	[CPR_RDMA_UFO_DEC_LENGTH_BASE_C] = CPR_RDMA_UFO_DEC_LENGTH_BASE_C_MSB,
 };
 
-static const u32 rdma_dmabuf_con[4] = {
-	[0] = RDMA_DMABUF_CON_0,
-	[1] = RDMA_DMABUF_CON_1,
-	[2] = RDMA_DMABUF_CON_2,
-	[3] = RDMA_DMABUF_CON_3,
+static const enum cpr_reg_idx rdma_dmabuf[] = {
+	CPR_RDMA_DMABUF_CON_0,
+	CPR_RDMA_DMABUF_CON_1,
+	CPR_RDMA_DMABUF_CON_2,
+	CPR_RDMA_DMABUF_CON_3,
 };
 
-static const u32 rdma_urgent_th[4] = {
-	[0] = RDMA_URGENT_TH_CON_0,
-	[1] = RDMA_URGENT_TH_CON_1,
-	[2] = RDMA_URGENT_TH_CON_2,
-	[3] = RDMA_URGENT_TH_CON_3,
+static const enum cpr_reg_idx rdma_urgent_th[] = {
+	CPR_RDMA_URGENT_TH_CON_0,
+	CPR_RDMA_URGENT_TH_CON_1,
+	CPR_RDMA_URGENT_TH_CON_2,
+	CPR_RDMA_URGENT_TH_CON_3,
 };
 
-static const u32 rdma_ultra_th[4] = {
-	[0] = RDMA_ULTRA_TH_CON_0,
-	[1] = RDMA_ULTRA_TH_CON_1,
-	[2] = RDMA_ULTRA_TH_CON_2,
-	[3] = RDMA_ULTRA_TH_CON_3,
+static const enum cpr_reg_idx rdma_ultra_th[] = {
+	CPR_RDMA_ULTRA_TH_CON_0,
+	CPR_RDMA_ULTRA_TH_CON_1,
+	CPR_RDMA_ULTRA_TH_CON_2,
+	CPR_RDMA_ULTRA_TH_CON_3,
 };
 
-static const u32 rdma_preultra_th[4] = {
-	[0] = RDMA_PREULTRA_TH_CON_0,
-	[1] = RDMA_PREULTRA_TH_CON_1,
-	[2] = RDMA_PREULTRA_TH_CON_2,
-	[3] = RDMA_PREULTRA_TH_CON_3,
+static const enum cpr_reg_idx rdma_preultra_th[] = {
+	CPR_RDMA_PREULTRA_TH_CON_0,
+	CPR_RDMA_PREULTRA_TH_CON_1,
+	CPR_RDMA_PREULTRA_TH_CON_2,
+	CPR_RDMA_PREULTRA_TH_CON_3,
 };
 
 /* SMI offset */
 #define SMI_LARB_NON_SEC_CON		0x380
+
+/* APU-MML DirectCouple handshake height */
+#define MML_RDMA_RACING_MAX		64
+
+/* debug option to change sram read height */
+int mml_racing_rh = MML_RDMA_RACING_MAX;
+module_param(mml_racing_rh, int, 0644);
 
 enum rdma_label {
 	RDMA_LABEL_BASE_0 = 0,
@@ -234,12 +340,25 @@ enum rdma_label {
 	RDMA_LABEL_TOTAL
 };
 
+int mml_rdma_crc;
+module_param(mml_rdma_crc, int, 0644);
+int mml_rdma_dbg = 0x13;
+module_param(mml_rdma_dbg, int, 0644);
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+u32 *rdma_crc_va[MML_PIPE_CNT];
+dma_addr_t rdma_crc_pa[MML_PIPE_CNT];
+#endif
+
+/* leading time in ns */
+int rdma_stash_leading = 12500;
+module_param(rdma_stash_leading, int, 0644);
+
 static s32 rdma_write(struct cmdq_pkt *pkt, phys_addr_t base_pa, u8 hw_pipe,
 		      enum cpr_reg_idx idx, u32 value, bool write_sec)
 {
 	if (write_sec) {
 		return cmdq_pkt_assign_command(pkt,
-			CMDQ_CPR_PREBUILT(CMDQ_PREBUILT_MML, hw_pipe, idx), value);
+			RDMA_CPR_PREBUILT(CMDQ_PREBUILT_MML, hw_pipe, idx), value);
 	}
 	/* else */
 	return cmdq_pkt_write(pkt, NULL,
@@ -249,10 +368,15 @@ static s32 rdma_write(struct cmdq_pkt *pkt, phys_addr_t base_pa, u8 hw_pipe,
 static s32 rdma_write_ofst(struct cmdq_pkt *pkt, phys_addr_t base_pa, u8 hw_pipe,
 			   enum cpr_reg_idx lsb_idx, u64 value, bool write_sec)
 {
-	enum cpr_reg_idx msb_idx = lsb_to_msb[lsb_idx];
+	enum cpr_reg_idx msb_idx;
 	s32 ret;
 
-	ret = rdma_write(pkt, base_pa, hw_pipe,
+	if (unlikely(lsb_idx >= CPR_RDMA_COUNT))
+		return -EFAULT;
+
+	msb_idx = lsb_to_msb[lsb_idx];
+
+	ret = rdma_write(pkt,  base_pa, hw_pipe,
 			 lsb_idx, value & GENMASK_ULL(31, 0), write_sec);
 	if (ret)
 		return ret;
@@ -261,141 +385,457 @@ static s32 rdma_write_ofst(struct cmdq_pkt *pkt, phys_addr_t base_pa, u8 hw_pipe
 	return ret;
 }
 
-static s32 rdma_write_reuse(struct cmdq_pkt *pkt, phys_addr_t base_pa, u8 hw_pipe,
+static s32 rdma_write_reuse(struct cmdq_pkt *pkt, u32 comp_id, phys_addr_t base_pa, u8 hw_pipe,
 			    enum cpr_reg_idx idx, u32 value,
 			    struct mml_task_reuse *reuse,
 			    struct mml_pipe_cache *cache,
 			    u16 *label_idx, bool write_sec)
 {
 	if (write_sec) {
-		return mml_assign(pkt,
-			CMDQ_CPR_PREBUILT(CMDQ_PREBUILT_MML, hw_pipe, idx), value,
+		return mml_assign(comp_id, pkt,
+			RDMA_CPR_PREBUILT(CMDQ_PREBUILT_MML, hw_pipe, idx), value,
 			reuse, cache, label_idx);
 	}
 	/* else */
-	return mml_write(pkt,
+	return mml_write(comp_id, pkt,
 		base_pa + reg_idx_to_ofst[idx], value, U32_MAX,
 		reuse, cache, label_idx);
 }
 
-static s32 rdma_write_addr(struct cmdq_pkt *pkt, phys_addr_t base_pa, u8 hw_pipe,
+static s32 rdma_write_addr(struct cmdq_pkt *pkt, u32 comp_id, phys_addr_t base_pa, u8 hw_pipe,
 			   enum cpr_reg_idx lsb_idx, u64 value,
 			   struct mml_task_reuse *reuse,
 			   struct mml_pipe_cache *cache,
 			   u16 *label_idx, bool write_sec)
 {
-	enum cpr_reg_idx msb_idx = lsb_to_msb[lsb_idx];
+	enum cpr_reg_idx msb_idx;
 	s32 ret;
 
-	ret = rdma_write_reuse(pkt, base_pa, hw_pipe,
+	if (unlikely(lsb_idx >= CPR_RDMA_COUNT))
+		return -EFAULT;
+
+	msb_idx = lsb_to_msb[lsb_idx];
+
+	ret = rdma_write_reuse(pkt, comp_id, base_pa, hw_pipe,
 			       lsb_idx, value & GENMASK_ULL(31, 0),
 			       reuse, cache, label_idx, write_sec);
 	if (ret)
 		return ret;
-	ret = rdma_write_reuse(pkt, base_pa, hw_pipe,
+	ret = rdma_write_reuse(pkt, comp_id, base_pa, hw_pipe,
 			       msb_idx, value >> 32,
 			       reuse, cache, label_idx + 1, write_sec);
 	return ret;
 }
 
-static void rdma_update_addr(struct mml_task_reuse *reuse,
+static void rdma_update_addr(u32 comp_id, struct mml_task_reuse *reuse,
 			     u16 label_lsb, u16 label_msb, u64 value)
 {
-	mml_update(reuse, label_lsb, value & GENMASK_ULL(31, 0));
-	mml_update(reuse, label_msb, value >> 32);
+	mml_update(comp_id, reuse, label_lsb, value & GENMASK_ULL(31, 0));
+	mml_update(comp_id, reuse, label_msb, value >> 32);
 }
 
 enum rdma_golden_fmt {
 	GOLDEN_FMT_ARGB,
 	GOLDEN_FMT_RGB,
 	GOLDEN_FMT_YUV420,
+	GOLDEN_FMT_YV12,
+	GOLDEN_FMT_HYFBC,
+	GOLDEN_FMT_AFBC,
 	GOLDEN_FMT_TOTAL
 };
 
 struct rdma_data {
 	u32 tile_width;
-	u8 rb_swap;	/* version for rb channel swap behavior */
-	bool write_sec_reg;
+	u32 sram_size;
+	u8 px_per_tick;
+	u8 rb_swap;		/* WA: version for rb channel swap behavior */
+	bool alpha_rsz_crop;	/* WA: align rdma crop size when alpha resize */
+	bool write_sec_reg;	/* WA: write rdma registers in secured domain */
+	bool tile_reset;	/* WA: write dummy register to clean up states */
+	bool ext_mat;
+	bool stash;		/* enable stash prefetch with delay time */
+	bool ddren_reg;		/* platform with ddren reg */
 
 	/* threshold golden setting for racing mode */
 	struct rdma_golden golden[GOLDEN_FMT_TOTAL];
+	u32 ostdl_stash_min;
+	u32 ostdl_afbc_stash_min;
 };
 
 static const struct rdma_data mt6893_rdma_data = {
 	.tile_width = 640,
+	.px_per_tick = 1,
 	.rb_swap = 1,
 };
 
 static const struct rdma_data mt6983_rdma_data = {
 	.tile_width = 1696,
+	.px_per_tick = 1,
 	.rb_swap = 1,
 	.write_sec_reg = true,
 	.golden = {
 		[GOLDEN_FMT_ARGB] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_argb_mt6983),
 			.settings = th_argb_mt6983,
 		},
 		[GOLDEN_FMT_RGB] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_rgb_mt6983),
 			.settings = th_rgb_mt6983,
 		},
 		[GOLDEN_FMT_YUV420] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_yuv420_mt6983),
 			.settings = th_yuv420_mt6983,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
 		},
 	},
 };
 
 static const struct rdma_data mt6879_rdma_data = {
 	.tile_width = 1440,
+	.px_per_tick = 1,
 	.rb_swap = 1,
 	.write_sec_reg = true,
 };
 
 static const struct rdma_data mt6895_rdma0_data = {
 	.tile_width = 1344,
+	.px_per_tick = 1,
 	.rb_swap = 1,
-	.write_sec_reg = false,
+	.write_sec_reg = true,
 	.golden = {
 		[GOLDEN_FMT_ARGB] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_argb_mt6983),
 			.settings = th_argb_mt6983,
 		},
 		[GOLDEN_FMT_RGB] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_rgb_mt6983),
 			.settings = th_rgb_mt6983,
 		},
 		[GOLDEN_FMT_YUV420] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_yuv420_mt6983),
 			.settings = th_yuv420_mt6983,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
 		},
 	},
 };
 
 static const struct rdma_data mt6895_rdma1_data = {
 	.tile_width = 896,
+	.px_per_tick = 1,
 	.rb_swap = 1,
-	.write_sec_reg = false,
+	.write_sec_reg = true,
 	.golden = {
 		[GOLDEN_FMT_ARGB] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_argb_mt6983),
 			.settings = th_argb_mt6983,
 		},
 		[GOLDEN_FMT_RGB] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_rgb_mt6983),
 			.settings = th_rgb_mt6983,
 		},
 		[GOLDEN_FMT_YUV420] = {
-			.cnt = 2,
+			.cnt = ARRAY_SIZE(th_yuv420_mt6983),
 			.settings = th_yuv420_mt6983,
 		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
 	},
+};
+
+static const struct rdma_data mt6985_rdma_data = {
+	.tile_width = 1760,
+	.sram_size = 512 * 1024,	/* 1MB sram divid to 512K + 512K */
+	.px_per_tick = 1,
+	.rb_swap = 2,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6985),
+			.settings = th_argb_mt6985,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6985),
+			.settings = th_rgb_mt6985,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6985),
+			.settings = th_yuv420_mt6985,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_HYFBC] = {
+			.cnt = ARRAY_SIZE(th_hyfbc_mt6985),
+			.settings = th_hyfbc_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
+	},
+};
+
+static const struct rdma_data mt6886_rdma_data = {
+	.tile_width = 1312,
+	.px_per_tick = 1,
+	.rb_swap = 1,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6886),
+			.settings = th_argb_mt6886,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6886),
+			.settings = th_rgb_mt6886,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6886),
+			.settings = th_yuv420_mt6886,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6886),
+			.settings = th_yv12_mt6886,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6886),
+			.settings = th_afbc_mt6886,
+		},
+	},
+};
+
+static const struct rdma_data mt6899_mmlt_rdma_data = {
+	.tile_width = 640,
+	.px_per_tick = 2,
+	.alpha_rsz_crop = true,
+	.tile_reset = true,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6985),
+			.settings = th_argb_mt6985,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6985),
+			.settings = th_rgb_mt6985,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6985),
+			.settings = th_yuv420_mt6985,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_HYFBC] = {
+			.cnt = ARRAY_SIZE(th_hyfbc_mt6985),
+			.settings = th_hyfbc_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
+	},
+};
+
+static const struct rdma_data mt6989_rdma_data = {
+	.tile_width = 3520,
+	.sram_size = 512 * 1024,	/* 1MB sram divid to 512K + 512K */
+	.px_per_tick = 2,
+	.rb_swap = 1,
+	.alpha_rsz_crop = true,
+	.tile_reset = true,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6985),
+			.settings = th_argb_mt6985,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6985),
+			.settings = th_rgb_mt6985,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6985),
+			.settings = th_yuv420_mt6985,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_HYFBC] = {
+			.cnt = ARRAY_SIZE(th_hyfbc_mt6985),
+			.settings = th_hyfbc_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
+	},
+};
+
+static const struct rdma_data mt6878_rdma_data = {
+	.tile_width = 640,
+	.px_per_tick = 1,
+	.rb_swap = 2,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6985),
+			.settings = th_argb_mt6985,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6985),
+			.settings = th_rgb_mt6985,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6985),
+			.settings = th_yuv420_mt6985,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_HYFBC] = {
+			.cnt = ARRAY_SIZE(th_hyfbc_mt6985),
+			.settings = th_hyfbc_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
+	},
+};
+
+static const struct rdma_data mt6991_mmlt_rdma_data = {
+	.tile_width = 640,
+	.px_per_tick = 2,
+	.alpha_rsz_crop = true,
+	.tile_reset = true,
+	.ext_mat = true,
+	.stash = true,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6985),
+			.settings = th_argb_mt6985,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6985),
+			.settings = th_rgb_mt6985,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6985),
+			.settings = th_yuv420_mt6985,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_HYFBC] = {
+			.cnt = ARRAY_SIZE(th_hyfbc_mt6985),
+			.settings = th_hyfbc_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
+	},
+};
+
+static const struct rdma_data mt6991_mmlf_rdma_data = {
+	.tile_width = 3872,
+	.px_per_tick = 2,
+	.sram_size = 512 * 1024,	/* 1MB sram divid to 512K + 512K */
+	.alpha_rsz_crop = true,
+	.tile_reset = true,
+	.ext_mat = true,
+	.stash = true,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6985),
+			.settings = th_argb_mt6985,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6985),
+			.settings = th_rgb_mt6985,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6985),
+			.settings = th_yuv420_mt6985,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_HYFBC] = {
+			.cnt = ARRAY_SIZE(th_hyfbc_mt6985),
+			.settings = th_hyfbc_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
+	},
+};
+
+static const struct rdma_data mt6993_mmld_rdma_data = {
+	.tile_width = 1080,
+	.px_per_tick = 2,
+	.sram_size = 512 * 1024,	/* 1MB sram divid to 512K + 512K */
+	.ext_mat = true,
+	.stash = true,
+	.ddren_reg = true,
+	.golden = {
+		[GOLDEN_FMT_ARGB] = {
+			.cnt = ARRAY_SIZE(th_argb_mt6985),
+			.settings = th_argb_mt6985,
+		},
+		[GOLDEN_FMT_RGB] = {
+			.cnt = ARRAY_SIZE(th_rgb_mt6985),
+			.settings = th_rgb_mt6985,
+		},
+		[GOLDEN_FMT_YUV420] = {
+			.cnt = ARRAY_SIZE(th_yuv420_mt6985),
+			.settings = th_yuv420_mt6985,
+		},
+		[GOLDEN_FMT_YV12] = {
+			.cnt = ARRAY_SIZE(th_yv12_mt6985),
+			.settings = th_yv12_mt6985,
+		},
+		[GOLDEN_FMT_HYFBC] = {
+			.cnt = ARRAY_SIZE(th_hyfbc_mt6985),
+			.settings = th_hyfbc_mt6985,
+		},
+		[GOLDEN_FMT_AFBC] = {
+			.cnt = ARRAY_SIZE(th_afbc_mt6985),
+			.settings = th_afbc_mt6985,
+		},
+	},
+	.ostdl_stash_min = 49,
+	.ostdl_afbc_stash_min = 513,
 };
 
 struct mml_comp_rdma {
 	struct mml_comp comp;
 	const struct rdma_data *data;
-	struct device *dev;	/* for dmabuf to iova */
+	struct device *mmu_dev;	/* for dmabuf to iova */
+	struct device *mmu_dev_sec; /* for secure dmabuf to secure iova */
 
 	u16 event_eof;
 
@@ -405,6 +845,8 @@ struct mml_comp_rdma {
 	u32 sram_cnt;
 	u64 sram_pa;
 	struct mutex sram_mutex;
+
+	u32 apudc_sel;
 };
 
 struct rdma_frame_data {
@@ -418,6 +860,8 @@ struct rdma_frame_data {
 	u8 blk_tile;
 	u8 color_tran;
 	u8 matrix_sel;
+	u8 ext_matrix;
+	struct mml_ycbcr_mat m;
 	u32 bits_per_pixel_y;
 	u32 bits_per_pixel_uv;
 	u32 hor_shift_uv;
@@ -425,10 +869,15 @@ struct rdma_frame_data {
 	u32 vdo_blk_shift_w;
 	u32 vdo_blk_height;
 	u32 vdo_blk_shift_h;
-	u32 pixel_acc;		/* pixel accumulation */
 	u32 datasize;		/* qos data size in bytes */
 	u16 crop_off_l;		/* crop offset left */
 	u16 crop_off_t;		/* crop offset top */
+	u32 gmcif_con;
+
+	/* dvfs */
+	struct mml_frame_size max_size;
+
+	bool ultra_off;
 
 	/* array of indices to one of entry in cache entry list,
 	 * use in reuse command
@@ -436,55 +885,91 @@ struct rdma_frame_data {
 	u16 labels[RDMA_LABEL_TOTAL];
 };
 
-#define rdma_frm_data(i)	((struct rdma_frame_data *)(i->data))
+static inline struct rdma_frame_data *rdma_frm_data(struct mml_comp_config *ccfg)
+{
+	return ccfg->data;
+}
 
 static inline struct mml_comp_rdma *comp_to_rdma(struct mml_comp *comp)
 {
 	return container_of(comp, struct mml_comp_rdma, comp);
 }
 
-static s32 rdma_config_read(struct mml_comp *comp, struct mml_task *task,
-			    struct mml_comp_config *ccfg)
+static s32 rdma_prepare(struct mml_comp *comp, struct mml_task *task,
+			struct mml_comp_config *ccfg)
 {
+	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+	struct mml_frame_config *cfg = task->config;
+
 	ccfg->data = kzalloc(sizeof(struct rdma_frame_data), GFP_KERNEL);
-	return 0;
+	if (!ccfg->data)
+		return -ENOMEM;
+
+	/* align crop size and set to frame config */
+	if (rdma->data->alpha_rsz_crop && cfg->info.alpha) {
+		if (cfg->info.dest_cnt == 1 ||
+		    !memcmp(&cfg->info.dest[0].crop, &cfg->info.dest[1].crop,
+			    sizeof(struct mml_crop))) {
+			u32 in_crop_w = cfg->frame_tile_sz.width;
+
+			in_crop_w += cfg->info.dest[0].crop.r.left & 1;
+			cfg->frame_tile_sz.width = round_up(in_crop_w, 2);
+		}
+	}
+	return (s32)sizeof(struct rdma_frame_data);
+}
+
+static void rdma_config_smi(struct mml_comp_rdma *rdma,
+	struct mml_frame_config *cfg, struct cmdq_pkt *pkt)
+{
+	const enum mml_mode mode = cfg->info.mode;
+	u32 mask = GENMASK(19, 16) | (0x1 << 3);
+	u32 value;
+
+	/* config smi addr to emi (iova) or sram, and bw throttling */
+	if (mode == MML_MODE_SRAM_READ || mode == MML_MODE_APUDC)
+		value = 0xf << 16;
+	else if (mode == MML_MODE_MML_DECOUPLE)
+		value = 0x1 << 3;
+	else
+		value = 0;
+
+	cmdq_pkt_write(pkt, NULL, rdma->smi_larb_con, value, mask);
 }
 
 static s32 rdma_buf_map(struct mml_comp *comp, struct mml_task *task,
 			const struct mml_path_node *node)
 {
 	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+	struct mml_frame_config *cfg = task->config;
 	s32 ret = 0;
 
 	mml_trace_ex_begin("%s", __func__);
 
-	if (unlikely(task->config->info.mode == MML_MODE_SRAM_READ)) {
-		mutex_lock(&rdma->sram_mutex);
-		if (!rdma->sram_cnt)
-			rdma->sram_pa = (u64)mml_sram_get(task->config->mml);
-		rdma->sram_cnt++;
-		mutex_unlock(&rdma->sram_mutex);
+	if (cfg->info.mode != MML_MODE_APUDC &&
+		unlikely(task->config->info.mode != MML_MODE_SRAM_READ) &&
+		!task->buf.src.dma[0].iova) {
+		mml_mmp(buf_map, MMPROFILE_FLAG_START,
+			((u64)task->job.jobid << 16) | comp->id, 0);
 
-		mml_msg("%s comp %u sram pa %#llx",
-			__func__, comp->id, rdma->sram_pa);
-	} else {
 		/* get iova */
-		ret = mml_buf_iova_get(rdma->dev, &task->buf.src);
+		ret = mml_buf_iova_get(cfg->info.src.secure ? rdma->mmu_dev_sec : rdma->mmu_dev,
+			&task->buf.src);
 		if (ret < 0)
 			mml_err("%s iova fail %d", __func__, ret);
 
-		mml_msg("%s comp %u iova %#11llx (%u) %#11llx (%u) %#11llx (%u)",
-			__func__, comp->id,
+		mml_mmp(buf_map, MMPROFILE_FLAG_END,
+			((u64)task->job.jobid << 16) | comp->id,
+			(unsigned long)task->buf.src.dma[0].iova);
+
+		mml_msg("%s comp %u dma %p iova %#11llx (%u) %#11llx (%u) %#11llx (%u)",
+			__func__, comp->id, task->buf.src.dma[0].dmabuf,
 			task->buf.src.dma[0].iova,
 			task->buf.src.size[0],
 			task->buf.src.dma[1].iova,
 			task->buf.src.size[1],
 			task->buf.src.dma[2].iova,
 			task->buf.src.size[2]);
-
-		mml_mmp(buf_map, MMPROFILE_FLAG_PULSE,
-			((u64)task->job.jobid << 16) | comp->id,
-			(unsigned long)task->buf.src.dma[0].iova);
 	}
 
 	mml_trace_ex_end();
@@ -492,18 +977,55 @@ static s32 rdma_buf_map(struct mml_comp *comp, struct mml_task *task,
 	return ret;
 }
 
-static void rdma_buf_unmap(struct mml_comp *comp, struct mml_task *task,
-			   const struct mml_path_node *node)
+static s32 rdma_buf_prepare(struct mml_comp *comp, struct mml_task *task,
+			    struct mml_comp_config *ccfg)
+{
+	if (task->config->info.mode == MML_MODE_APUDC ||
+		unlikely(task->config->info.mode == MML_MODE_SRAM_READ)) {
+		struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+
+		mml_mmp(buf_prepare[task->config->info.cfg_thread],
+			MMPROFILE_FLAG_START,
+			((u64)task->job.jobid << 16) | comp->id, 0);
+
+		mutex_lock(&rdma->sram_mutex);
+		if (!rdma->sram_cnt)
+			rdma->sram_pa = (u64)mml_sram_get(task->config->mml, mml_sram_apudc);
+		rdma->sram_cnt++;
+		mutex_unlock(&rdma->sram_mutex);
+
+		mml_mmp(buf_prepare[task->config->info.cfg_thread],
+			MMPROFILE_FLAG_END,
+			((u64)task->job.jobid << 16) | comp->id, rdma->sram_pa);
+
+		mml_msg("%s comp %u sram pa %#llx",
+			__func__, comp->id, rdma->sram_pa);
+
+		/* sram read case must have sram pa */
+		if (!rdma->sram_pa)
+			return -EINVAL;
+
+	} else if (!task->buf.src.dma[0].iova) {
+		/* sram read case must have allocated iova */
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static void rdma_buf_unprepare(struct mml_comp *comp, struct mml_task *task,
+			       struct mml_comp_config *ccfg)
 {
 	struct mml_comp_rdma *rdma;
 
-	if (unlikely(task->config->info.mode == MML_MODE_SRAM_READ)) {
+	if (task->config->info.mode == MML_MODE_APUDC ||
+		unlikely(task->config->info.mode == MML_MODE_SRAM_READ)) {
 		rdma = comp_to_rdma(comp);
 
 		mutex_lock(&rdma->sram_mutex);
 		rdma->sram_cnt--;
 		if (rdma->sram_cnt == 0)
-			mml_sram_put(task->config->mml);
+			mml_sram_put(task->config->mml, mml_sram_apudc);
 		mutex_unlock(&rdma->sram_mutex);
 	}
 }
@@ -532,30 +1054,20 @@ static s32 rdma_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 
 	func->full_size_x_in = src->width;
 	func->full_size_y_in = src->height;
-	func->full_size_x_out = src->width;
-	func->full_size_y_out = src->height;
+	func->full_size_x_out = cfg->frame_tile_sz.width;
+	func->full_size_y_out = cfg->frame_tile_sz.height;
 
 	if (cfg->info.dest_cnt == 1 ||
-	     !memcmp(&cfg->info.dest[0].crop,
-		     &cfg->info.dest[1].crop,
-		     sizeof(struct mml_crop))) {
+	    !memcmp(&cfg->info.dest[0].crop, &cfg->info.dest[1].crop,
+		    sizeof(struct mml_crop))) {
 		struct mml_frame_dest *dest = &cfg->info.dest[0];
-		u32 in_crop_w, in_crop_h;
 		struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
 
 		data->rdma.crop = dest->crop.r;
-
-		in_crop_w = dest->crop.r.width;
-		in_crop_h = dest->crop.r.height;
-		if (in_crop_w + dest->crop.r.left > src->width)
-			in_crop_w = src->width - dest->crop.r.left;
-		if (in_crop_h + dest->crop.r.top > src->height)
-			in_crop_h = src->height - dest->crop.r.top;
-
-		if (dest->crop.r.width != src->width ||
-		    dest->crop.r.height != src->height) {
-			func->full_size_x_out = in_crop_w;
-			func->full_size_y_out = in_crop_h;
+		if (rdma->data->alpha_rsz_crop && cfg->info.alpha) {
+			data->rdma.crop.left &= ~1;
+			data->rdma.crop.width = cfg->frame_tile_sz.width;
+			data->rdma.align_x = 2;
 		}
 		rdma_frm->crop_off_l = data->rdma.crop.left;
 		rdma_frm->crop_off_t = data->rdma.crop.top;
@@ -565,6 +1077,7 @@ static s32 rdma_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 		data->rdma.crop.width = src->width;
 		data->rdma.crop.height = src->height;
 	}
+
 	return 0;
 }
 
@@ -578,14 +1091,55 @@ static u32 rdma_get_label_count(struct mml_comp *comp, struct mml_task *task,
 	return RDMA_LABEL_TOTAL;
 }
 
-static void rdma_color_fmt(struct mml_frame_config *cfg,
+static bool rdma_color_mat(const struct mml_frame_config *cfg,
+			   struct rdma_frame_data *rdma_frm)
+{
+	u16 profile_in = cfg->info.src.profile;
+
+	if (mml_mat_fw) {
+		/* TODO: call mtk-mml-mat-fw.c */
+		return true;
+	}
+
+	if (rdma_frm->color_tran) {
+		if (profile_in == MML_YCBCR_PROFILE_BT2020) {
+			/* i0 = 0; i1 = 0; i2 = 0; */
+			rdma_frm->m.o0 = GENMASK(8, 0) & (u16)16;
+			rdma_frm->m.o1 = GENMASK(8, 0) & (u16)128;
+			rdma_frm->m.o2 = GENMASK(8, 0) & (u16)128;
+			rdma_frm->m.c00 = GENMASK(14, 0) & (u16)921;
+			rdma_frm->m.c01 = GENMASK(14, 0) & (u16)2378;
+			rdma_frm->m.c02 = GENMASK(14, 0) & (u16)208;
+			rdma_frm->m.c10 = GENMASK(14, 0) & (u16)-501;
+			rdma_frm->m.c11 = GENMASK(14, 0) & (u16)-1293;
+			rdma_frm->m.c12 = GENMASK(14, 0) & (u16)1794;
+			rdma_frm->m.c20 = GENMASK(14, 0) & (u16)1794;
+			rdma_frm->m.c21 = GENMASK(14, 0) & (u16)-1649;
+			rdma_frm->m.c22 = GENMASK(14, 0) & (u16)-144;
+		} else {
+			return false;
+		}
+	} else {
+		return false;
+	}
+
+	rdma_frm->ext_matrix = 1;
+	rdma_frm->m.vector_sign_bit = 9;
+	rdma_frm->m.vector_precision = 8;
+	rdma_frm->m.coef_sign_bit = 15;
+	rdma_frm->m.coef_precision = 12;
+	return true;
+}
+
+static void rdma_color_fmt(const struct mml_comp_rdma *rdma,
+			   const struct mml_frame_config *cfg,
 			   struct rdma_frame_data *rdma_frm)
 {
 	u32 fmt = cfg->info.src.format;
 	u16 profile_in = cfg->info.src.profile;
 
 	rdma_frm->color_tran = 0;
-	rdma_frm->matrix_sel = 0;
+	rdma_frm->matrix_sel = 15;
 
 	rdma_frm->enable_ufo = MML_FMT_UFO(fmt);
 	rdma_frm->hw_fmt = MML_FMT_HW_FORMAT(fmt);
@@ -673,7 +1227,7 @@ static void rdma_color_fmt(struct mml_frame_config *cfg,
 		rdma_frm->ver_shift_uv = 1;
 		break;
 	case MML_FMT_YUV420_AFBC:
-	case MML_FMT_YVU420_AFBC:
+	case MML_FMT_NV12_HYFBC:
 		rdma_frm->bits_per_pixel_y = 12;
 		rdma_frm->bits_per_pixel_uv = 0;
 		rdma_frm->hor_shift_uv = 1;
@@ -711,21 +1265,24 @@ static void rdma_color_fmt(struct mml_frame_config *cfg,
 		rdma_frm->hor_shift_uv = 1;
 		rdma_frm->ver_shift_uv = 1;
 		break;
-	case MML_FMT_YUV4441010102:
+	case MML_FMT_YUVA8888:
+	case MML_FMT_AYUV8888:
+	case MML_FMT_YUVA1010102:
+	case MML_FMT_UYV1010102:
 		rdma_frm->bits_per_pixel_y = 32;
 		rdma_frm->bits_per_pixel_uv = 0;
 		rdma_frm->hor_shift_uv = 0;
 		rdma_frm->ver_shift_uv = 0;
 		break;
-	case MML_FMT_NV12_10P:
-	case MML_FMT_NV21_10P:
+	case MML_FMT_NV15:
+	case MML_FMT_NV51:
 		rdma_frm->bits_per_pixel_y = 10;
 		rdma_frm->bits_per_pixel_uv = 20;
 		rdma_frm->hor_shift_uv = 1;
 		rdma_frm->ver_shift_uv = 1;
 		break;
 	case MML_FMT_YUV420_10P_AFBC:
-	case MML_FMT_YVU420_10P_AFBC:
+	case MML_FMT_P010_HYFBC:
 		rdma_frm->bits_per_pixel_y = 16;
 		rdma_frm->bits_per_pixel_uv = 0;
 		rdma_frm->hor_shift_uv = 1;
@@ -752,18 +1309,48 @@ static void rdma_color_fmt(struct mml_frame_config *cfg,
 		break;
 	}
 
+	if (rdma->data->ext_mat) {
+		if (rdma_color_mat(cfg, rdma_frm))
+			return;
+	}
+
+	/*
+	 * 4'b0000:  0 RGB to JPEG
+	 * 4'b0001:  1 RGB to FULL709
+	 * 4'b0010:  2 RGB to BT601
+	 * 4'b0011:  3 RGB to BT709
+	 * 4'b0100:  4 JPEG to RGB
+	 * 4'b0101:  5 FULL709 to RGB
+	 * 4'b0110:  6 BT601 to RGB
+	 * 4'b0111:  7 BT709 to RGB
+	 * 4'b1000:  8 JPEG to BT601 / FULL709 to BT709
+	 * 4'b1001:  9 JPEG to BT709
+	 * 4'b1010: 10 BT601 to JPEG / BT709 to FULL709
+	 * 4'b1011: 11 BT709 to JPEG
+	 * 4'b1100: 12 BT709 to BT601
+	 * 4'b1101: 13 BT601 to BT709
+	 * 4'b1110: 14 JPEG to FULL709
+	 * 4'b1111: 15 IDENTITY
+	 *             FULL709 to JPEG
+	 *             FULL709 to BT601
+	 *             BT601 to FULL709
+	 */
 	if (profile_in == MML_YCBCR_PROFILE_BT2020 ||
-	    profile_in == MML_YCBCR_PROFILE_FULL_BT709 ||
 	    profile_in == MML_YCBCR_PROFILE_FULL_BT2020)
 		profile_in = MML_YCBCR_PROFILE_BT709;
 
-	if (rdma_frm->color_tran == 1) {
-		if (profile_in == MML_YCBCR_PROFILE_BT601)
+	if (rdma_frm->color_tran) {
+		if (MML_FMT_IS_RGB(cfg->info.dest[0].data.format) &&
+		    !cfg->info.dest[0].pq_config.en)
+			rdma_frm->matrix_sel = 1;
+		else if (profile_in == MML_YCBCR_PROFILE_BT601)
 			rdma_frm->matrix_sel = 2;
 		else if (profile_in == MML_YCBCR_PROFILE_BT709)
 			rdma_frm->matrix_sel = 3;
 		else if (profile_in == MML_YCBCR_PROFILE_FULL_BT601)
 			rdma_frm->matrix_sel = 0;
+		else if (profile_in == MML_YCBCR_PROFILE_FULL_BT709)
+			rdma_frm->matrix_sel = 1;
 		else
 			mml_err("[rdma] unknown color conversion %x",
 				profile_in);
@@ -783,10 +1370,9 @@ s32 check_setting(struct mml_file_buf *src_buf, struct mml_frame_data *src)
 		}
 
 		/* 16-byte error */
-		/* secure handle will not check */
-		if (!src->secure && ((src_buf->dma[0].iova & 0x0f) ||
+		if ((src_buf->dma[0].iova & 0x0f) ||
 		    (plane > 1 && (src_buf->dma[1].iova & 0x0f)) ||
-		    (plane > 2 && (src_buf->dma[2].iova & 0x0f)))) {
+		    (plane > 2 && (src_buf->dma[2].iova & 0x0f))) {
 			mml_err("invalid block format setting, buffer %#11llx %#11llx %#11llx",
 				src_buf->dma[0].iova, src_buf->dma[1].iova,
 				src_buf->dma[2].iova);
@@ -794,9 +1380,9 @@ s32 check_setting(struct mml_file_buf *src_buf, struct mml_frame_data *src)
 			return -1;
 		}
 		/* 128-byte warning for performance */
-		if (!src->secure && ((src_buf->dma[0].iova & 0x7f) ||
+		if ((src_buf->dma[0].iova & 0x7f) ||
 		    (plane > 1 && (src_buf->dma[1].iova & 0x7f)) ||
-		    (plane > 2 && (src_buf->dma[2].iova & 0x7f)))) {
+		    (plane > 2 && (src_buf->dma[2].iova & 0x7f))) {
 			mml_log("warning: block format setting, buffer %#11llx %#11llx %#11llx",
 				src_buf->dma[0].iova, src_buf->dma[1].iova,
 				src_buf->dma[2].iova);
@@ -825,7 +1411,43 @@ s32 check_setting(struct mml_file_buf *src_buf, struct mml_frame_data *src)
 	return 0;
 }
 
-static void calc_ufo(struct mml_file_buf *src_buf, struct mml_frame_data *src,
+static void calc_hyfbc(const struct mml_file_buf *src_buf,
+		       const struct mml_frame_data *src,
+		       u64 *y_header_addr, u64 *y_data_addr,
+		       u64 *c_header_addr, u64 *c_data_addr)
+{
+	u64 buf_addr = src_buf->dma[0].iova;
+	u32 width = round_up(src->width, 64);
+	u32 height = round_up(src->height, 64);
+	u32 y_data_sz = width * height;
+	u32 c_data_sz;
+	u32 y_header_sz;
+	u32 c_header_sz;
+	u32 total_sz;
+
+	if (MML_FMT_10BIT(src->format))
+		y_data_sz = y_data_sz * 6 >> 2;
+
+	c_data_sz = y_data_sz >> 1;
+	y_header_sz = (width * height + 63) >> 6;
+	c_header_sz = ((width * height >> 1) + 63) >> 6;
+
+	*y_data_addr = round_up(buf_addr + y_header_sz, 4096);
+	*y_header_addr = *y_data_addr - y_header_sz;	/* should be 64 aligned */
+	*c_data_addr = round_up(*y_data_addr + y_data_sz + c_header_sz, 4096);
+	*c_header_addr = round_down(*c_data_addr - c_header_sz, 64);
+
+	total_sz = (u32)(*c_data_addr + c_data_sz - buf_addr);
+	if (src_buf->size[0] != total_sz)
+		mml_log("[rdma]warn %s hyfbc buf size %u calc size %u",
+			__func__, src_buf->size[0], total_sz);
+
+	mml_msg("[rdma]hyfbc Y head %#llx data %#llx C head %#llx data %#llx",
+		*y_header_addr, *y_data_addr, *c_header_addr, *c_data_addr);
+}
+
+static void calc_ufo(const struct mml_file_buf *src_buf,
+		     const struct mml_frame_data *src,
 		     u64 *ufo_dec_length_y, u64 *ufo_dec_length_c,
 		     u32 *u4pic_size_bs, u32 *u4pic_size_y_bs)
 {
@@ -884,32 +1506,62 @@ static void calc_ufo(struct mml_file_buf *src_buf, struct mml_frame_data *src,
 	}
 }
 
-static void rdma_cpr_trigger(struct cmdq_pkt *pkt, u8 hw_pipe)
+static void rdma_cpr_trigger(struct cmdq_pkt *pkt, const u8 hw_pipe,
+			     const bool secure)
 {
 	cmdq_pkt_wfe(pkt, CMDQ_TOKEN_PREBUILT_MML_LOCK);
 	cmdq_pkt_assign_command(pkt, CMDQ_CPR_PREBUILT_PIPE(CMDQ_PREBUILT_MML),
-				hw_pipe);
+				hw_pipe + (secure << 1));
 	cmdq_pkt_set_event(pkt, CMDQ_TOKEN_PREBUILT_MML_WAIT);
 	cmdq_pkt_wfe(pkt, CMDQ_TOKEN_PREBUILT_MML_SET);
 	cmdq_pkt_set_event(pkt, CMDQ_TOKEN_PREBUILT_MML_LOCK);
 }
 
-static void rdma_select_threshold(struct mml_comp_rdma *rdma,
-	struct cmdq_pkt *pkt, const phys_addr_t base_pa,
-	u32 format, u32 width, u32 height)
+static void rdma_reset_threshold(struct mml_comp_rdma *rdma,
+	struct cmdq_pkt *pkt, const phys_addr_t base_pa, const u8 hw_pipe,
+	const bool write_sec)
+{
+	u32 i;
+
+	/* clear threshold for all plane */
+	for (i = 0; i < ARRAY_SIZE(rdma_dmabuf); i++) {
+		rdma_write(pkt, base_pa, hw_pipe, rdma_dmabuf[i],
+			   0x3000000, write_sec);
+		rdma_write(pkt, base_pa, hw_pipe, rdma_urgent_th[i],
+			   0, write_sec);
+		rdma_write(pkt, base_pa, hw_pipe, rdma_ultra_th[i],
+			   0, write_sec);
+		rdma_write(pkt, base_pa, hw_pipe, rdma_preultra_th[i],
+			   0, write_sec);
+	}
+}
+
+static void rdma_select_threshold_hrt(struct mml_comp_rdma *rdma,
+	struct cmdq_pkt *pkt, const phys_addr_t base_pa, const u8 hw_pipe,
+	const bool write_sec, u32 format, u32 width, u32 height)
 {
 	const struct rdma_golden *golden;
 	const struct golden_setting *golden_set;
 	u32 pixel = width * height;
-	u32 idx, i;
+	u32 idx, i, dmabuf_con;
+	u32 plane = MML_FMT_PLANE(format);
 
-	if (MML_FMT_PLANE(format) == 1) {
+	if (MML_FMT_HYFBC(format)) {
+		golden = &rdma->data->golden[GOLDEN_FMT_HYFBC];
+	} else if (MML_FMT_AFBC(format)) {
+		golden = &rdma->data->golden[GOLDEN_FMT_AFBC];
+	} else if (plane == 1) {
 		if (MML_FMT_BITS_PER_PIXEL(format) >= 32)
 			golden = &rdma->data->golden[GOLDEN_FMT_ARGB];
 		else
 			golden = &rdma->data->golden[GOLDEN_FMT_RGB];
-	} else
+	} else if (plane == 2) {
 		golden = &rdma->data->golden[GOLDEN_FMT_YUV420];
+	} else if (plane == 3) {
+		golden = &rdma->data->golden[GOLDEN_FMT_YV12];
+	} else {
+		golden = &rdma->data->golden[GOLDEN_FMT_ARGB];
+	}
 
 	for (idx = 0; idx < golden->cnt - 1; idx++)
 		if (golden->settings[idx].pixel > pixel)
@@ -917,15 +1569,23 @@ static void rdma_select_threshold(struct mml_comp_rdma *rdma,
 	golden_set = &golden->settings[idx];
 
 	/* config threshold for all plane */
-	for (i = 0; i < MML_FMT_PLANE(format); i++) {
-		cmdq_pkt_write(pkt, NULL, base_pa + rdma_dmabuf_con[i],
-			3 << 24 | 32, U32_MAX);
-		cmdq_pkt_write(pkt, NULL, base_pa + rdma_urgent_th[i],
-			golden_set->plane[i].urgent, U32_MAX);
-		cmdq_pkt_write(pkt, NULL, base_pa + rdma_ultra_th[i],
-			golden_set->plane[i].ultra, U32_MAX);
-		cmdq_pkt_write(pkt, NULL, base_pa + rdma_preultra_th[i],
-			golden_set->plane[i].preultra, U32_MAX);
+	for (i = 0; i < ARRAY_SIZE(rdma_dmabuf); i++) {
+		dmabuf_con = 3 << 24;
+		if (i < plane && !MML_FMT_COMPRESS(format)) {
+			if (i == 0)
+				dmabuf_con |= 32;
+			else
+				dmabuf_con |= 16;
+		}
+
+		rdma_write(pkt, base_pa, hw_pipe, rdma_dmabuf[i],
+			   dmabuf_con, write_sec);
+		rdma_write(pkt, base_pa, hw_pipe, rdma_urgent_th[i],
+			   golden_set->plane[i].urgent, write_sec);
+		rdma_write(pkt, base_pa, hw_pipe, rdma_ultra_th[i],
+			   golden_set->plane[i].ultra, write_sec);
+		rdma_write(pkt, base_pa, hw_pipe, rdma_preultra_th[i],
+			   golden_set->plane[i].preultra, write_sec);
 	}
 }
 
@@ -935,29 +1595,29 @@ static s32 rdma_config_frame(struct mml_comp *comp, struct mml_task *task,
 	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
 	struct mml_frame_config *cfg = task->config;
 	struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
-	struct mml_file_buf *src_buf = &task->buf.src;
-	struct mml_frame_data *src = &cfg->info.src;
+	const struct mml_file_buf *src_buf = &task->buf.src;
+	const struct mml_frame_data *src = &cfg->info.src;
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
 	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
 	struct mml_pipe_cache *cache = &cfg->cache[ccfg->pipe];
 
 	const phys_addr_t base_pa = comp->base_pa;
+	const u8 hw_pipe = cfg->path[ccfg->pipe]->hw_pipe;
 	const bool write_sec = mml_slt ? false : rdma->data->write_sec_reg;
 	const u32 dst_fmt = cfg->info.dest[ccfg->node->out_idx].data.format;
-	u32 i;
 	u8 simple_mode = 1;
-	u8 filterMode;
+	u8 filter_mode;
 	u8 loose = 0;
 	u8 bit_number = 0;
-	u8 auo = 0;
-	u8 jump = 0;
+	u8 ufo_auo = 0;
+	u8 ufo_jump = 0;
 	u8 afbc = 0;
 	u8 afbc_y2r = 0;
 	u8 hyfbc = 0;
 	u8 ufbdc = 0;
-	u8 ufbdc_sec_mode = 0;
-	u32 write_mask = 0;
 	u8 output_10bit = 0;
+	u32 width_in_pxl = 0;
+	u32 height_in_pxl = 0;
 	u64 iova[3];
 	u64 ufo_dec_length_y = 0;
 	u64 ufo_dec_length_c = 0;
@@ -965,69 +1625,152 @@ static s32 rdma_config_frame(struct mml_comp *comp, struct mml_task *task,
 	u32 u4pic_size_y_bs = 0;
 	u32 gmcif_con;
 	u8 in_swap;
+	u8 ext_preultra_en = 0;
+	u8 ext_ultra_en = 0;
+	u8 output_argb = 0;
+	u32 ddren = BIT(2);
 
 	mml_msg("use config %p rdma %p", cfg, rdma);
 
-	/* Enable engine */
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_EN, 0x1, 0x00000001);
+	/* clear event */
+	cmdq_pkt_clear_event(pkt, rdma->event_eof);
 
-	/* Enable shadow */
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_SHADOW_CTRL, 0x1, U32_MAX);
+	/* before everything start, make sure ddr enable */
+	if (ccfg->pipe == 0 && cfg->task_ops->ddren)
+		cfg->task_ops->ddren(task, pkt, true);
 
-	rdma_color_fmt(cfg, rdma_frm);
+	if (!write_sec) {
+		/* Enable engine */
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_EN, 0x1, 0x00000001);
+		/* Enable shadow */
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_SHADOW_CTRL,
+			(cfg->shadow ? 0 : BIT(1)) | 0x1, U32_MAX);
+
+		if (mml_rdma_crc) {
+			if (MML_FMT_COMPRESS(src->format))
+				cmdq_pkt_write(pkt, NULL, base_pa + RDMA_DEBUG_CON,
+					(mml_rdma_dbg << 13) + 0x1, U32_MAX);
+			else
+				cmdq_pkt_write(pkt, NULL, base_pa + RDMA_DEBUG_CON,
+					0x1, U32_MAX);
+		} else if (MML_FMT_COMPRESS(src->format)) {
+			/* debug for compress to dump crc */
+			cmdq_pkt_write(pkt, NULL, base_pa + RDMA_DEBUG_CON,
+				(mml_rdma_dbg << 13) + 0x1, U32_MAX);
+		}
+	}
+
+	rdma_color_fmt(rdma, cfg, rdma_frm);
+
+	/* Enable dither on output, not input */
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_DITHER_CON, 0x0, write_sec);
+
+	gmcif_con = BIT(0) |		/* COMMAND_DIV */
+		    GENMASK(7, 4) |	/* READ_REQUEST_TYPE */
+		    GENMASK(9, 8) |	/* WRITE_REQUEST_TYPE */
+		    BIT(16);		/* PRE_ULTRA_EN */
+	/* racing case also enable urgent/ultra to not blocking disp */
+	if (unlikely(mml_rdma_urgent)) {
+		if (mml_rdma_urgent == 1)
+			gmcif_con ^= BIT(16) | BIT(15);	/* URGENT_EN: always */
+		else if (mml_rdma_urgent == 2)
+			gmcif_con ^= BIT(13) | BIT(16);	/* ULTRA_EN: always */
+		else
+			gmcif_con |= BIT(14) | BIT(12);	/* URGENT_EN */
+		if (cfg->info.mode == MML_MODE_RACING || cfg->info.mode == MML_MODE_DIRECT_LINK)
+			rdma_select_threshold_hrt(rdma, pkt, base_pa, hw_pipe,
+				write_sec, src->format, src->width, src->height);
+		else
+			rdma_reset_threshold(rdma, pkt, base_pa, hw_pipe, write_sec);
+
+		ext_preultra_en = 1;
+		ext_ultra_en = 1;
+		ddren = ddren | BIT(1);
+	} else if (cfg->info.mode == MML_MODE_RACING) {
+		gmcif_con |= BIT(14);	/* URGENT_EN */
+
+		/* for IR mode tile 0/1 ULTRA_EN=2(always enable)
+		 * other tiles restore to ULTRA_EN=1(enable)
+		 */
+		gmcif_con |= BIT(13);	/* ULTRA_EN always enable */
+
+		rdma_select_threshold_hrt(rdma, pkt, base_pa, hw_pipe,
+			write_sec, src->format, src->width, src->height);
+
+		ext_preultra_en = 1;
+		ext_ultra_en = 1;
+		ddren = ddren | BIT(1);
+	} else if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		gmcif_con |= BIT(14) | BIT(12);	/* URGENT_EN and ULTRA_EN */
+		rdma_select_threshold_hrt(rdma, pkt, base_pa, hw_pipe,
+			write_sec, src->format, src->width, src->height);
+
+		ext_preultra_en = 1;
+		ext_ultra_en = 1;
+		ddren = ddren | BIT(1);
+	} else {
+		rdma_reset_threshold(rdma, pkt, base_pa, hw_pipe, write_sec);
+	}
+
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_GMCIF_CON,
+		   gmcif_con, write_sec);
+	rdma_frm->gmcif_con = gmcif_con;
+
+	if (rdma->data->ddren_reg)
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_DDREN, ddren, U32_MAX);
+
+	if (cfg->alpharot || cfg->rgbrot)
+		rdma_frm->color_tran = 0;
+	else if (MML_FMT_10BIT(src->format))
+		rdma_frm->color_tran = 1;
+
+	if (MML_FMT_IS_RGB(src->format) && cfg->info.dest[0].pq_config.en_hdr &&
+	    cfg->info.dest_cnt == 1)
+		rdma_frm->color_tran = 0;
+
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_TRANSFORM_0,
+		   (rdma_frm->matrix_sel << 23) +
+		   (rdma_frm->ext_matrix << 20) +
+		   (rdma_frm->color_tran << 16),
+		   write_sec);
+	if (rdma->data->ext_mat) {
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_TRANSFORM_1,
+			((u32)rdma_frm->m.i0 << 0) |
+			((u32)rdma_frm->m.i1 << 10) |
+			((u32)rdma_frm->m.i2 << 20), U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_TRANSFORM_2,
+			((u32)rdma_frm->m.o0 << 0) |
+			((u32)rdma_frm->m.o1 << 10) |
+			((u32)rdma_frm->m.o2 << 20), U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_TRANSFORM_3,
+			((u32)rdma_frm->m.c00 << 0) |
+			((u32)rdma_frm->m.c01 << 16), U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_TRANSFORM_4,
+			((u32)rdma_frm->m.c02 << 0) |
+			((u32)rdma_frm->m.c10 << 16), U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_TRANSFORM_5,
+			((u32)rdma_frm->m.c11 << 0) |
+			((u32)rdma_frm->m.c12 << 16), U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_TRANSFORM_6,
+			((u32)rdma_frm->m.c20 << 0) |
+			((u32)rdma_frm->m.c21 << 16), U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_TRANSFORM_7,
+			((u32)rdma_frm->m.c22 << 0), U32_MAX);
+	}
+	mat_msg("[rdma] en:%d sel:%d ext:%d",
+		rdma_frm->color_tran, rdma_frm->matrix_sel, rdma_frm->ext_matrix);
+	if (rdma_frm->ext_matrix)
+		mml_mat_dump("[rdma] ", &rdma_frm->m);
 
 	if (MML_FMT_V_SUBSAMPLE(src->format) &&
-	    !MML_FMT_V_SUBSAMPLE(cfg->info.dest[0].data.format) &&
+	    !MML_FMT_V_SUBSAMPLE(dst_fmt) &&
 	    !MML_FMT_BLOCK(src->format))
 		/* 420 to 422 interpolation solution */
-		filterMode = 2;
+		filter_mode = 2;
 	else
 		/* config.enRDMACrop ? 3 : 2 */
 		/* RSZ uses YUV422, RDMA could use V filter unless cropping */
-		filterMode = 3;
-
-	if (cfg->alpharot)
-		rdma_frm->color_tran = 0;
-
-	if (rdma_frm->blk_10bit && MML_FMT_IS_YUV(src->format)) {
-		rdma_frm->matrix_sel = 15;
-		rdma_frm->color_tran = 1;
-		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_RESV_DUMMY_0,
-			       0x7, 0x00000007);
-	} else {
-		cmdq_pkt_write(pkt, NULL, base_pa + RDMA_RESV_DUMMY_0,
-			       0x0, 0x00000007);
-	}
-
-	gmcif_con = BIT(0) |		/* COMMAND_DIV */
-		    GENMASK(6, 4) |	/* READ_REQUEST_TYPE */
-		    BIT(16);		/* PRE_ULTRA_EN */
-	/* racing case also enable urgent/ultra to not blocking disp */
-	if (unlikely(mml_racing_urgent)) {
-		gmcif_con ^= BIT(16) | BIT(15);	/* URGENT_EN: always */
-		for (i = 0; i < MML_FMT_PLANE(src->format); i++)
-			cmdq_pkt_write(pkt, NULL,
-				base_pa + rdma_urgent_th[i],
-				0, U32_MAX);
-	} else if (cfg->info.mode == MML_MODE_RACING) {
-		gmcif_con |= BIT(12) |	/* ULTRA_EN */
-			     BIT(14);	/* URGENT_EN */
-		rdma_select_threshold(rdma, pkt, base_pa, src->format,
-			src->width, src->height);
-	} else {
-		for (i = 0; i < MML_FMT_PLANE(src->format); i++)
-			cmdq_pkt_write(pkt, NULL,
-				base_pa + rdma_preultra_th[i],
-				0, U32_MAX);
-	}
-
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_GMCIF_CON, gmcif_con, 0x0003f0f1);
-
-	if (MML_FMT_IS_ARGB(src->format) &&
-	    cfg->info.dest[0].pq_config.en_hdr &&
-	    !cfg->info.dest[0].pq_config.en_dre &&
-	    !cfg->info.dest[0].pq_config.en_sharp)
-		rdma_frm->color_tran = 0;
+		filter_mode = 3;
 
 	if (MML_FMT_10BIT_LOOSE(src->format))
 		loose = 1;
@@ -1035,14 +1778,12 @@ static s32 rdma_config_frame(struct mml_comp *comp, struct mml_task *task,
 		bit_number = 1;
 
 	in_swap = rdma_frm->swap;
-
-	if (MML_FMT_COMPRESS(dst_fmt) &&
-	    MML_FMT_10BIT(dst_fmt)) {
+	if (MML_FMT_AFBC(dst_fmt) && MML_FMT_10BIT(dst_fmt)) {
 		if (rdma->data->rb_swap == 1) {
 			if (cfg->alpharot) {
-				if ((MML_FMT_COMPRESS(src->format) &&
+				if ((MML_FMT_AFBC(src->format) &&
 				    MML_FMT_SWAP(dst_fmt)) ||
-				    (!MML_FMT_COMPRESS(src->format) &&
+				    (!MML_FMT_AFBC(src->format) &&
 				    !MML_FMT_SWAP(dst_fmt)))
 					in_swap = in_swap ? 0 : 1;
 			} else {
@@ -1057,108 +1798,676 @@ static s32 rdma_config_frame(struct mml_comp *comp, struct mml_task *task,
 		}
 	}
 
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_SRC_CON,
-		       (rdma_frm->hw_fmt << 0) +
-		       (filterMode << 9) +
-		       (loose << 11) +
-		       (rdma_frm->field << 12) +
-		       (in_swap << 14) +
-		       (rdma_frm->blk << 15) +
-		       (bit_number << 18) +
-		       (rdma_frm->blk_tile << 23) +
-		       (0 << 24) +
-		       (cfg->alpharot << 25),
-		       0x038cfe0f);
+	output_argb = cfg->alpharot ||
+		(rdma->data->alpha_rsz_crop && cfg->alpharsz);
 
-	write_mask |= 0xb0000000 | 0x0643000;
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_SRC_CON,
+		   (rdma_frm->hw_fmt << 0) +
+		   (filter_mode << 9) +
+		   (loose << 11) +
+		   (rdma_frm->field << 12) +
+		   (in_swap << 14) +
+		   (rdma_frm->blk << 15) +
+		   (1 << 17) +	/* UNIFORM_CONFIG */
+		   (bit_number << 18) +
+		   (rdma_frm->blk_tile << 23) +
+		   (0 << 24) +	/* RING_BUF_READ */
+		   (output_argb << 25),
+		   write_sec);
+
 	if (rdma_frm->blk_10bit)
-		jump = MML_FMT_10BIT_JUMP(src->format);
+		ufo_jump = MML_FMT_10BIT_JUMP(src->format);
 	else
-		auo = MML_FMT_AUO(src->format);
+		ufo_auo = MML_FMT_AUO(src->format);
 
-	if (MML_FMT_COMPRESS(src->format)) {
-		rdma_write(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-			   CPR_RDMA_AFBC_PAYLOAD_OST,
-			   0, write_sec);
+	if (MML_FMT_HYFBC(src->format)) {
+		hyfbc = 1;
+		ufbdc = 1;
+		width_in_pxl = round_up(src->width, 32);
+		height_in_pxl = round_up(src->height, 16);
+	} else if (MML_FMT_AFBC(src->format)) {
 		afbc = 1;
-		if (MML_FMT_IS_ARGB(src->format))
+		if (MML_FMT_IS_RGB(src->format))
 			afbc_y2r = 1;
 		ufbdc = 1;
 		if (MML_FMT_IS_YUV(src->format)) {
-			cmdq_pkt_write(pkt, NULL,
-				base_pa + RDMA_MF_BKGD_SIZE_IN_PXL,
-				((src->width + 15) >> 4) << 4, U32_MAX);
-			cmdq_pkt_write(pkt, NULL,
-				base_pa + RDMA_MF_BKGD_H_SIZE_IN_PXL,
-				((src->height + 15) >> 4) << 4, U32_MAX);
+			width_in_pxl = round_up(src->width, 16);
+			height_in_pxl = round_up(src->height, 16);
 		} else {
-			cmdq_pkt_write(pkt, NULL,
-				base_pa + RDMA_MF_BKGD_SIZE_IN_PXL,
-				((src->width + 31) >> 5) << 5, U32_MAX);
-			cmdq_pkt_write(pkt, NULL,
-				base_pa + RDMA_MF_BKGD_H_SIZE_IN_PXL,
-				((src->height + 7) >> 3) << 3, U32_MAX);
+			width_in_pxl = round_up(src->width, 32);
+			height_in_pxl = round_up(src->height, 8);
 		}
-		if (src->secure)
-			ufbdc_sec_mode = 1;
+	} else if (rdma_frm->enable_ufo && rdma_frm->blk_10bit) {
+		width_in_pxl = (src->y_stride << 2) / 5;
 	}
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_COMP_CON,
-		       (rdma_frm->enable_ufo << 31) +
-		       (auo << 29) +
-		       (jump << 28) +
-		       (afbc << 22) +
-		       (afbc_y2r << 21) +
-		       (ufbdc_sec_mode << 18) +
-		       (hyfbc << 13) +
-		       (ufbdc << 12),
-		       write_mask);
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_MF_BKGD_SIZE_IN_PXL,
+		   width_in_pxl, write_sec);
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_MF_BKGD_H_SIZE_IN_PXL,
+		   height_in_pxl, write_sec);
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_AFBC_PAYLOAD_OST,
+		   0, write_sec);
 
-	if (src->secure) {
-		/* TODO: for secure case setup plane offset and reg */
-	}
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_COMP_CON,
+		   (rdma_frm->enable_ufo << 31) +
+		   (ufo_auo << 29) +
+		   (ufo_jump << 28) +
+		   (1 << 26) +	/* UFO_DATA_IN_NOT_REV */
+		   (1 << 25) +	/* UFO_DATA_OUT_NOT_REV */
+		   (0 << 24) +	/* ufo_dcp */
+		   (0 << 23) +	/* ufo_dcp_10bit */
+		   (afbc << 22) +
+		   (afbc_y2r << 21) +
+		   (0 << 20) +	/* pvric_en */
+		   (1 << 19) +	/* SHORT_BURST */
+		   (12 << 14) +	/* UFBDC_HG_DISABLE */
+		   (hyfbc << 13) +
+		   (ufbdc << 12) +
+		   (1 << 11),	/* payload_ost */
+		   write_sec);
 
-	if (rdma_frm->enable_ufo) {
-		calc_ufo(src_buf, src, &ufo_dec_length_y, &ufo_dec_length_c,
-			 &u4pic_size_bs, &u4pic_size_y_bs);
+	if (MML_FMT_HYFBC(src->format)) {
+		/* ufo_dec_length_y: Y header addr
+		 * ufo_dec_length_c: C header addr
+		 * src->plane_offset[0]: offset from buf addr to Y data addr
+		 * src->plane_offset[1]: offset from buf addr to C data addr
+		 */
+		calc_hyfbc(src_buf, src, &ufo_dec_length_y, &iova[0],
+			&ufo_dec_length_c, &iova[1]);
 
-		rdma_write_addr(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
+		rdma_write_addr(pkt, comp->id, base_pa, hw_pipe,
 				CPR_RDMA_UFO_DEC_LENGTH_BASE_Y,
 				ufo_dec_length_y,
 				reuse, cache,
 				&rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y],
 				write_sec);
 
-		rdma_write_addr(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
+		rdma_write_addr(pkt, comp->id, base_pa, hw_pipe,
 				CPR_RDMA_UFO_DEC_LENGTH_BASE_C,
 				ufo_dec_length_c,
 				reuse, cache,
 				&rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C],
 				write_sec);
+	} else if (rdma_frm->enable_ufo) {
+		calc_ufo(src_buf, src, &ufo_dec_length_y, &ufo_dec_length_c,
+			 &u4pic_size_bs, &u4pic_size_y_bs);
 
-		if (rdma_frm->blk_10bit)
-			cmdq_pkt_write(pkt, NULL,
-				       base_pa + RDMA_MF_BKGD_SIZE_IN_PXL,
-				       (src->y_stride << 2) / 5, U32_MAX);
+		rdma_write_addr(pkt, comp->id, base_pa, hw_pipe,
+				CPR_RDMA_UFO_DEC_LENGTH_BASE_Y,
+				ufo_dec_length_y,
+				reuse, cache,
+				&rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y],
+				write_sec);
+
+		rdma_write_addr(pkt, comp->id, base_pa, hw_pipe,
+				CPR_RDMA_UFO_DEC_LENGTH_BASE_C,
+				ufo_dec_length_c,
+				reuse, cache,
+				&rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C],
+				write_sec);
+	} else {
+		rdma_write_ofst(pkt, base_pa, hw_pipe,
+				CPR_RDMA_UFO_DEC_LENGTH_BASE_Y, 0, write_sec);
+		rdma_write_ofst(pkt, base_pa, hw_pipe,
+				CPR_RDMA_UFO_DEC_LENGTH_BASE_C, 0, write_sec);
 	}
 
-	if (MML_FMT_10BIT(src->format) ||
-	    MML_FMT_10BIT(cfg->info.dest[0].data.format))
-		output_10bit = 1;
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_CON,
-		       (rdma_frm->lb_2b_mode << 12) +
-		       (output_10bit << 5) +
-		       (simple_mode << 4),
-		       U32_MAX);
+	/* Enable 10-bit output */
+	output_10bit = 1;
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_CON,
+		   (ext_preultra_en << 19) +
+		   (ext_ultra_en << 18) +
+		   (rdma_frm->lb_2b_mode << 12) +
+		   (cfg->alpharsz << 11) +
+		   (output_10bit << 5) +
+		   (simple_mode << 4),
+		   write_sec);
+
+	if (!mml_slt)
+		rdma_config_smi(rdma, cfg, pkt);
 
 	/* Write frame base address */
-	if (unlikely(cfg->info.mode == MML_MODE_SRAM_READ)) {
+	if (cfg->info.mode == MML_MODE_APUDC) {
+		u32 stride = mml_color_get_min_y_stride(src->format, src->width);
+		u32 tile_size = max(stride, src->y_stride) * mml_racing_rh;
+
+		iova[0] = rdma->sram_pa;
+		iova[1] = rdma->sram_pa + tile_size;
+		iova[2] = 0;
+
+		/* select rdma read toggle signal send to apu, instead of disp */
+		if (rdma->apudc_sel)
+			cmdq_pkt_write(pkt, NULL, rdma->apudc_sel, 0x2, U32_MAX);
+
+		mml_msg("%s sram %#011llx tile size %u", __func__, iova[0], tile_size);
+
+	} else if (unlikely(cfg->info.mode == MML_MODE_SRAM_READ)) {
 		iova[0] = rdma->sram_pa + src->plane_offset[0];
 		iova[1] = rdma->sram_pa + src->plane_offset[1];
 		iova[2] = rdma->sram_pa + src->plane_offset[2];
 
-		cmdq_pkt_write(pkt, NULL, rdma->smi_larb_con,
-			GENMASK(19, 16), GENMASK(19, 16));
+		mml_msg("%s sram %#011llx", __func__, iova[0]);
 
+	} else if (MML_FMT_HYFBC(src->format)) {
+		/* clear since not use */
+		iova[2] = 0;
+
+		mml_msg("%s y %#011llx %#011llx c %#011llx %#011llx",
+			__func__, ufo_dec_length_y, iova[0],
+			ufo_dec_length_c, iova[1]);
+
+	} else if (rdma_frm->enable_ufo) {
+		if (MML_FMT_10BIT_JUMP(src->format) ||
+			MML_FMT_AUO(src->format)) {
+			iova[0] = src_buf->dma[0].iova + src->plane_offset[0];
+			iova[1] = src_buf->dma[0].iova + src->plane_offset[0] +
+				  u4pic_size_bs;
+			iova[2] = src_buf->dma[2].iova + src->plane_offset[2];
+		} else {
+			iova[0] = src_buf->dma[0].iova + src->plane_offset[0];
+			iova[1] = src_buf->dma[0].iova + src->plane_offset[0] +
+				  u4pic_size_y_bs;
+			iova[2] = src_buf->dma[2].iova + src->plane_offset[2];
+		}
+
+		mml_msg("%s src %#011llx %#011llx ufo %#011llx %#011llx",
+			__func__, iova[0], iova[1],
+			ufo_dec_length_y, ufo_dec_length_c);
+	} else {
+		iova[0] = src_buf->dma[0].iova + src->plane_offset[0];
+		iova[1] = src_buf->dma[1].iova + src->plane_offset[1];
+		iova[2] = src_buf->dma[2].iova + src->plane_offset[2];
+		mml_msg("%s src %#011llx %#011llx %#011llx",
+			__func__, iova[0], iova[1], iova[2]);
+	}
+
+	if (cfg->info.mode == MML_MODE_APUDC) {
+		cmdq_pkt_write(pkt, NULL, base_pa + APU_SRC_BASE_0_A, iova[0], U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + APU_SRC_BASE_0_B, iova[1], U32_MAX);
+
+		mml_msg("APU_SRC_BASE A %#010llx B %#010llx", iova[0], iova[1]);
+
+		/* dummy read to make sure direct couple handshaking work */
+		cmdq_pkt_read_addr(pkt, base_pa + APU_DIRECT_COUPLE_CONTROL_EN, CMDQ_THR_SPR_IDX0);
+
+		/* also enable sram handshaking with APU */
+		cmdq_pkt_write(pkt, NULL, base_pa + APU_DIRECT_COUPLE_CONTROL_EN,
+			0x3, U32_MAX);
+
+		if (ccfg->pipe == 0)
+			cmdq_pkt_write(pkt, NULL, base_pa + APU_DIRECT_COUPLE_CONTROL,
+				(cfg->dual << 8) | (mml_racing_rh << 13), U32_MAX);
+		else
+			cmdq_pkt_write(pkt, NULL, base_pa + APU_DIRECT_COUPLE_CONTROL,
+				mml_racing_rh << 13, U32_MAX);
+	} else if (!mml_slt) {
+		rdma_write_addr(pkt, comp->id, base_pa, hw_pipe,
+				CPR_RDMA_SRC_BASE_0,
+				iova[0],
+				reuse, cache,
+				&rdma_frm->labels[RDMA_LABEL_BASE_0],
+				write_sec);
+		rdma_write_addr(pkt, comp->id, base_pa, hw_pipe,
+				CPR_RDMA_SRC_BASE_1,
+				iova[1],
+				reuse, cache,
+				&rdma_frm->labels[RDMA_LABEL_BASE_1],
+				write_sec);
+		rdma_write_addr(pkt, comp->id, base_pa, hw_pipe,
+				CPR_RDMA_SRC_BASE_2,
+				iova[2],
+				reuse, cache,
+				&rdma_frm->labels[RDMA_LABEL_BASE_2],
+				write_sec);
+	}
+
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_MF_BKGD_SIZE_IN_BYTE,
+		   src->y_stride, write_sec);
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_SF_BKGD_SIZE_IN_BYTE,
+		   src->uv_stride, write_sec);
+
+	if (rdma->data->stash) {
+		if (mml_stash_en(cfg->info.mode)) {
+			u32 prefetch;
+			/* prefetch_line_cnt = src_w * src_h * FPS * 12.5us / src_w */
+			u32 prefetch_line_cnt = src->height * rdma_stash_leading / 1000 * cfg->fps;
+
+			/* TODO: refine the prefetch_line_cnt, update each frame since fps change
+			 * every frame in dc mode.
+			 */
+
+			if (MML_FMT_COMPRESS(src->format)) {
+				prefetch = (prefetch_line_cnt << 12) | 0x1;
+				cmdq_pkt_write(pkt, NULL, base_pa + RDMA_UFBDC_CONFIG_STASH_CTRL,
+					prefetch, U32_MAX);
+			} else {
+				prefetch = 0x43000000 | (prefetch_line_cnt & 0xffff);
+				cmdq_pkt_write(pkt, NULL, base_pa + RDMA_PREFETCH_CONTROL,
+					prefetch, U32_MAX);
+			}
+
+			mml_msg("%s prefetch %#010x", __func__, prefetch);
+		} else {
+			if (MML_FMT_COMPRESS(src->format))
+				cmdq_pkt_write(pkt, NULL, base_pa + RDMA_UFBDC_CONFIG_STASH_CTRL,
+					0, U32_MAX);
+			else
+				cmdq_pkt_write(pkt, NULL, base_pa + RDMA_PREFETCH_CONTROL,
+					0x43000000, U32_MAX);
+		}
+	}
+
+	return 0;
+}
+
+static bool rdma_check_ultra_tile(struct mml_comp_config *ccfg,
+	struct mml_frame_config *cfg, u32 tile_idx)
+{
+	const struct mml_frame_tile *tout = cfg->frame_tile[ccfg->pipe];
+	/* sram always out0 */
+	const struct mml_frame_dest *dest = &cfg->info.dest[0];
+	u32 cur_tile_idx;
+
+	if (dest->rotate == MML_ROT_90) {
+		if (tout->tiles[tile_idx].h_tile_no == tout->h_tile_cnt - 1)
+			return true;
+		cur_tile_idx = tout->tiles[tile_idx].h_tile_no;
+	} else if (dest->rotate == MML_ROT_270) {
+		if (tout->tiles[tile_idx].h_tile_no == 0)
+			return true;
+		cur_tile_idx = tout->h_tile_cnt - tout->tiles[tile_idx].h_tile_no - 1;
+	} else if (dest->rotate == MML_ROT_0) {
+		if (tout->tiles[tile_idx].v_tile_no == tout->v_tile_cnt - 1)
+			return true;
+		cur_tile_idx = tout->tiles[tile_idx].v_tile_no;
+	} else {
+		if (tout->tiles[tile_idx].v_tile_no == 0)
+			return true;
+		cur_tile_idx = tout->v_tile_cnt - tout->tiles[tile_idx].v_tile_no - 1;
+	}
+
+	return cur_tile_idx < 2;
+}
+
+static s32 rdma_config_tile(struct mml_comp *comp, struct mml_task *task,
+			    struct mml_comp_config *ccfg, u32 idx)
+{
+	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+	struct mml_frame_config *cfg = task->config;
+	struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
+	struct mml_frame_data *src = &cfg->info.src;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	u32 plane;
+
+	const phys_addr_t base_pa = comp->base_pa;
+	const u8 hw_pipe = cfg->path[ccfg->pipe]->hw_pipe;
+	const bool write_sec = mml_slt ? false : rdma->data->write_sec_reg;
+
+	struct mml_tile_engine *tile = config_get_tile(cfg, ccfg, idx);
+
+	u64 src_offset_0;
+	u64 src_offset_1;
+	u64 src_offset_2;
+	u32 src_offset_wp = 0;
+	u32 src_offset_hp = 0;
+	u32 mf_src_w;
+	u32 mf_src_h;
+	u32 mf_clip_w;
+	u32 mf_clip_h;
+	u32 mf_offset_w_1;
+	u32 mf_offset_h_1;
+	u32 gmcif_con = rdma_frm->gmcif_con;
+
+	/* Following data retrieve from tile calc result */
+	u64 in_xs = tile->in.xs;
+	const u32 in_xe = tile->in.xe;
+	u64 in_ys = tile->in.ys;
+	const u32 in_ye = tile->in.ye;
+	const u32 out_xs = tile->out.xs;
+	const u32 out_xe = tile->out.xe;
+	const u64 out_ys = tile->out.ys;
+	const u32 out_ye = tile->out.ye;
+	const u32 crop_ofst_x = tile->luma.x;
+	const u32 crop_ofst_y = tile->luma.y;
+
+	if (unlikely(mml_rdma_urgent)) {
+		if (mml_rdma_urgent == 1)
+			gmcif_con |= BIT(15);	/* URGENT_EN: always */
+		else if (mml_rdma_urgent == 2)
+			gmcif_con |= BIT(13);	/* ULTRA_EN: always */
+		rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_GMCIF_CON,
+			gmcif_con, write_sec);
+		rdma_frm->ultra_off = false;
+	} else if (cfg->info.mode == MML_MODE_RACING) {
+		if (!rdma_frm->ultra_off && !rdma_check_ultra_tile(ccfg, cfg, idx)) {
+			gmcif_con = rdma_frm->gmcif_con;
+
+			gmcif_con ^= BIT(13) | BIT(12);
+			rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_GMCIF_CON,
+				gmcif_con, write_sec);
+			rdma_frm->ultra_off = true;
+		} else if (rdma_frm->ultra_off && rdma_check_ultra_tile(ccfg, cfg, idx)) {
+			rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_GMCIF_CON,
+				rdma_frm->gmcif_con, write_sec);
+			rdma_frm->ultra_off = false;
+		}
+	}
+
+	if (rdma_frm->blk) {
+		/* Alignment X left in block boundary */
+		in_xs = ((in_xs >> rdma_frm->vdo_blk_shift_w) <<
+			rdma_frm->vdo_blk_shift_w);
+		/* Alignment Y top in block boundary */
+		in_ys = ((in_ys >> rdma_frm->vdo_blk_shift_h) <<
+			rdma_frm->vdo_blk_shift_h);
+	}
+
+	if (MML_FMT_AFBC(src->format) || MML_FMT_HYFBC(src->format)) {
+		src_offset_wp = in_xs;
+		src_offset_hp = in_ys;
+	}
+
+	if (cfg->info.mode == MML_MODE_APUDC) {
+		/* Set Y pixel offset */
+		src_offset_0 = in_xs * rdma_frm->bits_per_pixel_y >> 3;
+
+		/* sram case always 1 plane */
+		src_offset_1 = 0;
+		src_offset_2 = 0;
+
+		/* Set source size */
+		mf_src_w = in_xe - in_xs + 1;
+		mf_src_h = in_ye - in_ys + 1;
+
+		/* Set target size */
+		mf_clip_w = out_xe - out_xs + 1;
+		mf_clip_h = out_ye - out_ys + 1;
+
+		/* Set crop offset */
+		mf_offset_w_1 = crop_ofst_x;
+		mf_offset_h_1 = crop_ofst_y;
+	} else if (!rdma_frm->blk) {
+		/* Set Y pixel offset */
+		src_offset_0 = (in_xs * rdma_frm->bits_per_pixel_y >> 3) +
+				in_ys * src->y_stride;
+
+		/* Set U pixel offset */
+		src_offset_1 = ((in_xs >> rdma_frm->hor_shift_uv) *
+				rdma_frm->bits_per_pixel_uv >> 3) +
+				(in_ys >> rdma_frm->ver_shift_uv) *
+				src->uv_stride;
+
+		/* Set V pixel offset */
+		src_offset_2 = ((in_xs >> rdma_frm->hor_shift_uv) *
+				rdma_frm->bits_per_pixel_uv >> 3) +
+				(in_ys >> rdma_frm->ver_shift_uv) *
+				src->uv_stride;
+
+		/* Set source size */
+		mf_src_w = in_xe - in_xs + 1;
+		mf_src_h = in_ye - in_ys + 1;
+
+		/* Set target size */
+		mf_clip_w = out_xe - out_xs + 1;
+		mf_clip_h = out_ye - out_ys + 1;
+
+		/* Set crop offset */
+		mf_offset_w_1 = crop_ofst_x;
+		mf_offset_h_1 = crop_ofst_y;
+	} else {
+		/* Set Y pixel offset */
+		src_offset_0 = (in_xs *
+			       (rdma_frm->vdo_blk_height << rdma_frm->field) *
+			       rdma_frm->bits_per_pixel_y >> 3) +
+			       (in_ys >> rdma_frm->vdo_blk_shift_h) *
+			       src->y_stride;
+
+		/* Set 10bit UFO mode */
+		if (MML_FMT_10BIT_PACKED(src->format) && rdma_frm->enable_ufo)
+			src_offset_wp = (src_offset_0 << 2) / 5;
+
+		/* Set U pixel offset */
+		src_offset_1 = ((in_xs >> rdma_frm->hor_shift_uv) *
+			       ((rdma_frm->vdo_blk_height >>
+			       rdma_frm->ver_shift_uv) << rdma_frm->field) *
+			       rdma_frm->bits_per_pixel_uv >> 3) +
+			       (in_ys >> rdma_frm->vdo_blk_shift_h) *
+			       src->uv_stride;
+
+		/* Set V pixel offset */
+		src_offset_2 = ((in_xs >> rdma_frm->hor_shift_uv) *
+			       ((rdma_frm->vdo_blk_height >>
+			       rdma_frm->ver_shift_uv) << rdma_frm->field) *
+			       rdma_frm->bits_per_pixel_uv >> 3) +
+			       (in_ys >> rdma_frm->vdo_blk_shift_h) *
+			       src->uv_stride;
+
+		/* Set source size */
+		mf_src_w = in_xe - in_xs + 1;
+		mf_src_h = (in_ye - in_ys + 1) << rdma_frm->field;
+
+		/* Set target size */
+		mf_clip_w = out_xe - out_xs + 1;
+		mf_clip_h = (out_ye - out_ys + 1) << rdma_frm->field;
+
+		/* Set crop offset */
+		mf_offset_w_1 = out_xs + rdma_frm->crop_off_l - in_xs;
+		mf_offset_h_1 = (out_ys + rdma_frm->crop_off_t - in_ys) << rdma_frm->field;
+	}
+
+	if (cfg->info.mode != MML_MODE_APUDC) {
+		rdma_write_ofst(pkt, base_pa, hw_pipe, CPR_RDMA_SRC_OFFSET_0,
+				src_offset_0, write_sec);
+		rdma_write_ofst(pkt, base_pa, hw_pipe, CPR_RDMA_SRC_OFFSET_1,
+				src_offset_1, write_sec);
+		rdma_write_ofst(pkt, base_pa, hw_pipe, CPR_RDMA_SRC_OFFSET_2,
+				src_offset_2, write_sec);
+	} else {
+		cmdq_pkt_write(pkt, NULL, base_pa + APU_SRC_OFFSET_0_A, src_offset_0, U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + APU_SRC_OFFSET_0_B, src_offset_0, U32_MAX);
+
+		mml_msg("APU_SRC_OFFSET A %#010llx B %#010llx", src_offset_0, src_offset_0);
+	}
+
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_SRC_OFFSET_WP,
+		   src_offset_wp, write_sec);
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_SRC_OFFSET_HP,
+		   src_offset_hp, write_sec);
+
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_MF_SRC_SIZE,
+		   (mf_src_h << 16) + mf_src_w, write_sec);
+
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_MF_CLIP_SIZE,
+		   (mf_clip_h << 16) + mf_clip_w, write_sec);
+
+	rdma_write(pkt, base_pa, hw_pipe, CPR_RDMA_MF_OFFSET_1,
+		   (mf_offset_h_1 << 16) + mf_offset_w_1, write_sec);
+
+	if (MML_FMT_COMPRESS(src->format)) {
+		u32 xs = round_down(in_xs, 32);
+		u32 xe = round_up(in_xe, 32);
+
+		mf_src_w = xe - xs;
+	}
+
+	/* qos accumulate tile pixel */
+	if (MML_FMT_AFBC(src->format) || MML_FMT_HYFBC(src->format)) {
+		/* align block 32x16 */
+		const u32 w = round_up(in_xe + 1, 32) - round_down(in_xs, 32);
+		const u32 h = round_up(in_ye + 1, 16) - round_down(in_ys, 16);
+
+		rdma_frm->max_size.width += w;
+		rdma_frm->max_size.height = h;
+	} else {
+		/* no block align */
+		rdma_frm->max_size.width += mf_src_w;
+		rdma_frm->max_size.height = mf_src_h;
+	}
+
+	/* calculate qos for later use */
+	plane = MML_FMT_PLANE(src->format);
+	rdma_frm->datasize += mml_color_get_min_y_size(src->format,
+		mf_src_w, mf_src_h);
+	if (plane > 1)
+		rdma_frm->datasize += mml_color_get_min_uv_size(src->format,
+			mf_src_w, mf_src_h);
+	if (plane > 2)
+		rdma_frm->datasize += mml_color_get_min_uv_size(src->format,
+			mf_src_w, mf_src_h);
+
+	if (write_sec)
+		rdma_cpr_trigger(pkt, hw_pipe, src->secure);
+	return 0;
+}
+
+static s32 rdma_wait(struct mml_comp *comp, struct mml_task *task,
+		     struct mml_comp_config *ccfg, u32 idx)
+{
+	/* wait rdma frame done */
+	cmdq_pkt_wfe(task->pkts[ccfg->pipe], comp_to_rdma(comp)->event_eof);
+	return 0;
+}
+
+static void rdma_reset(struct mml_comp *comp, struct mml_task *task, struct mml_comp_config *ccfg)
+{
+	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+
+	if (!rdma->data->tile_reset)
+		return;
+
+	/* write dummy register to force rdma tick and clean up */
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_DUMMY_REG, 0, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_DUMMY_REG, 0, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_SHADOW_CTRL, 0x3, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_CON, 0x8000, 0x8000);
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_CON, 0x0, 0x8000);
+	if (rdma->data->ddren_reg) {
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_DDREN, 0x1, 0x1);
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_DDREN, 0x0, 0x1);
+	}
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + RDMA_SHADOW_CTRL, 0x1, U32_MAX);
+}
+
+static void rdma_backup_crc(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+	const phys_addr_t crc_reg = MML_FMT_COMPRESS(task->config->info.src.format) ?
+		(comp->base_pa + RDMA_MON_STA_0 + 27 * 8) : (comp->base_pa + RDMA_CHKS_EXTR);
+	int ret;
+
+	if (likely(!mml_rdma_crc))
+		return;
+
+	ret = cmdq_pkt_backup(task->pkts[ccfg->pipe], crc_reg, &task->backup_crc_rdma[ccfg->pipe]);
+	if (ret) {
+		mml_err("%s fail to backup CRC", __func__);
+		mml_rdma_crc = 0;
+	}
+#endif
+}
+
+static void rdma_backup_crc_update(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+	if (!mml_rdma_crc || !task->backup_crc_rdma[ccfg->pipe].inst_offset)
+		return;
+
+	cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->backup_crc_rdma[ccfg->pipe]);
+#endif
+}
+
+static s32 rdma_post(struct mml_comp *comp, struct mml_task *task,
+		     struct mml_comp_config *ccfg)
+{
+	const struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+	struct mml_frame_config *cfg = task->config;
+	struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
+	struct mml_pipe_cache *cache = &cfg->cache[ccfg->pipe];
+	struct mml_dev *mml = task->config->mml;
+
+	/* ufo case */
+	if (MML_FMT_UFO(cfg->info.src.format))
+		rdma_frm->datasize = (u32)div_u64((u64)rdma_frm->datasize * 7, 10);
+
+	cache->total_datasize += rdma_frm->datasize;
+	dvfs_cache_sz(mml, cache, rdma_frm->max_size.width / rdma->data->px_per_tick,
+		rdma_frm->max_size.height, 0, 0);
+	dvfs_cache_log(cache, comp, "rdma");
+
+	mml_msg("%s task %p pipe %hhu data %u",
+		__func__, task, ccfg->pipe, rdma_frm->datasize);
+
+	/* for sram test rollback smi config */
+	if (cfg->info.mode == MML_MODE_APUDC ||
+		unlikely(cfg->info.mode == MML_MODE_SRAM_READ)) {
+
+		/* disable handshaking for safe */
+		cmdq_pkt_write(task->pkts[ccfg->pipe], NULL,
+			comp->base_pa + APU_DIRECT_COUPLE_CONTROL_EN, 0, U32_MAX);
+	}
+
+	rdma_backup_crc(comp, task, ccfg);
+
+	/* after rdma stops read, call ddren to sleep */
+	if (ccfg->pipe == 0 && cfg->task_ops->ddren)
+		cfg->task_ops->ddren(task, task->pkts[0], false);
+
+	return 0;
+}
+
+static s32 rdma_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
+			       struct mml_comp_config *ccfg)
+{
+	struct mml_frame_config *cfg = task->config;
+	struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
+	const struct mml_file_buf *src_buf = &task->buf.src;
+	const struct mml_frame_data *src = &cfg->info.src;
+	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
+
+	u64 iova[3];
+	u64 ufo_dec_length_y = 0;
+	u64 ufo_dec_length_c = 0;
+	u32 u4pic_size_bs = 0;
+	u32 u4pic_size_y_bs = 0;
+
+	if (cfg->info.mode == MML_MODE_APUDC ||
+		unlikely(cfg->info.mode == MML_MODE_SRAM_READ)) {
+		/* no need update addr for sram case */
+		return 0;
+	}
+
+	if (MML_FMT_HYFBC(src->format)) {
+		calc_hyfbc(src_buf, src, &ufo_dec_length_y, &iova[0],
+			&ufo_dec_length_c, &iova[1]);
+
+		rdma_update_addr(comp->id, reuse,
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y],
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y_MSB],
+				 ufo_dec_length_y);
+		rdma_update_addr(comp->id, reuse,
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C],
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C_MSB],
+				 ufo_dec_length_c);
+	} else if (rdma_frm->enable_ufo) {
+		calc_ufo(src_buf, src, &ufo_dec_length_y, &ufo_dec_length_c,
+			 &u4pic_size_bs, &u4pic_size_y_bs);
+
+		rdma_update_addr(comp->id, reuse,
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y],
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y_MSB],
+				 ufo_dec_length_y);
+		rdma_update_addr(comp->id, reuse,
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C],
+				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C_MSB],
+				 ufo_dec_length_c);
+	}
+
+	/* Write frame base address */
+	if (MML_FMT_HYFBC(src->format)) {
+		/* clear since not use */
+		iova[2] = 0;
 	} else if (rdma_frm->enable_ufo) {
 		if (MML_FMT_10BIT_JUMP(src->format) ||
 			MML_FMT_AUO(src->format)) {
@@ -1178,334 +2487,34 @@ static s32 rdma_config_frame(struct mml_comp *comp, struct mml_task *task,
 		iova[2] = src_buf->dma[2].iova + src->plane_offset[2];
 	}
 
-	mml_msg("%s src %#011llx %#011llx %#011llx",
-		__func__, iova[0], iova[1], iova[2]);
-
-	if (!mml_slt) {
-		rdma_write_addr(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-				CPR_RDMA_SRC_BASE_0,
-				iova[0],
-				reuse, cache,
-				&rdma_frm->labels[RDMA_LABEL_BASE_0],
-				write_sec);
-		rdma_write_addr(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-				CPR_RDMA_SRC_BASE_1,
-				iova[1],
-				reuse, cache,
-				&rdma_frm->labels[RDMA_LABEL_BASE_1],
-				write_sec);
-		rdma_write_addr(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-				CPR_RDMA_SRC_BASE_2,
-				iova[2],
-				reuse, cache,
-				&rdma_frm->labels[RDMA_LABEL_BASE_2],
-				write_sec);
-	}
-
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_MF_BKGD_SIZE_IN_BYTE,
-		       src->y_stride, U32_MAX);
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_SF_BKGD_SIZE_IN_BYTE,
-		       src->uv_stride, U32_MAX);
-
-	rdma_write(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe, CPR_RDMA_TRANSFORM_0,
-		   (rdma_frm->matrix_sel << 23) +
-		   (rdma_frm->color_tran << 16),
-		   write_sec);
-
-	/* TODO: write ESL settings */
-	return 0;
-}
-
-static s32 rdma_config_tile(struct mml_comp *comp, struct mml_task *task,
-			    struct mml_comp_config *ccfg, u32 idx)
-{
-	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
-	struct mml_frame_config *cfg = task->config;
-	struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
-	struct mml_frame_data *src = &cfg->info.src;
-	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
-	u32 plane;
-
-	const phys_addr_t base_pa = comp->base_pa;
-	const bool write_sec = mml_slt ? false : rdma->data->write_sec_reg;
-
-	struct mml_tile_engine *tile = config_get_tile(cfg, ccfg, idx);
-
-	u64 src_offset_0;
-	u64 src_offset_1;
-	u64 src_offset_2;
-	u32 mf_src_w;
-	u32 mf_src_h;
-	u32 mf_clip_w;
-	u32 mf_clip_h;
-	u32 mf_offset_w_1;
-	u32 mf_offset_h_1;
-
-	/* Following data retrieve from tile calc result */
-	u64 in_xs = tile->in.xs;
-	const u32 in_xe = tile->in.xe;
-	u64 in_ys = tile->in.ys;
-	const u32 in_ye = tile->in.ye;
-	const u32 out_xs = tile->out.xs;
-	const u32 out_xe = tile->out.xe;
-	const u64 out_ys = tile->out.ys;
-	const u32 out_ye = tile->out.ye;
-	const u32 crop_ofst_x = tile->luma.x;
-	const u32 crop_ofst_y = tile->luma.y;
-
-	if (rdma_frm->blk) {
-		/* Alignment X left in block boundary */
-		in_xs = ((in_xs >> rdma_frm->vdo_blk_shift_w) <<
-			rdma_frm->vdo_blk_shift_w);
-		/* Alignment Y top in block boundary */
-		in_ys = ((in_ys >> rdma_frm->vdo_blk_shift_h) <<
-			rdma_frm->vdo_blk_shift_h);
-	}
-
-	if (MML_FMT_COMPRESS(src->format)) {
-		rdma_write(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-			   CPR_RDMA_SRC_OFFSET_WP,
-			   in_xs, write_sec);
-		rdma_write(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-			   CPR_RDMA_SRC_OFFSET_HP,
-			   in_ys, write_sec);
-	}
-
-	if (!rdma_frm->blk) {
-		/* Set Y pixel offset */
-		src_offset_0 = (in_xs * rdma_frm->bits_per_pixel_y >> 3) +
-				in_ys * cfg->info.src.y_stride;
-
-		/* Set U pixel offset */
-		src_offset_1 = ((in_xs >> rdma_frm->hor_shift_uv) *
-				rdma_frm->bits_per_pixel_uv >> 3) +
-				(in_ys >> rdma_frm->ver_shift_uv) *
-				cfg->info.src.uv_stride;
-
-		/* Set V pixel offset */
-		src_offset_2 = ((in_xs >> rdma_frm->hor_shift_uv) *
-				rdma_frm->bits_per_pixel_uv >> 3) +
-				(in_ys >> rdma_frm->ver_shift_uv) *
-				cfg->info.src.uv_stride;
-
-		/* Set source size */
-		mf_src_w = in_xe - in_xs + 1;
-		mf_src_h = in_ye - in_ys + 1;
-
-		/* Set target size */
-		mf_clip_w = out_xe - out_xs + 1;
-		mf_clip_h = out_ye - out_ys + 1;
-
-		/* Set crop offset */
-		mf_offset_w_1 = crop_ofst_x;
-		mf_offset_h_1 = crop_ofst_y;
-	} else {
-		/* Set Y pixel offset */
-		src_offset_0 = (in_xs *
-			       (rdma_frm->vdo_blk_height << rdma_frm->field) *
-			       rdma_frm->bits_per_pixel_y >> 3) +
-			       (out_ys >> rdma_frm->vdo_blk_shift_h) *
-			       cfg->info.src.y_stride;
-
-		/* Set 10bit UFO mode */
-		if (MML_FMT_10BIT_PACKED(src->format) && rdma_frm->enable_ufo) {
-			rdma_write(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-				   CPR_RDMA_SRC_OFFSET_WP,
-				   (src_offset_0 << 2) / 5,
-				   write_sec);
-			rdma_write(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-				   CPR_RDMA_SRC_OFFSET_HP,
-				   0, write_sec);
-		}
-
-		/* Set U pixel offset */
-		src_offset_1 = ((in_xs >> rdma_frm->hor_shift_uv) *
-			       ((rdma_frm->vdo_blk_height >>
-			       rdma_frm->ver_shift_uv) << rdma_frm->field) *
-			       rdma_frm->bits_per_pixel_uv >> 3) +
-			       (out_ys >> rdma_frm->vdo_blk_shift_h) *
-			       cfg->info.src.uv_stride;
-
-		/* Set V pixel offset */
-		src_offset_2 = ((in_xs >> rdma_frm->hor_shift_uv) *
-			       ((rdma_frm->vdo_blk_height >>
-			       rdma_frm->ver_shift_uv) << rdma_frm->field) *
-			       rdma_frm->bits_per_pixel_uv >> 3) +
-			       (out_ys >> rdma_frm->vdo_blk_shift_h) *
-			       cfg->info.src.uv_stride;
-
-		/* Set source size */
-		mf_src_w = in_xe - in_xs + 1;
-		mf_src_h = (in_ye - in_ys + 1) << rdma_frm->field;
-
-		/* Set target size */
-		mf_clip_w = out_xe - out_xs + 1;
-		mf_clip_h = (out_ye - out_ys + 1) << rdma_frm->field;
-
-		/* Set crop offset */
-		mf_offset_w_1 = out_xs + rdma_frm->crop_off_l - in_xs;
-		mf_offset_h_1 = (out_ys + rdma_frm->crop_off_t - in_ys) << rdma_frm->field;
-	}
-
-	rdma_write_ofst(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-			CPR_RDMA_SRC_OFFSET_0, src_offset_0, write_sec);
-	rdma_write_ofst(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-			CPR_RDMA_SRC_OFFSET_1, src_offset_1, write_sec);
-	rdma_write_ofst(pkt, base_pa, cfg->path[ccfg->pipe]->hw_pipe,
-			CPR_RDMA_SRC_OFFSET_2, src_offset_2, write_sec);
-
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_MF_SRC_SIZE,
-		       (mf_src_h << 16) + mf_src_w, U32_MAX);
-
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_MF_CLIP_SIZE,
-		       (mf_clip_h << 16) + mf_clip_w, U32_MAX);
-
-	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_MF_OFFSET_1,
-		       (mf_offset_h_1 << 16) + mf_offset_w_1, U32_MAX);
-
-	/* qos accumulate tile pixel */
-	rdma_frm->pixel_acc += mf_src_w * mf_src_h;
-
-	/* calculate qos for later use */
-	plane = MML_FMT_PLANE(cfg->info.src.format);
-	rdma_frm->datasize += mml_color_get_min_y_size(cfg->info.src.format,
-		mf_src_w, mf_src_h);
-	if (plane > 1)
-		rdma_frm->datasize += mml_color_get_min_uv_size(cfg->info.src.format,
-			mf_src_w, mf_src_h);
-	if (plane > 2)
-		rdma_frm->datasize += mml_color_get_min_uv_size(cfg->info.src.format,
-			mf_src_w, mf_src_h);
-
-	if (write_sec)
-		rdma_cpr_trigger(pkt, cfg->path[ccfg->pipe]->hw_pipe);
-	return 0;
-}
-
-static s32 rdma_wait(struct mml_comp *comp, struct mml_task *task,
-		     struct mml_comp_config *ccfg, u32 idx)
-{
-	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
-	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
-
-	/* wait rdma frame done */
-	cmdq_pkt_wfe(pkt, rdma->event_eof);
-	return 0;
-}
-
-static s32 rdma_post(struct mml_comp *comp, struct mml_task *task,
-		     struct mml_comp_config *ccfg)
-{
-	struct mml_frame_config *cfg = task->config;
-	struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
-	struct mml_pipe_cache *cache = &task->config->cache[ccfg->pipe];
-
-	/* ufo case */
-	if (MML_FMT_UFO(cfg->info.src.format))
-		rdma_frm->datasize = (u32)div_u64((u64)rdma_frm->datasize * 7, 10);
-
-	/* Data size add to task and pixel,
-	 * it is ok for rdma to directly assign and accumulate in wrot.
-	 */
-	cache->total_datasize = rdma_frm->datasize;
-	cache->max_pixel = rdma_frm->pixel_acc;
-
-	mml_msg("%s task %p pipe %hhu data %u pixel %u",
-		__func__, task, ccfg->pipe, rdma_frm->datasize, rdma_frm->pixel_acc);
-
-	/* for sram test rollback smi config */
-	if (unlikely(cfg->info.mode == MML_MODE_SRAM_READ)) {
-		struct mml_comp_rdma *rdma = comp_to_rdma(comp);
-
-		cmdq_pkt_write(task->pkts[ccfg->pipe], NULL, rdma->smi_larb_con,
-			0, GENMASK(19, 16));
-	}
-
-	return 0;
-}
-
-static s32 rdma_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
-			       struct mml_comp_config *ccfg)
-{
-	struct mml_frame_config *cfg = task->config;
-	struct rdma_frame_data *rdma_frm = rdma_frm_data(ccfg);
-	struct mml_file_buf *src_buf = &task->buf.src;
-	struct mml_frame_data *src = &cfg->info.src;
-	struct mml_task_reuse *reuse = &task->reuse[ccfg->pipe];
-
-	u64 iova[3];
-	u64 ufo_dec_length_y = 0;
-	u64 ufo_dec_length_c = 0;
-	u32 u4pic_size_bs = 0;
-	u32 u4pic_size_y_bs = 0;
-
-	if (src->secure) {
-		/* TODO: for secure case setup plane offset and reg */
-	}
-
-	if (unlikely(cfg->info.mode == MML_MODE_SRAM_READ)) {
-		/* no need update addr for sram case */
-		return 0;
-	}
-
-	if (rdma_frm->enable_ufo) {
-		calc_ufo(src_buf, src, &ufo_dec_length_y, &ufo_dec_length_c,
-			 &u4pic_size_bs, &u4pic_size_y_bs);
-
-		rdma_update_addr(reuse,
-				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y],
-				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_Y_MSB],
-				 ufo_dec_length_y);
-		rdma_update_addr(reuse,
-				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C],
-				 rdma_frm->labels[RDMA_LABEL_UFO_DEC_BASE_C_MSB],
-				 ufo_dec_length_c);
-	}
-
-	/* Write frame base address */
-	if (rdma_frm->enable_ufo) {
-		if (MML_FMT_10BIT_JUMP(src->format) ||
-			MML_FMT_AUO(src->format)) {
-			iova[0] = src_buf->dma[0].iova + src->plane_offset[0];
-			iova[1] = src_buf->dma[0].iova + src->plane_offset[0] +
-				  u4pic_size_bs;
-			iova[2] = src_buf->dma[2].iova + src->plane_offset[2];
-		} else {
-			iova[0] = src_buf->dma[0].iova + src->plane_offset[0];
-			iova[1] = src_buf->dma[0].iova + src->plane_offset[0] +
-				  u4pic_size_y_bs;
-			iova[2] = src_buf->dma[2].iova + src->plane_offset[2];
-		}
-	} else {
-		iova[0] = src_buf->dma[0].iova + src->plane_offset[0];
-		iova[1] = src_buf->dma[1].iova + src->plane_offset[1];
-		iova[2] = src_buf->dma[2].iova + src->plane_offset[2];
-	}
-
-	rdma_update_addr(reuse,
+	rdma_update_addr(comp->id, reuse,
 			 rdma_frm->labels[RDMA_LABEL_BASE_0],
 			 rdma_frm->labels[RDMA_LABEL_BASE_0_MSB],
 			 iova[0]);
-	rdma_update_addr(reuse,
+	rdma_update_addr(comp->id, reuse,
 			 rdma_frm->labels[RDMA_LABEL_BASE_1],
 			 rdma_frm->labels[RDMA_LABEL_BASE_1_MSB],
 			 iova[1]);
-	rdma_update_addr(reuse,
+	rdma_update_addr(comp->id, reuse,
 			 rdma_frm->labels[RDMA_LABEL_BASE_2],
 			 rdma_frm->labels[RDMA_LABEL_BASE_2_MSB],
 			 iova[2]);
+
+	rdma_backup_crc_update(comp, task, ccfg);
 
 	return 0;
 }
 
 static const struct mml_comp_config_ops rdma_cfg_ops = {
-	.prepare = rdma_config_read,
+	.prepare = rdma_prepare,
 	.buf_map = rdma_buf_map,
-	.buf_unmap = rdma_buf_unmap,
+	.buf_prepare = rdma_buf_prepare,
+	.buf_unprepare = rdma_buf_unprepare,
 	.get_label_count = rdma_get_label_count,
 	.frame = rdma_config_frame,
 	.tile = rdma_config_tile,
 	.wait = rdma_wait,
+	.reset = rdma_reset,
 	.post = rdma_post,
 	.reframe = rdma_reconfig_frame,
 };
@@ -1517,20 +2526,90 @@ u32 rdma_datasize_get(struct mml_task *task, struct mml_comp_config *ccfg)
 	return rdma_frm->datasize;
 }
 
+static u32 rdma_qos_stash_bw_get(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg, u32 *srt_bw_out, u32 *hrt_bw_out)
+{
+	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+	u32 qos_min_stash_bw = MML_QOS_MIN_STASH_BW;
+
+	/* stash command for every 4KB size, 4K to 1 stash (1 burst), 1 burst = 16bytes, thus
+	 * stash_bw = normal_bw / 4K * 16
+	 *	    = normal_bw / 256
+	 */
+	*srt_bw_out = *srt_bw_out / 256;
+	*hrt_bw_out = *hrt_bw_out / 256;
+
+	if (rdma->data->ostdl_afbc_stash_min &&
+		MML_FMT_AFBC(task->config->info.src.format))
+		qos_min_stash_bw = rdma->data->ostdl_afbc_stash_min;
+	else if (rdma->data->ostdl_stash_min)
+		qos_min_stash_bw = rdma->data->ostdl_stash_min;
+
+	*srt_bw_out = max_t(u32, qos_min_stash_bw, *srt_bw_out);
+	if (*hrt_bw_out)
+		*hrt_bw_out= max_t(u32, qos_min_stash_bw, *hrt_bw_out);
+
+	return 0;
+}
+
 u32 rdma_format_get(struct mml_task *task, struct mml_comp_config *ccfg)
 {
 	return task->config->info.src.format;
 }
 
+static void rdma_store_crc(struct mml_comp *comp, struct mml_task *task,
+			   struct mml_comp_config *ccfg)
+{
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+	const u32 pipe = ccfg->pipe;
+
+	if (!mml_rdma_crc || !task->backup_crc_rdma[pipe].inst_offset)
+		return;
+
+	task->src_crc[ccfg->pipe] =
+		cmdq_pkt_backup_get(task->pkts[pipe], &task->backup_crc_rdma[pipe]);
+	mml_msg("%s rdma  component %2u job %u pipe %u crc %#010x idx %u",
+		__func__, comp->id, task->job.jobid, ccfg->pipe, task->src_crc[pipe],
+		task->backup_crc_rdma[pipe].val_idx);
+#endif
+}
+
+static void rdma_task_done(struct mml_comp *comp, struct mml_task *task,
+			   struct mml_comp_config *ccfg)
+{
+	rdma_store_crc(comp, task, ccfg);
+}
+
+static void rdma_init_frame_done_event(struct mml_comp *comp, u32 event)
+{
+	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
+
+	if (!rdma->event_eof)
+		rdma->event_eof = event;
+}
+
 static const struct mml_comp_hw_ops rdma_hw_ops = {
-	.pw_enable = &mml_comp_pw_enable,
-	.pw_disable = &mml_comp_pw_disable,
+	.init_frame_done_event = &rdma_init_frame_done_event,
 	.clk_enable = &mml_comp_clk_enable,
 	.clk_disable = &mml_comp_clk_disable,
 	.qos_datasize_get = &rdma_datasize_get,
+	.qos_stash_bw_get = &rdma_qos_stash_bw_get,
 	.qos_format_get = &rdma_format_get,
 	.qos_set = &mml_comp_qos_set,
 	.qos_clear = &mml_comp_qos_clear,
+	.task_done = rdma_task_done,
+};
+
+static const struct mml_comp_hw_ops rdma_auto_hw_ops = {
+	.init_frame_done_event = &rdma_init_frame_done_event,
+	.clk_enable = &mml_auto_clk_enable,
+	.clk_disable = &mml_auto_clk_disable,
+	.qos_datasize_get = &rdma_datasize_get,
+	.qos_stash_bw_get = &rdma_qos_stash_bw_get,
+	.qos_format_get = &rdma_format_get,
+	.qos_set = &mml_comp_qos_set,
+	.qos_clear = &mml_comp_qos_clear,
+	.task_done = rdma_task_done,
 };
 
 static const char *rdma_state(u32 state)
@@ -1563,37 +2642,56 @@ static const char *rdma_state(u32 state)
 	}
 }
 
+static const u32 rdma_ufbdc_debug_sel[] = {
+	0x18, 0x19, 0x27, 0x2d, 0x2e, 0x2f,
+};
+
 static void rdma_debug_dump(struct mml_comp *comp)
 {
 	struct mml_comp_rdma *rdma = comp_to_rdma(comp);
 	void __iomem *base = comp->base;
-	u32 value[30];
-	u32 mon[29];
+	const bool write_sec = rdma->data->write_sec_reg;
+	u32 value[43], comp_con;
+	u32 apu_en;
 	u32 state, greq;
-	u32 shadow_ctrl;
 	u32 i;
 
 	mml_err("rdma component %u dump:", comp->id);
 
-	/* Enable shadow read working */
-	shadow_ctrl = readl(base + RDMA_SHADOW_CTRL);
-	shadow_ctrl |= 0x4;
-	writel(shadow_ctrl, base + RDMA_SHADOW_CTRL);
-
-	if (rdma->data->write_sec_reg)
+	if (write_sec)
 		cmdq_util_prebuilt_dump(0, CMDQ_TOKEN_PREBUILT_MML_WAIT);
+	else {
+		u32 shadow_ctrl;
+
+		value[0] = readl(base + RDMA_SRC_CON);
+		value[1] = readl(base + RDMA_SRC_BASE_0_MSB);
+		value[2] = readl(base + RDMA_SRC_BASE_0);
+		value[3] = readl(base + RDMA_SRC_BASE_1_MSB);
+		value[4] = readl(base + RDMA_SRC_BASE_1);
+		value[5] = readl(base + RDMA_SRC_BASE_2_MSB);
+		value[6] = readl(base + RDMA_SRC_BASE_2);
+
+		mml_err("shadow RDMA_SRC_CON %#010x",
+			value[0]);
+		mml_err("shadow RDMA_SRC BASE_0_MSB %#010x BASE_0 %#010x",
+			value[1], value[2]);
+		mml_err("shadow RDMA_SRC BASE_1_MSB %#010x BASE_1 %#010x",
+			value[3], value[4]);
+		mml_err("shadow RDMA_SRC BASE_2_MSB %#010x BASE_2 %#010x",
+			value[5], value[6]);
+
+		/* Enable shadow read working */
+		shadow_ctrl = readl(base + RDMA_SHADOW_CTRL);
+		shadow_ctrl |= 0x4;
+		writel(shadow_ctrl, base + RDMA_SHADOW_CTRL);
+	}
 
 	value[0] = readl(base + RDMA_EN);
 	value[1] = readl(base + RDMA_RESET);
 	value[2] = readl(base + RDMA_SRC_CON);
-	value[3] = readl(base + RDMA_COMP_CON);
-	/* for afbc case enable more debug info */
-	if (value[3] & BIT(22)) {
-		u32 debug_con = readl(base + RDMA_DEBUG_CON);
+	comp_con = readl(base + RDMA_COMP_CON);
 
-		debug_con |= 0xe000;
-		writel(debug_con, base + RDMA_DEBUG_CON);
-	}
+	apu_en = readl(base + APU_DIRECT_COUPLE_CONTROL_EN);
 
 	value[4] = readl(base + RDMA_MF_BKGD_SIZE_IN_BYTE);
 	value[5] = readl(base + RDMA_MF_BKGD_SIZE_IN_PXL);
@@ -1602,13 +2700,15 @@ static void rdma_debug_dump(struct mml_comp *comp)
 	value[8] = readl(base + RDMA_MF_OFFSET_1);
 	value[9] = readl(base + RDMA_SF_BKGD_SIZE_IN_BYTE);
 	value[10] = readl(base + RDMA_MF_BKGD_H_SIZE_IN_PXL);
-	if (!rdma->data->write_sec_reg) {
-		value[11] = readl(base + RDMA_SRC_OFFSET_0_MSB);
-		value[12] = readl(base + RDMA_SRC_OFFSET_0);
-		value[13] = readl(base + RDMA_SRC_OFFSET_1_MSB);
-		value[14] = readl(base + RDMA_SRC_OFFSET_1);
-		value[15] = readl(base + RDMA_SRC_OFFSET_2_MSB);
-		value[16] = readl(base + RDMA_SRC_OFFSET_2);
+	if (!write_sec) {
+		if (!apu_en) {
+			value[11] = readl(base + RDMA_SRC_OFFSET_0_MSB);
+			value[12] = readl(base + RDMA_SRC_OFFSET_0);
+			value[13] = readl(base + RDMA_SRC_OFFSET_1_MSB);
+			value[14] = readl(base + RDMA_SRC_OFFSET_1);
+			value[15] = readl(base + RDMA_SRC_OFFSET_2_MSB);
+			value[16] = readl(base + RDMA_SRC_OFFSET_2);
+		}
 		value[17] = readl(base + RDMA_SRC_OFFSET_WP);
 		value[18] = readl(base + RDMA_SRC_OFFSET_HP);
 		value[19] = readl(base + RDMA_SRC_BASE_0_MSB);
@@ -1623,26 +2723,45 @@ static void rdma_debug_dump(struct mml_comp *comp)
 		value[28] = readl(base + RDMA_UFO_DEC_LENGTH_BASE_C);
 		value[29] = readl(base + RDMA_AFBC_PAYLOAD_OST);
 	}
-
-	/* mon sta from 0 ~ 28 */
-	for (i = 0; i < ARRAY_SIZE(mon); i++)
-		mon[i] = readl(base + RDMA_MON_STA_0 + i * 8);
+	value[30] = readl(base + RDMA_GMCIF_CON);
+	value[33] = readl(base + RDMA_CON);
+	value[34] = readl(base + RDMA_TRANSFORM_0);
 
 	mml_err("RDMA_EN %#010x RDMA_RESET %#010x RDMA_SRC_CON %#010x RDMA_COMP_CON %#010x",
-		value[0], value[1], value[2], value[3]);
+		value[0], value[1], value[2], comp_con);
+	mml_err("RDMA_CON %#010x RDMA_TRANSFORM_0 %#010x",
+		value[33], value[34]);
+	if (value[34] & BIT(20)) {
+		value[36] = readl(base + RDMA_TRANSFORM_1);
+		value[37] = readl(base + RDMA_TRANSFORM_2);
+		value[38] = readl(base + RDMA_TRANSFORM_3);
+		value[39] = readl(base + RDMA_TRANSFORM_4);
+		value[40] = readl(base + RDMA_TRANSFORM_5);
+		value[41] = readl(base + RDMA_TRANSFORM_6);
+		value[42] = readl(base + RDMA_TRANSFORM_7);
+		mml_err("RDMA_TRANSFORM_1 %#010x RDMA_TRANSFORM_2 %#010x",
+			value[36], value[37]);
+		mml_err("RDMA_TRANSFORM_3 %#010x RDMA_TRANSFORM_4 %#010x RDMA_TRANSFORM_5 %#010x",
+			value[38], value[39], value[40]);
+		mml_err("RDMA_TRANSFORM_6 %#010x RDMA_TRANSFORM_7 %#010x",
+			value[41], value[42]);
+	}
+
 	mml_err("RDMA_MF_BKGD_SIZE_IN_BYTE %#010x RDMA_MF_BKGD_SIZE_IN_PXL %#010x",
 		value[4], value[5]);
 	mml_err("RDMA_MF_SRC_SIZE %#010x RDMA_MF_CLIP_SIZE %#010x RDMA_MF_OFFSET_1 %#010x",
 		value[6], value[7], value[8]);
 	mml_err("RDMA_SF_BKGD_SIZE_IN_BYTE %#010x RDMA_MF_BKGD_H_SIZE_IN_PXL %#010x",
 		value[9], value[10]);
-	if (!rdma->data->write_sec_reg) {
-		mml_err("RDMA_SRC OFFSET_0_MSB %#010x OFFSET_0 %#010x",
-			value[11], value[12]);
-		mml_err("RDMA_SRC OFFSET_1_MSB %#010x OFFSET_1 %#010x",
-			value[13], value[14]);
-		mml_err("RDMA_SRC OFFSET_2_MSB %#010x OFFSET_2 %#010x",
-			value[15], value[16]);
+	if (!write_sec) {
+		if (!apu_en) {
+			mml_err("RDMA_SRC OFFSET_0_MSB %#010x OFFSET_0 %#010x",
+				value[11], value[12]);
+			mml_err("RDMA_SRC OFFSET_1_MSB %#010x OFFSET_1 %#010x",
+				value[13], value[14]);
+			mml_err("RDMA_SRC OFFSET_2_MSB %#010x OFFSET_2 %#010x",
+				value[15], value[16]);
+		}
 		mml_err("RDMA_SRC_OFFSET_WP %#010x RDMA_SRC_OFFSET_HP %#010x",
 			value[17], value[18]);
 		mml_err("RDMA_SRC BASE_0_MSB %#010x BASE_0 %#010x",
@@ -1655,28 +2774,90 @@ static void rdma_debug_dump(struct mml_comp *comp)
 			value[25], value[26]);
 		mml_err("RDMA_UFO_DEC_LENGTH BASE_C_MSB %#010x BASE_C %#010x",
 			value[27], value[28]);
-		mml_err("RDMA_AFBC_PAYLOAD_OST %#010x",
-			value[29]);
+		mml_err("RDMA_AFBC_PAYLOAD_OST %#010x RDMA_GMCIF_CON %#010x",
+			value[29], value[30]);
+
+		if (mml_rdma_crc) {
+			value[31] = readl(base + RDMA_CHKS_EXTR);
+			value[32] = readl(base + RDMA_DEBUG_CON);
+			mml_err("RDMA_CHKS_EXTR %#010x RDMA_DEBUG_CON %#010x",
+				value[31], value[32]);
+		} else if (comp_con & BIT(12)) {
+			/* debug for compress to dump crc */
+			value[31] = readl(base + RDMA_CHKS_EXTR);
+			value[32] = readl(base + RDMA_DEBUG_CON);
+			mml_err("RDMA_CHKS_EXTR %#010x RDMA_DEBUG_CON %#010x",
+				value[31], value[32]);
+		}
 	}
 
-	for (i = 0; i < ARRAY_SIZE(mon) / 3; i++) {
+	if (rdma->data->ddren_reg) {
+		value[35] = readl(base + RDMA_DDREN);
+		mml_err("RDMA_DDREN %#010x", value[35]);
+	}
+
+	if (apu_en) {
+		value[0] = readl(base + APU_DIRECT_COUPLE_CONTROL);
+		value[1] = readl(base + APU_SRC_BASE_0_A);
+		value[2] = readl(base + APU_SRC_OFFSET_0_A);
+		value[3] = readl(base + APU_SRC_BASE_0_B);
+		value[4] = readl(base + APU_SRC_OFFSET_0_B);
+
+		mml_err("APU_DIRECT_COUPLE_CONTROL_EN %#010x APU_DIRECT_COUPLE_CONTROL %#010x",
+			apu_en, value[0]);
+		mml_err("APU_SRC_BASE_0_A %#010x APU_SRC_OFFSET_0_A %#010x",
+			value[1], value[2]);
+		mml_err("APU_SRC_BASE_0_B %#010x APU_SRC_OFFSET_0_B %#010x",
+			value[3], value[4]);
+	}
+
+	/* mon sta from 0 ~ 28 */
+	for (i = 0; i < RDMA_MON_COUNT; i++)
+		value[i] = readl(base + RDMA_MON_STA_0 + i * 8);
+
+	for (i = 0; i < RDMA_MON_COUNT / 3; i++) {
 		mml_err("RDMA_MON_STA_%-2u %#010x RDMA_MON_STA_%-2u %#010x RDMA_MON_STA_%-2u %#010x",
-			i * 3, mon[i * 3],
-			i * 3 + 1, mon[i * 3 + 1],
-			i * 3 + 2, mon[i * 3 + 2]);
+			i * 3, value[i * 3],
+			i * 3 + 1, value[i * 3 + 1],
+			i * 3 + 2, value[i * 3 + 2]);
 	}
 	mml_err("RDMA_MON_STA_27 %#010x RDMA_MON_STA_28 %#010x",
-		mon[27], mon[28]);
+		value[27], value[28]);
+
+	/* ufbdc enable, dump more */
+	if ((comp_con & BIT(12)) && !write_sec) {
+		writel(rdma_ufbdc_debug_sel[0] << 13, base + RDMA_DEBUG_CON);
+		value[10] = readl(base + RDMA_MON_STA_27);
+		writel(rdma_ufbdc_debug_sel[1] << 13, base + RDMA_DEBUG_CON);
+		value[11] = readl(base + RDMA_MON_STA_27);
+		writel(rdma_ufbdc_debug_sel[2] << 13, base + RDMA_DEBUG_CON);
+		value[12] = readl(base + RDMA_MON_STA_27);
+		mml_err("ufbdc dbg sel %#04x %#010x  %#04x %#010x  %#04x %#010x",
+			rdma_ufbdc_debug_sel[0], value[10],
+			rdma_ufbdc_debug_sel[1], value[11],
+			rdma_ufbdc_debug_sel[2], value[12]);
+
+		writel(rdma_ufbdc_debug_sel[3] << 13, base + RDMA_DEBUG_CON);
+		value[13] = readl(base + RDMA_MON_STA_27);
+		writel(rdma_ufbdc_debug_sel[4] << 13, base + RDMA_DEBUG_CON);
+		value[14] = readl(base + RDMA_MON_STA_27);
+		writel(rdma_ufbdc_debug_sel[5] << 13, base + RDMA_DEBUG_CON);
+		value[15] = readl(base + RDMA_MON_STA_27);
+		mml_err("ufbdc dbg sel %#04x %#010x  %#04x %#010x  %#04x %#010x",
+			rdma_ufbdc_debug_sel[3], value[13],
+			rdma_ufbdc_debug_sel[4], value[14],
+			rdma_ufbdc_debug_sel[5], value[15]);
+	}
 
 	/* parse state */
 	mml_err("RDMA ack:%u req:%d ufo:%u",
-		(mon[0] >> 11) & 0x1, (mon[0] >> 10) & 0x1,
-		(mon[0] >> 25) & 0x1);
-	state = (mon[1] >> 8) & 0x7ff;
-	greq = (mon[0] >> 21) & 0x1;
+		(value[0] >> 11) & 0x1, (value[0] >> 10) & 0x1,
+		(value[0] >> 25) & 0x1);
+	state = (value[1] >> 8) & 0x7ff;
+	greq = (value[0] >> 21) & 0x1;
 	mml_err("RDMA state: %#x (%s)", state, rdma_state(state));
 	mml_err("RDMA horz_cnt %u vert_cnt %u",
-		mon[26] & 0xffff, (mon[26] >> 16) & 0xffff);
+		value[26] & 0xffff, (value[26] >> 16) & 0xffff);
 	mml_err("RDMA greq:%u => suggest to ask SMI help:%u", greq, greq);
 }
 
@@ -1716,6 +2897,7 @@ static int probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct mml_comp_rdma *priv;
 	s32 ret;
+	struct mml_dev *mml = auto_get_mml_dev();
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
@@ -1723,11 +2905,26 @@ static int probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, priv);
 	priv->data = of_device_get_match_data(dev);
-	priv->dev = dev;
 
-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
-	if (ret)
-		dev_err(dev, "fail to config rdma dma mask %d\n", ret);
+	if (mml_drv_auto_guest_support(mml)) {
+		priv->mmu_dev = dev;
+		priv->mmu_dev_sec = dev;
+		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+		if (ret)
+			mml_err("fail to config rdma dma mask %d", ret);
+	} else {
+		if (smmu_v3_enabled()) {
+			/* shared smmu device, setup 34bit in dts */
+			priv->mmu_dev = mml_smmu_get_shared_device(dev, "mtk,smmu-shared");
+			priv->mmu_dev_sec = mml_smmu_get_shared_device(dev, "mtk,smmu-shared-sec");
+		} else {
+			priv->mmu_dev = dev;
+			priv->mmu_dev_sec = dev;
+			ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+			if (ret)
+				mml_err("fail to config rdma dma mask %d", ret);
+		}
+	}
 
 	ret = mml_comp_init(pdev, &priv->comp);
 	if (ret) {
@@ -1748,31 +2945,35 @@ static int probe(struct platform_device *pdev)
 	priv->smi_larb_con = priv->comp.larb_base +
 		SMI_LARB_NON_SEC_CON + priv->comp.larb_port * 4;
 	mutex_init(&priv->sram_mutex);
-	mml_log("comp(rdma) %u smi larb con %#lx", priv->comp.id, priv->smi_larb_con);
+	mml_log("comp(rdma) %u smi larb con %pa", priv->comp.id, &priv->smi_larb_con);
 
-	if (of_property_read_u16(dev->of_node, "event_frame_done",
+	if (of_property_read_u16(dev->of_node, "event-frame-done",
 				 &priv->event_eof))
 		dev_err(dev, "read event frame_done fail\n");
+
+	/* apu direct couple mml sel register */
+	if (of_property_read_u32(dev->of_node, "apudc-sel", &priv->apudc_sel))
+		priv->apudc_sel = 0;
 
 	/* assign ops */
 	priv->comp.tile_ops = &rdma_tile_ops;
 	priv->comp.config_ops = &rdma_cfg_ops;
-	priv->comp.hw_ops = &rdma_hw_ops;
+	if (mml_drv_auto_guest_support(mml))
+		priv->comp.hw_ops = &rdma_auto_hw_ops;
+	else
+		priv->comp.hw_ops = &rdma_hw_ops;
 	priv->comp.debug_ops = &rdma_debug_ops;
 
 	dbg_probed_components[dbg_probed_count++] = priv;
 
-	ret = component_add(dev, &mml_comp_ops);
-	if (ret)
-		dev_err(dev, "Failed to add component: %d\n", ret);
+	ret = mml_comp_add(priv->comp.id, dev, &mml_comp_ops);
 
 	return ret;
 }
 
-static int remove(struct platform_device *pdev)
+static void remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &mml_comp_ops);
-	return 0;
 }
 
 const struct of_device_id mml_rdma_driver_dt_match[] = {
@@ -1795,6 +2996,50 @@ const struct of_device_id mml_rdma_driver_dt_match[] = {
 	{
 		.compatible = "mediatek,mt6895-mml_rdma1",
 		.data = &mt6895_rdma1_data
+	},
+	{
+		.compatible = "mediatek,mt6985-mml_rdma",
+		.data = &mt6985_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6886-mml_rdma",
+		.data = &mt6886_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6897-mml_rdma",
+		.data = &mt6985_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml0_rdma",
+		.data = &mt6899_mmlt_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml1_rdma",
+		.data = &mt6989_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6989-mml_rdma",
+		.data = &mt6989_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6878-mml_rdma",
+		.data = &mt6878_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6881-mml_rdma",
+		.data = &mt6878_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml0_rdma",
+		.data = &mt6991_mmlt_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml1_rdma",
+		.data = &mt6991_mmlf_rdma_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mml2_rdma1",
+		.data = &mt6993_mmld_rdma_data,
 	},
 	{},
 };
@@ -1844,12 +3089,12 @@ static s32 dbg_get(char *buf, const struct kernel_param *kp)
 			struct mml_comp *comp = &dbg_probed_components[i]->comp;
 
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  - [%d] mml comp_id: %d.%d @%08x name: %s bound: %d\n", i,
-				comp->id, comp->sub_idx, comp->base_pa,
+				"  - [%d] mml comp_id: %d.%d @%pa name: %s bound: %d\n", i,
+				comp->id, comp->sub_idx, &comp->base_pa,
 				comp->name ? comp->name : "(null)", comp->bound);
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  -         larb_port: %d @%08x pw: %d clk: %d\n",
-				comp->larb_port, comp->larb_base,
+				"  -         larb_port: %d @%pa pw: %d clk: %d\n",
+				comp->larb_port, &comp->larb_base,
 				comp->pw_cnt, comp->clk_cnt);
 		}
 		break;
@@ -1871,4 +3116,5 @@ MODULE_PARM_DESC(rdma_debug, "mml rdma debug case");
 
 MODULE_AUTHOR("Dennis-YC Hsieh <dennis-yc.hsieh@mediatek.com>");
 MODULE_DESCRIPTION("MediaTek SoC display MML RDMA driver");
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL v2");

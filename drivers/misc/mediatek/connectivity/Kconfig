@@ -99,6 +99,14 @@ config MTK_COMBO_CHIP_CONSYS_6761
 	  is
 	  MT6761(BT/WIFI/GPS/FM combo chip)
 
+config MTK_COMBO_CHIP_CONSYS_6768
+	bool "MTK MT6768 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6768(BT/WIFI/GPS/FM combo chip)
+
 config MTK_COMBO_CHIP_CONSYS_8167
 	bool "MTK MT8167 combo chip support"
 	help
@@ -147,6 +155,38 @@ config MTK_COMBO_CHIP_CONSYS_6779
 	  is
 	  MT6779(BT/WIFI/GPS/FM combo chip)
 
+config MTK_COMBO_CHIP_CONSYS_6781
+	bool "MTK MT6781 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6781(BT/WIFI/GPS/FM combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6789
+	bool "MTK MT6789 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6789(BT/WIFI/GPS/FM combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6833
+	bool "MTK MT6833 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6833(BT/WIFI/GPS/FM combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6835
+	bool "MTK MT6835 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6835(BT/WIFI/GPS/FM combo chip)
+
 config MTK_COMBO_CHIP_CONSYS_6853
 	bool "MTK MT6853 combo chip support"
 	help
@@ -154,6 +194,14 @@ config MTK_COMBO_CHIP_CONSYS_6853
 	  in current platform
 	  is
 	  MT6853(BT/WIFI/GPS/FM combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6855
+	bool "MTK MT6855 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6855(BT/WIFI/GPS/FM combo chip)
 
 config MTK_COMBO_CHIP_CONSYS_6873
 	bool "MTK MT6873 combo chip support"
@@ -163,6 +211,22 @@ config MTK_COMBO_CHIP_CONSYS_6873
 	  is
 	  MT6873(BT/WIFI/GPS/FM combo chip)
 
+config MTK_COMBO_CHIP_CONSYS_6886
+	bool "MTK MT6886 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6886(BT/WIFI/GPS/FM combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6877
+	bool "MTK MT6877 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6877(BT/WIFI/GPS/FM combo chip)
+
 config MTK_COMBO_CHIP_CONSYS_6893
 	bool "MTK MT6893 combo chip support"
 	help
@@ -170,6 +234,14 @@ config MTK_COMBO_CHIP_CONSYS_6893
 	  in current platform
 	  is
 	  MT6893(BT/WIFI/GPS/FM combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6897
+	bool "MTK MT6897 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6897(BT/WIFI/GPS/FM combo chip)
 
 config MTK_COMBO_CHIP_CONSYS_6983
 	bool "MTK MT6983 combo chip support"
@@ -195,14 +267,77 @@ config MTK_COMBO_CHIP_CONSYS_6895
 	  is
 	  MT6895(BT/WIFI/GPS/FM combo chip)
 
-config MTK_COMBO_CHIP_CONSYS_6855
-	bool "MTK MT6855 combo chip support"
+config MTK_COMBO_CHIP_CONSYS_6985
+	bool "MTK MT6985 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6985(BT/WIFI/GPS combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6989
+	bool "MTK MT6989 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6989(BT/WIFI/GPS combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6991
+	bool "MTK MT6991 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6991(BT/WIFI/GPS combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6899
+	bool "MTK MT6899 combo chip support"
+	help
+	  this config is used to decided SOC consys version
+	  in current platform
+	  is
+	  MT6899(BT/WIFI/GPS combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6993
+	bool "MTK MT6993 combo chip support"
 	help
 	  this config is used to decide SOC consys version
 	  in current platform
 	  is
-	  MT6855(BT/WIFI/GPS/FM combo chip)
+	  MT6993(BT/WIFI/GPS combo chip)
 
+config MTK_COMBO_CHIP_CONSYS_6858
+	bool "MTK MT6858 combo chip support"
+	help
+	  this config is used to decide SOC consys version
+	  in current platform
+	  is
+	  MT6858(BT/WIFI/GPS combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6878
+	bool "MTK MT6878 combo chip support"
+	help
+	  this config is used to decide SOC consys version
+	  in current platform
+	  is
+	  MT6878(BT/WIFI/GPS combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_6881
+	bool "MTK MT6881 combo chip support"
+	help
+	  this config is used to decide SOC consys version
+	  in current platform
+	  is
+	  MT6881(BT/WIFI/GPS combo chip)
+
+config MTK_COMBO_CHIP_CONSYS_8875
+	bool "MTK MT8875 combo chip support"
+	help
+	  this config is used to decide SOC consys version
+	  in current platform
+	  is
+	  MT8875(BT/WIFI combo chip)
 
 #
 # Target Platform Selection
@@ -413,4 +548,26 @@ config CONN_PWR_DEBUG
 	  test for Power Throttling feature or not.
 	  Will support test if set to 'y',
 	  otherwise will not support test.
+
+config MTK_ADVANCED_80211_MLO
+        bool "Allow google advanced MLO patch"
+        help
+          This config is used to choose whether to support
+          test for Power Throttling feature or not.
+          Will support test if set to 'y',
+          otherwise will not support test.
+
+config CONNINFRA_BUILD_MODE
+        int "Conninfra build mode"
+        help
+          This config is used to identify the build type.
+          Eng(1)/Userdebug(2)/User(3)
+
+config CONN_WMT_DEBUG
+        bool "Enable wmt debug mode"
+        help
+          This config is used to choose whether to support
+          debug mode or not.
+          Will support debug mode if set to 'y',
+          otherwise will not support debug mode.
 

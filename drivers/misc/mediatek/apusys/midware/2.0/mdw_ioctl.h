@@ -8,6 +8,7 @@
 
 #include <linux/ioctl.h>
 #include <linux/types.h>
+#include <linux/vmalloc.h>
 
 #define APUSYS_MAGICNO 'A'
 
@@ -73,6 +74,7 @@ enum mdw_mem_ioctl_op {
 	MDW_MEM_IOCTL_UNMAP,
 	MDW_MEM_IOCTL_FLUSH,
 	MDW_MEM_IOCTL_INVALIDATE,
+	MDW_MEM_IOCTL_ALLOC_FB,
 };
 
 enum mdw_mem_flag {
@@ -102,8 +104,8 @@ struct mdw_mem_in {
 		/* alloc */
 		struct {
 			uint32_t type; //enum mdw_mem_type
-			uint32_t size;
-			uint32_t align;
+			uint64_t size;
+			uint64_t align;
 			uint64_t flags;
 		} alloc;
 		struct {
@@ -113,7 +115,9 @@ struct mdw_mem_in {
 		/* map */
 		struct {
 			uint64_t handle;
-			uint32_t size;
+			uint64_t size;
+			uint64_t flags;
+			uint64_t reserved;
 		} map;
 		struct {
 			uint64_t handle;
@@ -130,6 +134,13 @@ struct mdw_mem_in {
 			uint32_t offset;
 			uint32_t size;
 		} invalidate;
+
+		/* alloc DRAM fallback */
+		struct {
+			uint32_t total_vlm_size;
+			uint32_t num_subcmds;
+			uint64_t reserved;
+		} alloc_fb;
 	};
 };
 
@@ -144,7 +155,7 @@ struct mdw_mem_out {
 		} map;
 		struct {
 			uint64_t device_va;
-			uint32_t size;
+			uint64_t size;
 		} import;
 	};
 };
@@ -158,6 +169,9 @@ union mdw_mem_args {
 
 enum mdw_cmd_ioctl_op {
 	MDW_CMD_IOCTL_RUN,
+	MDW_CMD_IOCTL_RUN_STALE,
+	MDW_CMD_IOCTL_DEL,
+	MDW_CMD_IOCTL_ENQ,
 };
 
 enum {
@@ -178,13 +192,16 @@ struct mdw_subcmd_exec_info {
 	uint32_t boost;
 	uint32_t tcm_usage;
 	int32_t ret;
+	uint32_t was_preempted;
+	uint32_t executed_core_bitmap;
+	uint32_t vsid;
 };
 
 struct mdw_cmd_exec_info {
 	uint64_t sc_rets;
 	int64_t ret;
 	uint64_t total_us;
-	uint64_t reserved;
+	uint64_t inference_id;
 };
 
 struct mdw_subcmd_cmdbuf {
@@ -209,24 +226,38 @@ struct mdw_subcmd_info {
 	uint32_t driver_time;
 	uint32_t ip_time;
 	uint32_t bw;
+	uint32_t affinity;
+	uint32_t trigger_type;
 
 	/* cmdbufs */
 	uint32_t num_cmdbufs;
 	uint64_t cmdbufs;
 };
 
+struct mdw_subcmd_link_v1 {
+	uint32_t producer_idx;
+	uint32_t consumer_idx;
+	uint32_t vid;
+	uint64_t va;
+	uint64_t x;
+	uint64_t y;
+};
+
 struct mdw_cmd_in {
-	uint32_t op; //enum mdw_cmd_ioctl_op
+	uint32_t op;
+	uint64_t reserved;
+	int64_t id;
 	union {
 		struct {
-			uint64_t usr_id;
 			uint64_t uid;
 			uint32_t priority;
 			uint32_t hardlimit;
 			uint32_t softlimit;
+			uint32_t fastmem_ms;
 			uint32_t power_save;
 			uint32_t power_plcy;
 			uint32_t power_dtime;
+			uint32_t power_etime;
 			uint32_t app_type;
 			uint32_t flags;
 			uint32_t num_subcmds;
@@ -234,6 +265,12 @@ struct mdw_cmd_in {
 			uint64_t adj_matrix;
 			uint64_t fence;
 			uint64_t exec_infos;
+			uint32_t num_links;
+			uint64_t links;
+			uint32_t inference_ms;
+			uint32_t tolerance_ms;
+			uint64_t is_dtime_set;
+			uint32_t u_pid;
 		} exec;
 	};
 };
@@ -243,6 +280,9 @@ struct mdw_cmd_out {
 		struct {
 			uint64_t id;
 			uint64_t fence;
+			uint64_t cmd_done_usr;
+			uint64_t ext_id;
+			uint64_t reserved;
 		} exec;
 	};
 };
@@ -258,6 +298,13 @@ union mdw_cmd_args {
 enum mdw_util_ioctl_op {
 	MDW_UTIL_IOCTL_SETPOWER,
 	MDW_UTIL_IOCTL_UCMD,
+	MDW_UTIL_IOCTL_INFO,
+};
+
+enum mdw_util_info_type {
+	MDW_UTIL_INFO_POWERPOLICY,
+
+	MDW_UTIL_INFO_MAX,
 };
 
 struct mdw_util_in {
@@ -274,6 +321,11 @@ struct mdw_util_in {
 			uint32_t size;
 			uint64_t handle;
 		} ucmd;
+		struct {
+			uint32_t type;
+			uint64_t value;
+			uint64_t reserve;
+		} info;
 	};
 };
 
@@ -283,5 +335,8 @@ union mdw_util_args {
 
 #define APU_MDW_IOCTL_UTIL \
 	_IOWR(APUSYS_MAGICNO, 35, union mdw_util_args)
+
+#define APU_MDW_IOCTL_START (32)
+#define APU_MDW_IOCTL_END (35)
 
 #endif

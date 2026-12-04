@@ -6,6 +6,7 @@
 #include "mtk_dp_debug.h"
 #include "mtk_dp.h"
 #include "mtk_dp_api.h"
+#include "mtk_dp_hal.h"
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 #include <linux/debugfs.h>
 #endif
@@ -29,44 +30,38 @@ void mtk_dp_debug(const char *opt)
 {
 	DPTXFUNC("[debug]: %s\n", opt);
 
-	if (strncmp(opt, "fakecablein:", 12) == 0) {
-		if (strncmp(opt + 12, "enable", 6) == 0) {
-			if (strncmp(opt + 12, "enable4k30P6", 12) == 0)
-				mtk_dp_fake_plugin(SINK_3840_2160_30, 0);
-			else if (strncmp(opt + 12, "enable4k30p8", 12) == 0)
-				mtk_dp_fake_plugin(SINK_3840_2160_30, 1);
-			else if (strncmp(opt + 12, "enable4k30p10", 13) == 0)
-				mtk_dp_fake_plugin(SINK_3840_2160_30, 2);
+	if (strncmp(opt, "force_cvt:", 10) == 0) {
+		unsigned int ret, res_h, res_v, fps;
 
-			else if (strncmp(opt + 12, "enable4k60p6", 12) == 0)
-				mtk_dp_fake_plugin(SINK_3840_2160, 0);
-			else if (strncmp(opt + 12, "enable4k60p8", 12) == 0)
-				mtk_dp_fake_plugin(SINK_3840_2160, 1);
-			else if (strncmp(opt + 12, "enable4k60p10", 13) == 0)
-				mtk_dp_fake_plugin(SINK_3840_2160, 2);
+		ret = sscanf(opt, "force_cvt:%d,%d,%d\n", &res_h, &res_v, &fps);
+		if (ret != 3) {
+			DDPINFO("error to parse force_cvt cmd\n");
+			return;
+		}
+		mtk_dp_force_timing_cvt(res_h, res_v, fps);
+	} else if (strncmp(opt, "force_cea:", 10) == 0) {
+		unsigned int ret, res_h, res_v, fps;
 
-			else if (strncmp(opt + 12, "enable720p6", 11) == 0)
-				mtk_dp_fake_plugin(SINK_1280_720, 0);
-			else if (strncmp(opt + 12, "enable720p8", 11) == 0)
-				mtk_dp_fake_plugin(SINK_1280_720, 1);
-			else if (strncmp(opt + 12, "enable720p10", 12) == 0)
-				mtk_dp_fake_plugin(SINK_1280_720, 2);
+		ret = sscanf(opt, "force_cea:%d,%d,%d\n", &res_h, &res_v, &fps);
+		if (ret != 3) {
+			DDPINFO("error to parse force_cea cmd\n");
+			return;
+		}
+		mtk_dp_force_timing_cea(res_h, res_v, fps);
+	} else if (strncmp(opt, "cancel_force_timing", 19) == 0)
+		mtk_dp_cancel_force_timing();
+	else if (strncmp(opt, "force_detail:", 13) == 0) {
+		unsigned int ret;
+		unsigned int value[9];
 
-			else if (strncmp(opt + 12, "enable480p6", 11) == 0)
-				mtk_dp_fake_plugin(SINK_640_480, 0);
-			else if (strncmp(opt + 12, "enable480p8", 11) == 0)
-				mtk_dp_fake_plugin(SINK_640_480, 1);
-			else if (strncmp(opt + 12, "enable480p10", 12) == 0)
-				mtk_dp_fake_plugin(SINK_640_480, 2);
-
-			else if (strncmp(opt + 12, "enable1080p6", 12) == 0)
-				mtk_dp_fake_plugin(SINK_1920_1080, 0);
-			else if (strncmp(opt + 12, "enable1080p8", 12) == 0)
-				mtk_dp_fake_plugin(SINK_1920_1080, 1);
-			else if (strncmp(opt + 12, "enable1080p10", 13) == 0)
-				mtk_dp_fake_plugin(SINK_1920_1080, 2);
-		} else
-			DDPINFO("fakecablein error msg\n");
+		ret = sscanf(opt, "force_detail:%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+			&value[0], &value[1], &value[2], &value[3], &value[4], &value[5],
+			&value[6], &value[7], &value[8]);
+		if (ret != 9) {
+			DDPINFO("error to parse force_detail cmd\n");
+			return;
+		}
+		mtk_dp_force_timing_detail(value);
 	} else if (strncmp(opt, "fec:", 4) == 0) {
 		if (strncmp(opt + 4, "enable", 6) == 0)
 			mtk_dp_fec_enable(1);
@@ -80,30 +75,6 @@ void mtk_dp_debug(const char *opt)
 			mtk_dp_power_save(0x1);
 		else if (strncmp(opt + 6, "off", 3) == 0)
 			mtk_dp_power_save(0x0);
-
-	} else if (strncmp(opt, "audio:", 6) == 0) {
-		if (strncmp(opt + 6, "2ch", 3) == 0)
-			mtk_dp_force_audio(0, 0xff, 0xff);
-		else if (strncmp(opt + 6, "8ch", 3) == 0)
-			mtk_dp_force_audio(6, 0xff, 0xff);
-
-		if (strncmp(opt + 9, "32fs", 4) == 0)
-			mtk_dp_force_audio(0xff, 0, 0xff);
-		else if (strncmp(opt + 9, "44fs", 4) == 0)
-			mtk_dp_force_audio(0xff, 1, 0xff);
-		else if (strncmp(opt + 9, "48fs", 4) == 0)
-			mtk_dp_force_audio(0xff, 2, 0xff);
-		else if (strncmp(opt + 9, "96fs", 4) == 0)
-			mtk_dp_force_audio(0xff, 3, 0xff);
-		else if (strncmp(opt + 9, "192f", 4) == 0)
-			mtk_dp_force_audio(0xff, 4, 0xff);
-
-		if (strncmp(opt + 13, "16bit", 5) == 0)
-			mtk_dp_force_audio(0xff, 0xff, 0);
-		else if (strncmp(opt + 13, "20bit", 5) == 0)
-			mtk_dp_force_audio(0xff, 0xff, 1);
-		else if (strncmp(opt + 13, "24bit", 5) == 0)
-			mtk_dp_force_audio(0xff, 0xff, 2);
 
 	} else if (strncmp(opt, "dptest:", 7) == 0) {
 		if (strncmp(opt + 7, "2", 1) == 0)
@@ -130,62 +101,168 @@ void mtk_dp_debug(const char *opt)
 			mtk_dp_hdcp_enable(true);
 		else if (strncmp(opt + 5, "disable", 7) == 0)
 			mtk_dp_hdcp_enable(false);
-	} else if (strncmp(opt, "adjust_phy:", 11) == 0) {
-		int ret = 0;
-		uint8_t index, c0, cp1;
-
-		ret = sscanf(opt, "adjust_phy:%d,%d,%d\n", &index, &c0, &cp1);
-		if (ret != 3) {
-			DPTXERR("ret = %s\n", ret);
-			return;
-		}
-
-		mtk_dp_set_adjust_phy(index, c0, cp1);
 	} else if (strncmp(opt, "setpowermode", 12) == 0) {
 		mtk_dp_SWInterruptSet(2);
 		mdelay(100);
 		mtk_dp_SWInterruptSet(4);
-	} else if (strncmp(opt, "pattern:", 8) == 0) {
+
+	} else if (strncmp(opt, "setdisconmode", 13) == 0)
+		mtk_dp_SWInterruptSet(2);
+	else if (strncmp(opt, "pattern:", 8) == 0) {
 		int ret = 0;
-		uint8_t enable, resolution;
+		int enable, resolution;
 
 		ret = sscanf(opt, "pattern:%d,%d\n", &enable, &resolution);
 		if (ret != 2) {
-			DPTXMSG("ret = %s\n", ret);
+			DPTXMSG("ret = %d\n", ret);
 			return;
 		}
 
 		DPTXMSG("Paterrn Gen:enable = %d, resolution =%d\n",
 			enable, resolution);
 		mdrv_DPTx_PatternSet(enable, resolution);
+	} else if (strncmp(opt, "format:", 7) == 0) {
+		int ret = 0;
+		int bpc, format;
+
+		ret = sscanf(opt, "format:%d,%d\n", &bpc, &format);
+		if (ret != 2) {
+			DPTXMSG("ret = %d\n", ret);
+			return;
+		}
+		DPTXMSG("set bpc:%d format:%d\n",bpc, format);
+		mdrv_DPTx_ColorSet(bpc, format);
 	} else if (strncmp(opt, "maxlinkrate:", 12) == 0) {
 		int ret = 0;
-		uint8_t enable, maxlinkrate;
+		int enable, maxlinkrate;
 
 		ret = sscanf(opt, "maxlinkrate:%d,%d\n", &enable, &maxlinkrate);
 		if (ret != 2) {
-			DPTXMSG("ret = %s\n", ret);
+			DPTXMSG("ret = %d\n", ret);
 			return;
 		}
 
 		DPTXMSG("set max link rate:enable = %d, maxlinkrate =%d\n",
 			enable, maxlinkrate);
 		mdrv_DPTx_set_maxlinkrate(enable, maxlinkrate);
-		} else if (strncmp(opt, "video_clock:", 12) == 0) {
-			int ret = 0;
-			unsigned int clksrc;
-			unsigned int con1;
+	} else if (strncmp(opt, "max_lane_set:", 13) == 0) {
+		int ret = 0;
+		int number;
+		int enable;
 
-			ret = sscanf(opt, "video_clock:%d,%d\n", &clksrc, &con1);
-			if (ret != 2) {
-				DPTXERR("ret = %s\n", ret);
-				return;
-			}
-			mtk_dp_clock_debug(clksrc, con1);
+		ret = sscanf(opt, "max_lane_set:%d,%d\n",&enable ,&number);
+		if (ret != 2) {
+			DPTXMSG("ret = %d\n", ret);
+			return;
 		}
 
+		DPTXMSG("set max lane = %d\n", number);
+		mtk_dp_set_force_lane(enable, number);
+	} else if (strncmp(opt, "video_clock:", 12) == 0) {
+		int ret = 0;
+		unsigned int clksrc;
+		unsigned int con1;
+
+		ret = sscanf(opt, "video_clock:%x,%x\n", &clksrc, &con1);
+		if (ret != 2) {
+			DPTXERR("ret = %d\n", ret);
+			return;
+		}
+		mtk_dp_clock_debug(clksrc, con1);
+	} else if (strncmp(opt, "reset_all", 9) == 0) {
+		mtk_dp_reset_all();
+	} else if (strncmp(opt, "delay:", 6) == 0) {
+		unsigned int delay_enable;
+		unsigned int mode;
+		unsigned int delay_time;
+		bool enable;
+		int ret = 0;
+
+		ret = sscanf(opt, "delay:%d,%d,%d\n",&delay_enable, &mode, &delay_time);
+		if (ret != 3) {
+			DPTXERR("[DP Debug]invalid input, ret = %d\n", ret);
+			return;
+		}
+		enable = (delay_enable!= 0);
+		mtk_dp_set_delay(enable, mode, delay_time);
+	} else if (strncmp(opt, "dump:", 5) == 0) {
+		dptx_dump_reg();
+	} else if (strncmp(opt, "dptx_video_pg:", 14) == 0) {
+		int ret = 0;
+		unsigned int pg_enable;
+		bool enable;
+
+		ret = sscanf(opt, "dptx_video_pg:%d\n", &pg_enable);
+		if (ret != 1) {
+			DPTXERR("[DP Debug]invalid input, ret = %d\n", ret);
+			return;
+		}
+		enable = (pg_enable!= 0);
+		mtk_dp_MacVideoPatternGenEn(enable);
+	} else if (strncmp(opt, "dptx_audio_pg:", 14) == 0) {
+		int ret = 0;
+		unsigned int pg_enable;
+		int enable;
+
+		ret = sscanf(opt, "dptx_audio_pg:%d\n", &pg_enable);
+		if (ret != 1) {
+			DPTXERR("[DP Debug]invalid input, ret = %d\n", ret);
+			return;
+		}
+		enable = (pg_enable!= 0);
+		mtk_dp_MacAudioPatternGenEn(enable);
+	} else if (strncmp(opt, "dpintf_pg:", 10) == 0) {
+		int ret = 0;
+		int pg_mode;
+
+		ret = sscanf(opt, "dpintf_pg:%d\n", &pg_mode);
+		if (ret != 1) {
+			DPTXERR("[DP Debug]invalid input, ret = %d\n", ret);
+			return;
+		}
+		mtk_dp_intfPatternGenEn(pg_mode);
+	} else if (strncmp(opt, "force_timing:", 13) == 0) {
+		unsigned int ret = 0;
+		unsigned int force_timing_enable;
+		unsigned int mode;
+		bool enable;
+
+		ret = sscanf(opt, "force_timing:%d,%d\n", &force_timing_enable, &mode);
+		if (ret != 2) {
+			DPTXERR("[DP Debug]invalid input, ret = %d\n", ret);
+			return;
+		}
+		enable = (force_timing_enable!= 0);
+		mtk_dp_force_timing(enable, mode);
+	} else if (strncmp(opt, "mute_all", 8) == 0) {
+		int ret = 0;
+		unsigned int mute_enable;
+		bool enable;
+
+		ret = sscanf(opt, "mute_all:%d\n", &mute_enable);
+		if (ret != 1) {
+			DPTXERR("ret = %d\n", ret);
+			return;
+		}
+		enable = (mute_enable!= 0);
+		dptx_mute_all_command(enable);
+	} else if (strncmp(opt, "dp_con", 6) == 0) {
+		mtk_dp_dpconnector_setting();
+	} else if (strncmp(opt, "dp_fakeRX_en:", 13) == 0) {
+		int ret = 0;
+		int mode;
+
+		ret = sscanf(opt, "dp_fakeRX_en:%d\n", &mode);
+		if (ret != 1) {
+			DPTXERR("ret = %d\n", ret);
+			return;
+		}
+		mtk_dp_fakeRX_enable(mode);
+	} else if (strncmp(opt, "dvo_checksum_en", 15) == 0)
+		mtk_dp_dvo_ChecksumTrigger();
 }
 
+#ifdef MTK_DPINFO
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 static struct dentry *mtkdp_dbgfs;
 #endif
@@ -224,16 +301,16 @@ static ssize_t mtk_dp_debug_read(struct file *file, char __user *ubuf,
 	int ret = 0;
 	char *buffer;
 
-	buffer = kmalloc(PAGE_SIZE/8, GFP_KERNEL);
+	buffer = kmalloc(PAGE_SIZE / 8, GFP_KERNEL);
 	if (!buffer)
 		return -ENOMEM;
 
 	switch (g_infoIndex) {
 	case DP_INFO_HDCP:
-		ret = mtk_dp_hdcp_getInfo(buffer, PAGE_SIZE/8);
+		ret = mtk_dp_hdcp_getInfo(buffer, PAGE_SIZE / 8);
 		break;
 	case DP_INFO_PHY:
-		ret = mtk_dp_phy_getInfo(buffer, PAGE_SIZE/8);
+		ret = mtk_dp_phy_getInfo(buffer, PAGE_SIZE / 8);
 		break;
 	default:
 		DPTXERR("Invalid inedx!");
@@ -329,3 +406,5 @@ void mtk_dp_debugfs_deinit(void)
 #endif
 
 }
+#endif
+

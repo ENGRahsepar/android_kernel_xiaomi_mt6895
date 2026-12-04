@@ -15,17 +15,32 @@
 #include <linux/interconnect-provider.h>
 #include <linux/types.h>
 #include <linux/list.h>
+#include <linux/clk.h>
+#include <linux/bitmap.h>
+#include <linux/completion.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-core.h>
+#include <media/videobuf2-v4l2.h>
+#include <media/videobuf2-memops.h>
+#include <media/videobuf2-dma-contig.h>
+
 #include "mtk_vcodec_util.h"
 #include "vcodec_ipi_msg.h"
 #include "mtk_vcodec_pm.h"
+#include "mtk_vcodec_dec_pm_plat.h"
 #include "vcodec_dvfs.h"
 #include "vcodec_bw.h"
-#include "mtk_dma_contig.h"
 #include "slbc_ops.h"
+#include "mtk-v4l2-controls.h"
+#include "mtk_vcodec_dec_slc.h"
+
+#define ENABLE_FENCE 0
+#define ENABLE_META_BUF 0
+#if ENABLE_FENCE
+#include "mtk_sync.h"
+#endif
 
 #define MTK_VCODEC_DRV_NAME     "mtk_vcodec_drv"
 #define MTK_VCODEC_DEC_NAME     "mtk-vcodec-dec"
@@ -35,14 +50,29 @@
 #define MTK_SLOWMOTION_GCE_TH   120
 #define MTK_VCODEC_MAX_PLANES   3
 #define WAIT_INTR_TIMEOUT_MS    500
+#define WAIT_REMOVE_TIMEOUT_MS  1000
 #define SUSPEND_TIMEOUT_CNT     5000
 #define MTK_MAX_CTRLS_HINT      64
 #define V4L2_BUF_FLAG_OUTPUT_NOT_GENERATED 0x02000000
+#define MTK_INVALID_TIMESTAMP   ((u64)-1)
+#define MTK_VDEC_ALWAYS_ON_OP_RATE 135
+#define MTK_VENC_MONI_FRM_CNT 8 // Monitor 8 frames
+#define MTK_VCODEC_IPI_THREAD_PRIORITY 1
+#define MTK_VCODEC_MAX_MQ_NODE_CNT 32
+
+#define MTK_VCODEC_HW_NUM MAX(MTK_VDEC_HW_NUM,(int)MTK_VENC_HW_NUM)
 
 #define MAX_CODEC_FREQ_STEP	10
-#define MTK_VDEC_PORT_NUM	32
+#define MTK_VDEC_PORT_NUM	64
 #define MTK_VENC_PORT_NUM	64
-#define MTK_MAX_METADATA_NUM    8
+#define MTK_VDEC_LARB_NUM	22 // for qos
+#define MTK_VENC_LARB_NUM	44 // for qos
+#define MTK_MAX_METADATA_NUM	8
+
+#define MTK_VENC_MULTIPLEX_RECORD_PARAM_SZ   (10)
+
+#define MAX_GEN_BUF_CNT		64
+#define MAX_META_BUF_CNT	32
 
 #define DEBUG_GKI 1
 
@@ -53,15 +83,37 @@ enum mtk_vcodec_ipm {
 };
 
 /**
- * enum mtk_instance_type - The type of an MTK Vcodec instance.
+ * enum mtk_mmdvfs_type - The type of an MTK Vcodec MMDVFS.
  */
-enum mtk_instance_type {
-	MTK_INST_DECODER                = 0,
-	MTK_INST_ENCODER                = 1,
+enum mtk_mmdvfs_type {
+	MTK_INST_START              = 0,
+	MTK_INST_UPDATE             = 1,
+	MTK_INST_RESUME             = 2,
+	MTK_INST_SET                = 3,
+	MTK_INST_END                = 4,
+};
+
+/**
+ * @par Enumeration
+ *   VENC_SCENARIO
+ * @par Description
+ *   This is the scenario for VENC scenario
+ */
+enum VENC_SCENARIO_T {
+	VENC_SCENARIO_CAMERA_REC             = 0, /* /< Camera recording */
+	VENC_SCENARIO_LIVEPHOTO_CAPTURE      = 1, /* /< LivePhoto recording */
+	VENC_SCENARIO_LIVEPHOTO_EFFECT       = 2, /* /< LivePhoto effect transcoding */
+	VENC_SCENARIO_CAMERA_REC_SLOW_MOTION = 3, /* /< Camera recording with slow motion */
+	VENC_SCENARIO_SCREEN_REC             = 4, /* /< Screen recording */
+	VENC_SCENARIO_VILTE_REC              = 5, /* /< VILTE recording */
+	VENC_SCENARIO_WECHAT_REC             = 6, /* /< WeChat recording */
+	VENC_SCENARIO_HDR_REC                = 7, /* /< HDR recording */
+	VENC_SCENARIO_HDR10Plus_REC          = 8, /* /< HDR10+ recording */
 };
 
 /**
  * enum mtk_instance_state - The state of an MTK Vcodec instance.
+ * @MTK_STATE_NULL - just for mean null
  * @MTK_STATE_FREE - default state when instance is created
  * @MTK_STATE_INIT - vcodec instance is initialized
  * @MTK_STATE_HEADER - vdec had sps/pps header parsed or venc
@@ -70,35 +122,13 @@ enum mtk_instance_type {
  * @MTK_STATE_ABORT - vcodec should be aborted
  */
 enum mtk_instance_state {
+	MTK_STATE_NULL = -1,
 	MTK_STATE_FREE = 0,
-	MTK_STATE_INIT = 1,
-	MTK_STATE_HEADER = 2,
-	MTK_STATE_FLUSH = 3,
-	MTK_STATE_ABORT = 4,
-};
-
-enum mtk_codec_type {
-	VDEC_VENC_UNKNOWN = 0,
-	VDEC_H264,
-	VDEC_H265,
-	VDEC_HEIF,
-	VDEC_VP8,
-	VDEC_VP9,
-	VDEC_MPEG4,
-	VDEC_H263,
-	VDEC_MPEG12,
-	VDEC_WMV,
-	VDEC_RV30,
-	VDEC_RV40,
-	VDEC_AV1,
-	VENC_H264,
-	VENC_H265,
-	VENC_HEIF,
-	VENC_VP8,
-	VENC_MPEG4,
-	VENC_HYBRID_H264,
-	VENC_H263,
-	VDEC_VENC_MAX
+	MTK_STATE_INIT,
+	MTK_STATE_HEADER,
+	MTK_STATE_FLUSH,
+	MTK_STATE_STOP,
+	MTK_STATE_ABORT,
 };
 
 /**
@@ -131,6 +161,19 @@ enum mtk_encode_param {
 	MTK_ENCODE_PARAM_IP_QPDELTA = (1 << 22),
 	MTK_ENCODE_PARAM_QP_CTRL_MODE = (1 << 23),
 	MTK_ENCODE_PARAM_DUMMY_NAL = (1 << 24),
+	MTK_ENCODE_PARAM_FRAME_LEVEL_QP = (1 << 25),
+	MTK_ENCODE_PARAM_LOW_LATENCY_WFD = (1 << 26),
+	MTK_ENCODE_PARAM_SLICE_CNT = (1 << 27),
+	MTK_ENCODE_PARAM_VISUAL_QUALITY = (1 << 28),
+	MTK_ENCODE_PARAM_INIT_QP = (1 << 29),
+	MTK_ENCODE_PARAM_FRAMEQP_RANGE = (1 << 30),
+	MTK_ENCODE_PARAM_CHROMAQP = ((u64)1 << 31),
+	MTK_ENCODE_PARAM_MBRC_TKSPD = ((u64)1 << 32),
+	MTK_ENCODE_PARAM_ADAB_INFO = ((u64)1 << 33),
+	MTK_ENCODE_PARAM_I_FRM_SZ_CTRL = ((u64)1 << 34),
+	MTK_ENCODE_PARAM_COMPATIBILITY_OPTION = ((u64)1 << 35),
+	MTK_ENCODE_PARAM_TIMING_INFO = ((u64)1 << 36),
+	MTK_ENCODE_PARAM_THERMAL_THROTTLE = ((u64)1 << 37),
 };
 
 /*
@@ -167,12 +210,26 @@ enum venc_yuv_fmt {
 	VENC_YUV_FORMAT_NV21_AFBC = 29,
 };
 
+/** * enum mtk_cpu_hint_mode - CPU hint mode for VDEC */
+enum mtk_cpu_hint_mode {
+	MTK_UCLAMP_MODE		= 0,
+	MTK_GRP_AWARE_MODE	= 1,
+	MTK_CPU_UNSUPPORT	= 2,
+};
+
 /**
  * struct mtk_q_type - Type of queue
  */
 enum mtk_q_type {
 	MTK_Q_DATA_SRC = 0,
 	MTK_Q_DATA_DST = 1,
+};
+
+/** * enum mtk_ts_mode - Mode of timestamp */
+enum mtk_ts_mode {
+	MTK_TS_MODE_PTS = 0,
+	MTK_TS_MODE_DTS = 1,
+	MTK_TS_MODE_DETECTING = 2,
 };
 
 /**
@@ -185,6 +242,58 @@ enum vdec_input_driven_mode {
 	NON_INPUT_DRIVEN = 0,
 	INPUT_DRIVEN_CB_FRM = 1,
 	INPUT_DRIVEN_PUT_FRM = 2,
+};
+
+/**
+ * enum vdec_low_power_state  - decoder different state for low power mode
+ * @VDEC_LPW_WAIT  : waiting for start condition be met
+ * @VDEC_LPW_DEC   : start decode (group decode)
+ * @VDEC_LPW_RESET : get EOS or resolution change need to reset and continuous decoding,
+ *                   don't need to wait condition
+ */
+enum vdec_low_power_state {
+	VDEC_LPW_WAIT,
+	VDEC_LPW_DEC,
+	VDEC_LPW_RESET,
+};
+
+enum vdec_power_type {
+	VDEC_POWER_NORMAL = 0,
+	VDEC_POWER_RELEASE,
+	VDEC_POWER_ALWAYS,
+	VDEC_POWER_ALWAYS_OP,
+	VDEC_POWER_ALWAYS_FREQ,
+};
+
+enum vdec_slc_version {
+	VDEC_SLC_NOT_SUPPORT = 0,
+	VDEC_SLC_V1,
+	VDEC_SLC_V2,
+	VDEC_SLC_VER_MAX,
+};
+
+/* struct vb2_dc_buf need sync with drivers\media\common\videobuf2\videobuf2-dma-contig.c */
+struct vb2_dc_buf {
+	struct device			*dev;
+	void				*vaddr;
+	unsigned long			size;
+	void				*cookie;
+	dma_addr_t			dma_addr;
+	unsigned long			attrs;
+	enum dma_data_direction		dma_dir;
+	struct sg_table			*dma_sgt;
+	struct frame_vector		*vec;
+
+	/* MMAP related */
+	struct vb2_vmarea_handler	handler;
+	refcount_t			refcount;
+	struct sg_table			*sgt_base;
+
+	/* DMABUF related */
+	struct dma_buf_attachment	*db_attach;
+
+	struct vb2_buffer		*vb;
+	bool				non_coherent_mem;
 };
 
 /**
@@ -201,37 +310,14 @@ struct mtk_q_data {
 	struct mtk_video_fmt    *fmt;
 };
 
-enum mtk_dec_param {
-	MTK_DEC_PARAM_NONE = 0,
-	MTK_DEC_PARAM_DECODE_MODE = (1 << 0),
-	MTK_DEC_PARAM_FRAME_SIZE = (1 << 1),
-	MTK_DEC_PARAM_FIXED_MAX_FRAME_SIZE = (1 << 2),
-	MTK_DEC_PARAM_CRC_PATH = (1 << 3),
-	MTK_DEC_PARAM_GOLDEN_PATH = (1 << 4),
-	MTK_DEC_PARAM_WAIT_KEY_FRAME = (1 << 5),
-	MTK_DEC_PARAM_NAL_SIZE_LENGTH = (1 << 6),
-	MTK_DEC_PARAM_FIXED_MAX_OUTPUT_BUFFER = (1 << 7),
-	MTK_DEC_PARAM_SEC_DECODE = (1 << 8),
-	MTK_DEC_PARAM_OPERATING_RATE = (1 << 9)
-};
-
-struct mtk_dec_params {
-	unsigned int    decode_mode;
-	unsigned int    frame_size_width;
-	unsigned int    frame_size_height;
-	unsigned int    fixed_max_frame_size_width;
-	unsigned int    fixed_max_frame_size_height;
-	char            *crc_path;
-	char            *golden_path;
-	unsigned int    fb_num_planes;
-	unsigned int	wait_key_frame;
-	unsigned int	nal_size_length;
-	unsigned int	svp_mode;
-	unsigned int	operating_rate;
-	u64	timestamp;
-	unsigned int	total_frame_bufq_count;
-	unsigned int	queued_frame_buf_count;
-	int		priority;
+struct mtk_detect_ts_param {
+	bool enable_detect_ts;
+	enum mtk_ts_mode mode;
+	struct mutex lock;
+	u64 first_disp_ts;
+	u64 record[VB2_MAX_FRAME];
+	int read_idx;
+	int recorded_size;
 };
 
 /**
@@ -274,27 +360,74 @@ struct mtk_enc_params {
 	unsigned int    rfs;
 	unsigned int    prependheader;
 	unsigned int    operationrate;
+	unsigned int    operationrate_adaptive;
 	unsigned int    bitratemode;
 	unsigned int    roion;
 	unsigned int    heif_grid_size;
-	struct mtk_color_desc color_desc; // data from userspace
+	struct v4l2_mtk_color_desc color_desc; // data from userspace
+	struct v4l2_venc_multi_ref multi_ref; //data from userspace
 	unsigned int    max_w;
 	unsigned int    max_h;
 	unsigned int    slbc_ready;
+	unsigned int    slbc_encode_performance;
+	unsigned int    slbc_cpu_used_performance;
+	unsigned int    slbc_request_extra;
 	unsigned int    i_qp;
 	unsigned int    p_qp;
 	unsigned int    b_qp;
 	unsigned int    svp_mode;
 	unsigned int    tsvc;
 	unsigned int    nonrefpfreq;
-	unsigned int    highquality;
-	int             max_qp;
-	int             min_qp;
+	int             highquality;
+	int             i_max_qp;
+	int             i_min_qp;
+	int             p_max_qp;
+	int             p_min_qp;
+	int             b_max_qp;
+	int             b_min_qp;
 	int             framelvl_qp;
 	int             ip_qpdelta;
 	unsigned int	qp_control_mode;
 	unsigned int	dummynal;
-	int		priority;
+	unsigned int	lowlatencywfd;
+	unsigned int	slice_count;
+	int             priority;
+	unsigned int    wpp_mode;
+	unsigned int    low_latency_mode;
+	unsigned int    use_irq;
+	unsigned int    hier_ref_layer;
+	unsigned int    hier_ref_type;
+	unsigned int    temporal_layer_pcount;
+	unsigned int    temporal_layer_bcount;
+	unsigned int    max_ltr_num;
+	unsigned int    slice_header_spacing;
+	struct mtk_venc_vui_info vui_info; //data from userspace
+	int             qpvbr_upper_enable;
+	int             qpvbr_qp_upper_threshold;
+	int             qpvbr_qp_max_brratio;
+	int             qpvbr_lower_enable;
+	int             qpvbr_qp_lower_threshold;
+	int             qpvbr_qp_min_brratio;
+	int             cb_qp_offset;
+	int             cr_qp_offset;
+	int             mbrc_tk_spd;
+	int             ifrm_q_ltr;
+	int             pfrm_q_ltr;
+	int             bfrm_q_ltr;
+	unsigned int    mlvec_mode;
+	char            *config_data;
+	unsigned int	multiplex_record_enable;
+	unsigned int	multiplex_record_param[MTK_VENC_MULTIPLEX_RECORD_PARAM_SZ];
+	struct v4l2_venc_visual_quality visual_quality;
+	struct v4l2_venc_init_qp init_qp;
+	struct v4l2_venc_frame_qp_range frame_qp_range;
+	struct v4l2_venc_nal_length nal_length;
+	bool use_clean_gop;
+	struct v4l2_venc_adab_info adab_info;
+	struct v4l2_venc_i_frame_size_control i_frm_sz_ctrl;
+	bool query_encode_param;
+	unsigned int    compatibility_option;
+	unsigned int    timing_info;
 };
 
 /*
@@ -332,11 +465,12 @@ struct venc_enc_param {
 	unsigned int rfs;
 	unsigned int prependheader;
 	unsigned int operationrate;
+	unsigned int operationrate_adaptive;
 	unsigned int bitratemode;
 	unsigned int roion;
 	unsigned int heif_grid_size;
 	// pointed to mtk_enc_params::color_desc
-	struct mtk_color_desc *color_desc;
+	struct v4l2_mtk_color_desc *color_desc;
 	unsigned int sizeimage[MTK_VCODEC_MAX_PLANES];
 	unsigned int max_w;
 	unsigned int max_h;
@@ -348,16 +482,65 @@ struct venc_enc_param {
 	unsigned int svp_mode;
 	unsigned int tsvc;
 	unsigned int nonrefpfreq;
-	unsigned int highquality;
-	unsigned int max_qp;
-	unsigned int min_qp;
+	int highquality;
+	int i_max_qp;
+	int i_min_qp;
+	int p_max_qp;
+	int p_min_qp;
+	int b_max_qp;
+	int b_min_qp;
 	unsigned int framelvl_qp;
 	unsigned int qp_control_mode;
 	unsigned int ip_qpdelta;
 	unsigned int dummynal;
+	unsigned int lowlatencywfd;
+	unsigned int slice_count;
 	unsigned int slbc_addr;
-	char set_vcp_buf[1024];
-	char property_buf[1024];
+	unsigned int slbc_cpu_used_performance;
+	unsigned int slbc_request_extra;
+	char *set_vcp_buf;
+	unsigned int wpp_mode;
+	unsigned int low_latency_mode;
+	unsigned int hier_ref_layer;
+	unsigned int hier_ref_type;
+	unsigned int temporal_layer_pcount;
+	unsigned int temporal_layer_bcount;
+	unsigned int max_ltr_num;
+	unsigned int slice_header_spacing;
+	unsigned int venc_dvfs_state;
+	unsigned int ctx_id;
+	unsigned int priority;
+	unsigned int codec_fmt;
+	struct v4l2_venc_multi_ref *multi_ref;
+	struct mtk_venc_vui_info *vui_info;
+	char *log;
+	int qpvbr_upper_enable;
+	int qpvbr_qp_upper_threshold;
+	int qpvbr_qp_max_brratio;
+	int qpvbr_lower_enable;
+	int qpvbr_qp_lower_threshold;
+	int qpvbr_qp_min_brratio;
+	int cb_qp_offset;
+	int cr_qp_offset;
+	int mbrc_tk_spd;
+	int ifrm_q_ltr;
+	int pfrm_q_ltr;
+	int bfrm_q_ltr;
+	unsigned int mlvec_mode;
+	char *config_data;
+	struct v4l2_venc_visual_quality *visual_quality;
+	struct v4l2_venc_init_qp *init_qp;
+	struct v4l2_venc_frame_qp_range *frame_qp_range;
+	struct v4l2_venc_nal_length *nal_length;
+	unsigned int	multiplex_record_enable;
+	unsigned int	multiplex_record_param[MTK_VENC_MULTIPLEX_RECORD_PARAM_SZ];
+	bool use_clean_gop;
+	struct v4l2_venc_adab_info *adab_info;
+	struct v4l2_venc_i_frame_size_control *i_frm_sz_ctrl;
+	bool query_encode_param;
+	unsigned int compatibility_option;
+	unsigned int timing_info;
+	unsigned int thermal_throttle;
 };
 
 /*
@@ -367,10 +550,10 @@ struct venc_enc_param {
  */
 struct venc_frm_buf {
 	struct mtk_vcodec_mem fb_addr[MTK_VCODEC_MAX_PLANES];
+	u32 index;
 	unsigned int num_planes;
 	u64 timestamp;
 	bool has_meta;
-	struct dma_buf *meta_dma;
 	struct dma_buf_attachment *buf_att;
 	struct sg_table *sgt;
 	dma_addr_t meta_addr;
@@ -378,15 +561,45 @@ struct venc_frm_buf {
 	struct sg_table *qpmap_sgt;
 	unsigned int meta_offset;
 	bool has_qpmap;
+	bool is_aosp_qpmap;
 	struct dma_buf *qpmap_dma;
 	dma_addr_t qpmap_dma_addr;
+	bool has_qprects;
+	struct dma_buf *qprects_dma;
+	dma_addr_t qprects_dma_addr;
+	uint32_t qprects_meta_size;
 	struct dma_buf *metabuffer_dma;
 	dma_addr_t metabuffer_addr;
+	dma_addr_t dyparams_dma_addr;
+	unsigned int dyparams_offset;
+	bool has_adab;
+	struct dma_buf *adab_dma;
+	dma_addr_t adab_dma_addr;
+};
+
+struct dma_gen_buf {
+	void  *va;
+	struct dma_buf *dmabuf;
+	dma_addr_t dma_general_addr;
+	struct dma_buf_attachment *buf_att;
+	struct sg_table *sgt;
+};
+
+struct dma_meta_buf {
+	struct dma_buf *dmabuf;
+	dma_addr_t dma_meta_addr;
+	struct dma_buf_attachment *buf_att;
+	struct sg_table *sgt;
 };
 
 enum metadata_type {
 	METADATA_HDR               = 0,
-	METADATA_QPMAP             = 1
+	METADATA_QPMAP             = 1,
+	METADATA_ENCODING_STATS  = 3,
+	METADATA_DYNAMICPARAM    = 4,
+	METADATA_ADAPTIVE_B_INPUT = 7,
+	METADATA_ROI_QPOFFSET_RECTS = 8,
+	METADATA_ROI_QPOFFSET_MAP = 9, //AOSP QPMAP
 };
 
 struct meta_describe {
@@ -399,6 +612,27 @@ struct meta_describe {
 
 struct metadata_info {
 	struct meta_describe metadata_dsc[MTK_MAX_METADATA_NUM];
+};
+
+struct vdec_check_alive_work_struct {
+	struct work_struct work;
+	struct mtk_vcodec_ctx *ctx;
+	struct mtk_vcodec_dev *dev;
+};
+
+enum vcodec_work_type {
+	VCODEC_WORK_INIT,
+	VCODEC_WORK_START,
+	VCODEC_WORK_RUN,
+	VCODEC_WORK_TYPE_NUM
+};
+
+struct vcodec_work {
+	struct list_head node;
+	struct mtk_vcodec_ctx *ctx;
+	enum vcodec_work_type type;
+	struct completion done;
+	bool has_queued;
 };
 
 /**
@@ -448,54 +682,104 @@ struct metadata_info {
 struct mtk_vcodec_ctx {
 	enum mtk_instance_type type;
 	struct mtk_vcodec_dev *dev;
+	struct mtk_vcodec_ctx *dev_ctx; // = &dev->dev_ctx
 	struct list_head list;
+	int cpu_caller_pid;
 
 	struct v4l2_fh fh;
 	struct v4l2_m2m_ctx *m2m_ctx;
+	struct device *general_dev;
 	struct mtk_q_data q_data[2];
 	int id;
 	enum mtk_instance_state state;
-	enum mtk_dec_param dec_param_change;
+	bool is_unsupport;
+	bool init_work_done;
+	spinlock_t state_lock;
 	struct mtk_dec_params dec_params;
+	struct hdr10plus_info hdr10plus_buf;
 	enum mtk_encode_param param_change;
 	struct mtk_enc_params enc_params;
 
 	const struct vdec_common_if *dec_if;
 	const struct venc_common_if *enc_if;
 	unsigned long drv_handle;
+	struct mutex init_lock;
+	struct mutex ipi_use_lock; // lock for ipi_recv is using ctx
+	uintptr_t bs_list[VB2_MAX_FRAME+1];
+	uintptr_t fb_list[VB2_MAX_FRAME+1];
 
 	struct vdec_pic_info picinfo;
 	int dpb_size;
 	int last_dpb_size;
 	int is_hdr;
 	int last_is_hdr;
+	unsigned int err_code_total_cnt;
+	unsigned int prev_err_code[MTK_VDEC_HW_NUM];
+	unsigned int err_code_cnt[MTK_VDEC_HW_NUM];
 	unsigned int errormap_info[VB2_MAX_FRAME];
+	u32 err_msg;
+	u64 timestamp;
 	s64 input_max_ts;
+	struct mtk_detect_ts_param detect_ts_param;
+	bool has_first_input;
+	int input_slot; // input slot count
+	unsigned long *output_slot_map; // bitmap
 
+	bool waiting_fmt; // after resolution change need wait g_fmt
 	bool is_flushing;
 	unsigned int eos_type;
 	u64 early_eos_ts;
 
-	int int_cond[MTK_VDEC_HW_NUM];
+	int int_cond[MTK_VDEC_IRQ_NUM];
 	int int_type;
-	wait_queue_head_t queue[MTK_VDEC_HW_NUM];
+	wait_queue_head_t queue[MTK_VDEC_IRQ_NUM];
 	unsigned int irq_status;
 
 	struct v4l2_ctrl_handler ctrl_hdl;
-	struct work_struct decode_work;
-	struct work_struct encode_work;
+	struct vcodec_work init_node;
+	struct vcodec_work start_node;
+	struct vcodec_work worker_node;
+	struct work_struct q_run_work;
 	struct vdec_pic_info last_decoded_picinfo;
 	struct mtk_video_dec_buf *dec_flush_buf;
 	struct mtk_video_enc_buf *enc_flush_buf;
 	struct vb2_buffer *pend_src_buf;
 	wait_queue_head_t fm_wq;
-	unsigned char *ipi_blocked;
+	wait_queue_head_t bs_wq;
+	unsigned int *ipi_blocked;
 	enum vdec_input_driven_mode input_driven;
+	bool output_async;
+
+	/* for trace*/
+	pid_t trace_count_tgid;
+	atomic_t output_cnt_in_driver;
+
+	/* for vdec low power mode */
+	spinlock_t lpw_lock;
+	bool low_pw_mode;
+	bool in_group;
+	bool prev_no_input;
+	bool dynamic_low_latency;
+	bool lpw_timer_wait; // if timer is start waiting
+	bool in_start_group;
+	bool get_disped;
+	struct timer_list lpw_timer;
+	enum vdec_low_power_state lpw_state;
+	unsigned int lpw_dec_start_cnt;
+	unsigned int max_dec_start_cnt; // max count for low power mode to decode after start streaming
+	unsigned int group_dec_cnt;
+	unsigned int put_disp_cnt;
+	unsigned int get_disped_cnt;
+	unsigned long group_start_jiffies; // jiffies
+	u64 lpw_last_disp_ts;
+	u64 lpw_ts_diff;
+
+	struct work_struct vdec_set_frame_work;
 
 	/* for user lock HW case release check */
 	struct mutex hw_status;
+	enum vdec_power_type power_type[MTK_VDEC_HW_NUM];
 	int hw_locked[MTK_VDEC_HW_NUM];
-	int core_locked[MTK_VENC_HW_NUM];
 	int async_mode;
 	int oal_vcodec;
 
@@ -504,13 +788,55 @@ struct mtk_vcodec_ctx {
 	enum v4l2_quantization quantization;
 	enum v4l2_xfer_func xfer_func;
 
+	int init_cnt;
 	int decoded_frame_cnt;
+	int last_decoded_frame_cnt; // used for timer to check active state of decoded ctx
+	int op_rate_adaptive; // current using adaptive op rate
+	int last_monitor_op; // current monitored op rate
+	unsigned int vgo_op_rate;
+	unsigned int last_vgo_op_rate;
+	unsigned int hw_proc_time[MTK_VDEC_HW_NUM];
+	unsigned int hw_proc_time_smi_monitor[MTK_VDEC_HW_NUM];
+	unsigned int input_buf_cnt;
+	unsigned int prev_inbuf_time;
 	struct mutex buf_lock;
 	struct mutex worker_lock;
 	struct slbc_data sram_data;
+	struct slbc_data sram_data_extra;
+	bool later_cnt_once;
 	struct mutex q_mutex;
 	int use_slbc;
+	int use_slbc_extra;
 	unsigned int slbc_addr;
+	unsigned int slbc_addr_extra;
+	unsigned int slbc_cpu_used_performance;
+	unsigned int slbc_request_extra;
+	int sysram_enable;
+#if ENABLE_FENCE
+	struct sync_timeline *p_timeline_obj;
+#endif
+	bool is_worker_set_rt;
+	bool use_fence;
+	int fence_idx;
+	struct dma_gen_buf dma_buf_list[MAX_GEN_BUF_CNT];
+	struct dma_meta_buf dma_meta_list[MAX_META_BUF_CNT];
+	struct mutex gen_buf_list_lock;
+	struct mutex meta_buf_lock;
+	/*
+	 * need resched or not
+	 * core want to re-schedule m2m ctx if disp/free list is not empty
+	 */
+	bool resched;
+	struct mutex resched_lock;
+	unsigned char is_active;
+
+	/* for max buf info query*/
+	unsigned int max_buf_pixelformat;
+	unsigned int max_buf_width;
+	unsigned int max_buf_height;
+	int cpu_hint;
+	int thermal_hint;
+	int last_thermal_hint;
 };
 
 /*
@@ -520,8 +846,14 @@ struct mtk_vcodec_ctx {
  */
 struct venc_larb_port {
 	unsigned int total_port_num;
-	unsigned int port_id[MTK_VENC_PORT_NUM];
-	unsigned int ram_type[MTK_VENC_PORT_NUM];
+	int port_id[MTK_VENC_PORT_NUM];
+	unsigned char ram_type[MTK_VENC_PORT_NUM];
+};
+
+struct vdec_vp_mode_buf {
+	struct vcodec_mem_obj mem;
+	struct dma_buf_attachment *attach;
+	struct sg_table *sgt;
 };
 
 
@@ -562,14 +894,18 @@ struct venc_larb_port {
  * @enc_capability: used to identify encode capability
  */
 struct mtk_vcodec_dev {
+	enum mtk_instance_type type;
 	struct v4l2_device v4l2_dev;
 	struct video_device *vfd_dec;
 	struct video_device *vfd_enc;
 	struct iommu_domain *io_domain;
+	struct mtk_chipid chip_id;
+	unsigned int support_acp;
 
 	const char *platform;
 	enum mtk_vcodec_ipm vdec_hw_ipm;
 	enum mtk_vcodec_ipm venc_hw_ipm;
+	unsigned int hw_max_count;
 
 	struct v4l2_m2m_dev *m2m_dev_dec;
 	struct v4l2_m2m_dev *m2m_dev_enc;
@@ -577,43 +913,74 @@ struct mtk_vcodec_dev {
 	struct platform_device *vcu_plat_dev;
 	struct list_head ctx_list;
 	struct notifier_block vcp_notify;
+	struct notifier_block thermal_notify;
 	spinlock_t irqlock;
+	struct mtk_vcodec_ctx dev_ctx; // for query cap & set property
 	struct mtk_vcodec_ctx *curr_dec_ctx[MTK_VDEC_HW_NUM];
 	struct mtk_vcodec_ctx *curr_enc_ctx[MTK_VENC_HW_NUM];
 	void __iomem *dec_reg_base[NUM_MAX_VDEC_REG_BASE];
 	void __iomem *enc_reg_base[NUM_MAX_VENC_REG_BASE];
+	void *com_vsi;
 
+	bool power_in_vcp;
+	bool power_in_kernel;
+	bool emi_vio_cb_done;
 	bool dec_is_power_on[MTK_VDEC_HW_NUM];
 	bool enc_is_power_on[MTK_VENC_HW_NUM];
-	spinlock_t dec_power_lock[MTK_VDEC_HW_NUM];
-	spinlock_t enc_power_lock[MTK_VENC_HW_NUM];
+	spinlock_t power_check_lock[MTK_VCODEC_HW_NUM];
 	int dec_m4u_ports[NUM_MAX_VDEC_M4U_PORT];
+	atomic_t clk_ref_cnt[MTK_VCODEC_HW_NUM];
+	atomic_t larb_ref_cnt;
+	atomic_t smi_dump_ref_cnt;
+	atomic_t smi_ctrl_get_ref_cnt[MTK_VCODEC_HW_NUM]; // for get_if_in_use
+	unsigned int pw_cnt[MTK_VCODEC_HW_NUM];
+	unsigned int dec_ao_pw_cnt;
+	struct mutex pw_mutex;
 
-	unsigned long id_counter;
+	int id_counter;
 
-	struct workqueue_struct *decode_workqueue;
-	struct workqueue_struct *encode_workqueue;
+	struct workqueue_struct *check_alive_workqueue;
+	struct vdec_check_alive_work_struct check_alive_work;
+
 	int int_cond;
 	int int_type;
 	struct mutex ctx_mutex;
 	struct mutex dev_mutex;
 	struct mutex ipi_mutex;
 	struct mutex ipi_mutex_res;
+	struct mutex cap_mutex;
 	struct mtk_vcodec_msgq mq;
+	struct mtk_vcodec_msgq worker_mq;
+	struct task_struct *worker_thread;
+	struct task_struct *ipi_recv_task;
+	struct mtk_ipi_device *registered_ipidev;
+	bool ipi_registered;
+	bool ipi_notifier_registered;
+	bool ipi_queue_initialized;
+	bool ipi_closing;
 
-	int dec_irq[MTK_VDEC_HW_NUM];
+	int dec_irq[MTK_VDEC_IRQ_NUM];
 	int enc_irq[MTK_VENC_HW_NUM];
 	int enc_lt_irq;
 
 	struct semaphore dec_sem[MTK_VDEC_HW_NUM];
-	struct semaphore enc_sem[MTK_VENC_HW_NUM];
+	atomic_t dec_hw_active[MTK_VDEC_HW_NUM];
 
 	struct mutex dec_dvfs_mutex;
 	struct mutex enc_dvfs_mutex;
+	struct mutex enc_qos_mutex;  /* only for SWRGO, need to remove in mp branch */
+	struct mutex cpu_hint_mutex;
+	struct mutex cgrp_mutex;
+	unsigned int cpu_hint_ref_cnt;
+	int cpu_hint_mode;
+	unsigned int cgrp_ref_cnt;
+	int thermal_hint_mode;
 
 	struct mtk_vcodec_pm pm;
 	struct notifier_block pm_notifier;
 	bool is_codec_suspending;
+	bool has_backup;
+	bool codec_stop_done;
 
 	int dec_cnt;
 	int enc_cnt;
@@ -628,8 +995,8 @@ struct mtk_vcodec_dev {
 
 	struct plist_head vdec_rlist[MTK_VDEC_HW_NUM];
 	struct plist_head venc_rlist[MTK_VENC_HW_NUM];
-	struct icc_path *vdec_qos_req[MTK_VDEC_PORT_NUM];
-	struct icc_path *venc_qos_req[MTK_VENC_PORT_NUM];
+	struct icc_path *vdec_qos_req[MTK_VDEC_LARB_NUM];
+	struct icc_path *venc_qos_req[MTK_VENC_LARB_NUM];
 
 	int vdec_freq_cnt;
 	int venc_freq_cnt;
@@ -638,7 +1005,11 @@ struct mtk_vcodec_dev {
 
 	struct regulator *vdec_reg;
 	struct regulator *venc_reg;
-	struct venc_larb_port venc_ports[MTK_VENC_HW_NUM];
+	struct venc_larb_port venc_ports[MTK_VENC_MAX_HW_NUM];
+	struct workqueue_struct *vdec_buf_wq;
+	struct work_struct vdec_buf_work;
+	struct workqueue_struct *vdec_set_frame_wq;
+	struct workqueue_struct *vdec_q_work_wq;
 
 	int vdec_op_rate_cnt;
 	//int venc_op_rate_cnt;
@@ -648,20 +1019,49 @@ struct mtk_vcodec_dev {
 	int venc_cfg_cnt;
 	int vdec_port_cnt;
 	int venc_port_cnt;
+	int venc_larb_cnt;
+	int vdec_larb_cnt;
 	int vdec_port_idx[MTK_VDEC_HW_NUM];
 	int venc_port_idx[MTK_VENC_HW_NUM];
+	struct mtk_tf_info *tf_info;
+	struct mtk_vio_info *vio_info;
+	struct vocdec_ipi_history ipi_send_history;
+	struct vocdec_ipi_history ipi_res_send_history;
+	struct vocdec_ipi_history ipi_recv_history;
+
 	struct vcodec_perf *vdec_tput;
 	struct vcodec_perf *venc_tput;
 	//struct vcodec_config *vdec_cfg;
 	struct vcodec_config *venc_cfg;
 	struct vcodec_op_rate *vdec_dflt_op_rate;
 	//struct vcodec_op_rate *venc_dflt_op_rate;
+	struct clk *vdec_mmdvfs_clk;
+	struct clk *venc_mmdvfs_clk;
 	struct list_head vdec_dvfs_inst;
 	struct list_head venc_dvfs_inst;
 	struct dvfs_params vdec_dvfs_params;
 	struct dvfs_params venc_dvfs_params;
+	struct vcodec_dev_qos venc_qos;
 	struct vcodec_port_bw *vdec_port_bw;
 	struct vcodec_port_bw *venc_port_bw;
+	struct vcodec_larb_bw *vdec_larb_bw;
+	struct vcodec_larb_bw *venc_larb_bw;
+
+	enum vdec_slc_version dec_slc_ver;
+	bool queued_frame;
+	struct slc_param dec_slc_frame;
+	struct slc_param dec_slc_ube;
+
+	//slb cpu used more performance than venc when throughput is lower than value
+	int enc_slb_cpu_used_perf;
+
+	int enc_slb_extra;
+	int enc_slb_extra_res_thresh[2];
+
+	bool smmu_enabled;
+	struct mutex vp_mode_buf_mutex;
+	unsigned int vp_mode_buf_size_multi;
+	struct vdec_vp_mode_buf vp_mode_buf[2][3]; // [0] for 8 bit, [1] for 10 bit, [3] = {y dat, c dat, len}
 /**
  *	struct ion_client *ion_vdec_client;
  *	struct ion_client *ion_venc_client;
@@ -670,6 +1070,11 @@ struct mtk_vcodec_dev {
 	struct list_head prop_param_list;
 	struct mutex log_param_mutex;
 	struct mutex prop_param_mutex;
+
+	struct device *smmu_dev;
+	unsigned int iommu_domain_swtich;
+	unsigned int svp_mtee;
+	unsigned int unique_domain;
 };
 
 static inline struct mtk_vcodec_ctx *fh_to_ctx(struct v4l2_fh *fh)
@@ -681,196 +1086,5 @@ static inline struct mtk_vcodec_ctx *ctrl_to_ctx(struct v4l2_ctrl *ctrl)
 {
 	return container_of(ctrl->handler, struct mtk_vcodec_ctx, ctrl_hdl);
 }
-
-    /* 10-bit for RGB, 2-bit for A; 32-bit per-pixel;  */
-#define V4L2_PIX_FMT_ARGB1010102  v4l2_fourcc('A', 'B', '3', '0')
-#define V4L2_PIX_FMT_ABGR1010102  v4l2_fourcc('A', 'R', '3', '0')
-#define V4L2_PIX_FMT_RGBA1010102  v4l2_fourcc('R', 'A', '3', '0')
-#define V4L2_PIX_FMT_BGRA1010102  v4l2_fourcc('B', 'A', '3', '0')
-
-    /* 10-bit; each pixel needs 2 bytes, and LSB 6-bit is not used */
-#define V4L2_PIX_FMT_P010M   v4l2_fourcc('P', '0', '1', '0')
-
-#define V4L2_PIX_FMT_H264_SLICE v4l2_fourcc('S', '2', '6', '4') /* H264 parsed slices */
-#define V4L2_PIX_FMT_H265     v4l2_fourcc('H', '2', '6', '5') /* H265 with start codes */
-#define V4L2_PIX_FMT_HEIF     v4l2_fourcc('H', 'E', 'I', 'F') /* HEIF */
-
-#define V4L2_PIX_FMT_VP8_FRAME v4l2_fourcc('V', 'P', '8', 'F') /* VP8 parsed frames */
-#define V4L2_PIX_FMT_WMV1     v4l2_fourcc('W', 'M', 'V', '1') /* WMV7 */
-#define V4L2_PIX_FMT_WMV2     v4l2_fourcc('W', 'M', 'V', '2') /* WMV8 */
-#define V4L2_PIX_FMT_WMV3     v4l2_fourcc('W', 'M', 'V', '3') /* WMV9 */
-#define V4L2_PIX_FMT_WMVA     v4l2_fourcc('W', 'M', 'V', 'A') /* WMVA */
-#define V4L2_PIX_FMT_WVC1     v4l2_fourcc('W', 'V', 'C', '1') /* VC1 */
-#define V4L2_PIX_FMT_RV30     v4l2_fourcc('R', 'V', '3', '0') /* RealVideo 8 */
-#define V4L2_PIX_FMT_RV40     v4l2_fourcc('R', 'V', '4', '0') /* RealVideo 9/10 */
-#define V4L2_PIX_FMT_AV1      v4l2_fourcc('A', 'V', '1', '0') /* AV1 */
-
-	/* Mediatek compressed block mode  */
-#define V4L2_PIX_FMT_MT21         v4l2_fourcc('M', 'M', '2', '1')
-	/* MTK 8-bit block mode, two non-contiguous planes */
-#define V4L2_PIX_FMT_MT2110T      v4l2_fourcc('M', 'T', '2', 'T')
-	/* MTK 10-bit tile block mode, two non-contiguous planes */
-#define V4L2_PIX_FMT_MT2110R      v4l2_fourcc('M', 'T', '2', 'R')
-	/* MTK 10-bit raster block mode, two non-contiguous planes */
-#define V4L2_PIX_FMT_MT21C10T     v4l2_fourcc('M', 'T', 'C', 'T')
-	/* MTK 10-bit tile compressed block mode, two non-contiguous planes */
-#define V4L2_PIX_FMT_MT21C10R     v4l2_fourcc('M', 'T', 'C', 'R')
-	/* MTK 10-bit raster compressed block mode, two non-contiguous planes */
-#define V4L2_PIX_FMT_MT21CS       v4l2_fourcc('M', '2', 'C', 'S')
-	/* MTK 8-bit compressed block mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21S        v4l2_fourcc('M', '2', '1', 'S')
-	/* MTK 8-bit block mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21S10T     v4l2_fourcc('M', 'T', 'S', 'T')
-	/* MTK 10-bit tile block mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21S10R     v4l2_fourcc('M', 'T', 'S', 'R')
-	/* MTK 10-bit raster block mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21CS10T    v4l2_fourcc('M', 'C', 'S', 'T')
-	/* MTK 10-bit tile compressed block mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21CS10R    v4l2_fourcc('M', 'C', 'S', 'R')
-	/* MTK 10-bit raster compressed block mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21CSA      v4l2_fourcc('M', 'A', 'C', 'S')
-	/* MTK 8-bit compressed block au offset mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21S10TJ    v4l2_fourcc('M', 'J', 'S', 'T')
-	/* MTK 10-bit tile block jump mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21S10RJ    v4l2_fourcc('M', 'J', 'S', 'R')
-	/* MTK 10-bit raster block jump mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21CS10TJ   v4l2_fourcc('J', 'C', 'S', 'T')
-	/* MTK 10-bit tile compressed block jump mode, two contiguous planes */
-#define V4L2_PIX_FMT_MT21CS10RJ   v4l2_fourcc('J', 'C', 'S', 'R')
-	/* MTK 10-bit raster compressed block jump mode, two cont. planes */
-#define V4L2_PIX_FMT_MT10S     v4l2_fourcc('M', '1', '0', 'S')
-	/* MTK 10-bit compressed mode, three contiguous planes */
-#define V4L2_PIX_FMT_MT10     v4l2_fourcc('M', 'T', '1', '0')
-	/* MTK 10-bit compressed mode, three non-contiguous planes */
-#define V4L2_PIX_FMT_P010S   v4l2_fourcc('P', '0', '1', 'S')
-	/* 10-bit each pixel needs 2 bytes, LSB 6-bit is not used contiguous*/
-
-	/* MTK 8-bit frame buffer compressed mode, single plane */
-#define V4L2_PIX_FMT_RGB32_AFBC         v4l2_fourcc('M', 'C', 'R', '8')
-#define V4L2_PIX_FMT_BGR32_AFBC         v4l2_fourcc('M', 'C', 'B', '8')
-	/* MTK 10-bit frame buffer compressed mode, single plane */
-#define V4L2_PIX_FMT_RGBA1010102_AFBC   v4l2_fourcc('M', 'C', 'R', 'X')
-#define V4L2_PIX_FMT_BGRA1010102_AFBC   v4l2_fourcc('M', 'C', 'B', 'X')
-	/* MTK 8-bit frame buffer compressed mode, two planes */
-#define V4L2_PIX_FMT_NV12_AFBC          v4l2_fourcc('M', 'C', 'N', '8')
-	/* MTK 8-bit frame buffer compressed mode, two planes */
-#define V4L2_PIX_FMT_NV21_AFBC          v4l2_fourcc('M', 'N', '2', '8')
-	/* MTK 10-bit frame buffer compressed mode, two planes */
-#define V4L2_PIX_FMT_NV12_10B_AFBC      v4l2_fourcc('M', 'C', 'N', 'X')
-/* Vendor specific - Mediatek ISP compressed formats */
-#define V4L2_PIX_FMT_MTISP_B8	v4l2_fourcc('M', 'T', 'B', '8') /* 8 bit */
-
-
-/* Reference freed flags*/
-#define V4L2_BUF_FLAG_REF_FREED			0x00000200
-/* Crop changed flags*/
-#define V4L2_BUF_FLAG_CROP_CHANGED		0x00008000
-#define V4L2_BUF_FLAG_CSD					0x00200000
-#define V4L2_BUF_FLAG_ROI					0x00400000
-#define V4L2_BUF_FLAG_HDR_META			0x00800000
-#define V4L2_BUF_FLAG_QP_META			0x01000000
-#define V4L2_BUF_FLAG_HAS_META			0x4000000
-
-#define V4L2_EVENT_MTK_VCODEC_START	(V4L2_EVENT_PRIVATE_START + 0x00002000)
-#define V4L2_EVENT_MTK_VDEC_ERROR	(V4L2_EVENT_MTK_VCODEC_START + 1)
-#define V4L2_EVENT_MTK_VDEC_NOHEADER	(V4L2_EVENT_MTK_VCODEC_START + 2)
-#define V4L2_EVENT_MTK_VENC_ERROR	(V4L2_EVENT_MTK_VCODEC_START + 3)
-
-/* Mediatek control IDs */
-#define V4L2_CID_MPEG_MTK_BASE \
-	(V4L2_CTRL_CLASS_MPEG | 0x2000)
-#define V4L2_CID_MPEG_MTK_FRAME_INTERVAL \
-	(V4L2_CID_MPEG_MTK_BASE+0)
-#define V4L2_CID_MPEG_MTK_ERRORMB_MAP \
-	(V4L2_CID_MPEG_MTK_BASE+1)
-#define V4L2_CID_MPEG_MTK_DECODE_MODE \
-	(V4L2_CID_MPEG_MTK_BASE+2)
-#define V4L2_CID_MPEG_MTK_FRAME_SIZE \
-	(V4L2_CID_MPEG_MTK_BASE+3)
-#define V4L2_CID_MPEG_MTK_FIXED_MAX_FRAME_BUFFER \
-	(V4L2_CID_MPEG_MTK_BASE+4)
-#define V4L2_CID_MPEG_MTK_CRC_PATH \
-	(V4L2_CID_MPEG_MTK_BASE+5)
-#define V4L2_CID_MPEG_MTK_GOLDEN_PATH \
-	(V4L2_CID_MPEG_MTK_BASE+6)
-#define V4L2_CID_MPEG_MTK_COLOR_DESC \
-	(V4L2_CID_MPEG_MTK_BASE+7)
-#define V4L2_CID_MPEG_MTK_ASPECT_RATIO \
-	(V4L2_CID_MPEG_MTK_BASE+8)
-#define V4L2_CID_MPEG_MTK_SET_WAIT_KEY_FRAME \
-	(V4L2_CID_MPEG_MTK_BASE+9)
-#define V4L2_CID_MPEG_MTK_SET_NAL_SIZE_LENGTH \
-	(V4L2_CID_MPEG_MTK_BASE+10)
-#define V4L2_CID_MPEG_MTK_SEC_DECODE \
-	(V4L2_CID_MPEG_MTK_BASE+11)
-#define V4L2_CID_MPEG_MTK_FIX_BUFFERS \
-	(V4L2_CID_MPEG_MTK_BASE+12)
-#define V4L2_CID_MPEG_MTK_FIX_BUFFERS_SVP \
-	(V4L2_CID_MPEG_MTK_BASE+13)
-#define V4L2_CID_MPEG_MTK_INTERLACING \
-	(V4L2_CID_MPEG_MTK_BASE+14)
-#define V4L2_CID_MPEG_MTK_CODEC_TYPE \
-	(V4L2_CID_MPEG_MTK_BASE+15)
-#define V4L2_CID_MPEG_MTK_OPERATING_RATE \
-	(V4L2_CID_MPEG_MTK_BASE+16)
-#define V4L2_CID_MPEG_MTK_SEC_ENCODE \
-	(V4L2_CID_MPEG_MTK_BASE+17)
-#define V4L2_CID_MPEG_MTK_QUEUED_FRAMEBUF_COUNT \
-	(V4L2_CID_MPEG_MTK_BASE+18)
-#define V4L2_CID_MPEG_MTK_UFO_MODE \
-	(V4L2_CID_MPEG_MTK_BASE+19)
-#define V4L2_CID_MPEG_MTK_ENCODE_SCENARIO \
-	(V4L2_CID_MPEG_MTK_BASE+20)
-#define V4L2_CID_MPEG_MTK_ENCODE_NONREFP \
-	(V4L2_CID_MPEG_MTK_BASE+21)
-#define V4L2_CID_MPEG_MTK_ENCODE_DETECTED_FRAMERATE \
-	(V4L2_CID_MPEG_MTK_BASE+22)
-#define V4L2_CID_MPEG_MTK_ENCODE_RFS_ON \
-	(V4L2_CID_MPEG_MTK_BASE+23)
-#define V4L2_CID_MPEG_MTK_ENCODE_OPERATION_RATE \
-	(V4L2_CID_MPEG_MTK_BASE+24)
-#define V4L2_CID_MPEG_MTK_ENCODE_ROI_RC_QP \
-	(V4L2_CID_MPEG_MTK_BASE+25)
-#define V4L2_CID_MPEG_MTK_ENCODE_ROI_ON \
-	(V4L2_CID_MPEG_MTK_BASE+26)
-#define V4L2_CID_MPEG_MTK_ENCODE_GRID_SIZE \
-	(V4L2_CID_MPEG_MTK_BASE+27)
-#define V4L2_CID_MPEG_MTK_RESOLUTION_CHANGE \
-	(V4L2_CID_MPEG_MTK_BASE+28)
-#define V4L2_CID_MPEG_MTK_MAX_WIDTH \
-	(V4L2_CID_MPEG_MTK_BASE+29)
-#define V4L2_CID_MPEG_MTK_MAX_HEIGHT \
-	(V4L2_CID_MPEG_MTK_BASE+30)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_I_FRAME_QP \
-	(V4L2_CID_MPEG_MTK_BASE+31)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_P_FRAME_QP \
-	(V4L2_CID_MPEG_MTK_BASE+32)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_B_FRAME_QP \
-	(V4L2_CID_MPEG_MTK_BASE+33)
-#define V4L2_CID_MPEG_VIDEO_ENABLE_TSVC \
-	(V4L2_CID_MPEG_MTK_BASE+34)
-#define V4L2_CID_MPEG_MTK_ENCODE_NONREFP_FREQ \
-	(V4L2_CID_MPEG_MTK_BASE+35)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_MAX_QP \
-	(V4L2_CID_MPEG_MTK_BASE+36)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_MIN_QP \
-	(V4L2_CID_MPEG_MTK_BASE+37)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_I_P_QP_DELTA \
-	(V4L2_CID_MPEG_MTK_BASE+38)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_QP_CONTROL_MODE \
-	(V4L2_CID_MPEG_MTK_BASE+39)
-#define V4L2_CID_MPEG_MTK_ENCODE_RC_FRAME_LEVEL_QP \
-	(V4L2_CID_MPEG_MTK_BASE+40)
-
-#define V4L2_CID_MPEG_MTK_ENCODE_ENABLE_HIGHQUALITY \
-	(V4L2_CID_MPEG_MTK_BASE+45)
-#define V4L2_CID_MPEG_MTK_LOG \
-	(V4L2_CID_MPEG_MTK_BASE+46)
-#define V4L2_CID_MPEG_MTK_ENCODE_ENABLE_DUMMY_NAL \
-	(V4L2_CID_MPEG_MTK_BASE+47)
-#define V4L2_CID_MPEG_MTK_REAL_TIME_PRIORITY \
-	(V4L2_CID_MPEG_MTK_BASE+48)
-#define V4L2_CID_MPEG_MTK_VCP_PROP \
-	(V4L2_CID_MPEG_MTK_BASE+49)
 
 #endif /* _MTK_VCODEC_DRV_H_ */

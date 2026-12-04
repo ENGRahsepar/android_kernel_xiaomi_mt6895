@@ -46,10 +46,12 @@ static struct audio_gpio_attr aud_gpios[MT6895_AFE_GPIO_GPIO_NUM] = {
 	[MT6895_AFE_GPIO_I2S8_ON] = {"aud_gpio_i2s8_on", false, NULL},
 	[MT6895_AFE_GPIO_I2S9_OFF] = {"aud_gpio_i2s9_off", false, NULL},
 	[MT6895_AFE_GPIO_I2S9_ON] = {"aud_gpio_i2s9_on", false, NULL},
+#ifndef SKIP_SB_VOW
 	[MT6895_AFE_GPIO_VOW_DAT_OFF] = {"vow_dat_miso_off", false, NULL},
 	[MT6895_AFE_GPIO_VOW_DAT_ON] = {"vow_dat_miso_on", false, NULL},
 	[MT6895_AFE_GPIO_VOW_CLK_OFF] = {"vow_clk_miso_off", false, NULL},
 	[MT6895_AFE_GPIO_VOW_CLK_ON] = {"vow_clk_miso_on", false, NULL},
+#endif
 	[MT6895_AFE_GPIO_DAT_MOSI_CH34_OFF] = {"aud_dat_mosi_ch34_off",
 		false, NULL
 	},
@@ -68,7 +70,7 @@ int mt6895_afe_gpio_init(struct mtk_base_afe *afe)
 	aud_pinctrl = devm_pinctrl_get(afe->dev);
 	if (IS_ERR(aud_pinctrl)) {
 		ret = PTR_ERR(aud_pinctrl);
-		dev_err(afe->dev, "%s(), ret %d, cannot get aud_pinctrl!\n",
+		dev_info(afe->dev, "%s(), ret %d, cannot get aud_pinctrl!\n",
 			__func__, ret);
 		return -ENODEV;
 	}
@@ -78,7 +80,7 @@ int mt6895_afe_gpio_init(struct mtk_base_afe *afe)
 					aud_gpios[i].name);
 		if (IS_ERR(aud_gpios[i].gpioctrl)) {
 			ret = PTR_ERR(aud_gpios[i].gpioctrl);
-			dev_err(afe->dev, "%s(), pinctrl_lookup_state %s fail, ret %d\n",
+			dev_info(afe->dev, "%s(), pinctrl_lookup_state %s fail, ret %d\n",
 				__func__, aud_gpios[i].name, ret);
 		} else
 			aud_gpios[i].gpio_prepare = true;
@@ -97,13 +99,13 @@ static int mt6895_afe_gpio_select(struct mtk_base_afe *afe,
 	int ret = 0;
 
 	if (type < 0 || type >= MT6895_AFE_GPIO_GPIO_NUM) {
-		dev_err(afe->dev, "%s(), error, invalid gpio type %d\n",
+		dev_info(afe->dev, "%s(), error, invalid gpio type %d\n",
 			__func__, type);
 		return -EINVAL;
 	}
 
 	if (!aud_gpios[type].gpio_prepare) {
-		dev_warn(afe->dev, "%s(), error, gpio type %d not prepared\n",
+		dev_info(afe->dev, "%s(), error, gpio type %d not prepared\n",
 			 __func__, type);
 		return -EIO;
 	}
@@ -111,7 +113,7 @@ static int mt6895_afe_gpio_select(struct mtk_base_afe *afe,
 	ret = pinctrl_select_state(aud_pinctrl,
 				   aud_gpios[type].gpioctrl);
 	if (ret)
-		dev_err(afe->dev, "%s(), error, can not set gpio type %d\n",
+		dev_info(afe->dev, "%s(), error, can not set gpio type %d\n",
 			__func__, type);
 
 	return ret;
@@ -240,6 +242,7 @@ int mt6895_afe_gpio_request(struct mtk_base_afe *afe, bool enable,
 			mt6895_afe_gpio_select(afe, MT6895_AFE_GPIO_I2S9_OFF);
 		break;
 	case MT6895_DAI_VOW:
+#ifndef SKIP_SB_VOW
 		if (enable) {
 			mt6895_afe_gpio_select(afe,
 					       MT6895_AFE_GPIO_VOW_CLK_ON);
@@ -251,10 +254,11 @@ int mt6895_afe_gpio_request(struct mtk_base_afe *afe, bool enable,
 			mt6895_afe_gpio_select(afe,
 					       MT6895_AFE_GPIO_VOW_DAT_OFF);
 		}
+#endif
 		break;
 	default:
 		mutex_unlock(&gpio_request_mutex);
-		dev_warn(afe->dev, "%s(), invalid dai %d\n", __func__, dai);
+		dev_info(afe->dev, "%s(), invalid dai %d\n", __func__, dai);
 		return -EINVAL;
 	}
 	mutex_unlock(&gpio_request_mutex);
@@ -264,6 +268,9 @@ EXPORT_SYMBOL_GPL(mt6895_afe_gpio_request);
 
 bool mt6895_afe_gpio_is_prepared(enum mt6895_afe_gpio type)
 {
+	if (type < 0 || type >= MT6895_AFE_GPIO_GPIO_NUM)
+		return false;
+
 	return aud_gpios[type].gpio_prepare;
 }
 EXPORT_SYMBOL(mt6895_afe_gpio_is_prepared);

@@ -14,10 +14,11 @@
 #include <linux/kprobes.h>
 #include <asm/traps.h>
 
-#define AUD_LOG_W(format, args...) snd_printk(format, ##args)
 #ifdef CONFIG_SND_VERBOSE_PRINTK
+#define AUD_LOG_W(format, args...) snd_printk(format, ##args)
 #define AUD_LOG_D(format, args...) snd_printk(format, ##args)
 #else
+#define AUD_LOG_W(format, args...)
 #define AUD_LOG_D(format, args...)
 #endif
 
@@ -318,16 +319,17 @@ void RingBuf_update_readptr(struct RingBuf *RingBuf1, unsigned int count)
 	}
 
 	if (RingBuf1->pRead <= RingBuf1->pWrite) {
-		RingBuf1->pRead += count;
-		if (RingBuf1->pRead >= RingBuf1->pBufEnd)
-			RingBuf1->pRead -= RingBuf1->bufLen;
+		if (RingBuf1->pRead + count >= RingBuf1->pBufEnd)
+			RingBuf1->pRead = RingBuf1->pRead - RingBuf1->bufLen + count;
+		else
+			RingBuf1->pRead += count;
 	} else {
 		unsigned int r2e = RingBuf1->pBufEnd - RingBuf1->pRead;
-
 		if (count <= r2e) {
-			RingBuf1->pRead += count;
-			if (RingBuf1->pRead >= RingBuf1->pBufEnd)
-				RingBuf1->pRead -= RingBuf1->bufLen;
+			if (RingBuf1->pRead + count >= RingBuf1->pBufEnd)
+				RingBuf1->pRead = RingBuf1->pRead - RingBuf1->bufLen + count;
+			else
+				RingBuf1->pRead += count;
 		} else {
 			RingBuf1->pRead = RingBuf1->pBufBase + count - r2e;
 			if (RingBuf1->pRead >= RingBuf1->pBufEnd)
@@ -416,10 +418,8 @@ void RingBuf_Bridge_update_readptr(struct ringbuf_bridge *RingBuf1,
 
 void dump_audio_dsp_dram(struct audio_dsp_dram *dsp_dram)
 {
-	AUD_LOG_D(
-		"%s dsp_dram vir_addr = %p va_addr = 0x%llx phy_addr =0x%llx size=%llu\n",
-		__func__, dsp_dram->vir_addr, dsp_dram->va_addr,
-		dsp_dram->phy_addr, dsp_dram->size);
+	AUD_LOG_D("%s vir_addr = %p size=%llu\n",
+		  __func__, dsp_dram->vir_addr, dsp_dram->size);
 }
 EXPORT_SYMBOL(dump_audio_dsp_dram);
 
@@ -613,7 +613,7 @@ void RingBuf_copyFromUserLinear(struct RingBuf *RingBuf1, void __user *buf,
 }
 EXPORT_SYMBOL(RingBuf_copyFromUserLinear);
 
-void ringbuf_copyto_user_linear(void __user *buf, struct RingBuf *RingBuf1,
+void ringbuf_copyto_user_linear(struct iov_iter *buf, struct RingBuf *RingBuf1,
 			  unsigned int count)
 {
 	int ret = 0;
@@ -628,9 +628,9 @@ void ringbuf_copyto_user_linear(void __user *buf, struct RingBuf *RingBuf1,
 	}
 
 	if (RingBuf1->pRead <= RingBuf1->pWrite) {
-		ret = copy_to_user(buf, RingBuf1->pRead, count);
-		if (ret)
-			AUD_LOG_D("%s copy_to_user fail line %d\n",
+		ret = copy_to_iter(RingBuf1->pRead, count, buf);
+		if (ret != count)
+			AUD_LOG_D("%s copy_to_iter fail line %d\n",
 				  __func__, __LINE__);
 		RingBuf1->pRead += count;
 		if (RingBuf1->pRead >= RingBuf1->pBufEnd)
@@ -639,22 +639,22 @@ void ringbuf_copyto_user_linear(void __user *buf, struct RingBuf *RingBuf1,
 		unsigned int r2e = RingBuf1->pBufEnd - RingBuf1->pRead;
 
 		if (count <= r2e) {
-			ret = copy_to_user(buf, RingBuf1->pRead, count);
-			if (ret)
-				AUD_LOG_D("%s copy_to_user fail line %d\n",
+			ret = copy_to_iter(RingBuf1->pRead, count, buf);
+			if (ret != count)
+				AUD_LOG_D("%s copy_to_iter fail line %d\n",
 					  __func__, __LINE__);
 			RingBuf1->pRead += count;
 			if (RingBuf1->pRead >= RingBuf1->pBufEnd)
 				RingBuf1->pRead -= RingBuf1->bufLen;
 		} else {
-			ret = copy_to_user(buf, RingBuf1->pRead, r2e);
-			if (ret)
-				AUD_LOG_D("%s copy_to_user fail line %d\n",
+			ret = copy_to_iter(RingBuf1->pRead, r2e, buf);
+			if (ret != count)
+				AUD_LOG_D("%s copy_to_iter fail line %d\n",
 					  __func__, __LINE__);
-			ret = copy_to_user(buf + r2e,
+			ret = copy_to_iter(
 					   RingBuf1->pBufBase,
-					   count - r2e);
-			if (ret)
+					   count - r2e, buf + r2e);
+			if (ret != count)
 				AUD_LOG_D("%s copy_to_user fail line %d\n",
 					  __func__, __LINE__);
 			RingBuf1->pRead = RingBuf1->pBufBase + count - r2e;
@@ -808,6 +808,16 @@ void Ringbuf_Bridge_Check(struct ringbuf_bridge *buf_bridge)
 /* check if ringbur read write pointer */
 void Ringbuf_Check(struct RingBuf *RingBuf1)
 {
+	unsigned long pRead, pWrite, pBase, pEnd;
+
+	if (!RingBuf1)
+		return;
+
+	pRead = (unsigned long)RingBuf1->pRead;
+	pWrite = (unsigned long)RingBuf1->pWrite;
+	pBase = (unsigned long)RingBuf1->pBufBase;
+	pEnd = (unsigned long)RingBuf1->pBufEnd;
+
 	if (RingBuf1->pRead  ==  RingBuf1->pWrite) {
 #ifdef RINGBUF_COUNT_CHECK
 		if (RingBuf1->datacount != 0 && RingBuf1->datacount
@@ -852,6 +862,8 @@ void Ringbuf_Check(struct RingBuf *RingBuf1)
 	}
 	if (RingBuf1->pRead < RingBuf1->pBufBase ||
 	    RingBuf1->pRead > RingBuf1->pBufEnd) {
+		pr_info("pread = %lx pWrite = %lx pBase = %lx pEnd = %lx\n",
+			pRead, pWrite, pBase, pEnd);
 		dump_rbuf(RingBuf1);
 #if defined(__linux__)
 		dump_stack();
@@ -1161,26 +1173,26 @@ void dump_rbuf_bridge(struct ringbuf_bridge *ring_buffer_bridge)
 	if (ring_buffer_bridge == NULL)
 		return;
 #if defined(__linux__)
-	pr_info("%s pBufBase = 0x%llx pBufEnd = 0x%llx pRead = 0x%llx pWrite = 0x%llx bufLen=%llu readidx = 0x%llx writeidx = 0x%llx\n",
-		 __func__, ring_buffer_bridge->pBufBase,
-		 ring_buffer_bridge->pBufEnd, ring_buffer_bridge->pRead,
-		 ring_buffer_bridge->pWrite, ring_buffer_bridge->bufLen,
-		 (ring_buffer_bridge->pRead - ring_buffer_bridge->pBufBase),
-		 (ring_buffer_bridge->pWrite - ring_buffer_bridge->pBufBase)
-		 );
+	pr_info("%s pBufBase = 0x%llx pBufEnd = 0x%llx pRead = 0x%llx pWrite = 0x%llx bufLen=%llu readidx = %llu writeidx = %llu\n",
+		__func__, ring_buffer_bridge->pBufBase,
+		ring_buffer_bridge->pBufEnd, ring_buffer_bridge->pRead,
+		ring_buffer_bridge->pWrite, ring_buffer_bridge->bufLen,
+		(ring_buffer_bridge->pRead - ring_buffer_bridge->pBufBase),
+		(ring_buffer_bridge->pWrite - ring_buffer_bridge->pBufBase)
+	       );
 
 #else
 	AUD_LOG_D("%s Base = 0x%llx End = 0x%llx bufLen=%llu\n",
 		  __func__, ring_buffer_bridge->pBufBase,
 		  ring_buffer_bridge->pBufEnd,
 		  ring_buffer_bridge->bufLen
-		  );
+		 );
 	AUD_LOG_D("R= 0x%llx W= 0x%llx ridx = %llu widx = %llu\n",
 		  ring_buffer_bridge->pRead,
 		  ring_buffer_bridge->pWrite,
 		  (ring_buffer_bridge->pRead - ring_buffer_bridge->pBufBase),
 		  (ring_buffer_bridge->pWrite - ring_buffer_bridge->pBufBase)
-		  );
+		 );
 
 #endif
 }
@@ -1191,26 +1203,27 @@ void dump_rbuf_bridge_s(const char *appendingstring,
 	if (ring_buffer_bridge == NULL)
 		return;
 #if defined(__linux__)
-	pr_info("%s %s pBufBase = 0x%llx pBufEnd = 0x%llx pRead = 0x%llx pWrite = 0x%llx bufLen=%llu readidx = 0x%llx writeidx = 0x%llx datacount= %llu\n",
+	pr_info("%s %s pBufBase = 0x%llx pBufEnd = 0x%llx pRead = 0x%llx pWrite = 0x%llx bufLen=%llu readidx = %llu writeidx = %llu\n",
 		appendingstring, __func__, ring_buffer_bridge->pBufBase,
 		ring_buffer_bridge->pBufEnd, ring_buffer_bridge->pRead,
 		ring_buffer_bridge->pWrite, ring_buffer_bridge->bufLen,
 		(ring_buffer_bridge->pRead - ring_buffer_bridge->pBufBase),
-		(ring_buffer_bridge->pWrite - ring_buffer_bridge->pBufBase),
-		ring_buffer_bridge->datacount
-		);
+		(ring_buffer_bridge->pWrite - ring_buffer_bridge->pBufBase)
+	       );
+
 #else
-	AUD_LOG_D("%s %s Base = 0x%llx End = 0x%llx bufLen=%llu\n",
+	AUD_LOG_D("%s %s Base = 0x%llx End = 0x%llx bufLen=%llu datacount=%llu\n",
 		  appendingstring, __func__, ring_buffer_bridge->pBufBase,
 		  ring_buffer_bridge->pBufEnd,
-		  ring_buffer_bridge->bufLen
-		  );
-	AUD_LOG_D("R= 0x%x W= 0x%x ridx = 0x%x widx = 0x%x\n",
+		  ring_buffer_bridge->bufLen,
+		  ring_buffer_bridge->datacount
+		 );
+	AUD_LOG_D("R= 0x%llx W= 0x%llx ridx = %llu widx = %llu\n",
 		  ring_buffer_bridge->pRead,
 		  ring_buffer_bridge->pWrite,
 		  (ring_buffer_bridge->pRead - ring_buffer_bridge->pBufBase),
 		  (ring_buffer_bridge->pWrite - ring_buffer_bridge->pBufBase)
-		  );
+		 );
 #endif
 }
 
@@ -1316,7 +1329,7 @@ void dump_ring_bufinfo(struct RingBuf *buf)
 {
 #if defined(__linux__)
 	pr_info(
-		"pBufBase = %px pBufEnd = %px  pread = %px write = %px DataCount = %u freespace = %u\n",
+		"pBufBase = %px pBufEnd = %px pread = %px write = %px DataCount = %u freespace = %u\n",
 		buf->pBufBase, buf->pBufEnd, buf->pRead, buf->pWrite,
 		RingBuf_getDataCount(buf), RingBuf_getFreeSpace(buf));
 #else
@@ -1361,7 +1374,13 @@ int Get_dma_channel_memid(unsigned int mem_id)
 		dma_id = USB_AUDIO_DMA_ID;
 		break;
 	case EFFECT_MEM_ID:
-	dma_id = EFFECT_DMA_ID;
+		dma_id = EFFECT_DMA_ID;
+		break;
+	case CALL_DL_MEM_ID:
+		dma_id = CALL_DL_DMA_ID;
+		break;
+	case CALL_UL_MEM_ID:
+		dma_id = CALL_UL_DMA_ID;
 		break;
 	default:
 		AUD_LOG_D("%s not suppoer mem_id %d\n", __func__, mem_id);

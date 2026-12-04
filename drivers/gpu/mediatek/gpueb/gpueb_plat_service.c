@@ -42,7 +42,7 @@ int gpueb_plat_service_init(struct platform_device *pdev)
 
 	channel_id = gpueb_get_send_PIN_ID_by_name("IPI_ID_PLATFORM");
 	if (channel_id == -1) {
-		gpueb_pr_debug("get channel ID fail!");
+		gpueb_log_d(GPUEB_TAG, "get channel ID fail!");
 		return -1;
 	}
 
@@ -55,8 +55,8 @@ int gpueb_plat_service_init(struct platform_device *pdev)
 			(void *)&plat_service_init_ret);
 
 	if (ret != IPI_ACTION_DONE) {
-		gpueb_pr_debug("%s: ipi:#%d register fail! ret = %d\n",
-				__func__, channel_id, ret);
+		gpueb_log_d(GPUEB_TAG, "ipi:#%d register fail! ret = %d",
+				channel_id, ret);
 		if (ret != IPI_DUPLEX)
 			return ret;
 	}
@@ -70,22 +70,22 @@ int gpueb_plat_service_init(struct platform_device *pdev)
 		channel_id, // Send channel
 		0, // 0: wait, 1: polling
 		(void *)&plat_send_data, // Send data
-		4, // 4 slots message = 4 * 4 = 16 bytes
+		1, // 1 slots message = 1 * 4 = 4 bytes
 		IPI_TIMEOUT_MS); // Timeout value in milisecond
 	if (ret != IPI_ACTION_DONE) {
-		gpueb_pr_info("%s: IPI fail ret=%d\n", __func__, ret);
+		gpueb_log_i(GPUEB_TAG, "IPI fail ret=%d", ret);
 		return ret;
 	}
 
 	ret = mtk_ipi_recv(&gpueb_ipidev, channel_id);
 	if (ret != IPI_ACTION_DONE) {
-		gpueb_pr_info("%s: IPI fail ret=%d\n", __func__, ret);
+		gpueb_log_i(GPUEB_TAG, "IPI fail ret=%d", ret);
 		return ret;
 	}
 
 	if (plat_service_init_ret == 1)
-		gpueb_pr_info("%s: plt IPI success, recv data=%d\n",
-			__func__, plat_service_init_ret);
+		gpueb_log_i(GPUEB_TAG, "plt IPI success, recv data=%d",
+			plat_service_init_ret);
 #endif // PLAT_IPI_TEST
 
 	return ret;

@@ -15,7 +15,10 @@
 struct CAM_MEM_DEV_ION_NODE_STRUCT {
 	int                memID;
 	unsigned long long dma_pa;
-	char username[64];
+	char               username[64];
+	bool               need_sec_handle;
+	uint64_t		   sec_handle;
+	uint64_t		   sec_pa;
 };
 
 enum CAM_MEM_CMD_ENUM {
@@ -32,7 +35,7 @@ enum CAM_MEM_CMD_ENUM {
 	_IOW(CAM_MEM_MAGIC, CAM_MEM_CMD_ION_UNMAP_PA, struct CAM_MEM_DEV_ION_NODE_STRUCT)
 
 #define CAM_MEM_ION_GET_PA             \
-	_IOWR(CAM_MEM_MAGIC, CAM_MEM_CMD_ION_GET_PA, struct CAM_MEM_DEV_ION_NODE_STRUCT)
+	_IO(CAM_MEM_MAGIC, CAM_MEM_CMD_ION_GET_PA)
 
 #define CAM_MEM_POWER_CTRL                      \
-	_IOW(CAM_MEM_MAGIC, CAM_MEM_CMD_POWER_CTRL, int)
+	_IO(CAM_MEM_MAGIC, CAM_MEM_CMD_POWER_CTRL)

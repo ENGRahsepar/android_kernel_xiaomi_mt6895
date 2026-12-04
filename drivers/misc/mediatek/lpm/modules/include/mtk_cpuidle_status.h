@@ -7,11 +7,16 @@
 #define __MTK_CPUIDLE_STATUS_H__
 
 #define sec_to_ns(v)	((v) * 1000 * 1000 * 1000ULL)
+#define LPM_CPU_OFF_BLOCK_VALUE	2
 
 enum idle_param {
-	IDLE_PARAM_EN,
 	IDLE_PARAM_LAT,
 	IDLE_PARAM_RES,
+/* add above if need state_en control */
+	IDLE_STATE_EN,
+	IDLE_PARAM_EN,
+	IDLE_STRESS_LAT,
+	IDLE_STRESS_RES,
 
 	NF_IDLE_PARAM
 };
@@ -44,9 +49,11 @@ enum idle_param {
 #define mtk_cpuidle_set_param(drv, state, param, val)           \
 do {                                                            \
 	if (param == IDLE_PARAM_LAT) {                          \
-		u64 __time_ns = val;				\
-		__time_ns = __time_ns * NSEC_PER_USEC;		\
-		get_latency(drv, state) = (unsigned int)val;	\
+		u64 __time = val, __time_ns;			\
+		if (__time <= LPM_CPU_OFF_BLOCK_VALUE)		\
+			__time = LPM_CPU_OFF_BLOCK_VALUE+1;	\
+		__time_ns = __time * NSEC_PER_USEC;		\
+		get_latency(drv, state) = (unsigned int)__time;	\
 		get_latency_ns(drv, state) = __time_ns;		\
 	} else if (param == IDLE_PARAM_RES) {			\
 		u64 __time_ns = val;				\
@@ -56,13 +63,14 @@ do {                                                            \
 	} else if (param == IDLE_PARAM_EN) {			\
 		if (!!val) {					\
 			get_disabled(drv, state) &= ~CPUIDLE_FLAG_UNUSABLE;	\
-			cpuidle_driver_state_disabled(drv, state, false);	\
 		} else {							\
 			get_disabled(drv, state) |= CPUIDLE_FLAG_UNUSABLE;	\
-			cpuidle_driver_state_disabled(drv, state, true);	\
 		}								\
 	}							\
 } while (0)
+
+void mtk_cpuidle_set_state_en(bool en);
+bool mtk_cpuidle_get_state_en(void);
 
 void mtk_cpuidle_set_stress_test(bool en);
 bool mtk_cpuidle_get_stress_status(void);
@@ -84,5 +92,4 @@ void mtk_cpuidle_status_exit(void);
 
 unsigned long long mtk_cpuidle_state_last_dis_ms(void);
 
-int mtk_s2idle_state_enable(bool en);
 #endif /* __MTK_CPUIDLE_STATUS_H__ */

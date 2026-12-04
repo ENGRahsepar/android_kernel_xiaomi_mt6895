@@ -58,7 +58,8 @@ int edma_initialize(struct edma_device *edma_device)
 		edma_sub->power_state = EDMA_POWER_OFF;
 		mutex_init(&edma_sub->cmd_mutex);
 		init_waitqueue_head(&edma_sub->cmd_wait);
-		sprintf(edma_sub->sub_name, "edma%d", edma_sub->sub);
+		if (snprintf(edma_sub->sub_name, EDMA_SUB_NAME_SIZE, "edma%d", edma_sub->sub) < 0)
+			LOG_ERR("sprintf error\n");
 	}
 
 	return ret;
@@ -129,42 +130,46 @@ int edma_send_cmd(int cmd, void *hnd, struct apusys_device *adev)
 	case APUSYS_CMD_SUSPEND:
 		return edma_power_off(edma_sub, 1);
 	case APUSYS_CMD_EXECUTE:{
-			struct apusys_cmd_handle *cmd_hnd;
-			struct edma_ext *edma_ext;
+		struct apusys_cmd_handle *cmd_hnd;
+		struct edma_ext *edma_ext;
 
-			if (hnd == NULL)
-				break;
+		if (hnd == NULL)
+			break;
 
-			cmd_hnd = (struct apusys_cmd_handle *)hnd;
-			if (cmd_hnd->cmdbufs == 0) {
-				LOG_ERR("%s cmd_hnd->cmdbufs == 0 error\n", __func__);
-				break;
-			}
-
-			if (cmd_hnd->num_cmdbufs < 2) {
-				LOG_ERR("%s num_cmdbufs = %d error\n", __func__, cmd_hnd->num_cmdbufs);				
-				break;
-			}
-
-			if (cmd_hnd->cmdbufs[0].size != sizeof(struct edma_ext)) {
-				LOG_ERR("%s cmdHnd->cmdbufs[0].size = %d error\n", __func__, cmd_hnd->cmdbufs[0].size);
-				break;
-			}
-			edma_ext = (struct edma_ext *)cmd_hnd->cmdbufs[0].kva;
-
-			edma_ext->reg_addr = (u32)apusys_mem_query_iova((uint64_t)cmd_hnd->cmdbufs[1].kva);
-
-			LOG_INF("%s cmdbufs[1].kva = 0x%x\n", __func__, cmd_hnd->cmdbufs[1].kva);
-
-			LOG_INF("%s edma_ext.reg_addr = 0x%x\n", __func__, edma_ext->reg_addr);
-
-			result = edma_execute(edma_sub, edma_ext);
-
-			cmd_hnd->ip_time =  edma_sub->ip_time;
-
-			return result;
+		cmd_hnd = (struct apusys_cmd_handle *)hnd;
+		if (cmd_hnd->cmdbufs == 0) {
+			LOG_ERR("%s cmd_hnd->cmdbufs == 0 error\n", __func__);
+			break;
 		}
+
+		if (cmd_hnd->num_cmdbufs < 2) {
+			LOG_ERR("%s num_cmdbufs = %d error\n",
+				__func__, cmd_hnd->num_cmdbufs);
+			break;
+		}
+
+		if (cmd_hnd->cmdbufs[0].size < sizeof(struct edma_ext)) {
+			LOG_ERR("%s cmdHnd->cmdbufs[0].size = %d error\n",
+				__func__, cmd_hnd->cmdbufs[0].size);
+			break;
+		}
+		edma_ext = (struct edma_ext *)cmd_hnd->cmdbufs[0].kva;
+
+		edma_ext->reg_addr = (u32)apusys_mem_query_iova((uint64_t)cmd_hnd->cmdbufs[1].kva);
+
+		LOG_INF("%s cmdbufs[1].kva = %p\n", __func__, cmd_hnd->cmdbufs[1].kva);
+
+		LOG_INF("%s edma_ext.reg_addr = 0x%x\n", __func__, edma_ext->reg_addr);
+
+		result = edma_execute(edma_sub, edma_ext);
+
+		cmd_hnd->ip_time =  edma_sub->ip_time;
+
+		return result;
+	}
 	case APUSYS_CMD_PREEMPT:
+		return result;
+	case APUSYS_CMD_VALIDATE:
 		return result;
 	default:
 		break;
@@ -224,9 +229,9 @@ static int mtk_edma_sub_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int mtk_edma_sub_remove(struct platform_device *pdev)
+static void mtk_edma_sub_remove(struct platform_device *pdev)
 {
-	return 0;
+
 }
 
 static struct platform_driver mtk_edma_sub_driver = {
@@ -331,7 +336,7 @@ static int edma_probe(struct platform_device *pdev)
 	if (edma_reg_chardev(edma_device) == 0) {
 		/* Create class register */
 
-		edma_class = class_create(THIS_MODULE, EDMA_DEV_NAME);
+		edma_class = class_create(EDMA_DEV_NAME);
 		if (IS_ERR(edma_class)) {
 			ret = PTR_ERR(edma_class);
 			dev_notice(dev, "Unable to create class, err = %d\n",
@@ -353,24 +358,33 @@ static int edma_probe(struct platform_device *pdev)
 		edma_create_sysfs(dev);
 	}
 #endif
+	edma_device->ws = wakeup_source_register(NULL, "apu_edma");
+	if (!edma_device->ws) {
+		ret = -ENOMEM;
+		goto dev_out;
+	}
+
 	edma_initialize(edma_device);
 	pr_notice("edma probe done\n");
 
 	return 0;
 
 #ifdef _EDMA_DEV
-
 dev_out:
-
 	edma_unreg_chardev(edma_device);
+	return ret;
+#else
+dev_out:
 	return ret;
 #endif
 
 }
 
-static int edma_remove(struct platform_device *pdev)
+static void edma_remove(struct platform_device *pdev)
 {
 	struct edma_device *edma_device = platform_get_drvdata(pdev);
+
+	wakeup_source_unregister(edma_device->ws);
 
 	apu_power_device_unregister(EDMA);
 #ifdef _EDMA_DEV
@@ -381,8 +395,6 @@ static int edma_remove(struct platform_device *pdev)
 	class_destroy(edma_class);
 
 	edma_remove_sysfs(&pdev->dev);
-
-	return 0;
 }
 
 
@@ -438,6 +450,7 @@ err_unreg_edma_sub:
 
 void edma_exit(void)
 {
+	edma_rv_shutdown();
 	platform_driver_unregister(&edma_driver);
 	platform_driver_unregister(&mtk_edma_sub_driver);
 }

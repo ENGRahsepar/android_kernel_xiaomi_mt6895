@@ -51,6 +51,7 @@ enum met_src_index {
 	PMQOS_BW7,
 	PMQOS_BW8,
 	PMQOS_BW9,
+	PMQOS_DPC,
 	HRT_MD_BW,
 	HRT_DISP_BW,
 	HRT_ISP_BW,
@@ -96,6 +97,7 @@ static char *met_src_name[SRC_MAX] = {
 	"PMQOS_BW7",
 	"PMQOS_BW8",
 	"PMQOS_BW9",
+	"PMQOS_DPC",
 	"HRT_MD_BW",
 	"HRT_DISP_BW",
 	"HRT_ISP_BW",
@@ -117,6 +119,7 @@ static char *met_src_name[SRC_MAX] = {
 
 #define DVFSRC_VCORE_REQUEST (0x80)
 #define DVFSRC_DEBUG_STA_0 (0x29C)
+#define DVFSRC_DEBUG_STA_1 (0x2A0)
 #define DVFSRC_DEBUG_STA_2 (0x2A4)
 #define DVFSRC_DEBUG_STA_8 (0x2BC)
 
@@ -132,6 +135,9 @@ static char *met_src_name[SRC_MAX] = {
 #define DVFSRC_SW_BW_7	(0x1F8)
 #define DVFSRC_SW_BW_8	(0x1FC)
 #define DVFSRC_SW_BW_9	(0x200)
+
+#define DVFSRC_DDR_REQUEST	(0x2C8)
+#define DVFSRC_DDR_REQUEST3	(0x2D0)
 
 #define DVFSRC_MD_DDR_FLOOR_REQUEST (0x5E4)
 #define DVFSRC_QOS_DDR_REQUEST (0x5E8)
@@ -170,39 +176,37 @@ static u32 dvfsrc_get_current_level(struct mtk_dvfsrc_met *dvfsrc)
 
 static u32 dvfsrc_ddr_qos(struct mtk_dvfsrc_met *dvfsrc)
 {
-	return dvfsrc_met_read(dvfsrc, DVFSRC_QOS_DDR_REQUEST);
+	return dvfsrc_met_read(dvfsrc, DVFSRC_QOS_DDR_REQUEST) & 0xF;
 }
 
 static int dvfsrc_emi_mon_gear(struct mtk_dvfsrc_met *dvfs)
 {
 	unsigned int total_bw_status;
 	int i;
-	u32 max_idx, level_mask;
+	int idx = -1;
+	u32 gear;
+	u32 max_idx = dvfs->dvd->max_emi_mon;
 
-	switch (dvfs->dvd->version) {
-	case 0x6983:
-	case 0x6895:
-	case 0x6855:
-		max_idx = 7;
-		level_mask = 0xFF;
-	break;
-	case 0x6879:
-		max_idx = 6;
-		level_mask = 0x7F;
-	break;
-	default:
-		max_idx = 5;
-		level_mask = 0x3F;
-	break;
-	}
+	if (max_idx >= MAX_EMI_MON_COUNT)
+		return 0;
 
-	total_bw_status = dvfsrc_met_read(dvfs, DVFSRC_DEBUG_STA_2) & level_mask;
+	total_bw_status = dvfsrc_met_read(dvfs, DVFSRC_DEBUG_STA_2);
 	for (i = max_idx; i >= 0 ; i--) {
-		if ((total_bw_status >> i) > 0)
-			return i + 1;
+		if (total_bw_status & GENMASK(i, i)) {
+			idx = i;
+			break;
+		}
 	}
 
-	return 0;
+	if ((idx >= 0) && (idx < 4)) {
+		gear = dvfsrc_met_read(dvfs, DVFSRC_DDR_REQUEST);
+		return ((gear >> (idx * 4)) & 0xF);
+	} else if ((idx >= 4) && (idx <= max_idx)) {
+		idx = idx - 4;
+		gear = dvfsrc_met_read(dvfs, DVFSRC_DDR_REQUEST3);
+		return ((gear >> (idx * 4)) & 0xF);
+	} else
+		return 0;
 }
 
 static void vcorefs_get_src_ddr_req(struct mtk_dvfsrc_met *dvfs)
@@ -223,7 +227,8 @@ static void vcorefs_get_src_ddr_req(struct mtk_dvfsrc_met *dvfs)
 
 	met_vcorefs_src[DDR__HIFI] = mtk_dvfsrc_query_debug_info(DVFSRC_HIFI_DDR_REQ);
 
-	met_vcorefs_src[DDR__HIFI_LATENCY] = mtk_dvfsrc_query_debug_info(DVFSRC_HIFI_RISING_DDR_REQ);
+	met_vcorefs_src[DDR__HIFI_LATENCY] =
+		mtk_dvfsrc_query_debug_info(DVFSRC_HIFI_RISING_DDR_REQ);
 
 	met_vcorefs_src[DDR__MD_LATENCY] = mtk_dvfsrc_query_debug_info(DVFSRC_MD_IMP_DDR_REQ);
 
@@ -282,7 +287,12 @@ static void vcorefs_get_src_misc_info(struct mtk_dvfsrc_met *dvfs)
 	met_vcorefs_src[PMQOS_BW2] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_2);
 	met_vcorefs_src[PMQOS_BW3] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_3);
 	met_vcorefs_src[PMQOS_BW4] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_4);
-	met_vcorefs_src[PMQOS_BW5] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_5);
+	if (dvfs->dvd->version == 0x6878) {
+		met_vcorefs_src[PMQOS_BW5] =
+			(dvfsrc_met_read(dvfs, DVFSRC_DEBUG_STA_1) >> 11) & 0x3FF;
+	} else
+		met_vcorefs_src[PMQOS_BW5] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_5);
+
 	met_vcorefs_src[PMQOS_BW6] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_6);
 	met_vcorefs_src[PMQOS_BW7] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_7);
 	met_vcorefs_src[PMQOS_BW8] = dvfsrc_met_read(dvfs, DVFSRC_SW_BW_8);
@@ -296,6 +306,17 @@ static void vcorefs_get_src_misc_info(struct mtk_dvfsrc_met *dvfs)
 	}
 	met_vcorefs_src[HRT_ISP_BW] = dvfsrc_met_read(dvfs, DVFSRC_ISP_HRT);
 	met_vcorefs_src[HRT_MD_BW] = mtk_dvfsrc_query_debug_info(DVFSRC_MD_HRT_BW);
+	if (dvfs->dvd->version == 0x6878) {
+		met_vcorefs_src[HRT_DISP_BW] =
+			dvfsrc_met_read(dvfs, DVFSRC_DEBUG_STA_1) & 0x3FF;
+	}
+
+	if (dvfs->dvd->version == 0x6858) {
+		met_vcorefs_src[PMQOS_DPC] =
+			(dvfsrc_met_read(dvfs, DVFSRC_DEBUG_STA_1) >> 11) & 0x3FF;
+		met_vcorefs_src[HRT_DISP_BW] =
+			dvfsrc_met_read(dvfs, DVFSRC_DEBUG_STA_1) & 0x3FF;
+	}
 
 	sta0 = dvfsrc_met_read(dvfs, DVFSRC_DEBUG_STA_0);
 	met_vcorefs_src[MD2SPM] = sta0 & 0xFFFF;
@@ -319,10 +340,9 @@ static unsigned int *dvfsrc_get_src_req(struct mtk_dvfsrc_met *dvfs)
 
 static int dvfsrc_get_ddr_ratio(struct mtk_dvfsrc_met *dvfs)
 {
-	int dram_opp;
+	// int dram_opp;
 
-	dram_opp = mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_DRAM_OPP);
-
+	// dram_opp = mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_DRAM_OPP);
 	return 0;
 }
 

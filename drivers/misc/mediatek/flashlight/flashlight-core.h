@@ -7,6 +7,7 @@
 #define _FLASHLIGHT_CORE_H
 
 #include <linux/list.h>
+#include <linux/thermal.h>
 #include "flashlight.h"
 
 /* protocol version */
@@ -114,6 +115,7 @@ struct flashlight_dev {
 	int charger_status;
 	int sw_disable_status;
 	int torch_status;
+	unsigned int cur_mW;
 };
 
 /* device arguments */
@@ -121,6 +123,17 @@ struct flashlight_dev_arg {
 	int channel;
 	int arg;
 };
+
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_THERMAL)
+#define FLASHLIGHT_COOLER_MAX_STATE 4
+#define MAX_FLASHLIGHT_COOLER_NAME_LEN 20
+struct flashlight_cooling_device {
+	char name[MAX_FLASHLIGHT_COOLER_NAME_LEN];
+	unsigned long target_state;
+	unsigned long max_state;
+	struct thermal_cooling_device *cdev;
+};
+#endif
 
 /* device operations */
 struct flashlight_operations {
@@ -159,6 +172,9 @@ int flashlight_pt_is_low(void);
 #endif
 #ifdef CONFIG_MTK_FLASHLIGHT_DLPT
 void flashlight_kicker_pbm(bool status);
+void flashlight_kicker_pbm_by_device_id(
+		struct flashlight_device_id *dev_id,
+		unsigned int cur_mW);
 #endif
 
 #endif /* _FLASHLIGHT_CORE_H */

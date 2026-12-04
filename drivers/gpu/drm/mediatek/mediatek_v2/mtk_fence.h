@@ -8,7 +8,8 @@
 
 #include <linux/mutex.h>
 #include <linux/list.h>
-#include <drm/mediatek_drm.h>
+#include <linux/dma-resv.h>
+#include <uapi/drm/mediatek_drm.h>
 #include "mtk_drm_ddp_comp.h"
 #include "mtk_drm_crtc.h"
 #include "mtk_drm_plane.h"
@@ -46,6 +47,19 @@ enum MTK_TIMELINE_ENUM {
 	MTK_TIMELINE_SECONDARY_PRESENT_TIMELINE_ID,
 	MTK_TIMELINE_SF_PRIMARY_PRESENT_TIMELINE_ID,
 	MTK_TIMELINE_SF_SECONDARY_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP0_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP1_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP2_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP3_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP4_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP5_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP6_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP7_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP8_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_SP9_PRESENT_TIMELINE_ID,
+	MTK_TIMELINE_PRIMARY_CONFIG_TIMELINE_ID,
+	MTK_TIMELINE_PRIMARY_FRAME_DONE_TIMELINE_ID,
+	MTK_TIMELINE_DBI_COUNT_TIMELINE_ID,
 	MTK_TIMELINE_COUNT,
 };
 
@@ -68,6 +82,8 @@ struct mtk_fence_buf_info {
 	unsigned long long ts_period_keep;
 	unsigned int seq;
 	unsigned int layer_type;
+	unsigned int slc_cached;
+	unsigned int layer_id;
 };
 
 struct mtk_fence_sync_info {
@@ -128,6 +144,12 @@ struct mtk_fence_session_sync_info {
 	struct mtk_fence_info session_layer_info[MTK_TIMELINE_COUNT];
 };
 
+enum MTK_UNION_FENCE_TYPE {
+	MTK_UNION_FENCE_CONFIG,
+	MTK_UNION_FENCE_PRESENT,
+	MTK_UNION_FENCE_FRAME_DONE,
+};
+
 char *mtk_fence_session_mode_spy(unsigned int session_id);
 
 void mtk_init_fence(void);
@@ -144,11 +166,18 @@ void mtk_release_layer_fence(unsigned int session_id, unsigned int layer_id);
 int mtk_release_present_fence(unsigned int session_id, unsigned int fence_idx, ktime_t time);
 int mtk_release_sf_present_fence(unsigned int session_id,
 				 unsigned int fence_idx);
+int mtk_release_union_fence(unsigned int session_id, unsigned int fence_idx, ktime_t time,
+		int fence_type, struct mtk_drm_crtc *mtk_crtc);
 int mtk_fence_get_output_timeline_id(void);
+int mtk_fence_get_dbi_count_timeline_id(void);
+
 int mtk_fence_get_interface_timeline_id(void);
 
 struct mtk_fence_buf_info *
-mtk_fence_prepare_buf(struct drm_device *dev, struct drm_mtk_gem_submit *buf);
+mtk_fence_prepare_buf(struct drm_device *dev, struct drm_mtk_gem_submit *buf,
+					 bool is_implicit, struct dma_resv *resv,
+					 bool use_frame_submit,
+					 struct mtk_fence_info *config_layer_info);
 int mtk_fence_init(void);
 int mtk_fence_get_cached_layer_info(unsigned int session_id,
 				    unsigned int timeline_idx,
@@ -170,6 +199,8 @@ unsigned int mtk_fence_query_buf_info(unsigned int session_id,
 
 int mtk_fence_get_ovl_timeline_id(int layer_id);
 int mtk_fence_get_present_timeline_id(unsigned int session_id);
+int mtk_fence_get_config_timeline_id(unsigned int session_id);
+int mtk_fence_get_frame_done_timeline_id(unsigned int session_id);
 int mtk_fence_get_sf_present_timeline_id(unsigned int session_id);
 struct mtk_fence_session_sync_info *
 disp_get_session_sync_info(unsigned int session_id);

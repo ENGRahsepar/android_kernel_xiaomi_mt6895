@@ -4,10 +4,10 @@
  */
 
 /******************************************************************************
- * camera_isp.c - MT6769 Linux ISP Device Driver
+ * camera_isp.c - isp6s Linux ISP Device Driver
  *
  * DESCRIPTION:
- *     This file provid the other drivers ISP relative functions
+ *     This file provides the other drivers ISP relative functions.
  *
  ******************************************************************************/
 #include <linux/atomic.h>
@@ -35,18 +35,15 @@
 #include <linux/dma-mapping.h>
 #include <linux/suspend.h>
 
+#include <soc/mediatek/smi.h>
+#include <soc/mediatek/mmdvfs_v3.h>
+
 /* MET: define to enable MET */
 /* GKI: not support MET yet */
 // #define ISP_MET_READY
 
 /* GKI: no need to adjust upper bound of kernel log count due to no supported related API. */
 #define EP_NO_K_LOG_ADJUST
-
-/* Device link is not ready. So, we should use smi api to get smi. */
-#define USE_MTK_SMI_LARB_API
-#ifdef USE_MTK_SMI_LARB_API
-#include <soc/mediatek/smi.h>
-#endif
 
 /* #define EP_STAGE */
 #ifdef EP_STAGE
@@ -94,7 +91,8 @@
 
 #include "inc/cam_qos.h"
 #include "inc/camera_isp.h"
-#include "inc/cam_common.h"
+#include "cam_common.h"
+#include "pkvm_p1_host.h"
 
 #ifdef ENABLE_TIMESYNC_HANDLE
 #include <archcounter_timesync.h>
@@ -108,11 +106,8 @@
 #define MFALSE 0
 #endif
 
-#define CAMERA_SMI_ENABLE 1
-#define CAMERA_SMI_DISABLE 0
-
 #define ISP_DEV_NAME "camera-isp"
-#define SMI_LARB_MMU_CTL (0)
+
 /*#define ENABLE_WAITIRQ_LOG*/ /* wait irq debug logs */
 /*#define ENABLE_STT_IRQ_LOG*/ /*show STT irq debug logs */
 
@@ -229,14 +224,14 @@ const struct ISR_TABLE IRQ_CB_TBL[ISP_IRQ_TYPE_AMOUNT] = {
 	{ISP_Irq_CAM_B, 0, "cam2-dummy"},
 	{ISP_Irq_CAM_C, 0, "cam3-dummy"},
 
-	{ISP_Irq_CAMSV_0, 0, "camsv1-dummy"},
-	{ISP_Irq_CAMSV_1, 0, "camsv2-dummy"},
-	{ISP_Irq_CAMSV_2, 0, "camsv3-dummy"},
-	{ISP_Irq_CAMSV_3, 0, "camsv4-dummy"},
-	{ISP_Irq_CAMSV_4, 0, "camsv5-dummy"},
-	{ISP_Irq_CAMSV_5, 0, "camsv6-dummy"},
-	{ISP_Irq_CAMSV_6, 0, "camsv7-dummy"},
-	{ISP_Irq_CAMSV_7, 0, "camsv8-dummy"}
+	{ISP_Irq_CAMSV_0, 0, "camsv0-dummy"},
+	{ISP_Irq_CAMSV_1, 0, "camsv1-dummy"},
+	{ISP_Irq_CAMSV_2, 0, "camsv2-dummy"},
+	{ISP_Irq_CAMSV_3, 0, "camsv3-dummy"},
+	{ISP_Irq_CAMSV_4, 0, "camsv4-dummy"},
+	{ISP_Irq_CAMSV_5, 0, "camsv5-dummy"},
+	{ISP_Irq_CAMSV_6, 0, "camsv6-dummy"},
+	{ISP_Irq_CAMSV_7, 0, "camsv7-dummy"}
 #else
 	/* device_name definded in IRQ_CB_TBL must be match with the node name
 	 * defined in dts.
@@ -244,14 +239,14 @@ const struct ISR_TABLE IRQ_CB_TBL[ISP_IRQ_TYPE_AMOUNT] = {
 	{ISP_Irq_CAM_A, 0, "cam1_legacy"},
 	{ISP_Irq_CAM_B, 0, "cam2_legacy"},
 	{ISP_Irq_CAM_C, 0, "cam3_legacy"},
-	{ISP_Irq_CAMSV_0, 0, "camsv1_legacy"},
-	{ISP_Irq_CAMSV_1, 0, "camsv2_legacy"},
-	{ISP_Irq_CAMSV_2, 0, "camsv3_legacy"},
-	{ISP_Irq_CAMSV_3, 0, "camsv4_legacy"},
-	{ISP_Irq_CAMSV_4, 0, "camsv5_legacy"},
-	{ISP_Irq_CAMSV_5, 0, "camsv6_legacy"},
-	{ISP_Irq_CAMSV_6, 0, "camsv7_legacy"},
-	{ISP_Irq_CAMSV_7, 0, "camsv8_legacy"}
+	{ISP_Irq_CAMSV_0, 0, "camsv0_legacy"},
+	{ISP_Irq_CAMSV_1, 0, "camsv1_legacy"},
+	{ISP_Irq_CAMSV_2, 0, "camsv2_legacy"},
+	{ISP_Irq_CAMSV_3, 0, "camsv3_legacy"},
+	{ISP_Irq_CAMSV_4, 0, "camsv4_legacy"},
+	{ISP_Irq_CAMSV_5, 0, "camsv5_legacy"},
+	{ISP_Irq_CAMSV_6, 0, "camsv6_legacy"},
+	{ISP_Irq_CAMSV_7, 0, "camsv7_legacy"}
 #endif
 };
 
@@ -300,6 +295,9 @@ static const struct of_device_id isp_of_ids[] = {
 	},
 
 	{
+		.compatible = "mediatek,camsv0_legacy",
+	},
+	{
 		.compatible = "mediatek,camsv1_legacy",
 	},
 	{
@@ -319,9 +317,6 @@ static const struct of_device_id isp_of_ids[] = {
 	},
 	{
 		.compatible = "mediatek,camsv7_legacy",
-	},
-	{
-		.compatible = "mediatek,camsv8_legacy",
 	},
 	{} };
 
@@ -353,6 +348,7 @@ struct workqueue_struct *isr_log_wq;
 #ifdef CONFIG_OF
 
 #include <linux/clk.h>
+#define MAX_FREQ_MHZ_ISP6S	624
 struct ISP_CLK_STRUCT {
 	struct clk *ISP_CAM_CAMSYS;
 	struct clk *ISP_CAM_CAMTG;
@@ -388,14 +384,12 @@ struct ISP_CLK_STRUCT {
 };
 struct ISP_CLK_STRUCT isp_clk;
 
+static struct clk *cam_mmdvfs_clk;
+
 struct isp_device {
 	void __iomem *regs;
 	struct device *dev;
 	int irq;
-#ifdef USE_MTK_SMI_LARB_API
-	struct device *larb;
-	struct device *larb_2nd;
-#endif
 };
 
 struct isp_sec_dapc_reg {
@@ -416,6 +410,7 @@ static unsigned int sec_on;
 static int irq3a_wait_cnt = 1;
 static int irq3a_print_vf_off[ISP_IRQ_TYPE_AMOUNT] = {-1};
 static unsigned int cq_recovery[ISP_IRQ_TYPE_AMOUNT];
+static bool fst_tg_err = MFALSE;
 
 #if IS_ENABLED(CONFIG_PM_WAKELOCKS)
 struct wakeup_source *isp_wake_lock;
@@ -449,9 +444,6 @@ static struct mutex open_isp_mutex;
 
 #include "inc/cam_regs.h"
 
-#if (SMI_LARB_MMU_CTL == 1)
-void __iomem *SMI_LARB_BASE[21];
-#endif
 
 #endif
 
@@ -551,18 +543,12 @@ struct ISP_IRQ_ERR_WAN_CNT_STRUCT {
 };
 
 static int FirstUnusedIrqUserKey = 1;
-#define USERKEY_USERNAME_STR_LEN 128
 
-struct UserKeyInfo {
-	/* name for the user that register a userKey */
-	char userName[USERKEY_USERNAME_STR_LEN];
-	int userKey; /* the user key for that user */
-};
 /* array for recording the user name for a specific user key */
-static struct UserKeyInfo IrqUserKey_UserInfo[IRQ_USER_NUM_MAX];
+static struct ISP_REGISTER_USERKEY_STRUCT IrqUserKey_UserInfo[IRQ_USER_NUM_MAX];
 
 struct ISP_IRQ_INFO_STRUCT {
-	/* Add an extra index for status type in mt6797 -> signal or dma */
+	/* Add an extra index for status type -> signal or dma */
 	unsigned int Status[ISP_IRQ_TYPE_AMOUNT][ISP_IRQ_ST_AMOUNT]
 			   [IRQ_USER_NUM_MAX];
 
@@ -738,6 +724,9 @@ struct SV_LOG_STR {
  */
 #define ISR_NO_PRINT (true)
 
+/* camsv_shift for non top0 platform */
+#define CAMSV_SHIFT (2)
+
 static void print_isr_log(unsigned int logtype, char *ptr)
 {
 	int i = 0;
@@ -857,7 +846,7 @@ static bool g_is_dumping[ISP_DEV_NODE_NUM] = {0};
 	} \
 } while (0)
 
-#ifdef ISP_DEBUG
+#if 1
 #define IRQ_LOG_PRINTER(irq, ppb_in, logT_in) do {\
 		struct SV_LOG_STR *pSrc = &gSvLog[irq];\
 		char *ptr;\
@@ -943,7 +932,7 @@ struct _isp_bk_reg_t {
 static struct _isp_bk_reg_t g_BkReg[ISP_IRQ_TYPE_AMOUNT];
 
 /* CAM_REG_TG_INTER_ST 0x3b3c, CAMSV_REG_TG_INTER_ST 0x016C */
-void __iomem *CAMX_REG_TG_INTER_ST(int reg_module)
+void __iomem *CAMX_REG_TG_INTER_ST(unsigned int reg_module)
 {
 	void __iomem *_regVal;
 
@@ -970,7 +959,7 @@ void __iomem *CAMX_REG_TG_INTER_ST(int reg_module)
 }
 
 /* CAM_REG_TG_VF_CON 0x3b04, CAMSV_REG_TG_VF_CON 0x0134 */
-void __iomem *CAMX_REG_TG_VF_CON(int reg_module)
+void __iomem *CAMX_REG_TG_VF_CON(unsigned int reg_module)
 {
 	void __iomem *_regVal;
 
@@ -997,7 +986,7 @@ void __iomem *CAMX_REG_TG_VF_CON(int reg_module)
 }
 
 /* CAM_REG_TG_SEN_MODE 0x3b00, CAMSV_REG_TG_SEN_MODE 0x0130 */
-void __iomem *CAMX_REG_TG_SEN_MODE(int reg_module)
+void __iomem *CAMX_REG_TG_SEN_MODE(unsigned int reg_module)
 {
 	void __iomem *_regVal;
 
@@ -1025,7 +1014,7 @@ void __iomem *CAMX_REG_TG_SEN_MODE(int reg_module)
 
 /* if isp has been suspend, frame cnt needs to add previous value*/
 /* CAM_REG_TG_INTER_ST 0x3b3c, CAMSV_REG_TG_INTER_ST 0x016C */
-unsigned int ISP_RD32_TG_CAMX_FRM_CNT(unsigned int IrqType, int reg_module)
+unsigned int ISP_RD32_TG_CAMX_FRM_CNT(unsigned int IrqType, unsigned int reg_module)
 {
 	unsigned int _regVal;
 
@@ -1379,7 +1368,7 @@ static void ISP_RecordCQAddr(enum ISP_DEV_NODE_ENUM regModule)
 				"twin module is invalid! recover fail\n");
 		}
 
-		if (IS_MT6853(g_platform_id)) {
+		if (IS_2RAW_PLATFORM(g_platform_id)) {
 			if (twinStatus.Bits.TWIN_MODULE == CAM_C)
 				LOG_NOTICE("twin module(CAM_C) is invalid! recover fail\n");
 		}
@@ -1659,22 +1648,18 @@ static void ISP_DumpDebugData(enum ISP_IRQ_TYPE_ENUM module, unsigned int debug_
 
 	char cam[10] = {'\0'};
 	enum ISP_DEV_NODE_ENUM innerRegModule; /* for read/write register */
-	enum ISP_DEV_NODE_ENUM outerRegModule; /* for read/write register */
 
 	switch (module) {
 	case ISP_IRQ_TYPE_INT_CAM_A_ST:
 		innerRegModule = ISP_CAM_A_INNER_IDX;
-		outerRegModule = ISP_CAM_A_IDX;
 		strncpy(cam, "CAM_A", sizeof("CAM_A"));
 		break;
 	case ISP_IRQ_TYPE_INT_CAM_B_ST:
 		innerRegModule = ISP_CAM_B_INNER_IDX;
-		outerRegModule = ISP_CAM_B_IDX;
 		strncpy(cam, "CAM_B", sizeof("CAM_B"));
 		break;
 	case ISP_IRQ_TYPE_INT_CAM_C_ST:
 		innerRegModule = ISP_CAM_C_INNER_IDX;
-		outerRegModule = ISP_CAM_C_IDX;
 		strncpy(cam, "CAM_C", sizeof("CAM_C"));
 		break;
 	default:
@@ -1746,7 +1731,7 @@ static void ISP_DumpDebugData(enum ISP_IRQ_TYPE_ENUM module, unsigned int debug_
 		"debug port = %d checksum=0x%x,lpix_cnt_tmp=0x%x,lpix_cnt=0x%x,data_cnt=0x%x,smi_dbg_data_local=0x%x,smi_dbg_data_local_be=0x%x,smi_dbg_data_case0=0x%x,smi_dbg_data_case1=0x%x,fifo case0=0x%x,case1=0x%x,case2=0x%x,case3=0x%x\n",
 		debug_idx, checksum, lpix_cnt_tmp, lpix_cnt, data_cnt,
 		smi_dbg_data_local, smi_dbg_data_local_be,
-		smi_dbg_data_case0, smi_dbg_data_case0,
+		smi_dbg_data_case0, smi_dbg_data_case1,
 		fifo_dbg_data_case0, fifo_dbg_data_case1,
 		fifo_dbg_data_case2, fifo_dbg_data_case3);
 
@@ -1777,7 +1762,8 @@ void dumpAllRegs(enum ISP_DEV_NODE_ENUM module)
 		irq_type = ISP_IRQ_TYPE_INT_CAM_C_ST;
 		break;
 	default:
-		break;
+		LOG_NOTICE("%s: Unknown module(0x%x)\n", __func__, module);
+		return;
 	}
 
 	g_is_dumping[module] = MTRUE;
@@ -1816,7 +1802,8 @@ int STT_FBC_Reset(unsigned int reg_module)
 		irq_type = ISP_IRQ_TYPE_INT_CAM_C_ST;
 		break;
 	default:
-		break;
+		LOG_NOTICE("Unknown reg_module(0x%x)\n", reg_module);
+		return -1;
 	}
 
 	ISP_GetDmaPortsStatus(reg_module, &DmaEnStatus[0]);
@@ -2238,92 +2225,53 @@ static inline void Prepare_Enable_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 
 	/* must keep this clk open order: */
 	/* ISP PM domain -> CAMTG/CAMSV clock */
-#ifdef USE_MTK_SMI_LARB_API
 
-	if (module == ISP_CAM_A_IDX) {
-		if (isp_devs[ISP_CAM_A_IDX].larb) {
-			ret = mtk_smi_larb_get(isp_devs[ISP_CAM_A_IDX].larb);
-			if (ret)
-				LOG_NOTICE("mtk_smi_larb_get cam a larb fail %d\n", ret);
-		} else
-			LOG_NOTICE("No larb device for cam a\n");
-	}
-
-	if (module == ISP_CAM_B_IDX) {
-		if (isp_devs[ISP_CAM_B_IDX].larb) {
-			ret = mtk_smi_larb_get(isp_devs[ISP_CAM_B_IDX].larb);
-			if (ret)
-				LOG_NOTICE("mtk_smi_larb_get cam b larb fail %d\n", ret);
-		} else
-			LOG_NOTICE("No larb device for cam b\n");
-	}
-
-	if (module == ISP_CAM_C_IDX) {
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
-			if (isp_devs[ISP_CAM_C_IDX].larb) {
-				ret = mtk_smi_larb_get(isp_devs[ISP_CAM_C_IDX].larb);
-				if (ret)
-					LOG_NOTICE("mtk_smi_larb_get cam c larb fail %d\n", ret);
-			} else
-				LOG_NOTICE("No larb device for cam c\n");
-		}
-	}
-
-	if (module >= ISP_CAMSV1_IDX) {
-		if (isp_devs[ISP_CAMSYS_CONFIG_IDX].larb) {
-			ret = mtk_smi_larb_get(isp_devs[ISP_CAMSYS_CONFIG_IDX].larb);
-			if (ret)
-				LOG_NOTICE("mtk_smi_larb_get CAMSYS larb fail %d\n", ret);
-		} else
-			LOG_NOTICE("No larb device for camsys\n");
-	}
-
-	if (module == ISP_CAMSV0_IDX) {
-		if (isp_devs[ISP_CAMSYS_CONFIG_IDX].larb_2nd) {
-			ret = mtk_smi_larb_get(isp_devs[ISP_CAMSYS_CONFIG_IDX].larb_2nd);
-			if (ret)
-				LOG_NOTICE("mtk_smi_larb_get CAMSYS larb_2nd fail %d\n", ret);
-		} else
-			LOG_NOTICE("No 2nd larb device for camsys\n");
-	}
-#endif
-	ret = pm_runtime_get_sync(isp_devs[ISP_CAMSYS_CONFIG_IDX].dev);
+	ret = pm_runtime_resume_and_get(isp_devs[ISP_CAMSYS_CONFIG_IDX].dev);
 	if (ret < 0)
 		LOG_NOTICE("cannot pm runtime get ISP_CAMSYS_CONFIG_IDX mtcmos\n");
 
 	if (module == ISP_CAM_A_IDX) {
-		ret = pm_runtime_get_sync(isp_devs[ISP_CAM_A_IDX].dev);
+		ret = pm_runtime_resume_and_get(isp_devs[ISP_CAM_A_IDX].dev);
 		if (ret < 0)
 			LOG_NOTICE("cannot pm runtime get ISP_CAM_A_IDX mtcmos\n");
+		else
+			LOG_NOTICE("pm runtime get ISP_CAM_A_IDX mtcmos\n");
 	}
 
 	if (module == ISP_CAM_B_IDX) {
-		ret = pm_runtime_get_sync(isp_devs[ISP_CAM_B_IDX].dev);
+		ret = pm_runtime_resume_and_get(isp_devs[ISP_CAM_B_IDX].dev);
 		if (ret < 0)
 			LOG_NOTICE("cannot pm runtime get ISP_CAM_B_IDX mtcmos\n");
+		else
+			LOG_NOTICE("pm runtime get ISP_CAM_B_IDX mtcmos\n");
 	}
 
-	if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+	if (IS_3RAW_PLATFORM(g_platform_id)) {
 		if (module == ISP_CAM_C_IDX) {
-			ret = pm_runtime_get_sync(isp_devs[ISP_CAM_C_IDX].dev);
+			ret = pm_runtime_resume_and_get(isp_devs[ISP_CAM_C_IDX].dev);
 			if (ret < 0)
 				LOG_NOTICE("cannot pm runtime get ISP_CAM_C_IDX mtcmos\n");
 		}
 	}
 
 	if (module >= ISP_CAMSV1_IDX) {
+		/* ISP_CAMSV0_IDX's ufeo needs larb13, but ufeo is not supported in isp6s SW.
+		 * Don't control larb13 for ISP_CAMSV0_IDX so far.
+		 */
 		ret = clk_prepare_enable(isp_clk.CAMSYS_LARB13_CGPDN);
 		if (ret)
 			LOG_NOTICE("cannot pre-en CAMSYS_LARB13_CGPDN clock\n");
 	}
 
 	if (module == ISP_CAMSV0_IDX) {
-		ret = clk_prepare_enable(isp_clk.CAMSYS_LARB14_CGPDN);
-		if (ret)
-			LOG_NOTICE("cannot pre-en CAMSYS_LARB14_CGPDN clock\n");
+		if (IS_LARB14_CGPDN_NECESSARY(g_platform_id)) {
+			ret = clk_prepare_enable(isp_clk.CAMSYS_LARB14_CGPDN);
+			if (ret)
+				LOG_NOTICE("cannot pre-en CAMSYS_LARB14_CGPDN clock\n");
+		}
 	}
 
-	if (IS_MT6893(g_platform_id)) {
+	if (IS_LARB15_CGPDN_NECESSARY(g_platform_id)) {
 		ret = clk_prepare_enable(isp_clk.CAMSYS_LARB15_CGPDN);
 		if (ret)
 			LOG_NOTICE("cannot pre-en CAMSYS_LARB15_CGPDN clock\n");
@@ -2333,19 +2281,21 @@ static inline void Prepare_Enable_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 	if (ret)
 		LOG_NOTICE("cannot pre-en CAMSYS_SENINF_CGPDN clock\n");
 
-	if (IS_MT6873(g_platform_id) || IS_MT6853(g_platform_id)) {
+	if (IS_CAM2MM_GALS_CGPDN_NECESSARY(g_platform_id)) {
 		ret = clk_prepare_enable(isp_clk.CAMSYS_CAM2MM_GALS_CGPDN);
 		if (ret)
 			LOG_NOTICE("cannot pre-en CAMSYS_CAM2MM_GALS_CGPDN clock\n");
 	}
 
-	ret = clk_prepare_enable(isp_clk.CAMSYS_TOP_MUX_CCU);
-	if (ret)
-		LOG_NOTICE("cannot pre-en CAMSYS_TOP_MUX_CCU clock\n");
+	if (IS_CCU_AVAILABLE(g_platform_id)) {
+		ret = clk_prepare_enable(isp_clk.CAMSYS_TOP_MUX_CCU);
+		if (ret)
+			LOG_NOTICE("cannot pre-en CAMSYS_TOP_MUX_CCU clock\n");
 
-	ret = clk_prepare_enable(isp_clk.CAMSYS_CCU0_CGPDN);
-	if (ret)
-		LOG_NOTICE("cannot pre-en CAMSYS_CCU0_CGPDN clock\n");
+		ret = clk_prepare_enable(isp_clk.CAMSYS_CCU0_CGPDN);
+		if (ret)
+			LOG_NOTICE("cannot pre-en CAMSYS_CCU0_CGPDN clock\n");
+	}
 
 	ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSYS);
 	if (ret)
@@ -2355,49 +2305,29 @@ static inline void Prepare_Enable_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 	if (ret)
 		LOG_NOTICE("cannot pre-en ISP_CAM_CAMTG clock\n");
 
-	if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+	if (IS_CAMSV_TOP0_AVAILABLE(g_platform_id)) {
 		if (module == ISP_CAMSV0_IDX || module == ISP_CAMSV1_IDX) {
 			ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV0);
 			if (ret)
 				LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV0 clock\n");
 		}
+	}
+	if (module == ISP_CAMSV2_IDX || module == ISP_CAMSV3_IDX) {
+		ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV1);
+		if (ret)
+			LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV1 clock\n");
+	}
 
-		if (module == ISP_CAMSV2_IDX || module == ISP_CAMSV3_IDX) {
-			ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV1);
-			if (ret)
-				LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV1 clock\n");
-		}
+	if (module == ISP_CAMSV4_IDX || module == ISP_CAMSV5_IDX) {
+		ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV2);
+		if (ret)
+			LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV2 clock\n");
+	}
 
-		if (module == ISP_CAMSV4_IDX || module == ISP_CAMSV5_IDX) {
-			ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV2);
-			if (ret)
-				LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV2 clock\n");
-		}
-
-		if (module == ISP_CAMSV6_IDX || module == ISP_CAMSV7_IDX) {
-			ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV3);
-			if (ret)
-				LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV3 clock\n");
-		}
-	} else {
-		/* DISABLE_SV_TOP0 */
-		if (module == ISP_CAMSV2_IDX || module == ISP_CAMSV3_IDX) {
-			ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV0);
-			if (ret)
-				LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV0 clock\n");
-		}
-
-		if (module == ISP_CAMSV4_IDX || module == ISP_CAMSV5_IDX) {
-			ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV1);
-			if (ret)
-				LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV1 clock\n");
-		}
-
-		if (module == ISP_CAMSV6_IDX || module == ISP_CAMSV7_IDX) {
-			ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV2);
-			if (ret)
-				LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV2 clock\n");
-		}
+	if (module == ISP_CAMSV6_IDX || module == ISP_CAMSV7_IDX) {
+		ret = clk_prepare_enable(isp_clk.ISP_CAM_CAMSV3);
+		if (ret)
+			LOG_NOTICE("cannot pre-en ISP_CAM_CAMSV3 clock\n");
 	}
 
 	if (module == ISP_CAM_A_IDX) {
@@ -2424,7 +2354,7 @@ static inline void Prepare_Enable_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 	}
 
 	if (module == ISP_CAM_C_IDX) {
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+		if (IS_3RAW_PLATFORM(g_platform_id)) {
 			ret = clk_prepare_enable(isp_clk.ISP_CAM_LARB18_RAWC);
 			if (ret)
 				LOG_NOTICE("cannot pre-en ISP_CAM_LARB18_RAWC clock\n");
@@ -2441,6 +2371,19 @@ static inline void Prepare_Enable_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 	if (ret)
 		LOG_NOTICE("cannot pre-en ISP_TOP_MUX_CAMTM clock\n");
 
+	if (module == ISP_CAM_A_IDX) {
+		unsigned int cama_cg_con;
+
+		cama_cg_con = ISP_RD32(CAMSYS_RAWA_REG_CG_CON);
+		LOG_NOTICE(">>> CAMSYS_RAWA_REG_CG_CON: 0x%x\n", cama_cg_con);
+	}
+
+	if (module == ISP_CAM_B_IDX) {
+		unsigned int camb_cg_con;
+
+		camb_cg_con = ISP_RD32(CAMSYS_RAWB_REG_CG_CON);
+		LOG_NOTICE(">>> CAMSYS_RAWB_REG_CG_CON: 0x%x\n", camb_cg_con);
+	}
 }
 
 static inline void Disable_Unprepare_ccf_clock(enum ISP_DEV_NODE_ENUM module)
@@ -2451,7 +2394,7 @@ static inline void Disable_Unprepare_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 	clk_disable_unprepare(isp_clk.ISP_TOP_MUX_CAMTM);
 
 	if (module == ISP_CAM_C_IDX) {
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+		if (IS_3RAW_PLATFORM(g_platform_id)) {
 			clk_disable_unprepare(isp_clk.ISP_CAM_TG_RAWC);
 			clk_disable_unprepare(isp_clk.ISP_CAM_SUBSYS_RAWC);
 			clk_disable_unprepare(isp_clk.ISP_CAM_LARB18_RAWC);
@@ -2470,46 +2413,48 @@ static inline void Disable_Unprepare_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 		clk_disable_unprepare(isp_clk.ISP_CAM_LARB16_RAWA);
 	}
 
-	if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+	if (IS_CAMSV_TOP0_AVAILABLE(g_platform_id)) {
 		if (module == ISP_CAMSV0_IDX || module == ISP_CAMSV1_IDX)
 			clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV0);
-		if (module == ISP_CAMSV2_IDX || module == ISP_CAMSV3_IDX)
-			clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV1);
-		if (module == ISP_CAMSV4_IDX || module == ISP_CAMSV5_IDX)
-			clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV2);
-		if (module == ISP_CAMSV6_IDX || module == ISP_CAMSV7_IDX)
-			clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV3);
-	} else {
-		/* DISABLE_SV_TOP0 */
-		if (module == ISP_CAMSV2_IDX || module == ISP_CAMSV3_IDX)
-			clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV0);
-		if (module == ISP_CAMSV4_IDX || module == ISP_CAMSV5_IDX)
-			clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV1);
-		if (module == ISP_CAMSV6_IDX || module == ISP_CAMSV7_IDX)
-			clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV2);
 	}
+	if (module == ISP_CAMSV2_IDX || module == ISP_CAMSV3_IDX)
+		clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV1);
+	if (module == ISP_CAMSV4_IDX || module == ISP_CAMSV5_IDX)
+		clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV2);
+	if (module == ISP_CAMSV6_IDX || module == ISP_CAMSV7_IDX)
+		clk_disable_unprepare(isp_clk.ISP_CAM_CAMSV3);
+
 
 
 	clk_disable_unprepare(isp_clk.ISP_CAM_CAMTG);
 	clk_disable_unprepare(isp_clk.ISP_CAM_CAMSYS);
-	clk_disable_unprepare(isp_clk.CAMSYS_CCU0_CGPDN);
-	clk_disable_unprepare(isp_clk.CAMSYS_TOP_MUX_CCU);
 
-	if (IS_MT6873(g_platform_id) || IS_MT6853(g_platform_id))
+	if (IS_CCU_AVAILABLE(g_platform_id)) {
+		clk_disable_unprepare(isp_clk.CAMSYS_CCU0_CGPDN);
+		clk_disable_unprepare(isp_clk.CAMSYS_TOP_MUX_CCU);
+	}
+
+	if (IS_CAM2MM_GALS_CGPDN_NECESSARY(g_platform_id))
 		clk_disable_unprepare(isp_clk.CAMSYS_CAM2MM_GALS_CGPDN);
 
 	clk_disable_unprepare(isp_clk.CAMSYS_SENINF_CGPDN);
 
-	if (IS_MT6893(g_platform_id))
+	if (IS_LARB15_CGPDN_NECESSARY(g_platform_id))
 		clk_disable_unprepare(isp_clk.CAMSYS_LARB15_CGPDN);
 
-	if (module == ISP_CAMSV0_IDX)
-		clk_disable_unprepare(isp_clk.CAMSYS_LARB14_CGPDN);
-	if (module >= ISP_CAMSV1_IDX)
+	if (module == ISP_CAMSV0_IDX) {
+		if (IS_LARB14_CGPDN_NECESSARY(g_platform_id))
+			clk_disable_unprepare(isp_clk.CAMSYS_LARB14_CGPDN);
+	}
+	if (module >= ISP_CAMSV1_IDX) {
+		/* ISP_CAMSV0_IDX's ufeo needs larb13, but ufeo is not supported in isp6s SW.
+		 * Don't control larb13 for ISP_CAMSV0_IDX so far.
+		 */
 		clk_disable_unprepare(isp_clk.CAMSYS_LARB13_CGPDN);
+	}
 
 	if (module == ISP_CAM_C_IDX) {
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+		if (IS_3RAW_PLATFORM(g_platform_id)) {
 			ret = pm_runtime_put_sync(isp_devs[ISP_CAM_C_IDX].dev);
 			if (ret < 0)
 				LOG_NOTICE("cannot pm runtime put ISP_CAM_C_IDX mtcmos\n");
@@ -2520,50 +2465,21 @@ static inline void Disable_Unprepare_ccf_clock(enum ISP_DEV_NODE_ENUM module)
 		ret = pm_runtime_put_sync(isp_devs[ISP_CAM_B_IDX].dev);
 		if (ret < 0)
 			LOG_NOTICE("cannot pm runtime put ISP_CAM_B_IDX mtcmos\n");
+		else
+			LOG_NOTICE("pm runtime put ISP_CAM_B_IDX mtcmos\n");
 	}
 
 	if (module == ISP_CAM_A_IDX) {
 		ret = pm_runtime_put_sync(isp_devs[ISP_CAM_A_IDX].dev);
 		if (ret < 0)
 			LOG_NOTICE("cannot pm runtime put ISP_CAM_A_IDX mtcmos\n");
+		else
+			LOG_NOTICE("pm runtime put ISP_CAM_A_IDX mtcmos\n");
 	}
 
 	ret = pm_runtime_put_sync(isp_devs[ISP_CAMSYS_CONFIG_IDX].dev);
 	if (ret < 0)
 		LOG_NOTICE("cannot pm runtime put ISP_CAMSYS_CONFIG_IDX mtcmos\n");
-
-#ifdef USE_MTK_SMI_LARB_API
-	if (module == ISP_CAM_C_IDX) {
-		if (isp_devs[ISP_CAM_C_IDX].larb)
-			mtk_smi_larb_put(isp_devs[ISP_CAM_C_IDX].larb);
-		else
-			LOG_NOTICE("isp_devs[ISP_CAM_C_IDX].larb is NULL!\n");
-	}
-	if (module == ISP_CAM_B_IDX) {
-		if (isp_devs[ISP_CAM_B_IDX].larb)
-			mtk_smi_larb_put(isp_devs[ISP_CAM_B_IDX].larb);
-		else
-			LOG_NOTICE("isp_devs[ISP_CAM_B_IDX].larb is NULL!\n");
-	}
-	if (module == ISP_CAM_A_IDX) {
-		if (isp_devs[ISP_CAM_A_IDX].larb)
-			mtk_smi_larb_put(isp_devs[ISP_CAM_A_IDX].larb);
-		else
-			LOG_NOTICE("isp_devs[ISP_CAM_A_IDX].larb is NULL!\n");
-	}
-	if (module == ISP_CAMSV0_IDX) {
-		if (isp_devs[ISP_CAMSYS_CONFIG_IDX].larb_2nd)
-			mtk_smi_larb_put(isp_devs[ISP_CAMSYS_CONFIG_IDX].larb_2nd);
-		else
-			LOG_NOTICE("isp_devs[ISP_CAMSYS_CONFIG_IDX].larb_2nd is NULL!\n");
-	}
-	if (module >= ISP_CAMSV1_IDX) {
-		if (isp_devs[ISP_CAMSYS_CONFIG_IDX].larb)
-			mtk_smi_larb_put(isp_devs[ISP_CAMSYS_CONFIG_IDX].larb);
-		else
-			LOG_NOTICE("isp_devs[ISP_CAMSYS_CONFIG_IDX].larb is NULL!\n");
-	}
-#endif
 }
 
 /*******************************************************************************
@@ -2594,190 +2510,365 @@ static void ISP_ConfigDMAControl(enum ISP_DEV_NODE_ENUM module)
 		return;
 	}
 
-	/* WDMA */
-	if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
-		ISP_WR32(CAM_REG_IMGO_CON(module), 0x80000800);//IMGO 2048
-		ISP_WR32(CAM_REG_IMGO_CON2(module), 0x04000300);//1/2~3/8
-		ISP_WR32(CAM_REG_IMGO_CON3(module), 0x02000100);//1/4~1/8
-		ISP_WR32(CAM_REG_IMGO_DRS(module), 0x85550455);//2/3~13/24
+	if (IS_NEW_MMQOS_POLICY(g_platform_id)) {
+		LOG_INF("Apply new dma mmqos policy\n");
+		ISP_WR32(CAM_REG_IMGO_CON(module), 0x80000600);		//IMGO 1536
+		ISP_WR32(CAM_REG_IMGO_CON2(module), 0x0099004C);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_IMGO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_IMGO_DRS(module), 0x81330099);		//urgent:20%/10%
 
-		ISP_WR32(CAM_REG_RRZO_CON(module), 0x80000500);//RRZO 1280
-		ISP_WR32(CAM_REG_RRZO_CON2(module), 0x028001E0);//1/2~3/8
-		ISP_WR32(CAM_REG_RRZO_CON3(module), 0x014000A0);//1/4~1/8
-		ISP_WR32(CAM_REG_RRZO_DRS(module), 0x835502B5);//2/3~13/24
-	} else if (IS_MT6853(g_platform_id)) {
-		ISP_WR32(CAM_REG_IMGO_CON(module), 0x80000600);//IMGO 1536
-		ISP_WR32(CAM_REG_IMGO_CON2(module), 0x03000300);//1/2~3/8
-		ISP_WR32(CAM_REG_IMGO_CON3(module), 0x01800180);//1/4~1/8
-		ISP_WR32(CAM_REG_IMGO_DRS(module), 0x84000400);//2/3~13/24
+		ISP_WR32(CAM_REG_RRZO_CON(module), 0x80000300);		//RRZO 768
+		ISP_WR32(CAM_REG_RRZO_CON2(module), 0x004C0026);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_RRZO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_RRZO_DRS(module), 0x8099004C);		//urgent:20%/10%
 
-		ISP_WR32(CAM_REG_RRZO_CON(module), 0x80000300);//RRZO 768
-		ISP_WR32(CAM_REG_RRZO_CON2(module), 0x01800180);//1/2~3/8
-		ISP_WR32(CAM_REG_RRZO_CON3(module), 0x00C000C0);//1/4~1/8
-		ISP_WR32(CAM_REG_RRZO_DRS(module), 0x82000200);//2/3~13/24
+		ISP_WR32(CAM_REG_PDO_CON(module), 0x80000060);		//PDO 96
+		ISP_WR32(CAM_REG_PDO_CON2(module), 0x00090004);		//ultra: 10%/5%
+		ISP_WR32(CAM_REG_PDO_CON3(module), 0x00000000);		//always pre-ultra
+		ISP_WR32(CAM_REG_PDO_DRS(module), 0x80130009);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_TSFSO_CON(module), 0x80000080);	//TSFSO 128
+		ISP_WR32(CAM_REG_TSFSO_CON2(module), 0x00C00006);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_TSFSO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_TSFSO_DRS(module), 0x8019000C);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_AAO_CON(module), 0x80000100);		//AAO 256
+		ISP_WR32(CAM_REG_AAO_CON2(module), 0x0190000C);		//ultra: 10%/5%
+		ISP_WR32(CAM_REG_AAO_CON3(module), 0x00000000);		//always pre-ultra
+		ISP_WR32(CAM_REG_AAO_DRS(module), 0x80330019);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_AAHO_CON(module), 0x80000080);		//AAHO 128
+		ISP_WR32(CAM_REG_AAHO_CON2(module), 0x00000000);	//always ultra
+		ISP_WR32(CAM_REG_AAHO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_AAHO_DRS(module), 0x8019000C);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_AFO_CON(module), 0x80000180);		//AFO 384
+		ISP_WR32(CAM_REG_AFO_CON2(module), 0x00260013);		//ultra: 10%/5%
+		ISP_WR32(CAM_REG_AFO_CON3(module), 0x00000000);		//always pre-ultra
+		ISP_WR32(CAM_REG_AFO_DRS(module), 0x804C0026);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_FLKO_CON(module), 0x80000020);		//FLKO 32
+		ISP_WR32(CAM_REG_FLKO_CON2(module), 0x00300001);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_FLKO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_FLKO_DRS(module), 0x80060003);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_LTMSO_CON(module), 0x80000080);	//LTMSO 128
+		ISP_WR32(CAM_REG_LTMSO_CON2(module), 0x00C00006);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_LTMSO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_LTMSO_DRS(module), 0x8019000C);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_LCESO_CON(module), 0x80000040);	//LCESO 64
+		ISP_WR32(CAM_REG_LCESO_CON2(module), 0x00600003);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_LCESO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_LCESO_DRS(module), 0x800C0006);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_LCESHO_CON(module), 0x80000040);	//LCESO 64
+		ISP_WR32(CAM_REG_LCESHO_CON2(module), 0x00600003);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_LCESHO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_LCESHO_DRS(module), 0x800C0006);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_RSSO_CON(module), 0x80000060);		//RSSO 96
+		ISP_WR32(CAM_REG_RSSO_CON2(module), 0x00090004);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_RSSO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_RSSO_DRS(module), 0x80130009);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_LMVO_CON(module), 0x80000020);		//LMVO 32
+		ISP_WR32(CAM_REG_LMVO_CON2(module), 0x00300001);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_LMVO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_LMVO_DRS(module), 0x80060003);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_UFEO_CON(module), 0x80000020);		//UFEo 32
+		ISP_WR32(CAM_REG_UFEO_CON2(module), 0x00300001);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_UFEO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_UFEO_DRS(module), 0x80060003);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_UFGO_CON(module), 0x80000020);		//UFGO 32
+		ISP_WR32(CAM_REG_UFGO_CON2(module), 0x00300001);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_UFGO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_UFGO_DRS(module), 0x80060003);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_YUVO_CON(module), 0x80000280);		//YUVO 640
+		ISP_WR32(CAM_REG_YUVO_CON2(module), 0x00400020);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_YUVO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_YUVO_DRS(module), 0x80800040);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_YUVBO_CON(module), 0x80000140);	//YUVBO 320
+		ISP_WR32(CAM_REG_YUVBO_CON2(module), 0x00200010);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_YUVBO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_YUVBO_DRS(module), 0x80400020);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_YUVCO_CON(module), 0x800000A0);	//YUVCO 160
+		ISP_WR32(CAM_REG_YUVCO_CON2(module), 0x00100008);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_YUVCO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_YUVCO_DRS(module), 0x80200010);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_CRZO_CON(module), 0x80000040);		//CRZO 64
+		ISP_WR32(CAM_REG_CRZO_CON2(module), 0x00600003);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_CRZO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_CRZO_DRS(module), 0x800C0006);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_CRZBO_CON(module), 0x80000020);	//CRZBO 32
+		ISP_WR32(CAM_REG_CRZBO_CON2(module), 0x00300001);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_CRZBO_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_CRZBO_DRS(module), 0x80060003);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_CRZO_R2_CON(module), 0x80000080);	//CRZO_R2 128
+		ISP_WR32(CAM_REG_CRZO_R2_CON2(module), 0x00C00006);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_CRZO_R2_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_CRZO_R2_DRS(module), 0x8019000C);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_RSSO_R2_CON(module), 0x80000060);	//RSSO_R2 96
+		ISP_WR32(CAM_REG_RSSO_R2_CON2(module), 0x00090004);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_RSSO_R2_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_RSSO_R2_DRS(module), 0x80130009);	//urgent:20%/10%
+
+		/* RDMA */
+		ISP_WR32(CAM_REG_RAWI_R2_CON(module), 0x80000300);	//RAWI_R2 768
+		ISP_WR32(CAM_REG_RAWI_R2_CON2(module), 0x004C0026);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_RAWI_R2_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_RAWI_R2_DRS(module), 0x8099004C);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_RAWI_R3_CON(module), 0x80000300);	//RAWI_R3 768
+		ISP_WR32(CAM_REG_RAWI_R3_CON2(module), 0x004C0026);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_RAWI_R3_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_RAWI_R3_DRS(module), 0x8099004C);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_UFDI_R2_CON(module), 0x80000020);	//UFDI_R2 32
+		ISP_WR32(CAM_REG_UFDI_R2_CON2(module), 0x00300001);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_UFDI_R2_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_UFDI_R2_DRS(module), 0x80060003);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_PDI_CON(module), 0x80000060);		//PDI 96
+		ISP_WR32(CAM_REG_PDI_CON2(module), 0x00090004);		//ultra: 10%/5%
+		ISP_WR32(CAM_REG_PDI_CON3(module), 0x00000000);		//always pre-ultra
+		ISP_WR32(CAM_REG_PDI_DRS(module), 0x80130009);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_BPCI_CON(module), 0x80000060);		//BPCI 96
+		ISP_WR32(CAM_REG_BPCI_CON2(module), 0x00090004);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_BPCI_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_BPCI_DRS(module), 0x80130009);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_BPCI_R2_CON(module), 0x80000060);	//BPCI_R2 96
+		ISP_WR32(CAM_REG_BPCI_R2_CON2(module), 0x00090004);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_BPCI_R2_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_BPCI_R2_DRS(module), 0x80130009);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_BPCI_R3_CON(module), 0x80000060);	//BPCI_R3 96
+		ISP_WR32(CAM_REG_BPCI_R3_CON2(module), 0x00090004);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_BPCI_R3_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_BPCI_R3_DRS(module), 0x80130009);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_LSCI_CON(module), 0x80000080);		//LCSI 128
+		ISP_WR32(CAM_REG_LSCI_CON2(module), 0x00C00006);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_LSCI_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_LSCI_DRS(module), 0x8019000C);		//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_CQI_R1_CON(module), 0x80000040);	//CQI_R1 64
+		ISP_WR32(CAM_REG_CQI_R1_CON2(module), 0x00600003);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_CQI_R1_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_CQI_R1_DRS(module), 0x800C0006);	//urgent:20%/10%
+
+		ISP_WR32(CAM_REG_CQI_R2_CON(module), 0x80000040);	//CQI_R2 64
+		ISP_WR32(CAM_REG_CQI_R2_CON2(module), 0x00600003);	//ultra: 10%/5%
+		ISP_WR32(CAM_REG_CQI_R2_CON3(module), 0x00000000);	//always pre-ultra
+		ISP_WR32(CAM_REG_CQI_R2_DRS(module), 0x800C0006);	//urgent:20%/10%
+
+		/* Enable urgent FIFO (DRS) setting */
+		ISP_WR32(CAMSYS_REG_HALT1_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT2_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT3_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT4_EN, 0x00008001);
+		ISP_WR32(CAMSYS_REG_HALT1_SEC_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT2_SEC_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT3_SEC_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT4_SEC_EN, 0x00008001);
+		ISP_WR32(CAMSYS_REG_HALT4_3RD_EN, 0x00008001);
+	} else {
+		LOG_INF("Apply default dma mmqos policy\n");
+		/* WDMA */
+		if (IS_ISP6S_V1(g_platform_id) || IS_ISP6S_V2(g_platform_id)) {
+			ISP_WR32(CAM_REG_IMGO_CON(module), 0x80000800);//IMGO 2048
+			ISP_WR32(CAM_REG_IMGO_CON2(module), 0x04000300);//1/2~3/8
+			ISP_WR32(CAM_REG_IMGO_CON3(module), 0x02000100);//1/4~1/8
+			ISP_WR32(CAM_REG_IMGO_DRS(module), 0x85550455);//2/3~13/24
+
+			ISP_WR32(CAM_REG_RRZO_CON(module), 0x80000500);//RRZO 1280
+			ISP_WR32(CAM_REG_RRZO_CON2(module), 0x028001E0);//1/2~3/8
+			ISP_WR32(CAM_REG_RRZO_CON3(module), 0x014000A0);//1/4~1/8
+			ISP_WR32(CAM_REG_RRZO_DRS(module), 0x835502B5);//2/3~13/24
+		} else if (IS_ISP6S_V3(g_platform_id)) {
+			ISP_WR32(CAM_REG_IMGO_CON(module), 0x80000600);//IMGO 1536
+			ISP_WR32(CAM_REG_IMGO_CON2(module), 0x03000300);//1/2~3/8
+			ISP_WR32(CAM_REG_IMGO_CON3(module), 0x01800180);//1/4~1/8
+			ISP_WR32(CAM_REG_IMGO_DRS(module), 0x84000400);//2/3~13/24
+
+			ISP_WR32(CAM_REG_RRZO_CON(module), 0x80000300);//RRZO 768
+			ISP_WR32(CAM_REG_RRZO_CON2(module), 0x01800180);//1/2~3/8
+			ISP_WR32(CAM_REG_RRZO_CON3(module), 0x00C000C0);//1/4~1/8
+			ISP_WR32(CAM_REG_RRZO_DRS(module), 0x82000200);//2/3~13/24
+		}
+
+		ISP_WR32(CAM_REG_PDO_CON(module), 0x80000060);//PDO 96
+		ISP_WR32(CAM_REG_PDO_CON2(module), 0x00300024);//1/2~3/8
+		ISP_WR32(CAM_REG_PDO_CON3(module), 0x0018000C);//1/4~1/8
+		ISP_WR32(CAM_REG_PDO_DRS(module), 0x80400034);//2/3~13/24
+
+		ISP_WR32(CAM_REG_TSFSO_CON(module), 0x80000080);//TSFSO 128
+		ISP_WR32(CAM_REG_TSFSO_CON2(module), 0x00400030);//1/2~3/8
+		ISP_WR32(CAM_REG_TSFSO_CON3(module), 0x00200010);//1/4~1/8
+		ISP_WR32(CAM_REG_TSFSO_DRS(module), 0x80550045);//2/3~13/24
+
+		ISP_WR32(CAM_REG_AAO_CON(module), 0x80000100);//AAO 256
+		ISP_WR32(CAM_REG_AAO_CON2(module), 0x00800060);//1/2~3/8
+		ISP_WR32(CAM_REG_AAO_CON3(module), 0x00400020);//1/4~1/8
+		ISP_WR32(CAM_REG_AAO_DRS(module), 0x80AA008A);//2/3~13/24
+
+		ISP_WR32(CAM_REG_AAHO_CON(module), 0x80000080);//AAHO 128
+		ISP_WR32(CAM_REG_AAHO_CON2(module), 0x00000000);
+		ISP_WR32(CAM_REG_AAHO_CON3(module), 0x00000000);
+		ISP_WR32(CAM_REG_AAHO_DRS(module), 0x80000000);//1/4~1/8
+
+		ISP_WR32(CAM_REG_AFO_CON(module), 0x80000180);//AFO 384
+		ISP_WR32(CAM_REG_AFO_CON2(module), 0x00C00090);//1/2~3/8
+		ISP_WR32(CAM_REG_AFO_CON3(module), 0x00600030);//1/4~1/8
+		ISP_WR32(CAM_REG_AFO_DRS(module), 0x809000D0);//2/3~13/24
+
+		ISP_WR32(CAM_REG_FLKO_CON(module), 0x80000020);//FLKO 32
+		ISP_WR32(CAM_REG_FLKO_CON2(module), 0x0010000C);//1/2~3/8
+		ISP_WR32(CAM_REG_FLKO_CON3(module), 0x00080004);//1/4~1/8
+		ISP_WR32(CAM_REG_FLKO_DRS(module), 0x800C0011);//2/3~13/24
+
+		ISP_WR32(CAM_REG_LTMSO_CON(module), 0x80000080);//LTMSO 128
+		ISP_WR32(CAM_REG_LTMSO_CON2(module), 0x00400030);
+		ISP_WR32(CAM_REG_LTMSO_CON3(module), 0x00200010);
+		ISP_WR32(CAM_REG_LTMSO_DRS(module), 0x80550045);
+
+		ISP_WR32(CAM_REG_LCESO_CON(module), 0x80000040);//LCESO 64
+		ISP_WR32(CAM_REG_LCESO_CON2(module), 0x00200018);
+		ISP_WR32(CAM_REG_LCESO_CON3(module), 0x00100008);
+		ISP_WR32(CAM_REG_LCESO_DRS(module), 0x802A0022);
+
+		ISP_WR32(CAM_REG_LCESHO_CON(module), 0x80000040);//LCESO 64
+		ISP_WR32(CAM_REG_LCESHO_CON2(module), 0x00200018);
+		ISP_WR32(CAM_REG_LCESHO_CON3(module), 0x00100008);
+		ISP_WR32(CAM_REG_LCESHO_DRS(module), 0x802A0022);
+
+		ISP_WR32(CAM_REG_RSSO_CON(module), 0x80000060);//RSSO 96
+		ISP_WR32(CAM_REG_RSSO_CON2(module), 0x00300024);
+		ISP_WR32(CAM_REG_RSSO_CON3(module), 0x0018000C);
+		ISP_WR32(CAM_REG_RSSO_DRS(module), 0x80400034);
+
+		ISP_WR32(CAM_REG_LMVO_CON(module), 0x80000020);//LMVO 32
+		ISP_WR32(CAM_REG_LMVO_CON2(module), 0x0010000C);
+		ISP_WR32(CAM_REG_LMVO_CON3(module), 0x00080004);
+		ISP_WR32(CAM_REG_LMVO_DRS(module), 0x800C0011);
+
+		ISP_WR32(CAM_REG_UFEO_CON(module), 0x80000020);//UFEo 32
+		ISP_WR32(CAM_REG_UFEO_CON2(module), 0x0010000C);
+		ISP_WR32(CAM_REG_UFEO_CON3(module), 0x00080004);
+		ISP_WR32(CAM_REG_UFEO_DRS(module), 0x800C0011);
+
+		ISP_WR32(CAM_REG_UFGO_CON(module), 0x80000020);//UFGO 32
+		ISP_WR32(CAM_REG_UFGO_CON2(module), 0x0010000C);
+		ISP_WR32(CAM_REG_UFGO_CON3(module), 0x00080004);
+		ISP_WR32(CAM_REG_UFGO_DRS(module), 0x800C0011);
+
+		ISP_WR32(CAM_REG_YUVO_CON(module), 0x80000280);//YUVO 640
+		ISP_WR32(CAM_REG_YUVO_CON2(module), 0x014000F0);
+		ISP_WR32(CAM_REG_YUVO_CON3(module), 0x00A00050);
+		ISP_WR32(CAM_REG_YUVO_DRS(module), 0x81AA015A);
+
+		ISP_WR32(CAM_REG_YUVBO_CON(module), 0x80000140);//YUVBO 320
+		ISP_WR32(CAM_REG_YUVBO_CON2(module), 0x00A00078);
+		ISP_WR32(CAM_REG_YUVBO_CON3(module), 0x00500028);
+		ISP_WR32(CAM_REG_YUVBO_DRS(module), 0x80D500AD);
+
+		ISP_WR32(CAM_REG_YUVCO_CON(module), 0x800000A0);//YUVCO 160
+		ISP_WR32(CAM_REG_YUVCO_CON2(module), 0x0050003C);//1/2~3/8
+		ISP_WR32(CAM_REG_YUVCO_CON3(module), 0x00280014);//1/4~1/8
+		ISP_WR32(CAM_REG_YUVCO_DRS(module), 0x806A0056);//2/3~13/24
+
+		ISP_WR32(CAM_REG_CRZO_CON(module), 0x80000040);//CRZO 64
+		ISP_WR32(CAM_REG_CRZO_CON2(module), 0x00200018);
+		ISP_WR32(CAM_REG_CRZO_CON3(module), 0x00100008);
+		ISP_WR32(CAM_REG_CRZO_DRS(module), 0x802A0022);
+
+		ISP_WR32(CAM_REG_CRZBO_CON(module), 0x80000020);//CRZBO 32
+		ISP_WR32(CAM_REG_CRZBO_CON2(module), 0x0010000C);
+		ISP_WR32(CAM_REG_CRZBO_CON3(module), 0x00080004);
+		ISP_WR32(CAM_REG_CRZBO_DRS(module), 0x800C0011);
+
+		ISP_WR32(CAM_REG_CRZO_R2_CON(module), 0x80000080);//CRZO_R2 128
+		ISP_WR32(CAM_REG_CRZO_R2_CON2(module), 0x00400030);
+		ISP_WR32(CAM_REG_CRZO_R2_CON3(module), 0x00200010);
+		ISP_WR32(CAM_REG_CRZO_R2_DRS(module), 0x80550045);
+
+		ISP_WR32(CAM_REG_RSSO_R2_CON(module), 0x80000060);//RSSO_R2 96
+		ISP_WR32(CAM_REG_RSSO_R2_CON2(module), 0x00300024);
+		ISP_WR32(CAM_REG_RSSO_R2_CON3(module), 0x0018000C);
+		ISP_WR32(CAM_REG_RSSO_R2_DRS(module), 0x80400034);
+
+		/* RDMA */
+		ISP_WR32(CAM_REG_RAWI_R2_CON(module), 0x80000300);//RAWI_R2 768
+		ISP_WR32(CAM_REG_RAWI_R2_CON2(module), 0x01800120);//1/2~3/8
+		ISP_WR32(CAM_REG_RAWI_R2_CON3(module), 0x00C00060);//1/4~1/8
+		ISP_WR32(CAM_REG_RAWI_R2_DRS(module), 0x820001A0);//2/3~13/24
+
+		ISP_WR32(CAM_REG_RAWI_R3_CON(module), 0x80000300);//RAWI_R3 768
+		ISP_WR32(CAM_REG_RAWI_R3_CON2(module), 0x01800120);//1/2~3/8
+		ISP_WR32(CAM_REG_RAWI_R3_CON3(module), 0x00C00060);//1/4~1/8
+		ISP_WR32(CAM_REG_RAWI_R3_DRS(module), 0x820001A0);//2/3~13/24
+
+		ISP_WR32(CAM_REG_UFDI_R2_CON(module), 0x80000020);//UFDI_R2 32
+		ISP_WR32(CAM_REG_UFDI_R2_CON2(module), 0x0010000C);
+		ISP_WR32(CAM_REG_UFDI_R2_CON3(module), 0x00080004);
+		ISP_WR32(CAM_REG_UFDI_R2_DRS(module), 0x800C0011);
+
+		ISP_WR32(CAM_REG_PDI_CON(module), 0x80000060);//PDI 96
+		ISP_WR32(CAM_REG_PDI_CON2(module), 0x00300024);
+		ISP_WR32(CAM_REG_PDI_CON3(module), 0x0018000C);
+		ISP_WR32(CAM_REG_PDI_DRS(module), 0x80400034);
+
+		ISP_WR32(CAM_REG_BPCI_CON(module), 0x80000060);//BPCI 96
+		ISP_WR32(CAM_REG_BPCI_CON2(module), 0x00300024);
+		ISP_WR32(CAM_REG_BPCI_CON3(module), 0x0018000C);
+		ISP_WR32(CAM_REG_BPCI_DRS(module), 0x80400034);
+
+		ISP_WR32(CAM_REG_BPCI_R2_CON(module), 0x80000060);//BPCI_R2 96
+		ISP_WR32(CAM_REG_BPCI_R2_CON2(module), 0x00300024);
+		ISP_WR32(CAM_REG_BPCI_R2_CON3(module), 0x0018000C);
+		ISP_WR32(CAM_REG_BPCI_R2_DRS(module), 0x80400034);
+
+		ISP_WR32(CAM_REG_BPCI_R3_CON(module), 0x80000060);//BPCI_R3 96
+		ISP_WR32(CAM_REG_BPCI_R3_CON2(module), 0x00300024);
+		ISP_WR32(CAM_REG_BPCI_R3_CON3(module), 0x0018000C);
+		ISP_WR32(CAM_REG_BPCI_R3_DRS(module), 0x80400034);
+
+		ISP_WR32(CAM_REG_LSCI_CON(module), 0x80000080);//LCSI 128
+		ISP_WR32(CAM_REG_LSCI_CON2(module), 0x00400030);
+		ISP_WR32(CAM_REG_LSCI_CON3(module), 0x00200010);
+		ISP_WR32(CAM_REG_LSCI_DRS(module), 0x80550045);
+
+		ISP_WR32(CAM_REG_CQI_R1_CON(module), 0x80000040);//CQI_R1 64
+		ISP_WR32(CAM_REG_CQI_R1_CON2(module), 0x00200018);
+		ISP_WR32(CAM_REG_CQI_R1_CON3(module), 0x00100008);
+		ISP_WR32(CAM_REG_CQI_R1_DRS(module), 0x802A0022);
+
+		ISP_WR32(CAM_REG_CQI_R2_CON(module), 0x80000040);//CQI_R2 96
+		ISP_WR32(CAM_REG_CQI_R2_CON2(module), 0x00200018);
+		ISP_WR32(CAM_REG_CQI_R2_CON3(module), 0x00100008);
+		ISP_WR32(CAM_REG_CQI_R2_DRS(module), 0x802A0022);
+
+		/* Enable urgent FIFO (DRS) setting */
+		ISP_WR32(CAMSYS_REG_HALT1_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT2_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT3_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT4_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT1_SEC_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT2_SEC_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT3_SEC_EN, 0x00000001);
+		ISP_WR32(CAMSYS_REG_HALT4_SEC_EN, 0x00000001);
 	}
-
-	ISP_WR32(CAM_REG_PDO_CON(module), 0x80000060);//PDO 96
-	ISP_WR32(CAM_REG_PDO_CON2(module), 0x00300024);//1/2~3/8
-	ISP_WR32(CAM_REG_PDO_CON3(module), 0x0018000C);//1/4~1/8
-	ISP_WR32(CAM_REG_PDO_DRS(module), 0x80400034);//2/3~13/24
-
-	ISP_WR32(CAM_REG_TSFSO_CON(module), 0x80000080);//TSFSO 128
-	ISP_WR32(CAM_REG_TSFSO_CON2(module), 0x00400030);//1/2~3/8
-	ISP_WR32(CAM_REG_TSFSO_CON3(module), 0x00200010);//1/4~1/8
-	ISP_WR32(CAM_REG_TSFSO_DRS(module), 0x80550045);//2/3~13/24
-
-	ISP_WR32(CAM_REG_AAO_CON(module), 0x80000100);//AAO 256
-	ISP_WR32(CAM_REG_AAO_CON2(module), 0x00800060);//1/2~3/8
-	ISP_WR32(CAM_REG_AAO_CON3(module), 0x00400020);//1/4~1/8
-	ISP_WR32(CAM_REG_AAO_DRS(module), 0x80AA008A);//2/3~13/24
-
-	ISP_WR32(CAM_REG_AAHO_CON(module), 0x80000080);//AAHO 128
-	ISP_WR32(CAM_REG_AAHO_CON2(module), 0x00000000);
-	ISP_WR32(CAM_REG_AAHO_CON3(module), 0x00000000);
-	ISP_WR32(CAM_REG_AAHO_DRS(module), 0x80000000);//1/4~1/8
-
-	ISP_WR32(CAM_REG_AFO_CON(module), 0x80000180);//AFO 384
-	ISP_WR32(CAM_REG_AFO_CON2(module), 0x00C00090);//1/2~3/8
-	ISP_WR32(CAM_REG_AFO_CON3(module), 0x00600030);//1/4~1/8
-	ISP_WR32(CAM_REG_AFO_DRS(module), 0x809000D0);//2/3~13/24
-
-	ISP_WR32(CAM_REG_FLKO_CON(module), 0x80000020);//FLKO 32
-	ISP_WR32(CAM_REG_FLKO_CON2(module), 0x0010000C);//1/2~3/8
-	ISP_WR32(CAM_REG_FLKO_CON3(module), 0x00080004);//1/4~1/8
-	ISP_WR32(CAM_REG_FLKO_DRS(module), 0x800C0011);//2/3~13/24
-
-	ISP_WR32(CAM_REG_LTMSO_CON(module), 0x80000080);//LTMSO 128
-	ISP_WR32(CAM_REG_LTMSO_CON2(module), 0x00400030);
-	ISP_WR32(CAM_REG_LTMSO_CON3(module), 0x00200010);
-	ISP_WR32(CAM_REG_LTMSO_DRS(module), 0x80550045);
-
-	ISP_WR32(CAM_REG_LCESO_CON(module), 0x80000040);//LCESO 64
-	ISP_WR32(CAM_REG_LCESO_CON2(module), 0x00200018);
-	ISP_WR32(CAM_REG_LCESO_CON3(module), 0x00100008);
-	ISP_WR32(CAM_REG_LCESO_DRS(module), 0x802A0022);
-
-	ISP_WR32(CAM_REG_LCESHO_CON(module), 0x80000040);//LCESO 64
-	ISP_WR32(CAM_REG_LCESHO_CON2(module), 0x00200018);
-	ISP_WR32(CAM_REG_LCESHO_CON3(module), 0x00100008);
-	ISP_WR32(CAM_REG_LCESHO_DRS(module), 0x802A0022);
-
-	ISP_WR32(CAM_REG_RSSO_CON(module), 0x80000060);//RSSO 96
-	ISP_WR32(CAM_REG_RSSO_CON2(module), 0x00300024);
-	ISP_WR32(CAM_REG_RSSO_CON3(module), 0x0018000C);
-	ISP_WR32(CAM_REG_RSSO_DRS(module), 0x80400034);
-
-	ISP_WR32(CAM_REG_LMVO_CON(module), 0x80000020);//LMVO 32
-	ISP_WR32(CAM_REG_LMVO_CON2(module), 0x0010000C);
-	ISP_WR32(CAM_REG_LMVO_CON3(module), 0x00080004);
-	ISP_WR32(CAM_REG_LMVO_DRS(module), 0x800C0011);
-
-	ISP_WR32(CAM_REG_UFEO_CON(module), 0x80000020);//UFEo 32
-	ISP_WR32(CAM_REG_UFEO_CON2(module), 0x0010000C);
-	ISP_WR32(CAM_REG_UFEO_CON3(module), 0x00080004);
-	ISP_WR32(CAM_REG_UFEO_DRS(module), 0x800C0011);
-
-	ISP_WR32(CAM_REG_UFGO_CON(module), 0x80000020);//UFGO 32
-	ISP_WR32(CAM_REG_UFGO_CON2(module), 0x0010000C);
-	ISP_WR32(CAM_REG_UFGO_CON3(module), 0x00080004);
-	ISP_WR32(CAM_REG_UFGO_DRS(module), 0x800C0011);
-
-	ISP_WR32(CAM_REG_YUVO_CON(module), 0x80000280);//YUVO 640
-	ISP_WR32(CAM_REG_YUVO_CON2(module), 0x014000F0);
-	ISP_WR32(CAM_REG_YUVO_CON3(module), 0x00A00050);
-	ISP_WR32(CAM_REG_YUVO_DRS(module), 0x81AA015A);
-
-	ISP_WR32(CAM_REG_YUVBO_CON(module), 0x80000140);//YUVBO 320
-	ISP_WR32(CAM_REG_YUVBO_CON2(module), 0x00A00078);
-	ISP_WR32(CAM_REG_YUVBO_CON3(module), 0x00500028);
-	ISP_WR32(CAM_REG_YUVBO_DRS(module), 0x80D500AD);
-
-	ISP_WR32(CAM_REG_YUVCO_CON(module), 0x800000A0);//YUVCO 160
-	ISP_WR32(CAM_REG_YUVCO_CON2(module), 0x0050003C);//1/2~3/8
-	ISP_WR32(CAM_REG_YUVCO_CON3(module), 0x00280014);//1/4~1/8
-	ISP_WR32(CAM_REG_YUVCO_DRS(module), 0x806A0056);//2/3~13/24
-
-	ISP_WR32(CAM_REG_CRZO_CON(module), 0x80000040);//CRZO 64
-	ISP_WR32(CAM_REG_CRZO_CON2(module), 0x00200018);
-	ISP_WR32(CAM_REG_CRZO_CON3(module), 0x00100008);
-	ISP_WR32(CAM_REG_CRZO_DRS(module), 0x802A0022);
-
-	ISP_WR32(CAM_REG_CRZBO_CON(module), 0x80000020);//CRZBO 32
-	ISP_WR32(CAM_REG_CRZBO_CON2(module), 0x0010000C);
-	ISP_WR32(CAM_REG_CRZBO_CON3(module), 0x00080004);
-	ISP_WR32(CAM_REG_CRZBO_DRS(module), 0x800C0011);
-
-	ISP_WR32(CAM_REG_CRZO_R2_CON(module), 0x80000080);//CRZO_R2 128
-	ISP_WR32(CAM_REG_CRZO_R2_CON2(module), 0x00400030);
-	ISP_WR32(CAM_REG_CRZO_R2_CON3(module), 0x00200010);
-	ISP_WR32(CAM_REG_CRZO_R2_DRS(module), 0x80550045);
-
-	ISP_WR32(CAM_REG_RSSO_R2_CON(module), 0x80000060);//RSSO_R2 96
-	ISP_WR32(CAM_REG_RSSO_R2_CON2(module), 0x00300024);
-	ISP_WR32(CAM_REG_RSSO_R2_CON3(module), 0x0018000C);
-	ISP_WR32(CAM_REG_RSSO_R2_DRS(module), 0x80400034);
-
-	/* RDMA */
-	ISP_WR32(CAM_REG_RAWI_R2_CON(module), 0x80000300);//RAWI_R2 768
-	ISP_WR32(CAM_REG_RAWI_R2_CON2(module), 0x01800120);//1/2~3/8
-	ISP_WR32(CAM_REG_RAWI_R2_CON3(module), 0x00C00060);//1/4~1/8
-	ISP_WR32(CAM_REG_RAWI_R2_DRS(module), 0x820001A0);//2/3~13/24
-
-	ISP_WR32(CAM_REG_RAWI_R3_CON(module), 0x80000300);//RAWI_R3 768
-	ISP_WR32(CAM_REG_RAWI_R3_CON2(module), 0x01800120);//1/2~3/8
-	ISP_WR32(CAM_REG_RAWI_R3_CON3(module), 0x00C00060);//1/4~1/8
-	ISP_WR32(CAM_REG_RAWI_R3_DRS(module), 0x820001A0);//2/3~13/24
-
-	ISP_WR32(CAM_REG_UFDI_R2_CON(module), 0x80000020);//UFDI_R2 32
-	ISP_WR32(CAM_REG_UFDI_R2_CON2(module), 0x0010000C);
-	ISP_WR32(CAM_REG_UFDI_R2_CON3(module), 0x00080004);
-	ISP_WR32(CAM_REG_UFDI_R2_DRS(module), 0x800C0011);
-
-	ISP_WR32(CAM_REG_PDI_CON(module), 0x80000060);//PDI 96
-	ISP_WR32(CAM_REG_PDI_CON2(module), 0x00300024);
-	ISP_WR32(CAM_REG_PDI_CON3(module), 0x0018000C);
-	ISP_WR32(CAM_REG_PDI_DRS(module), 0x80400034);
-
-	ISP_WR32(CAM_REG_BPCI_CON(module), 0x80000060);//BPCI 96
-	ISP_WR32(CAM_REG_BPCI_CON2(module), 0x00300024);
-	ISP_WR32(CAM_REG_BPCI_CON3(module), 0x0018000C);
-	ISP_WR32(CAM_REG_BPCI_DRS(module), 0x80400034);
-
-	ISP_WR32(CAM_REG_BPCI_R2_CON(module), 0x80000060);//BPCI_R2 96
-	ISP_WR32(CAM_REG_BPCI_R2_CON2(module), 0x00300024);
-	ISP_WR32(CAM_REG_BPCI_R2_CON3(module), 0x0018000C);
-	ISP_WR32(CAM_REG_BPCI_R2_DRS(module), 0x80400034);
-
-	ISP_WR32(CAM_REG_BPCI_R3_CON(module), 0x80000060);//BPCI_R3 96
-	ISP_WR32(CAM_REG_BPCI_R3_CON2(module), 0x00300024);
-	ISP_WR32(CAM_REG_BPCI_R3_CON3(module), 0x0018000C);
-	ISP_WR32(CAM_REG_BPCI_R3_DRS(module), 0x80400034);
-
-	ISP_WR32(CAM_REG_LSCI_CON(module), 0x80000080);//LCSI 128
-	ISP_WR32(CAM_REG_LSCI_CON2(module), 0x00400030);
-	ISP_WR32(CAM_REG_LSCI_CON3(module), 0x00200010);
-	ISP_WR32(CAM_REG_LSCI_DRS(module), 0x80550045);
-
-	ISP_WR32(CAM_REG_CQI_R1_CON(module), 0x80000040);//CQI_R1 64
-	ISP_WR32(CAM_REG_CQI_R1_CON2(module), 0x00200018);
-	ISP_WR32(CAM_REG_CQI_R1_CON3(module), 0x00100008);
-	ISP_WR32(CAM_REG_CQI_R1_DRS(module), 0x802A0022);
-
-	ISP_WR32(CAM_REG_CQI_R2_CON(module), 0x80000040);//CQI_R2 96
-	ISP_WR32(CAM_REG_CQI_R2_CON2(module), 0x00200018);
-	ISP_WR32(CAM_REG_CQI_R2_CON3(module), 0x00100008);
-	ISP_WR32(CAM_REG_CQI_R2_DRS(module), 0x802A0022);
-
-
-	/* Enable urgent FIFO (DRS) setting */
-	ISP_WR32(CAMSYS_REG_HALT1_EN, 0x00000001);
-	ISP_WR32(CAMSYS_REG_HALT2_EN, 0x00000001);
-	ISP_WR32(CAMSYS_REG_HALT3_EN, 0x00000001);
-	ISP_WR32(CAMSYS_REG_HALT4_EN, 0x00000001);
-	ISP_WR32(CAMSYS_REG_HALT1_SEC_EN, 0x00000001);
-	ISP_WR32(CAMSYS_REG_HALT2_SEC_EN, 0x00000001);
-	ISP_WR32(CAMSYS_REG_HALT3_SEC_EN, 0x00000001);
-	ISP_WR32(CAMSYS_REG_HALT4_SEC_EN, 0x00000001);
 }
 
 /*******************************************************************************
@@ -2785,6 +2876,13 @@ static void ISP_ConfigDMAControl(enum ISP_DEV_NODE_ENUM module)
  ******************************************************************************/
 static void ISP_EnableClock(enum ISP_DEV_NODE_ENUM module, bool En)
 {
+	if (IS_2RAW_PLATFORM(g_platform_id)) {
+		if (module == ISP_CAM_C_IDX) {
+			LOG_NOTICE("Not supported to ctrl clock: ISP_CAM_C_IDX\n");
+			return;
+		}
+	}
+
 	if (En) {
 #if defined(EP_NO_CLKMGR)
 		int cg_con1 = 0, cg_con2 = 0;
@@ -2821,7 +2919,7 @@ static void ISP_EnableClock(enum ISP_DEV_NODE_ENUM module, bool En)
 			}
 		}
 
-		 G_u4EnableClockCount[module]++;
+		G_u4EnableClockCount[module]++;
 		spin_unlock(&(IspInfo.SpinLockClock));
 		LOG_INF("camsyscg org:0x%x,%x,%x,%x new:0x%x,%x,%x,%x cnt:%d\n",
 			cg_con1,
@@ -2834,6 +2932,11 @@ static void ISP_EnableClock(enum ISP_DEV_NODE_ENUM module, bool En)
 		G_u4EnableClockCount[module]++;
 		spin_unlock(&(IspInfo.SpinLockClock));
 		Prepare_Enable_ccf_clock(module); /* !!cannot be used in spinlock!! */
+		if (G_u4EnableClockCount[module] == 1) {
+			enable_irq(isp_devs[module].irq);
+			LOG_INF(
+				"enable_irq cam %d\n", module);
+		}
 #endif
 	} else { /* Disable clock. */
 #if defined(EP_NO_CLKMGR)
@@ -2869,6 +2972,16 @@ static void ISP_EnableClock(enum ISP_DEV_NODE_ENUM module, bool En)
 		G_u4EnableClockCount[module]--;
 		spin_unlock(&(IspInfo.SpinLockClock));
 		/* !!cannot be used in spinlock!! */
+		if (G_u4EnableClockCount[module] == 0) {
+			int ret = 0;
+
+			disable_irq(isp_devs[module].irq);
+			LOG_INF(
+				"disable_irq cam %d\n", module);
+			ret = pkvm_p1_uninit_by_isp();
+			if (ret < 0)
+				LOG_NOTICE("ERROR: pkvm uninit FAILED\n");
+		}
 		Disable_Unprepare_ccf_clock(module);
 #endif
 	}
@@ -2883,7 +2996,7 @@ static inline void ISP_Reset(int module)
 	unsigned long long timeoutMs = 5000; /*5ms */
 	bool bDumped = MFALSE;
 
-	if (IS_MT6853(g_platform_id)) {
+	if (IS_2RAW_PLATFORM(g_platform_id)) {
 		if (module == ISP_CAM_C_IDX) {
 			LOG_NOTICE("Not support reset module: ISP_CAM_C_IDX\n");
 			return;
@@ -2935,13 +3048,10 @@ static inline void ISP_Reset(int module)
 				(unsigned int)ISP_RD32(CAMSYS_REG_CG_CON),
 				(unsigned int)ISP_RD32(CAMSYS_REG_CG_SET),
 				(unsigned int)ISP_RD32(CAMSYS_REG_CG_CLR));
+
 				//dump smi for debugging
-#if IS_ENABLED(CONFIG_MTK_SMI_EXT)
-				if (smi_debug_bus_hang_detect(
-					false, "camera_isp") != 0)
-					LOG_INF(
-					"ERR:smi_debug_bus_hang_detect");
-#endif
+				mtk_smi_dbg_hang_detect("camera_isp:Reset");
+
 				bDumped = MTRUE;
 				break;
 			}
@@ -3301,214 +3411,194 @@ static struct S_START_T gSTime[ISP_IRQ_TYPE_AMOUNT] = {{0} };
 #define _INVALID_FRM_CNT_ 0xFFFF
 #endif
 
-static long ISP_Buf_CTRL_FUNC(unsigned long Param)
+static long ISP_Buf_CTRL_FUNC(struct ISP_BUFFER_CTRL_STRUCT *rt_buf_ctrl)
 {
 	int Ret = 0;
 	enum _isp_dma_enum_ rt_dma;
 	unsigned int i = 0;
-	struct ISP_BUFFER_CTRL_STRUCT rt_buf_ctrl;
 
 	/*  */
-	if ((void __user *)Param == NULL) {
-		LOG_NOTICE("[rtbc]NULL Param");
+	if (rt_buf_ctrl == NULL) {
+		LOG_NOTICE("[rtbc]NULL rt_buf_ctrl");
 		return -EFAULT;
 	}
 	/*  */
-	if (copy_from_user(&rt_buf_ctrl, (void __user *)Param,
-			   sizeof(struct ISP_BUFFER_CTRL_STRUCT)) == 0) {
+	if (rt_buf_ctrl->module >= ISP_IRQ_TYPE_AMOUNT ||
+		    rt_buf_ctrl->module < 0) {
+		LOG_NOTICE("[rtbc]not supported module:0x%x\n",
+			rt_buf_ctrl->module);
+		return -EFAULT;
+	}
 
-		if (rt_buf_ctrl.module >= ISP_IRQ_TYPE_AMOUNT ||
-		    rt_buf_ctrl.module < 0) {
-			LOG_NOTICE("[rtbc]not supported module:0x%x\n",
-				   rt_buf_ctrl.module);
+	if (pstRTBuf[rt_buf_ctrl->module] == NULL) {
+		LOG_NOTICE("[rtbc]NULL pstRTBuf, module:0x%x\n",
+		rt_buf_ctrl->module);
+		return -EFAULT;
+	}
 
-			return -EFAULT;
-		}
-
-		if (pstRTBuf[rt_buf_ctrl.module] == NULL) {
-			LOG_NOTICE("[rtbc]NULL pstRTBuf, module:0x%x\n",
-				   rt_buf_ctrl.module);
-
-			return -EFAULT;
-		}
-
-		rt_dma = rt_buf_ctrl.buf_id;
-		if (rt_dma >= _cam_max_ ||
-		    rt_dma < 0) {
-			LOG_NOTICE("[rtbc]buf_id error:0x%x\n", rt_dma);
-			return -EFAULT;
-		}
+	rt_dma = rt_buf_ctrl->buf_id;
+	if (rt_dma >= _cam_max_ || rt_dma < 0) {
+		LOG_NOTICE("[rtbc]buf_id error:0x%x\n", rt_dma);
+		return -EFAULT;
+	}
 
 		/*  */
-		switch (rt_buf_ctrl.ctrl) {
-		case ISP_RT_BUF_CTRL_CLEAR:
-			/*  */
-			if (IspInfo.DebugMask & ISP_DBG_BUF_CTRL) {
-				LOG_INF("[rtbc][%d][CLEAR]:rt_dma(%d)\n",
-					rt_buf_ctrl.module, rt_dma);
-			}
-			/*  */
+	switch (rt_buf_ctrl->ctrl) {
+	case ISP_RT_BUF_CTRL_CLEAR:
+		/*  */
+		if (IspInfo.DebugMask & ISP_DBG_BUF_CTRL) {
+			LOG_INF("[rtbc][%d][CLEAR]:rt_dma(%d)\n",
+			rt_buf_ctrl->module, rt_dma);
+		}
+		/*  */
 
-			memset((void *)IspInfo.IrqInfo
-				       .LastestSigTime_usec[rt_buf_ctrl.module],
-			       0, sizeof(unsigned int) * 32);
+		memset((void *)IspInfo.IrqInfo
+				   .LastestSigTime_usec[rt_buf_ctrl->module],
+			   0, sizeof(unsigned int) * 32);
 
-			memset((void *)IspInfo.IrqInfo
-				       .LastestSigTime_sec[rt_buf_ctrl.module],
-			       0, sizeof(unsigned int) * 32);
+		memset((void *)IspInfo.IrqInfo
+				   .LastestSigTime_sec[rt_buf_ctrl->module],
+			   0, sizeof(unsigned int) * 32);
 
-			/* remove, cause clear will be involked only */
-			/* when current module r totally stopped */
-			/* spin_lock_irqsave( */
-			/*      &(IspInfo.SpinLockIrq[irqT_Lock]), flags); */
+		/* remove, cause clear will be involked only */
+		/* when current module r totally stopped */
+		/* spin_lock_irqsave( */
+		/*      &(IspInfo.SpinLockIrq[irqT_Lock]), flags); */
 
-			/* reset active record */
-			pstRTBuf[rt_buf_ctrl.module]->ring_buf[rt_dma].active =
-				MFALSE;
+		/* reset active record */
+		pstRTBuf[rt_buf_ctrl->module]->ring_buf[rt_dma].active =
+			MFALSE;
 
-			memset((char *)&pstRTBuf[rt_buf_ctrl.module]
-				       ->ring_buf[rt_dma],
-			       0x00,
-			       sizeof(struct ISP_RT_RING_BUF_INFO_STRUCT));
+		memset((char *)&pstRTBuf[rt_buf_ctrl->module]
+			       ->ring_buf[rt_dma],
+			   0x00,
+			   sizeof(struct ISP_RT_RING_BUF_INFO_STRUCT));
 
 			/* init. frmcnt before vf_en */
-			for (i = 0; i < ISP_RT_BUF_SIZE; i++) {
-				pstRTBuf[rt_buf_ctrl.module]
-					->ring_buf[rt_dma]
-					.data[i]
-					.image.frm_cnt = _INVALID_FRM_CNT_;
-			}
-			switch (rt_buf_ctrl.module) {
-			case ISP_IRQ_TYPE_INT_CAM_A_ST:
-			case ISP_IRQ_TYPE_INT_CAM_B_ST:
-			case ISP_IRQ_TYPE_INT_CAM_C_ST:
-				if ((pstRTBuf[rt_buf_ctrl.module]
-					     ->ring_buf[_imgo_]
-					     .active == MFALSE) &&
-				    (pstRTBuf[rt_buf_ctrl.module]
-					     ->ring_buf[_rrzo_]
-					     .active == MFALSE)) {
+		for (i = 0; i < ISP_RT_BUF_SIZE; i++) {
+			pstRTBuf[rt_buf_ctrl->module]
+				->ring_buf[rt_dma]
+				.data[i]
+				.image.frm_cnt = _INVALID_FRM_CNT_;
+		}
+		switch (rt_buf_ctrl->module) {
+		case ISP_IRQ_TYPE_INT_CAM_A_ST:
+		case ISP_IRQ_TYPE_INT_CAM_B_ST:
+		case ISP_IRQ_TYPE_INT_CAM_C_ST:
+			if ((pstRTBuf[rt_buf_ctrl->module]
+				     ->ring_buf[_imgo_]
+				     .active == MFALSE) &&
+			    (pstRTBuf[rt_buf_ctrl->module]
+				     ->ring_buf[_rrzo_]
+				     .active == MFALSE)) {
 
-					sof_count[rt_buf_ctrl.module] = 0;
-					g1stSof[rt_buf_ctrl.module] = MTRUE;
-					HwP1Done_cnt[rt_buf_ctrl.module] = 0;
+				sof_count[rt_buf_ctrl->module] = 0;
+				g1stSof[rt_buf_ctrl->module] = MTRUE;
+				HwP1Done_cnt[rt_buf_ctrl->module] = 0;
 
 #if (TSTMP_SUBSAMPLE_INTPL == 1)
 
-					g1stSwP1Done[rt_buf_ctrl.module] =
-						MTRUE;
+				g1stSwP1Done[rt_buf_ctrl->module] =
+					MTRUE;
 
-					gPrevSofTimestp[rt_buf_ctrl.module] = 0;
+				gPrevSofTimestp[rt_buf_ctrl->module] = 0;
 #endif
-					g_ISPIntStatus[rt_buf_ctrl.module]
-						.ispIntErr = 0;
+				g_ISPIntStatus[rt_buf_ctrl->module]
+					.ispIntErr = 0;
 
-					g_ISPIntStatus[rt_buf_ctrl.module]
-						.ispInt5Err = 0;
+				g_ISPIntStatus[rt_buf_ctrl->module]
+					.ispInt5Err = 0;
 
-					g_ISPIntStatus_SMI[rt_buf_ctrl.module]
-						.ispIntErr = 0;
+				g_ISPIntStatus_SMI[rt_buf_ctrl->module]
+					.ispIntErr = 0;
 
-					g_ISPIntStatus_SMI[rt_buf_ctrl.module]
-						.ispInt5Err = 0;
+				g_ISPIntStatus_SMI[rt_buf_ctrl->module]
+					.ispInt5Err = 0;
 
-					pstRTBuf[rt_buf_ctrl.module]->dropCnt =
-						0;
+				pstRTBuf[rt_buf_ctrl->module]->dropCnt =
+					0;
 
-					pstRTBuf[rt_buf_ctrl.module]->state = 0;
-				}
-
-				memset((void *)g_DmaErr_CAM[rt_buf_ctrl.module],
-				       0, sizeof(unsigned int) * _cam_max_);
-
-				break;
-			case ISP_IRQ_TYPE_INT_CAMSV_0_ST:
-			case ISP_IRQ_TYPE_INT_CAMSV_1_ST:
-			case ISP_IRQ_TYPE_INT_CAMSV_2_ST:
-			case ISP_IRQ_TYPE_INT_CAMSV_3_ST:
-			case ISP_IRQ_TYPE_INT_CAMSV_4_ST:
-			case ISP_IRQ_TYPE_INT_CAMSV_5_ST:
-			case ISP_IRQ_TYPE_INT_CAMSV_6_ST:
-			case ISP_IRQ_TYPE_INT_CAMSV_7_ST:
-				if (pstRTBuf[rt_buf_ctrl.module]
-					    ->ring_buf[_camsv_imgo_]
-					    .active == MFALSE) {
-
-					sof_count[rt_buf_ctrl.module] = 0;
-					g1stSof[rt_buf_ctrl.module] = MTRUE;
-					HwP1Done_cnt[rt_buf_ctrl.module] = 0;
-					g_ISPIntStatus[rt_buf_ctrl.module]
-						.ispIntErr = 0;
-
-					g_ISPIntStatus[rt_buf_ctrl.module]
-						.ispInt5Err = 0;
-
-					g_ISPIntStatus_SMI[rt_buf_ctrl.module]
-						.ispIntErr = 0;
-
-					g_ISPIntStatus_SMI[rt_buf_ctrl.module]
-						.ispInt5Err = 0;
-
-					pstRTBuf[rt_buf_ctrl.module]->dropCnt =
-						0;
-
-					pstRTBuf[rt_buf_ctrl.module]->state = 0;
-				}
-
-				break;
-			default:
-				LOG_NOTICE("unsupported module:0x%x\n",
-					   rt_buf_ctrl.module);
-				break;
+				pstRTBuf[rt_buf_ctrl->module]->state = 0;
 			}
 
-			/* spin_unlock_irqrestore( */
-			/*      &(IspInfo.SpinLockIrq[irqT_Lock]), flags); */
+			memset((void *)g_DmaErr_CAM[rt_buf_ctrl->module],
+			       0, sizeof(unsigned int) * _cam_max_);
 
 			break;
-		case ISP_RT_BUF_CTRL_DMA_EN: {
-			unsigned char array[_cam_max_];
-			unsigned int z;
-			unsigned char *pExt;
+		case ISP_IRQ_TYPE_INT_CAMSV_0_ST:
+		case ISP_IRQ_TYPE_INT_CAMSV_1_ST:
+		case ISP_IRQ_TYPE_INT_CAMSV_2_ST:
+		case ISP_IRQ_TYPE_INT_CAMSV_3_ST:
+		case ISP_IRQ_TYPE_INT_CAMSV_4_ST:
+		case ISP_IRQ_TYPE_INT_CAMSV_5_ST:
+		case ISP_IRQ_TYPE_INT_CAMSV_6_ST:
+		case ISP_IRQ_TYPE_INT_CAMSV_7_ST:
+			if (pstRTBuf[rt_buf_ctrl->module]
+				    ->ring_buf[_camsv_imgo_]
+				    .active == MFALSE) {
 
-			if (rt_buf_ctrl.pExtend == NULL) {
-				LOG_NOTICE("NULL pExtend");
-				Ret = -EFAULT;
-				break;
+				sof_count[rt_buf_ctrl->module] = 0;
+				g1stSof[rt_buf_ctrl->module] = MTRUE;
+				HwP1Done_cnt[rt_buf_ctrl->module] = 0;
+				g_ISPIntStatus[rt_buf_ctrl->module]
+					.ispIntErr = 0;
+
+				g_ISPIntStatus[rt_buf_ctrl->module]
+					.ispInt5Err = 0;
+
+				g_ISPIntStatus_SMI[rt_buf_ctrl->module]
+					.ispIntErr = 0;
+
+				g_ISPIntStatus_SMI[rt_buf_ctrl->module]
+					.ispInt5Err = 0;
+
+				pstRTBuf[rt_buf_ctrl->module]->dropCnt =
+					0;
+
+				pstRTBuf[rt_buf_ctrl->module]->state = 0;
 			}
 
-			pExt = (unsigned char *)(rt_buf_ctrl.pExtend);
-	for (z = 0; z < _cam_max_; z++) {
-		if (get_user(array[z], (unsigned char *)pExt) ==
-		0) {
-
-			pstRTBuf[rt_buf_ctrl.module]->ring_buf[z].active =
-			array[z];
-
-					if (IspInfo.DebugMask &
-					    ISP_DBG_BUF_CTRL) {
-						LOG_INF(
-							"[rtbc][DMA_EN]:dma_%d:%d",
-							z, array[z]);
-					}
-				} else {
-					LOG_NOTICE(
-						"[rtbc][DMA_EN]:get_user failed(%d)",
-						z);
-
-					Ret = -EFAULT;
-				}
-				pExt++;
-			}
-		} break;
-		/* Add this to remove build warning. */
-		case ISP_RT_BUF_CTRL_MAX:
-			/* Do nothing. */
+			break;
+		default:
+			LOG_NOTICE("unsupported module:0x%x\n",
+				   rt_buf_ctrl->module);
 			break;
 		}
-	} else {
-		LOG_NOTICE("[rtbc]copy_from_user failed");
-		Ret = -EFAULT;
+
+		/* spin_unlock_irqrestore( */
+		/*      &(IspInfo.SpinLockIrq[irqT_Lock]), flags); */
+
+		break;
+	case ISP_RT_BUF_CTRL_DMA_EN: {
+		unsigned char array[_cam_max_];
+		unsigned int z;
+		unsigned char *pExt;
+
+		if (rt_buf_ctrl->pExtend == NULL) {
+			LOG_NOTICE("NULL pExtend");
+			Ret = -EFAULT;
+			break;
+		}
+
+		pExt = (unsigned char *)(rt_buf_ctrl->pExtend);
+		for (z = 0; z < _cam_max_; z++) {
+			if (get_user(array[z], (unsigned char *)pExt) == 0) {
+
+				pstRTBuf[rt_buf_ctrl->module]->ring_buf[z].active =
+				array[z];
+				if (IspInfo.DebugMask & ISP_DBG_BUF_CTRL)
+					LOG_INF("[rtbc][DMA_EN]:dma_%d:%d", z, array[z]);
+			} else {
+				LOG_NOTICE("[rtbc][DMA_EN]:get_user failed(%d)", z);
+				Ret = -EFAULT;
+			}
+			pExt++;
+		}
+	} break;
+		/* Add this to remove build warning. */
+	case ISP_RT_BUF_CTRL_MAX:
+			/* Do nothing. */
+		break;
 	}
 
 	return Ret;
@@ -3546,6 +3636,7 @@ static int ISP_REGISTER_IRQ_USERKEY(char *userName)
 			if (strcmp((void *)IrqUserKey_UserInfo[i].userName,
 				"DefaultUserNametoAllocMem") != 0) {
 				LOG_INF("userName was not initialized.\n");
+				spin_unlock((spinlock_t *)(&SpinLock_UserKey));
 				return key;
 			}
 
@@ -3554,7 +3645,7 @@ static int ISP_REGISTER_IRQ_USERKEY(char *userName)
 			       sizeof(IrqUserKey_UserInfo[i].userName));
 
 			strncpy((void *)IrqUserKey_UserInfo[i].userName,
-				userName, USERKEY_USERNAME_STR_LEN - 1);
+				userName, USERKEY_STR_LEN - 1);
 
 			IrqUserKey_UserInfo[i].userKey = FirstUnusedIrqUserKey;
 			key = FirstUnusedIrqUserKey;
@@ -3572,19 +3663,26 @@ static int ISP_REGISTER_IRQ_USERKEY(char *userName)
  ******************************************************************************/
 static int ISP_FLUSH_IRQ(struct ISP_WAIT_IRQ_STRUCT *irqinfo)
 {			     /* FIX to avoid build warning */
+	unsigned int dev_node_irqinfo_Type = irqinfo->Type;
 	unsigned long flags; /* old: unsigned int flags; */
+
+	if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+		if ((dev_node_irqinfo_Type >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+			(dev_node_irqinfo_Type <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+			dev_node_irqinfo_Type += CAMSV_SHIFT;
+	}
 
 	if (irqinfo->EventInfo.UserKey != 0)
 		LOG_INF("type(%d)userKey(%d)St_type(%d)St(0x%x)",
-			irqinfo->Type, irqinfo->EventInfo.UserKey,
+			dev_node_irqinfo_Type, irqinfo->EventInfo.UserKey,
 			irqinfo->EventInfo.St_type, irqinfo->EventInfo.Status);
 
 	if (irqinfo->EventInfo.UserKey == 1)
 		LOG_NOTICE("++FLUSH 3a waitirq cnt = %d\n", irq3a_wait_cnt);
 
-	if (irqinfo->Type >= ISP_IRQ_TYPE_AMOUNT ||
-	    irqinfo->Type < 0) {
-		LOG_NOTICE("FLUSH_IRQ: type error(%d)", irqinfo->Type);
+	if (dev_node_irqinfo_Type >= ISP_IRQ_TYPE_AMOUNT ||
+	    dev_node_irqinfo_Type < 0) {
+		LOG_NOTICE("FLUSH_IRQ: type error(%d)", dev_node_irqinfo_Type);
 		return -EFAULT;
 	}
 
@@ -3603,52 +3701,52 @@ static int ISP_FLUSH_IRQ(struct ISP_WAIT_IRQ_STRUCT *irqinfo)
 	}
 
 	/* 1. enable signal */
-	spin_lock_irqsave(&(IspInfo.SpinLockIrq[irqinfo->Type]), flags);
-	IspInfo.IrqInfo.Status[irqinfo->Type][irqinfo->EventInfo.St_type]
+	spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_irqinfo_Type]), flags);
+	IspInfo.IrqInfo.Status[dev_node_irqinfo_Type][irqinfo->EventInfo.St_type]
 			      [irqinfo->EventInfo.UserKey] |=
 		irqinfo->EventInfo.Status;
 
 	/* 1.2. For camsv FBC issue, enq may wait next SOF during */
 	/* camsviopipe stop(another thread) */
 	/* append camsv SOF in flush IRQ to wake up camsv enq thread */
-	if (irqinfo->Type >= ISP_IRQ_TYPE_INT_CAMSV_START_ST &&
-	    irqinfo->Type <= ISP_IRQ_TYPE_INT_CAMSV_END_ST) {
+	if (dev_node_irqinfo_Type >= ISP_IRQ_TYPE_INT_CAMSV_START_ST &&
+	    dev_node_irqinfo_Type <= ISP_IRQ_TYPE_INT_CAMSV_END_ST) {
 		if (irqinfo->EventInfo.St_type == SIGNAL_INT) {
 			if (irqinfo->EventInfo.Status == SV_SW_PASS1_DON_ST)
 				IspInfo.IrqInfo
-					.Status[irqinfo->Type]
+					.Status[dev_node_irqinfo_Type]
 					       [irqinfo->EventInfo.St_type]
 					       [irqinfo->EventInfo.UserKey] |=
 					SV_SOF_INT_ST;
 		}
 	}
 
-	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[irqinfo->Type]), flags);
+	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[dev_node_irqinfo_Type]), flags);
 
 	/* 2. force to wake up the user that are waiting for that signal */
-	if (ISP_CheckUseCamWaitQ(irqinfo->Type, irqinfo->EventInfo.St_type,
+	if (ISP_CheckUseCamWaitQ(dev_node_irqinfo_Type, irqinfo->EventInfo.St_type,
 				 irqinfo->EventInfo.Status)) {
 		wake_up_interruptible(
 			&IspInfo.WaitQHeadCam
-				 [ISP_GetWaitQCamIndex(irqinfo->Type)]
+				 [ISP_GetWaitQCamIndex(dev_node_irqinfo_Type)]
 				 [ISP_GetWaitQCamIrqIndex(
 					 irqinfo->EventInfo.St_type,
 					 irqinfo->EventInfo.Status)]);
-	} else if (ISP_CheckUseCamsvWaitQ(irqinfo->Type,
+	} else if (ISP_CheckUseCamsvWaitQ(dev_node_irqinfo_Type,
 					  irqinfo->EventInfo.St_type,
 					  irqinfo->EventInfo.Status)) {
 		wake_up_interruptible(
 			&IspInfo.WaitQHeadCamsv
-				 [ISP_GetWaitQCamsvIndex(irqinfo->Type)]
+				 [ISP_GetWaitQCamsvIndex(dev_node_irqinfo_Type)]
 				 [ISP_GetWaitQCamsvIrqIndex(
 					 irqinfo->EventInfo.St_type,
 					 irqinfo->EventInfo.Status)]);
 
 		wake_up_interruptible(
 			&IspInfo.WaitQHeadCamsv[ISP_GetWaitQCamsvIndex(
-				irqinfo->Type)][ISP_WAITQ_HEAD_IRQ_SV_SOF]);
+				dev_node_irqinfo_Type)][ISP_WAITQ_HEAD_IRQ_SV_SOF]);
 	} else {
-		wake_up_interruptible(&IspInfo.WaitQueueHead[irqinfo->Type]);
+		wake_up_interruptible(&IspInfo.WaitQueueHead[dev_node_irqinfo_Type]);
 	}
 
 	if (irqinfo->EventInfo.UserKey == 1)
@@ -3662,21 +3760,33 @@ static int ISP_FLUSH_IRQ(struct ISP_WAIT_IRQ_STRUCT *irqinfo)
  ******************************************************************************/
 static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 {
-	int Ret = 0, Timeout = WaitIrq->EventInfo.Timeout;
 	/* FIX to avoid build warning */
 	unsigned long flags; /* old: unsigned int flags; */
-	unsigned int irqStatus;
+	int Ret = 0, Timeout = WaitIrq->EventInfo.Timeout;
+	unsigned int irqStatus, dev_node_WaitIrq_Type;
 
 	int idx = my_get_pow_idx(WaitIrq->EventInfo.Status);
 	struct timespec64 time_getrequest;
 	struct timespec64 time_ready2return;
-	bool freeze_passbysigcnt = false;
+
+	if ((idx > 31) || (idx < 0)) {
+		LOG_NOTICE("Error: Invalid idx(%d),Status(0x%x)\n",
+			idx, WaitIrq->EventInfo.Status);
+		return -EFAULT;
+	}
 
 	ktime_get_ts64(&time_getrequest);
 
-	if (WaitIrq->Type >= ISP_IRQ_TYPE_AMOUNT ||
-	    WaitIrq->Type < 0) {
-		LOG_NOTICE("WaitIrq: type error(%d)", WaitIrq->Type);
+	dev_node_WaitIrq_Type = WaitIrq->Type;
+
+	if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+		if ((dev_node_WaitIrq_Type >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+			(dev_node_WaitIrq_Type <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+			dev_node_WaitIrq_Type += CAMSV_SHIFT;
+	}
+	if (dev_node_WaitIrq_Type >= ISP_IRQ_TYPE_AMOUNT ||
+	    dev_node_WaitIrq_Type < 0) {
+		LOG_NOTICE("WaitIrq: type error(%d)", dev_node_WaitIrq_Type);
 		return -EFAULT;
 	}
 
@@ -3698,13 +3808,13 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 	if (IspInfo.DebugMask & ISP_DBG_INT) {
 		if (WaitIrq->EventInfo.Status &
 		    IspInfo.IrqInfo
-			    .Mask[WaitIrq->Type][WaitIrq->EventInfo.St_type]) {
+			    .Mask[dev_node_WaitIrq_Type][WaitIrq->EventInfo.St_type]) {
 
 			if (WaitIrq->EventInfo.UserKey > 0) {
 				LOG_DBG(
 					"+WaitIrq Clear(%d), Type(%d), Status(0x%08X), Timeout(%d/%d),user(%d)\n",
 					WaitIrq->EventInfo.Clear,
-					WaitIrq->Type,
+					dev_node_WaitIrq_Type,
 					WaitIrq->EventInfo.Status,
 					Timeout, WaitIrq->EventInfo.Timeout,
 					WaitIrq->EventInfo.UserKey);
@@ -3715,26 +3825,26 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 
 	/* 1. wait type update */
 	if (WaitIrq->EventInfo.Clear == ISP_IRQ_CLEAR_STATUS) {
-		spin_lock_irqsave(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+		spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 		IspInfo.IrqInfo
-			.Status[WaitIrq->Type][WaitIrq->EventInfo.St_type]
+			.Status[dev_node_WaitIrq_Type][WaitIrq->EventInfo.St_type]
 			       [WaitIrq->EventInfo.UserKey] &=
 			(~WaitIrq->EventInfo.Status);
 
-		spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[WaitIrq->Type]),
+		spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]),
 				       flags);
 
 		return Ret;
 	}
 	{
-		spin_lock_irqsave(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+		spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 		if (WaitIrq->EventInfo.Status &
-		    IspInfo.IrqInfo.MarkedFlag[WaitIrq->Type]
+		    IspInfo.IrqInfo.MarkedFlag[dev_node_WaitIrq_Type]
 					      [WaitIrq->EventInfo.St_type]
 					      [WaitIrq->EventInfo.UserKey]) {
 
 			spin_unlock_irqrestore(
-				&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+				&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 			/* force to be non_clear wait if marked before, */
 			/* and check the request wait timing */
@@ -3763,67 +3873,63 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 			/* Sig                                            Sig */
 			/*  */
 
-			freeze_passbysigcnt = !(ISP_GetIRQState(
-				WaitIrq->Type, WaitIrq->EventInfo.St_type,
-				WaitIrq->EventInfo.UserKey,
-				WaitIrq->EventInfo.Status));
 		} else {
 			spin_unlock_irqrestore(
-				&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+				&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 			if (WaitIrq->EventInfo.Clear == ISP_IRQ_CLEAR_WAIT) {
 				spin_lock_irqsave(
-					&(IspInfo.SpinLockIrq[WaitIrq->Type]),
+					&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]),
 					flags);
 
 				if (IspInfo.IrqInfo.Status
-					    [WaitIrq->Type]
+					    [dev_node_WaitIrq_Type]
 					    [WaitIrq->EventInfo.St_type]
 					    [WaitIrq->EventInfo.UserKey] &
 				    WaitIrq->EventInfo.Status) {
 
 					IspInfo.IrqInfo.Status
-						[WaitIrq->Type]
+						[dev_node_WaitIrq_Type]
 						[WaitIrq->EventInfo.St_type]
 						[WaitIrq->EventInfo.UserKey] &=
 						(~WaitIrq->EventInfo.Status);
 				}
 
 				spin_unlock_irqrestore(
-					&(IspInfo.SpinLockIrq[WaitIrq->Type]),
+					&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]),
 					flags);
 
 			} else if (WaitIrq->EventInfo.Clear ==
 				   ISP_IRQ_CLEAR_ALL) {
 
 				spin_lock_irqsave(
-					&(IspInfo.SpinLockIrq[WaitIrq->Type]),
+					&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]),
 					flags);
 
 				IspInfo.IrqInfo
-					.Status[WaitIrq->Type]
+					.Status[dev_node_WaitIrq_Type]
 					       [WaitIrq->EventInfo.St_type]
 					       [WaitIrq->EventInfo.UserKey] = 0;
 
 				spin_unlock_irqrestore(
-					&(IspInfo.SpinLockIrq[WaitIrq->Type]),
+					&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]),
 					flags);
 			}
 		}
 	}
 
 	/* Store irqinfo status in here to redeuce time of spin_lock_irqsave */
-	spin_lock_irqsave(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+	spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 	irqStatus = IspInfo.IrqInfo
-			    .Status[WaitIrq->Type][WaitIrq->EventInfo.St_type]
+			    .Status[dev_node_WaitIrq_Type][WaitIrq->EventInfo.St_type]
 				   [WaitIrq->EventInfo.UserKey];
 
-	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 	if (WaitIrq->EventInfo.Clear == ISP_IRQ_CLEAR_NONE) {
 		if (IspInfo.IrqInfo
-			    .Status[WaitIrq->Type][WaitIrq->EventInfo.St_type]
+			    .Status[dev_node_WaitIrq_Type][WaitIrq->EventInfo.St_type]
 				   [WaitIrq->EventInfo.UserKey] &
 		    WaitIrq->EventInfo.Status) {
 #ifdef ENABLE_WAITIRQ_LOG
@@ -3831,7 +3937,7 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 				"Already have irq!!!: WaitIrq Timeout(%d) Clear(%d), Type(%d), StType(%d)",
 				", IrqStatus(0x%08X), WaitStatus(0x%08X), Timeout(%d), userKey(%d)\n",
 				WaitIrq->EventInfo.Timeout,
-				WaitIrq->EventInfo.Clear, WaitIrq->Type,
+				WaitIrq->EventInfo.Clear, dev_node_WaitIrq_Type,
 				WaitIrq->EventInfo.St_type, irqStatus,
 				WaitIrq->EventInfo.Status,
 				WaitIrq->EventInfo.Timeout,
@@ -3844,7 +3950,7 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 	LOG_INF(
 		"before wait: Clear(%d) Type(%d) StType(%d) Sts(0x%08X) WaitSts(0x%08X) Timeout(%d) userKey(%d)\n",
 		WaitIrq->EventInfo.Clear,
-		WaitIrq->Type,
+		dev_node_WaitIrq_Type,
 		WaitIrq->EventInfo.St_type,
 		irqStatus,
 		WaitIrq->EventInfo.Status,
@@ -3854,11 +3960,11 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 
 	if (WaitIrq->EventInfo.UserKey == 1) {
 		irq3a_wait_cnt++;
-		if (irq3a_print_vf_off[WaitIrq->Type]) {
+		if (irq3a_print_vf_off[dev_node_WaitIrq_Type]) {
 			LOG_NOTICE(
 			"VF off IRQ 3A  irq3a_wait_cnt++ =%d Clear(%d) Type(%d) StType(%d) Status(0x%08X) WaitStatus(0x%08X) Timeout(%d) key(%d)\n",
 			irq3a_wait_cnt,
-			WaitIrq->EventInfo.Clear, WaitIrq->Type,
+			WaitIrq->EventInfo.Clear, dev_node_WaitIrq_Type,
 			WaitIrq->EventInfo.St_type, irqStatus,
 			WaitIrq->EventInfo.Status, WaitIrq->EventInfo.Timeout,
 			WaitIrq->EventInfo.UserKey);
@@ -3866,37 +3972,37 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 	}
 
 	/* 2. start to wait signal */
-	if (ISP_CheckUseCamWaitQ(WaitIrq->Type, WaitIrq->EventInfo.St_type,
+	if (ISP_CheckUseCamWaitQ(dev_node_WaitIrq_Type, WaitIrq->EventInfo.St_type,
 				 WaitIrq->EventInfo.Status)) {
 		Timeout = wait_event_interruptible_timeout(
 			IspInfo.WaitQHeadCam[ISP_GetWaitQCamIndex(
-				WaitIrq->Type)]
+				dev_node_WaitIrq_Type)]
 					    [ISP_GetWaitQCamIrqIndex(
 						    WaitIrq->EventInfo.St_type,
 						    WaitIrq->EventInfo.Status)],
-			ISP_GetIRQState(WaitIrq->Type,
+			ISP_GetIRQState(dev_node_WaitIrq_Type,
 					WaitIrq->EventInfo.St_type,
 					WaitIrq->EventInfo.UserKey,
 					WaitIrq->EventInfo.Status),
 			ISP_MsToJiffies(WaitIrq->EventInfo.Timeout));
-	} else if (ISP_CheckUseCamsvWaitQ(WaitIrq->Type,
+	} else if (ISP_CheckUseCamsvWaitQ(dev_node_WaitIrq_Type,
 					  WaitIrq->EventInfo.St_type,
 					  WaitIrq->EventInfo.Status)) {
 		Timeout = wait_event_interruptible_timeout(
 			IspInfo.WaitQHeadCamsv
-				[ISP_GetWaitQCamsvIndex(WaitIrq->Type)]
+				[ISP_GetWaitQCamsvIndex(dev_node_WaitIrq_Type)]
 				[ISP_GetWaitQCamsvIrqIndex(
 					WaitIrq->EventInfo.St_type,
 					WaitIrq->EventInfo.Status)],
-			ISP_GetIRQState(WaitIrq->Type,
+			ISP_GetIRQState(dev_node_WaitIrq_Type,
 					WaitIrq->EventInfo.St_type,
 					WaitIrq->EventInfo.UserKey,
 					WaitIrq->EventInfo.Status),
 			ISP_MsToJiffies(WaitIrq->EventInfo.Timeout));
 	} else {
 		Timeout = wait_event_interruptible_timeout(
-			IspInfo.WaitQueueHead[WaitIrq->Type],
-			ISP_GetIRQState(WaitIrq->Type,
+			IspInfo.WaitQueueHead[dev_node_WaitIrq_Type],
+			ISP_GetIRQState(dev_node_WaitIrq_Type,
 					WaitIrq->EventInfo.St_type,
 					WaitIrq->EventInfo.UserKey,
 					WaitIrq->EventInfo.Status),
@@ -3905,11 +4011,11 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 
 	if (WaitIrq->EventInfo.UserKey == 1) {
 		irq3a_wait_cnt--;
-		if (irq3a_print_vf_off[WaitIrq->Type]) {
+		if (irq3a_print_vf_off[dev_node_WaitIrq_Type]) {
 			LOG_NOTICE(
 			"VF off IRQ 3A  irq3a_wait_cnt-- =%d Clear(%d) Type(%d) StType(%d) Status(0x%08X) WaitStatus(0x%08X) Timeout(%d) key(%d)\n",
 			irq3a_wait_cnt,
-			WaitIrq->EventInfo.Clear, WaitIrq->Type,
+			WaitIrq->EventInfo.Clear, dev_node_WaitIrq_Type,
 			WaitIrq->EventInfo.St_type, irqStatus,
 			WaitIrq->EventInfo.Status, WaitIrq->EventInfo.Timeout,
 			WaitIrq->EventInfo.UserKey);
@@ -3917,13 +4023,13 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 	}
 	/* check if user is interrupted by system signal */
 	if ((Timeout != 0) &&
-	    (!ISP_GetIRQState(WaitIrq->Type, WaitIrq->EventInfo.St_type,
+	    (!ISP_GetIRQState(dev_node_WaitIrq_Type, WaitIrq->EventInfo.St_type,
 			      WaitIrq->EventInfo.UserKey,
 			      WaitIrq->EventInfo.Status))) {
 
 		LOG_INF(
 			"interrupted by system signal,return value(%d),irq Type/User/Sts(0x%x/%d/0x%x)\n",
-			Timeout, WaitIrq->Type,
+			Timeout, dev_node_WaitIrq_Type,
 			WaitIrq->EventInfo.UserKey,
 			WaitIrq->EventInfo.Status);
 
@@ -3934,18 +4040,18 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 	if (Timeout == 0) {
 		/* Store irqinfo status in here to */
 		/* redeuce time of spin_lock_irqsave */
-		spin_lock_irqsave(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+		spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
-		irqStatus = IspInfo.IrqInfo.Status[WaitIrq->Type]
+		irqStatus = IspInfo.IrqInfo.Status[dev_node_WaitIrq_Type]
 						  [WaitIrq->EventInfo.St_type]
 						  [WaitIrq->EventInfo.UserKey];
 
-		spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[WaitIrq->Type]),
+		spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]),
 				       flags);
 
 		LOG_NOTICE(
 			"ERRRR WaitIrq Clear(%d) Type(%d) StType(%d) Status(0x%08X) WaitStatus(0x%08X) Timeout(%d) key(%d)\n",
-			WaitIrq->EventInfo.Clear, WaitIrq->Type,
+			WaitIrq->EventInfo.Clear, dev_node_WaitIrq_Type,
 			WaitIrq->EventInfo.St_type, irqStatus,
 			WaitIrq->EventInfo.Status, WaitIrq->EventInfo.Timeout,
 			WaitIrq->EventInfo.UserKey);
@@ -3957,19 +4063,19 @@ static int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 	else {
 		/* Store irqinfo status in here to   */
 		/* redeuce time of spin_lock_irqsave */
-		spin_lock_irqsave(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+		spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
-		irqStatus = IspInfo.IrqInfo.Status[WaitIrq->Type]
+		irqStatus = IspInfo.IrqInfo.Status[dev_node_WaitIrq_Type]
 						  [WaitIrq->EventInfo.St_type]
 						  [WaitIrq->EventInfo.UserKey];
 
-		spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[WaitIrq->Type]),
+		spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]),
 				       flags);
 
 		LOG_INF(
 			"Done WaitIrq Clear(%d) Type(%d) StType(%d) Status(0x%08X) WaitStatus(0x%08X) Timeout(%d) key(%d)\n",
 			WaitIrq->EventInfo.Clear,
-			WaitIrq->Type,
+			dev_node_WaitIrq_Type,
 			WaitIrq->EventInfo.St_type,
 			irqStatus,
 			WaitIrq->EventInfo.Status,
@@ -3983,40 +4089,40 @@ NON_CLEAR_WAIT:
 	/*    that would be return to user */
 	ktime_get_ts64(&time_ready2return);
 
-	spin_lock_irqsave(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+	spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 	/* clear the status if someone get the irq */
-	IspInfo.IrqInfo.Status[WaitIrq->Type][WaitIrq->EventInfo.St_type]
+	IspInfo.IrqInfo.Status[dev_node_WaitIrq_Type][WaitIrq->EventInfo.St_type]
 			      [WaitIrq->EventInfo.UserKey] &=
 		(~WaitIrq->EventInfo.Status);
 
-	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 EXIT:
 	/* 4. clear mark flag / reset marked time /  */
 	/*    reset time related infor and passedby signal count */
-	spin_lock_irqsave(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+	spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 	if (WaitIrq->EventInfo.Status &
 	    IspInfo.IrqInfo
-		    .MarkedFlag[WaitIrq->Type][WaitIrq->EventInfo.St_type]
+		    .MarkedFlag[dev_node_WaitIrq_Type][WaitIrq->EventInfo.St_type]
 			       [WaitIrq->EventInfo.UserKey]) {
 
 		IspInfo.IrqInfo
-			.MarkedFlag[WaitIrq->Type][WaitIrq->EventInfo.St_type]
+			.MarkedFlag[dev_node_WaitIrq_Type][WaitIrq->EventInfo.St_type]
 				   [WaitIrq->EventInfo.UserKey] &=
 			(~WaitIrq->EventInfo.Status);
 
-		IspInfo.IrqInfo.MarkedTime_usec[WaitIrq->Type][idx]
+		IspInfo.IrqInfo.MarkedTime_usec[dev_node_WaitIrq_Type][idx]
 					       [WaitIrq->EventInfo.UserKey] = 0;
 
-		IspInfo.IrqInfo.MarkedTime_sec[WaitIrq->Type][idx]
+		IspInfo.IrqInfo.MarkedTime_sec[dev_node_WaitIrq_Type][idx]
 					      [WaitIrq->EventInfo.UserKey] = 0;
 
-		IspInfo.IrqInfo.PassedBySigCnt[WaitIrq->Type][idx]
+		IspInfo.IrqInfo.PassedBySigCnt[dev_node_WaitIrq_Type][idx]
 					      [WaitIrq->EventInfo.UserKey] = 0;
 	}
-	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[WaitIrq->Type]), flags);
+	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[dev_node_WaitIrq_Type]), flags);
 
 	return Ret;
 }
@@ -4024,7 +4130,7 @@ EXIT:
 /*******************************************************************************
  *
  ******************************************************************************/
-static inline void ISP_StopHW(int module)
+static inline void ISP_StopHW(unsigned int module)
 {
 	unsigned int regTGSt = 0, loopCnt = 3;
 	int ret = 0;
@@ -4035,6 +4141,11 @@ static inline void ISP_StopHW(int module)
 	//3ms * (CAM_A~C + CAMSV0~7) = 33ms(if all timeout)
 	unsigned long long timeoutMsRst = 3000000; /*3ms */
 	char moduleName[128];
+
+	if (IS_2RAW_PLATFORM(g_platform_id)) {
+		if (module == ISP_CAM_C_IDX)
+			return;
+	}
 
 	/* wait TG idle */
 	switch (module) {
@@ -4051,8 +4162,8 @@ static inline void ISP_StopHW(int module)
 		waitirq.Type = ISP_IRQ_TYPE_INT_CAM_C_ST;
 		break;
 	default:
-		strncpy(moduleName, "CAMC", 5);
-		goto RESET;
+		LOG_NOTICE("Unknown module(0x%x)\n", module);
+		return;
 	}
 	waitirq.EventInfo.Clear = ISP_IRQ_CLEAR_WAIT;
 	waitirq.EventInfo.Status = VS_INT_ST;
@@ -4110,7 +4221,6 @@ static inline void ISP_StopHW(int module)
 		}
 	}
 
-RESET:
 	LOG_INF("%s: reset\n", moduleName);
 	/* timer */
 	time = ktime_get();
@@ -4164,11 +4274,10 @@ RESET:
 				(unsigned int)ISP_RD32(CAMSYS_REG_CG_SET),
 				(unsigned int)ISP_RD32(CAMSYS_REG_CG_CLR));
 			}
+
 			//dump smi for debugging
-#if IS_ENABLED(CONFIG_MTK_SMI_EXT)
-			if (smi_debug_bus_hang_detect(false, "camera_isp") != 0)
-				LOG_NOTICE("ERR:smi_debug_bus_hang_detect");
-#endif
+			mtk_smi_dbg_hang_detect("camera_isp:StopHW");
+
 			break;
 		}
 		//add "regTGSt == 0" for workaround
@@ -4190,7 +4299,7 @@ RESET:
 /*******************************************************************************
  *
  ******************************************************************************/
-static inline void ISP_StopSVHW(int module)
+static inline void ISP_StopSVHW(unsigned int module)
 {
 	unsigned int regTGSt = 0, loopCnt = 3;
 	int ret = 0;
@@ -4236,9 +4345,8 @@ static inline void ISP_StopSVHW(int module)
 		waitirq.Type = ISP_IRQ_TYPE_INT_CAMSV_7_ST;
 		break;
 	default:
-		strncpy(moduleName, "CAMSV7", 7);
-		waitirq.Type = ISP_IRQ_TYPE_INT_CAMSV_7_ST;
-		break;
+		LOG_NOTICE("Unknown camsv module(0x%x)\n", module);
+		return;
 	}
 	waitirq.EventInfo.Clear = ISP_IRQ_CLEAR_WAIT;
 	waitirq.EventInfo.Status = VS_INT_ST;
@@ -4357,7 +4465,6 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 	unsigned long flags; /* old: unsigned int flags; */
 	int userKey = -1;
 	struct ISP_REGISTER_USERKEY_STRUCT RegUserKey;
-	int i;
 
 	/*  */
 	if (pFile->private_data == NULL) {
@@ -4423,21 +4530,32 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			LOG_NOTICE("get irq from user fail\n");
 			Ret = -EFAULT;
 		} else {
+			unsigned int dev_node_irq = DebugFlag[0];
 
-			if (DebugFlag[0] < ISP_IRQ_TYPE_INT_CAM_A_ST ||
-			    DebugFlag[0] > ISP_IRQ_TYPE_INT_CAMSV_END_ST) {
-				LOG_NOTICE("err TG(0x%x)\n", DebugFlag[0]);
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_irq >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+					(dev_node_irq <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+					dev_node_irq += CAMSV_SHIFT;
+			}
+			if (dev_node_irq >= (ISP_IRQ_TYPE_AMOUNT)) {
+				LOG_NOTICE("module error(%d)\n", dev_node_irq);
+				Ret = -EFAULT;
+				break;
+			}
+			if (dev_node_irq < ISP_IRQ_TYPE_INT_CAM_A_ST ||
+				dev_node_irq > ISP_IRQ_TYPE_INT_CAMSV_END_ST) {
+				LOG_NOTICE("err TG(0x%x)\n", dev_node_irq);
 				Ret = -EFAULT;
 				break;
 			}
 
-			spin_lock_irqsave(&(IspInfo.SpinLockIrq[DebugFlag[0]]),
+			spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_irq]),
 					  flags);
 
-			DebugFlag[1] = FrameStatus[DebugFlag[0]];
+			DebugFlag[1] = FrameStatus[dev_node_irq];
 
 			spin_unlock_irqrestore(
-				&(IspInfo.SpinLockIrq[DebugFlag[0]]), flags);
+				&(IspInfo.SpinLockIrq[dev_node_irq]), flags);
 
 			if (copy_to_user((void *)Param, &DebugFlag[1],
 					 sizeof(unsigned int)) != 0) {
@@ -4448,13 +4566,37 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 		}
 		break;
 	case ISP_GET_INT_ERR:
-		if (copy_to_user((void *)Param, (void *)g_ISPIntStatus,
-				 sizeof(struct ISP_RAW_INT_STATUS) *
-					 ISP_IRQ_TYPE_AMOUNT) != 0) {
-			LOG_NOTICE("get int err fail\n");
+		/* judge the platform to avoid buffer index overflow */
+		if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+			if (copy_to_user((void *)Param, (void *)g_ISPIntStatus,
+				sizeof(struct ISP_RAW_INT_STATUS) *
+				ISP_IRQ_TYPE_INT_CAMSV_START_ST) != 0) {
+				LOG_NOTICE("get int err fail\n");
+			} else {
+				memset((void *)g_ISPIntStatus, 0,
+					sizeof(g_ISPIntStatus));
+			}
+			if (copy_to_user((void *)((struct ISP_RAW_INT_STATUS *)Param
+				+ ISP_IRQ_TYPE_INT_CAMSV_START_ST),
+				(void *)((struct ISP_RAW_INT_STATUS *)g_ISPIntStatus
+				+ ISP_IRQ_TYPE_INT_CAMSV_2_ST),
+				sizeof(struct ISP_RAW_INT_STATUS) *
+				(ISP_IRQ_TYPE_INT_CAMSV_END_ST -
+				ISP_IRQ_TYPE_INT_CAMSV_1_ST)) != 0) {
+				LOG_NOTICE("get int err fail\n");
+			} else {
+				memset((void *)g_ISPIntStatus, 0,
+					sizeof(g_ISPIntStatus));
+			}
 		} else {
-			memset((void *)g_ISPIntStatus, 0,
-			       sizeof(g_ISPIntStatus));
+			if (copy_to_user((void *)Param, (void *)g_ISPIntStatus,
+				sizeof(struct ISP_RAW_INT_STATUS) *
+					ISP_IRQ_TYPE_AMOUNT) != 0) {
+				LOG_NOTICE("get int err fail\n");
+			} else {
+				memset((void *)g_ISPIntStatus, 0,
+					sizeof(g_ISPIntStatus));
+			}
 		}
 		break;
 	case ISP_GET_DMA_ERR:
@@ -4464,13 +4606,20 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			LOG_NOTICE("get module fail\n");
 			Ret = -EFAULT;
 		} else {
-			if (DebugFlag[0] >= (ISP_IRQ_TYPE_AMOUNT)) {
-				LOG_NOTICE("module error(%d)\n", DebugFlag[0]);
+			unsigned int dev_node_irq = DebugFlag[0];
+
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_irq >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+					(dev_node_irq <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+					dev_node_irq += CAMSV_SHIFT;
+			}
+			if (dev_node_irq >= (ISP_IRQ_TYPE_AMOUNT)) {
+				LOG_NOTICE("module error(%d)\n", dev_node_irq);
 				Ret = -EFAULT;
 				break;
 			}
 			if (copy_to_user((void *)Param,
-					 &g_DmaErr_CAM[DebugFlag[0]],
+					 &g_DmaErr_CAM[dev_node_irq],
 					 sizeof(unsigned int) * _cam_max_) != 0)
 				LOG_NOTICE("get dma_err fail\n");
 		}
@@ -4481,16 +4630,23 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			LOG_NOTICE("get cur sof from user fail\n");
 			Ret = -EFAULT;
 		} else {
-			if (DebugFlag[0] < ISP_IRQ_TYPE_INT_CAM_A_ST ||
-			    DebugFlag[0] >= ISP_IRQ_TYPE_AMOUNT) {
+			unsigned int dev_node_irqinfo_Type = DebugFlag[0];
+
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_irqinfo_Type >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+					(dev_node_irqinfo_Type <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+					dev_node_irqinfo_Type += CAMSV_SHIFT;
+			}
+			if (dev_node_irqinfo_Type < ISP_IRQ_TYPE_INT_CAM_A_ST ||
+			    dev_node_irqinfo_Type >= ISP_IRQ_TYPE_AMOUNT) {
 
 				LOG_NOTICE("cursof: error type(%d)\n",
-					   DebugFlag[0]);
+					  dev_node_irqinfo_Type);
 
 				Ret = -EFAULT;
 				break;
 			}
-			DebugFlag[1] = sof_count[DebugFlag[0]];
+			DebugFlag[1] = sof_count[dev_node_irqinfo_Type];
 		}
 		if (copy_to_user((void *)Param, &DebugFlag[1],
 				 sizeof(unsigned int)) != 0) {
@@ -4504,20 +4660,27 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			LOG_NOTICE("get hwmodule from user fail\n");
 			Ret = -EFAULT;
 		} else {
-			if ((module >= ISP_DEV_NODE_NUM) ||
-				(module < ISP_CAM_A_IDX)) {
+			unsigned int dev_node_module = module;
+
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_module >= ISP_CAMSV_START_IDX) &&
+					(dev_node_module <= ISP_CAMSV_END_IDX))
+					dev_node_module += CAMSV_SHIFT;
+			}
+			if ((dev_node_module >= ISP_DEV_NODE_NUM) ||
+				(dev_node_module < ISP_CAM_A_IDX)) {
 				LOG_NOTICE(
 				"ISP_RESET_BY_HWMODULE module is invalid\n");
 				Ret = -EFAULT;
 				break;
 			}
 			spin_lock(&(IspInfo.SpinLockClock));
-			if (G_u4EnableClockCount[module] != 0) {
+			if (G_u4EnableClockCount[dev_node_module] != 0) {
 				spin_unlock(&(IspInfo.SpinLockClock));
-				ISP_Reset(module);
+				ISP_Reset(dev_node_module);
 			} else {
 				spin_unlock(&(IspInfo.SpinLockClock));
-				LOG_NOTICE("module is power off(%d)\n", module);
+				LOG_NOTICE("module is power off(%d)\n", dev_node_module);
 			}
 		}
 		break;
@@ -4593,12 +4756,20 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 	case ISP_CLEAR_IRQ: {
 		if (copy_from_user(&ClearIrq, (void *)Param,
 				   sizeof(struct ISP_CLEAR_IRQ_STRUCT)) == 0) {
-			LOG_DBG("ISP_CLEAR_IRQ Type(%d)\n", ClearIrq.Type);
 
-			if ((ClearIrq.Type >= ISP_IRQ_TYPE_AMOUNT) ||
-			    (ClearIrq.Type < 0)) {
+			unsigned int dev_node_irq = ClearIrq.Type;
+
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_irq >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+					(dev_node_irq <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+					dev_node_irq += CAMSV_SHIFT;
+			}
+
+			LOG_DBG("ISP_CLEAR_IRQ Type(%d)\n", dev_node_irq);
+			if ((dev_node_irq >= ISP_IRQ_TYPE_AMOUNT) ||
+			    (dev_node_irq < 0)) {
 				Ret = -EFAULT;
-				LOG_NOTICE("invalid type(%d)\n", ClearIrq.Type);
+				LOG_NOTICE("invalid type(%d)\n", dev_node_irq);
 				goto EXIT;
 			}
 
@@ -4623,26 +4794,26 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				Ret = -EFAULT;
 				goto EXIT;
 			}
-			/*avoid line over 120 char per line */
-			i = ClearIrq.EventInfo.UserKey;
 
 			LOG_DBG(
 			"ISP_CLEAR_IRQ:Type(%d),Status(0x%x),st_status(%d),IrqStatus(0x%x)\n",
-			ClearIrq.Type,
+			dev_node_irq,
 			ClearIrq.EventInfo.Status,
 			ClearIrq.EventInfo.St_type,
-	IspInfo.IrqInfo.Status[ClearIrq.Type][ClearIrq.EventInfo.St_type][i]);
+			IspInfo.IrqInfo.Status[dev_node_irq]
+						[ClearIrq.EventInfo.St_type]
+						[ClearIrq.EventInfo.UserKey]);
 
-			spin_lock_irqsave(&(IspInfo.SpinLockIrq[ClearIrq.Type]),
+			spin_lock_irqsave(&(IspInfo.SpinLockIrq[dev_node_irq]),
 					  flags);
 
-			IspInfo.IrqInfo.Status[ClearIrq.Type]
+			IspInfo.IrqInfo.Status[dev_node_irq]
 					      [ClearIrq.EventInfo.St_type]
 					      [ClearIrq.EventInfo.UserKey] &=
 				(~ClearIrq.EventInfo.Status);
 
 			spin_unlock_irqrestore(
-				&(IspInfo.SpinLockIrq[ClearIrq.Type]), flags);
+				&(IspInfo.SpinLockIrq[dev_node_irq]), flags);
 		} else {
 			LOG_NOTICE("copy_from_user failed\n");
 			Ret = -EFAULT;
@@ -4721,27 +4892,48 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			Ret = -EFAULT;
 		}
 		break;
-	case ISP_BUFFER_CTRL:
-		Ret = ISP_Buf_CTRL_FUNC(Param);
+	case ISP_BUFFER_CTRL: {
+		struct ISP_BUFFER_CTRL_STRUCT rt_buf_ctrl;
+
+		if (copy_from_user(&rt_buf_ctrl, (void __user *)Param,
+			   sizeof(struct ISP_BUFFER_CTRL_STRUCT)) == 0) {
+			Ret = ISP_Buf_CTRL_FUNC(&rt_buf_ctrl);
+			if (Ret < 0)
+				LOG_NOTICE("ISP_Buf_CTRL_FUNC update failed\n");
+
+		} else {
+			LOG_NOTICE("copy_from_user failed\n");
+			Ret = -EFAULT;
+		}
+	}
 		break;
 	case ISP_VF_LOG:
 		if (copy_from_user(DebugFlag, (void *)Param,
 				   sizeof(unsigned int) * 2) == 0) {
-
 			unsigned int vf, module = ISP_IRQ_TYPE_INT_CAM_A_ST;
 			unsigned int cam_dmao = 0;
+			unsigned int dev_node_idx = DebugFlag[1];
 
-			if (DebugFlag[1] < ISP_CAMSYS_CONFIG_IDX ||
-			    DebugFlag[1] > ISP_CAMSV7_IDX) {
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id) &&
+				(dev_node_idx >= ISP_CAMSV_START_IDX) &&
+				(dev_node_idx <= ISP_CAMSV_END_IDX)) {
 
-				LOG_NOTICE("CAM Index is out of range:%d",
-					   DebugFlag[1]);
+				dev_node_idx += CAMSV_SHIFT;
+				LOG_NOTICE("camsv node idx shift 2: (%d, %d)",
+					   DebugFlag[1], dev_node_idx);
+			}
+
+			if (dev_node_idx < ISP_CAMSYS_CONFIG_IDX ||
+			    dev_node_idx > ISP_CAMSV7_IDX) {
+
+				LOG_NOTICE("CAM Index is out of range: %d, %d",
+					   DebugFlag[1], dev_node_idx);
 
 				Ret = -EFAULT;
 				break;
 			}
 
-			switch (DebugFlag[1]) {
+			switch (dev_node_idx) {
 			case ISP_CAM_A_IDX:
 				module = ISP_IRQ_TYPE_INT_CAM_A_ST;
 				break;
@@ -4777,12 +4969,12 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				break;
 			}
 
-			switch (DebugFlag[1]) {
+			switch (dev_node_idx) {
 			case ISP_CAM_A_IDX:
 			case ISP_CAM_B_IDX:
 			case ISP_CAM_C_IDX:
 				/*0x3b04 */
-				vf = ISP_RD32(CAM_REG_TG_VF_CON(DebugFlag[1]));
+				vf = ISP_RD32(CAM_REG_TG_VF_CON(dev_node_idx));
 				break;
 			case ISP_CAMSV0_IDX:
 			case ISP_CAMSV1_IDX:
@@ -4794,20 +4986,20 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			case ISP_CAMSV7_IDX:
 				/*0x0134 */
 				vf = ISP_RD32(
-					CAMSV_REG_TG_VF_CON(DebugFlag[1]));
+					CAMSV_REG_TG_VF_CON(dev_node_idx));
 				break;
 			default:
-				vf = ISP_RD32(CAM_REG_TG_VF_CON(DebugFlag[1]));
+				vf = ISP_RD32(CAM_REG_TG_VF_CON(dev_node_idx));
 			}
 
 			switch (DebugFlag[0]) {
 			case 1: {
 				if (sec_on) {
 					cam_dmao = lock_reg.CAM_REG_CTL_DMA_EN
-							   [DebugFlag[1]];
+							   [dev_node_idx];
 				} else {
 					cam_dmao = ISP_RD32(CAM_REG_CTL_DMA_EN(
-						DebugFlag[1]));
+						dev_node_idx));
 				}
 				irq3a_print_vf_off[module] = 0;
 				LOG_INF(
@@ -4820,7 +5012,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 						module);
 				} else {
 					ISP_WR32(
-						CAM_REG_TG_VF_CON(DebugFlag[1]),
+						CAM_REG_TG_VF_CON(dev_node_idx),
 						(vf + 0x1));
 					/*For RAWI DMA Err debug*/
 					ISP_WR32(CAM_REG_DBG_SET(ISP_CAM_A_IDX),
@@ -4832,7 +5024,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				}
 				/*SCQ does not support CQ covery */
 				cq_recovery[module] = (((ISP_RD32(CAM_REG_CAMCQ_CQ_EN(
-						DebugFlag[1])) >> 20)
+						dev_node_idx)) >> 20)
 						& 0x1) ? 0 : 1);
 
 #if (TIMESTAMP_QUEUE_EN == 1)
@@ -4873,7 +5065,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 
 				if (vf & 0x1) {
 					ISP_WR32(
-						CAM_REG_TG_VF_CON(DebugFlag[1]),
+						CAM_REG_TG_VF_CON(dev_node_idx),
 						(vf - 0x1));
 					cq_recovery[module] = 0;
 				} else {
@@ -4885,25 +5077,26 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			}
 			/* CAMSV */
 			case 11: {
-				LOG_INF("CAMSV_%d viewFinder is ON\n", module);
+				LOG_INF("CAMSV_%d viewFinder is ON\n",
+					(dev_node_idx - ISP_CAMSV_START_IDX));
 
 				cam_dmao = (ISP_RD32(CAMSV_REG_MODULE_EN(
-						    DebugFlag[1])) &
+						    dev_node_idx)) &
 					    0x10);
 
 				LOG_DBG("CAMSV_%d:[DMA_EN]:0x%x\n", module,
 					cam_dmao);
 
 				vf = ISP_RD32(
-					CAMSV_REG_TG_VF_CON(DebugFlag[1]));
+					CAMSV_REG_TG_VF_CON(dev_node_idx));
 
 				if (vf & 0x1) {
 					LOG_NOTICE(
 					"CAMSV_%d: vf already enabled\n",
-					(DebugFlag[1] - ISP_CAMSV_START_IDX));
+					(dev_node_idx - ISP_CAMSV_START_IDX));
 				} else {
 					ISP_WR32(CAMSV_REG_TG_VF_CON(
-							 DebugFlag[1]),
+							 dev_node_idx),
 						 (vf + 0x1));
 				}
 
@@ -4919,19 +5112,19 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			}
 			case 10: {
 				LOG_INF("CAMSV_%d viewFinder is OFF\n",
-					(DebugFlag[1] - ISP_CAMSV_START_IDX));
+					(dev_node_idx - ISP_CAMSV_START_IDX));
 
 				vf = ISP_RD32(
-					CAMSV_REG_TG_VF_CON(DebugFlag[1]));
+					CAMSV_REG_TG_VF_CON(dev_node_idx));
 
 				if (vf & 0x1) {
 					ISP_WR32(CAMSV_REG_TG_VF_CON(
-							 DebugFlag[1]),
+							 dev_node_idx),
 						 (vf - 0x1));
 				} else {
 					LOG_NOTICE(
 					"CAMSV_%d: vf already disalbed\n",
-					(DebugFlag[1] - ISP_CAMSV_START_IDX));
+					(dev_node_idx - ISP_CAMSV_START_IDX));
 				}
 				break;
 			}
@@ -4942,17 +5135,17 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			case 0:
 			case 1:
 				LOG_NOTICE("CAM_%d_REG_TG_VF_CON 0x%08x\n",
-					   (DebugFlag[1] - ISP_CAM_A_IDX),
+					   (dev_node_idx - ISP_CAM_A_IDX),
 					   ISP_RD32(CAM_REG_TG_VF_CON(
-						   DebugFlag[1])));
+						   dev_node_idx)));
 				break;
 			/* CAMSV */
 			case 10:
 			case 11:
 				LOG_NOTICE("CAMSV_%d_REG_TG_VF_CON 0x%08x\n",
-					   (DebugFlag[1] - ISP_CAMSV_START_IDX),
+					   (dev_node_idx - ISP_CAMSV_START_IDX),
 					   ISP_RD32(CAMSV_REG_TG_VF_CON(
-						   DebugFlag[1])));
+						   dev_node_idx)));
 				break;
 			default:
 				LOG_NOTICE("No support this debugFlag[0] %d",
@@ -4971,22 +5164,28 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			struct S_START_T Tstp = {
 				0,
 			};
+		unsigned int dev_node_irq = DebugFlag[0];
 
+		if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+			if ((dev_node_irq >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+				(dev_node_irq <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+				dev_node_irq += CAMSV_SHIFT;
+		}
 #if (TIMESTAMP_QUEUE_EN == 1)
 			unsigned int dma_id = DebugFlag[1];
 
 			if (_cam_max_ == DebugFlag[1]) {
 				/* only for wait timestamp to ready */
-				Ret = ISP_WaitTimestampReady(DebugFlag[0],
+				Ret = ISP_WaitTimestampReady(dev_node_irq,
 							     DebugFlag[2]);
 
 				break;
 			}
 
-			switch (DebugFlag[0]) {
+			switch (dev_node_irq) {
 			case ISP_IRQ_TYPE_INT_CAM_A_ST:
 			case ISP_IRQ_TYPE_INT_CAM_B_ST:
-				if (ISP_PopBufTimestamp(DebugFlag[0], dma_id,
+				if (ISP_PopBufTimestamp(dev_node_irq, dma_id,
 							Tstp) != 0) {
 					LOG_NOTICE(
 						"Get Buf sof timestamp fail");
@@ -5000,12 +5199,12 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			case ISP_IRQ_TYPE_INT_CAMSV_5_ST:
 			case ISP_IRQ_TYPE_INT_CAMSV_6_ST:
 			case ISP_IRQ_TYPE_INT_CAMSV_7_ST:
-				Tstp.sec = gSTime[DebugFlag[0]].sec;
-				Tstp.usec = gSTime[DebugFlag[0]].usec;
+				Tstp.sec = gSTime[dev_node_irq].sec;
+				Tstp.usec = gSTime[dev_node_irq].usec;
 				break;
 			default:
 				LOG_NOTICE("unsupported module:0x%x\n",
-					   DebugFlag[0]);
+					   dev_node_irq);
 
 				Ret = -EFAULT;
 				break;
@@ -5013,19 +5212,19 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			if (Ret != 0)
 				break;
 #else
-			if (DebugFlag[0] < ISP_IRQ_TYPE_INT_CAM_A_ST ||
-			    DebugFlag[0] > ISP_IRQ_TYPE_INT_CAMSV_7_ST) {
+			if (dev_node_irq < ISP_IRQ_TYPE_INT_CAM_A_ST ||
+			    dev_node_irq > ISP_IRQ_TYPE_INT_CAMSV_7_ST) {
 
 				LOG_NOTICE("unsupported module:0x%x",
-					   DebugFlag[0]);
+					   dev_node_irq);
 
 				Ret = -EFAULT;
 				break;
 			}
 
-			if (g1stSof[DebugFlag[0]] == MFALSE) {
-				Tstp.sec = gSTime[DebugFlag[0]].sec;
-				Tstp.usec = gSTime[DebugFlag[0]].usec;
+			if (g1stSof[dev_node_irq] == MFALSE) {
+				Tstp.sec = gSTime[dev_node_irq].sec;
+				Tstp.usec = gSTime[dev_node_irq].usec;
 			} else {
 				Tstp.sec = Tstp.usec = 0;
 			}
@@ -5068,8 +5267,21 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 
 		if (copy_from_user(&dfs_ctrl, (void *)Param,
 				   sizeof(unsigned int)) == 0) {
-			ISP_SetPMQOS(E_CLK_CLR, ISP_IRQ_TYPE_INT_CAM_A_ST,
+			if (IS_MT6858(g_platform_id)) {
+				int ret = 0, freq = 0;
+
+				if (IS_ERR_OR_NULL(cam_mmdvfs_clk))
+					LOG_NOTICE("ERROR: cam_mmdvfs_clk is ERR or NULL\n");
+				else {
+					LOG_NOTICE("ISP_DFS_CTRL: set cam_mmdvfs_clk(%d)\n", freq);
+					ret = clk_set_rate(cam_mmdvfs_clk, freq);
+					if (ret)
+						LOG_NOTICE("ISP_DFS_CTRL: E_CLK_CLR failed!\n");
+				}
+			} else {
+				ISP_SetPMQOS(E_CLK_CLR, ISP_IRQ_TYPE_INT_CAM_A_ST,
 				     NULL);
+			}
 		} else {
 			LOG_NOTICE("ISP_DFS_CTRL copy_from_user failed\n");
 			Ret = -EFAULT;
@@ -5080,8 +5292,31 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 
 		if (copy_from_user(&dfs_update, (void *)Param,
 				   sizeof(unsigned int)) == 0) {
-			ISP_SetPMQOS(E_CLK_UPDATE, ISP_IRQ_TYPE_INT_CAM_A_ST,
+			if (IS_MT6858(g_platform_id)) {
+				int ret = 0;
+				unsigned long freq;
+
+				dfs_update = (dfs_update > MAX_FREQ_MHZ_ISP6S)? MAX_FREQ_MHZ_ISP6S : dfs_update;
+				freq = dfs_update * 1000000;	// MHz to Hz
+
+				if (IS_ERR_OR_NULL(cam_mmdvfs_clk))
+					LOG_NOTICE("ERROR: cam_mmdvfs_clk is ERR or NULL\n");
+				else {
+					LOG_NOTICE("ISP_DFS_UPDATE: set cam_mmdvfs_clk(%lu)\n", freq);
+					ret = clk_set_rate(cam_mmdvfs_clk, freq);
+					if (ret)
+						LOG_NOTICE("ISP_DFS_UPDATE: E_CLK_UPDATE(%lu) failed!\n", freq);
+					else {
+						unsigned long getClk;
+
+						getClk = clk_get_rate(cam_mmdvfs_clk);
+						LOG_NOTICE("ISP_DFS_UPDATE: get cam_mmdvfs_clk(%lu)\n", getClk);
+					}
+				}
+			} else {
+				ISP_SetPMQOS(E_CLK_UPDATE, ISP_IRQ_TYPE_INT_CAM_A_ST,
 				     &dfs_update);
+			}
 		} else {
 			LOG_NOTICE("ISP_DFS_UPDATE copy_from_user failed\n");
 			Ret = -EFAULT;
@@ -5194,6 +5429,14 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 	case SV_SET_PM_QOS:
 		if (copy_from_user(DebugFlag, (void *)Param,
 				   sizeof(unsigned int) * 2) == 0) {
+			unsigned int dev_node_irq = DebugFlag[1];
+
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_irq >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+					(dev_node_irq <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+					dev_node_irq += CAMSV_SHIFT;
+			}
+			DebugFlag[1] = dev_node_irq;
 			SV_SetPMQOS(E_BW_CLR, DebugFlag[1], DebugFlag);
 		} else {
 			LOG_NOTICE("ISP_SET_PM_QOS copy_from_user failed\n");
@@ -5206,6 +5449,15 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 		if (copy_from_user(&pm_qos_info, (void *)Param,
 				   sizeof(struct ISP_PM_QOS_INFO_STRUCT)) ==
 		    0) {
+
+			unsigned int dev_node_module = pm_qos_info.module;
+
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_module >= ISP_IRQ_TYPE_INT_CAMSV_START_ST) &&
+					(dev_node_module <= ISP_IRQ_TYPE_INT_CAMSV_END_ST))
+					dev_node_module += CAMSV_SHIFT;
+			}
+			pm_qos_info.module = dev_node_module;
 			SV_SetPMQOS(E_BW_UPDATE, pm_qos_info.module,
 				    (unsigned int *)pm_qos_info.port_bw);
 		} else {
@@ -5299,7 +5551,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			}
 		}
 
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+		if (IS_3RAW_PLATFORM(g_platform_id)) {
 			index = cq0_note.cq0_data[CAM_C][0] - ISP_CAM_A_IDX;
 			if (index <= (ISP_CAM_C_IDX - ISP_CAM_A_IDX)) {
 				if (cq0_note.cq0_data[CAM_C][1] != 0) {
@@ -5504,50 +5756,6 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			break;
 		};
 	} break;
-#if (SMI_LARB_MMU_CTL == 1)
-	case ISP_LARB_MMU_CTL: {
-
-		struct ISP_LARB_MMU_STRUCT larbInfo;
-
-		if (copy_from_user(&larbInfo, (void *)Param,
-				   sizeof(struct ISP_LARB_MMU_STRUCT)) != 0) {
-			LOG_NOTICE("copy_from_user LARB_MMU_CTL failed\n");
-			Ret = -EFAULT;
-			goto EXIT;
-		}
-
-		switch (larbInfo.LarbNum) {
-		case 13:
-		case 14:
-		case 16:
-		case 17:
-		case 18:
-			break;
-		default:
-			LOG_NOTICE("Wrong SMI_LARB port=%d\n",
-				   larbInfo.LarbNum);
-
-			Ret = -EFAULT;
-			goto EXIT;
-		}
-
-		if ((SMI_LARB_BASE[larbInfo.LarbNum] == NULL) ||
-		    (larbInfo.regOffset >= 0x1000)) {
-			LOG_NOTICE(
-				"Wrong SMI_LARB port=%d base addr=%pK offset=0x%x\n",
-				larbInfo.LarbNum,
-				SMI_LARB_BASE[larbInfo.LarbNum],
-				larbInfo.regOffset);
-
-			Ret = -EFAULT;
-			goto EXIT;
-		}
-
-		*(unsigned int *)((char *)SMI_LARB_BASE[larbInfo.LarbNum] +
-				  larbInfo.regOffset) = larbInfo.regVal;
-
-	} break;
-#endif
 	case ISP_SET_SEC_DAPC_REG:
 		if (copy_from_user(Dapc_Reg, (void *)Param,
 				   sizeof(unsigned int) * 10) != 0) {
@@ -5659,33 +5867,43 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 
 		if (copy_from_user(&pwrctl, (void *)Param,
 			sizeof(unsigned int) * 2) == 0) {
-			if ((pwrctl[0] >= ISP_DEV_NODE_NUM) ||
-				(pwrctl[0] < ISP_CAM_A_IDX)) {
+
+			unsigned int dev_node_idx = pwrctl[0];
+
+			if (IS_CAMSV_TOP0_NOT_AVAILABLE(g_platform_id)) {
+				if ((dev_node_idx >= ISP_CAMSV_START_IDX) &&
+					(dev_node_idx <= ISP_CAMSV_END_IDX))
+					dev_node_idx += CAMSV_SHIFT;
+			}
+
+			if ((dev_node_idx >= ISP_DEV_NODE_NUM) ||
+				(dev_node_idx < ISP_CAM_A_IDX)) {
 				LOG_NOTICE(
-					"module index is invalid module(%d)!", pwrctl[0]);
+					"module index is invalid module(%d, %d)!",
+					pwrctl[0], dev_node_idx);
 				Ret = -EFAULT;
 				break;
 			}
 
 			LOG_NOTICE("isp pwr_ctrl(%d,%d) enableClkCnt(%d)\n",
-				pwrctl[0], pwrctl[1], G_u4EnableClockCount[pwrctl[0]]);
+				dev_node_idx, pwrctl[1], G_u4EnableClockCount[dev_node_idx]);
 
 			if (pwrctl[1]) {
 				/* Enable clock */
-				ISP_EnableClock(pwrctl[0], MTRUE);
+				ISP_EnableClock(dev_node_idx, MTRUE);
 
 				spin_lock(&(IspInfo.SpinLockClock));
-				if (G_u4EnableClockCount[pwrctl[0]] == 1) {
+				if (G_u4EnableClockCount[dev_node_idx] == 1) {
 					spin_unlock(&(IspInfo.SpinLockClock));
-					ISP_ConfigDMAControl(pwrctl[0]);
+					ISP_ConfigDMAControl(dev_node_idx);
 				} else {
 					spin_unlock(&(IspInfo.SpinLockClock));
 				}
 			} else {
-				if (pwrctl[0] >= ISP_CAMSV_START_IDX)
-					ISP_StopSVHW(pwrctl[0]);
-				else if (pwrctl[0] < ISP_CAM_C_IDX)
-					ISP_StopHW(pwrctl[0]);
+				if (dev_node_idx >= ISP_CAMSV_START_IDX)
+					ISP_StopSVHW(dev_node_idx);
+				else if (dev_node_idx <= ISP_CAM_C_IDX)
+					ISP_StopHW(dev_node_idx);
 
 				/* Disable clock.
 				 *  1. clkmgr: G_u4EnableClockCount=0, call clk_enable/disable
@@ -5693,10 +5911,10 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				 *     -> when IspInfo.UserCount, disable all ISP clk
 				 */
 				spin_lock(&(IspInfo.SpinLockClock));
-				i = G_u4EnableClockCount[pwrctl[0]];
+				i = G_u4EnableClockCount[dev_node_idx];
 				spin_unlock(&(IspInfo.SpinLockClock));
 				while (i > 0) {
-					ISP_EnableClock(pwrctl[0], MFALSE);
+					ISP_EnableClock(dev_node_idx, MFALSE);
 					i--;
 				}
 			}
@@ -5729,119 +5947,83 @@ EXIT:
  *
  ******************************************************************************/
 static int compat_get_isp_read_register_data(
-	struct compat_ISP_REG_IO_STRUCT __user *data32,
-	struct ISP_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct compat_ISP_REG_IO_STRUCT *data32,
+	struct ISP_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret = 0;
 
-	err = get_user(uptr, &data32->pData);
-	err |= put_user(compat_ptr(uptr), &data->pData);
-	err |= get_user(count, &data32->Count);
-	err |= put_user(count, &data->Count);
-	return err;
+	ret = (long)copy_from_user(data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_ISP_REG_IO_STRUCT));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->Count = data32->Count;
+	data->pData = compat_ptr(data32->pData);
+	return ret;
 }
 
 static int compat_put_isp_read_register_data(
-	struct compat_ISP_REG_IO_STRUCT __user *data32,
-	struct ISP_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct compat_ISP_REG_IO_STRUCT *data32,
+	struct ISP_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
-	/*      compat_uptr_t uptr; */
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr),     &data->pData); */
-	/* err |= put_user(uptr, &data32->pData); */
-	err |= get_user(count, &data->Count);
-	err |= put_user(count, &data32->Count);
-	return err;
+	long ret = 0;
+
+	data32->Count = data->Count;
+
+	if (copy_to_user(compat_ptr(arg), data32,
+			sizeof(struct compat_ISP_REG_IO_STRUCT)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+
+	return ret;
 }
 
 static int compat_get_isp_buf_ctrl_struct_data(
-	struct compat_ISP_BUFFER_CTRL_STRUCT __user *data32,
-	struct ISP_BUFFER_CTRL_STRUCT __user *data)
+	unsigned long arg,
+	struct compat_ISP_BUFFER_CTRL_STRUCT *data32,
+	struct ISP_BUFFER_CTRL_STRUCT *data)
 {
-	compat_uint_t tmp, tmp2, tmp3;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret = 0;
 
-	err = get_user(tmp, &data32->ctrl);
-	err |= put_user(tmp, &data->ctrl);
-	err |= get_user(tmp2, &data32->module);
-	err |= put_user(tmp2, &data->module);
-	err |= get_user(tmp3, &data32->buf_id);
-	err |= put_user(tmp3, &data->buf_id);
-	err |= get_user(uptr, &data32->data_ptr);
-	err |= put_user(compat_ptr(uptr), &data->data_ptr);
-	err |= get_user(uptr, &data32->ex_data_ptr);
-	err |= put_user(compat_ptr(uptr), &data->ex_data_ptr);
-	err |= get_user(uptr, &data32->pExtend);
-	err |= put_user(compat_ptr(uptr), &data->pExtend);
+	ret = (long)copy_from_user(data32, compat_ptr(arg),
+			(unsigned long)sizeof(struct compat_ISP_BUFFER_CTRL_STRUCT));
 
-	return err;
+	if (ret != 0L) {
+		LOG_INF("Copy data to user failed!\n");
+		return ret;
+	}
+	data->ctrl = data32->ctrl;
+	data->module = data32->module;
+	data->buf_id = data32->buf_id;
+	data->data_ptr = compat_ptr(data32->data_ptr);
+	data->ex_data_ptr = compat_ptr(data32->ex_data_ptr);
+	data->pExtend = compat_ptr(data32->pExtend);
+	return ret;
 }
 
 static int compat_put_isp_buf_ctrl_struct_data(
-	struct compat_ISP_BUFFER_CTRL_STRUCT __user *data32,
-	struct ISP_BUFFER_CTRL_STRUCT __user *data)
+	unsigned long arg,
+	struct compat_ISP_BUFFER_CTRL_STRUCT  *data32,
+	struct ISP_BUFFER_CTRL_STRUCT *data)
 {
-	compat_uint_t tmp, tmp2, tmp3;
-	/*      compat_uptr_t uptr; */
-	int err = 0;
+	long ret = 0;
 
-	err = get_user(tmp, &data->ctrl);
-	err |= put_user(tmp, &data32->ctrl);
-	err |= get_user(tmp2, &data->module);
-	err |= put_user(tmp2, &data32->module);
-	err |= get_user(tmp3, &data->buf_id);
-	err |= put_user(tmp3, &data32->buf_id);
-	/* Assume data pointer is unchanged. */
-	/* err |= get_user(compat_ptr(uptr), &data->data_ptr); */
-	/* err |= put_user(uptr, &data32->data_ptr); */
-	/* err |= get_user(compat_ptr(uptr), &data->ex_data_ptr); */
-	/* err |= put_user(uptr, &data32->ex_data_ptr); */
-	/* err |= get_user(compat_ptr(uptr), &data->pExtend); */
-	/* err |= put_user(uptr, &data32->pExtend); */
+	data32->ctrl = data->ctrl;
+	data32->module = data->module;
+	data32->buf_id = data->buf_id;
 
-	return err;
-}
-
-static int compat_get_isp_ref_cnt_ctrl_struct_data(
-	struct compat_ISP_REF_CNT_CTRL_STRUCT __user *data32,
-	struct ISP_REF_CNT_CTRL_STRUCT __user *data)
-{
-	compat_uint_t tmp, tmp2;
-	compat_uptr_t uptr;
-	int err = 0;
-
-	err = get_user(tmp, &data32->ctrl);
-	err |= put_user(tmp, &data->ctrl);
-	err |= get_user(tmp2, &data32->id);
-	err |= put_user(tmp2, &data->id);
-	err |= get_user(uptr, &data32->data_ptr);
-	err |= put_user(compat_ptr(uptr), &data->data_ptr);
-
-	return err;
-}
-
-static int compat_put_isp_ref_cnt_ctrl_struct_data(
-	struct compat_ISP_REF_CNT_CTRL_STRUCT __user *data32,
-	struct ISP_REF_CNT_CTRL_STRUCT __user *data)
-{
-	compat_uint_t tmp, tmp2;
-	/*      compat_uptr_t uptr; */
-	int err = 0;
-
-	err = get_user(tmp, &data->ctrl);
-	err |= put_user(tmp, &data32->ctrl);
-	err |= get_user(tmp2, &data->id);
-	err |= put_user(tmp2, &data32->id);
-	/* Assume data pointer is unchanged. */
-	/* err |= get_user(compat_ptr(uptr), &data->data_ptr); */
-	/* err |= put_user(uptr, &data32->data_ptr); */
-
-	return err;
+	if (copy_to_user(compat_ptr(arg), data32,
+			sizeof(struct compat_ISP_BUFFER_CTRL_STRUCT)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
 
 static long ISP_ioctl_compat(struct file *filp, unsigned int cmd,
@@ -5854,79 +6036,59 @@ static long ISP_ioctl_compat(struct file *filp, unsigned int cmd,
 
 	switch (cmd) {
 	case COMPAT_ISP_READ_REGISTER: {
-		struct compat_ISP_REG_IO_STRUCT __user *data32;
-		struct ISP_REG_IO_STRUCT __user *data;
-
+		struct compat_ISP_REG_IO_STRUCT data32;
+		struct ISP_REG_IO_STRUCT data;
 		int err = 0;
 
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
-
-		err = compat_get_isp_read_register_data(data32, data);
-		if (err) {
+		err = compat_get_isp_read_register_data(arg, &data32, &data);
+		if (err != 0L) {
 			LOG_INF("compat_get_isp_read_register_data error!!!\n");
 			return err;
 		}
 
-		ret = filp->f_op->unlocked_ioctl(filp, ISP_READ_REGISTER,
-						 (unsigned long)data);
+		ret = ISP_ReadReg(&data);
 
-		err = compat_put_isp_read_register_data(data32, data);
-		if (err) {
+		err = compat_put_isp_read_register_data(arg, &data32, &data);
+		if (err != 0L) {
 			LOG_INF("compat_put_isp_read_register_data error!!!\n");
 			return err;
 		}
 		return ret;
 	}
 	case COMPAT_ISP_WRITE_REGISTER: {
-		struct compat_ISP_REG_IO_STRUCT __user *data32;
-		struct ISP_REG_IO_STRUCT __user *data;
-
+		struct compat_ISP_REG_IO_STRUCT data32;
+		struct ISP_REG_IO_STRUCT data;
 		int err = 0;
 
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
-
-		err = compat_get_isp_read_register_data(data32, data);
-		if (err) {
+		err = compat_get_isp_read_register_data(arg, &data32, &data);
+		if (err != 0L) {
 			LOG_INF("COMPAT_ISP_WRITE_REGISTER error!!!\n");
 			return err;
 		}
-		ret = filp->f_op->unlocked_ioctl(filp, ISP_WRITE_REGISTER,
-						 (unsigned long)data);
+
+		ret = ISP_WriteReg(&data);
 
 		return ret;
 	}
 	case COMPAT_ISP_BUFFER_CTRL: {
-		struct compat_ISP_BUFFER_CTRL_STRUCT __user *data32;
-		struct ISP_BUFFER_CTRL_STRUCT __user *data;
+		struct compat_ISP_BUFFER_CTRL_STRUCT data32;
+		struct ISP_BUFFER_CTRL_STRUCT data;
 
 		int err = 0;
 
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
+		err = compat_get_isp_buf_ctrl_struct_data(arg, &data32, &data);
 
-		err = compat_get_isp_buf_ctrl_struct_data(data32, data);
-		if (err)
-			return err;
-
-		if (err) {
+		if (err != 0L) {
 			LOG_INF(
 				"compat_get_isp_buf_ctrl_struct_data error!!!\n");
 			return err;
 		}
-		ret = filp->f_op->unlocked_ioctl(filp, ISP_BUFFER_CTRL,
-						 (unsigned long)data);
 
-		err = compat_put_isp_buf_ctrl_struct_data(data32, data);
+		ret = ISP_Buf_CTRL_FUNC(&data);
 
-		if (err) {
+		err = compat_put_isp_buf_ctrl_struct_data(arg, &data32, &data);
+
+		if (err != 0L) {
 			LOG_INF(
 				"compat_put_isp_buf_ctrl_struct_data error!!!\n");
 			return err;
@@ -5934,29 +6096,6 @@ static long ISP_ioctl_compat(struct file *filp, unsigned int cmd,
 		return ret;
 	}
 	case COMPAT_ISP_REF_CNT_CTRL: {
-		struct compat_ISP_REF_CNT_CTRL_STRUCT __user *data32;
-		struct ISP_REF_CNT_CTRL_STRUCT __user *data;
-
-		int err = 0;
-
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
-
-		err = compat_get_isp_ref_cnt_ctrl_struct_data(data32, data);
-		if (err) {
-			LOG_INF(
-				"compat_get_isp_ref_cnt_ctrl_struct_data error!!!\n");
-			return err;
-		}
-
-		err = compat_put_isp_ref_cnt_ctrl_struct_data(data32, data);
-		if (err) {
-			LOG_INF(
-				"compat_put_isp_ref_cnt_ctrl_struct_data error!!!\n");
-			return err;
-		}
 		return ret;
 	}
 	case COMPAT_ISP_DEBUG_FLAG: {
@@ -6135,10 +6274,12 @@ static int ISP_open(struct inode *pInode, struct file *pFile)
 	for (i = 0; i < IRQ_USER_NUM_MAX; i++) {
 		FirstUnusedIrqUserKey = 1;
 
+		spin_lock(&SpinLock_UserKey);
 		strncpy((void *)IrqUserKey_UserInfo[i].userName,
-			"DefaultUserNametoAllocMem", USERKEY_USERNAME_STR_LEN);
+			"DefaultUserNametoAllocMem", USERKEY_STR_LEN);
 
 		IrqUserKey_UserInfo[i].userKey = -1;
+		spin_unlock(&SpinLock_UserKey);
 	}
 
 	IspInfo.BufInfo.Read.pData = kmalloc(ISP_BUF_SIZE, GFP_ATOMIC);
@@ -6192,9 +6333,14 @@ EXIT:
 			kfree(IspInfo.BufInfo.Read.pData);
 			IspInfo.BufInfo.Read.pData = NULL;
 		}
+	} else {
+		if (IS_MMDVFS_VCP_CTL(g_platform_id))
+			mtk_mmdvfs_enable_vcp(true, VCP_PWR_USR_CAM);
 	}
 
+	spin_lock(&(IspInfo.SpinLockIspRef));
 	LOG_INF("- X. Ret: %d. UserCount: %d\n", Ret, IspInfo.UserCount);
+	spin_unlock(&(IspInfo.SpinLockIspRef));
 
 	mutex_unlock(&open_isp_mutex);
 	return Ret;
@@ -6206,7 +6352,6 @@ EXIT:
  ******************************************************************************/
 static int ISP_release(struct inode *pInode, struct file *pFile)
 {
-	struct ISP_USER_INFO_STRUCT *pUserInfo;
 	unsigned int Reg;
 	unsigned int i = 0;
 
@@ -6216,19 +6361,18 @@ static int ISP_release(struct inode *pInode, struct file *pFile)
 	/*  */
 	/* LOG_DBG("UserCount(%d)",IspInfo.UserCount); */
 	/*  */
+	spin_lock(&(IspInfo.SpinLockIspRef));
 	if (pFile->private_data != NULL) {
-		pUserInfo = (struct ISP_USER_INFO_STRUCT *)pFile->private_data;
 		kfree(pFile->private_data);
 		pFile->private_data = NULL;
 	}
 	/*      */
-	spin_lock(&(IspInfo.SpinLockIspRef));
 	IspInfo.UserCount--;
 	if (IspInfo.UserCount > 0) {
 		spin_unlock(&(IspInfo.SpinLockIspRef));
 
 		LOG_DBG("Curr UserCount(%d), (process, pid, tgid)="
-			"(%s, %d, %d),	users exist",
+			"(%s, %d, %d), users exist",
 			IspInfo.UserCount, current->comm, current->pid,
 			current->tgid);
 
@@ -6284,12 +6428,11 @@ static int ISP_release(struct inode *pInode, struct file *pFile)
 		 *  Next camera runs in single mode, and it will not update CQ0
 		 */
 		ISP_WR32(CAM_REG_CTL_TWIN_STATUS(i), 0x0);
-
+		ISP_StopHW(i);
 		LOG_INF("dev(%d): Disable all clk, cnt(%d)\n", i, clkcnt);
 		for (j = 0; j < clkcnt; j++)
 			ISP_EnableClock(i, MFALSE);
 	}
-
 	for (i = RUNTIME_ISP_CAMSV_START_IDX; i <= ISP_CAMSV_END_IDX; i++) {
 		int clkcnt = 0;
 		int j = 0;
@@ -6307,9 +6450,13 @@ static int ISP_release(struct inode *pInode, struct file *pFile)
 		Reg &= 0xfffffffE; /* close Vfinder */
 		ISP_WR32(CAMSV_REG_TG_VF_CON(i), Reg);
 
-		LOG_INF("dev(%d): Disable all clk, cnt(%d)\n", i, clkcnt);
+		LOG_INF("CAMSV_%d_REG_TG_VF_CON 0x%08x\n",
+					   (i - ISP_CAMSV_START_IDX),
+					   ISP_RD32(CAMSV_REG_TG_VF_CON(i)));
+		LOG_INF("dev(%d): Disable all clk, cnt(%d) +\n", i, clkcnt);
 		for (j = 0; j < clkcnt; j++)
 			ISP_EnableClock(i, MFALSE);
+		LOG_INF("dev(%d): Disable all clk, cnt(%d) -\n", i, clkcnt);
 	}
 
 	/* why i add this wake_unlock here, */
@@ -6331,10 +6478,11 @@ static int ISP_release(struct inode *pInode, struct file *pFile)
 	for (i = 0; i < IRQ_USER_NUM_MAX; i++) {
 		FirstUnusedIrqUserKey = 1;
 
+		spin_lock(&SpinLock_UserKey);
 		strncpy((void *)IrqUserKey_UserInfo[i].userName,
-			"DefaultUserNametoAllocMem", USERKEY_USERNAME_STR_LEN);
-
+			"DefaultUserNametoAllocMem", USERKEY_STR_LEN);
 		IrqUserKey_UserInfo[i].userKey = -1;
+		spin_unlock(&SpinLock_UserKey);
 	}
 	if (IspInfo.BufInfo.Read.pData != NULL) {
 		kfree(IspInfo.BufInfo.Read.pData);
@@ -6354,8 +6502,16 @@ static int ISP_release(struct inode *pInode, struct file *pFile)
 
 
 EXIT:
+	if (IS_MMDVFS_VCP_CTL(g_platform_id))
+		mtk_mmdvfs_enable_vcp(false, VCP_PWR_USR_CAM);
 
+	spin_lock(&(IspInfo.SpinLockIspRef));
 	LOG_INF("- X. UserCount: %d.", IspInfo.UserCount);
+
+	if ((IspInfo.UserCount == 0) && (fst_tg_err == MTRUE))
+		fst_tg_err = MFALSE;
+
+	spin_unlock(&(IspInfo.SpinLockIspRef));
 	mutex_unlock(&open_isp_mutex);
 	return 0;
 }
@@ -6527,76 +6683,87 @@ static unsigned int NodeName_to_DevIdx(const char *name)
 		return ISP_CAM_B_IDX;
 	else if (strncmp(name, "cam3_legacy", strlen("cam3_legacy")) == 0)
 		return ISP_CAM_C_IDX;
-	else if (strncmp(name, "camsv1_legacy", strlen("camsv1_legacy")) == 0)
+	else if (strncmp(name, "camsv0_legacy", strlen("camsv0_legacy")) == 0)
 		return ISP_CAMSV0_IDX;
-	else if (strncmp(name, "camsv2_legacy", strlen("camsv2_legacy")) == 0)
+	else if (strncmp(name, "camsv1_legacy", strlen("camsv1_legacy")) == 0)
 		return ISP_CAMSV1_IDX;
-	else if (strncmp(name, "camsv3_legacy", strlen("camsv3_legacy")) == 0)
+	else if (strncmp(name, "camsv2_legacy", strlen("camsv2_legacy")) == 0)
 		return ISP_CAMSV2_IDX;
-	else if (strncmp(name, "camsv4_legacy", strlen("camsv4_legacy")) == 0)
+	else if (strncmp(name, "camsv3_legacy", strlen("camsv3_legacy")) == 0)
 		return ISP_CAMSV3_IDX;
-	else if (strncmp(name, "camsv5_legacy", strlen("camsv5_legacy")) == 0)
+	else if (strncmp(name, "camsv4_legacy", strlen("camsv4_legacy")) == 0)
 		return ISP_CAMSV4_IDX;
-	else if (strncmp(name, "camsv6_legacy", strlen("camsv6_legacy")) == 0)
+	else if (strncmp(name, "camsv5_legacy", strlen("camsv5_legacy")) == 0)
 		return ISP_CAMSV5_IDX;
-	else if (strncmp(name, "camsv7_legacy", strlen("camsv7_legacy")) == 0)
+	else if (strncmp(name, "camsv6_legacy", strlen("camsv6_legacy")) == 0)
 		return ISP_CAMSV6_IDX;
-	else if (strncmp(name, "camsv8_legacy", strlen("camsv8_legacy")) == 0)
+	else if (strncmp(name, "camsv7_legacy", strlen("camsv7_legacy")) == 0)
 		return ISP_CAMSV7_IDX;
 	else
 		return ISP_DEV_NODE_NUM;
 
 }
-#ifdef USE_MTK_SMI_LARB_API
-/*******************************************************************************
- *
- ******************************************************************************/
-/*
- * Before common kernel iommu's device link ready.
- * we need to use SMI API to power on bus directly.
- */
-void ISP_get_larb(struct platform_device *pDev, unsigned int dev_idx, int larb_num)
-{
-	struct device_node *node;
-	struct platform_device *larb_pdev;
-	unsigned int larb_id = 0;
-	int i = 0;
 
-	if ((larb_num > 2) || (larb_num < 1)) {
-		LOG_NOTICE("larb num is invalid. Not to get larb.\n");
+/*******************************************************************************
+ * Add isp p1 device link.
+ ******************************************************************************/
+static void ISP_add_device_link(struct platform_device *pDev)
+{
+	char mtk_larb_str[32];
+	int i = 0, mtk_larb = 0, mtk_larbs = 0, larb_num = 0;
+	unsigned int larb_id = 0;
+	struct device_node *larb_node;
+	struct device_link *link;
+	struct platform_device *larb_pdev;
+
+	mtk_larb = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larb", NULL);
+	mtk_larbs = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larbs", NULL);
+
+	if (mtk_larb > mtk_larbs) {
+		larb_num = mtk_larb;
+		strncpy(mtk_larb_str, "mediatek,larb", 14);
+	} else {
+		larb_num = mtk_larbs;
+		strncpy(mtk_larb_str, "mediatek,larbs", 15);
+	}
+
+	LOG_INF("larb_num: %d; (%d, %d)\n", larb_num, mtk_larb, mtk_larbs);
+
+	if (larb_num <= 0) {
+		LOG_INF("%s: find no larb", pDev->dev.of_node->name);
 		return;
 	}
+
 	for (i = 0; i < larb_num; i++) {
-		if (larb_num > 1)
-			node = of_parse_phandle(pDev->dev.of_node, "mediatek,larbs", i);
-		else
-			node = of_parse_phandle(pDev->dev.of_node, "mediatek,larb", i);
-		if (!node) {
-			LOG_NOTICE("%s: no mediatek,larb found\n",
-				pDev->dev.of_node->name);
-			return;
+		larb_node = of_parse_phandle(pDev->dev.of_node, mtk_larb_str, i);
+		if (!larb_node) {
+			LOG_NOTICE("%s: [%d]: failed to get larb from %s\n",
+				pDev->dev.of_node->name, i, mtk_larb_str);
+			continue;
 		}
-		larb_pdev = of_find_device_by_node(node);
-		if (of_property_read_u32(node, "mediatek,larb-id", &larb_id))
+		larb_pdev = of_find_device_by_node(larb_node);
+		if (WARN_ON(!larb_pdev)) {
+			of_node_put(larb_node);
+			LOG_NOTICE("%s: failed to get larb pdev\n", pDev->dev.of_node->name);
+			continue;
+		}
+
+		if (of_property_read_u32(larb_node, "mediatek,larb-id", &larb_id))
 			LOG_NOTICE("Error: get larb id from DTS fail!!\n");
 		else
-			LOG_NOTICE("%s gets larb_id=%d\n",
+			LOG_INF("%s gets larb_id=%d\n",
 				pDev->dev.of_node->name, larb_id);
-		of_node_put(node);
-		if (!larb_pdev) {
-			LOG_NOTICE("%s: no mediatek,larb device found\n",
-				pDev->dev.of_node->name);
-			return;
-		}
-		if (i == 0)
-			isp_devs[dev_idx].larb = &larb_pdev->dev;
-		else
-			isp_devs[dev_idx].larb_2nd = &larb_pdev->dev;
-		LOG_NOTICE("%s: get %s\n", pDev->dev.of_node->name,
-			larb_pdev->dev.of_node->name);
+
+		of_node_put(larb_node);
+
+		link = device_link_add(&pDev->dev, &larb_pdev->dev,
+				DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+		if (!link)
+			LOG_NOTICE("%s: [%d]: unable to link smi larb %d\n",
+				pDev->dev.of_node->name, i, larb_id);
 	}
 }
-#endif
+
 /*******************************************************************************
  *
  ******************************************************************************/
@@ -6606,7 +6773,7 @@ static int ISP_probe(struct platform_device *pDev)
 	/*    struct resource *pRes = NULL; */
 	int i = 0, j = 0;
 	unsigned char n;
-	unsigned int irq_info[3]; /* Record interrupts info from device tree */
+	unsigned int irq_info[3] = {0}; /* Record interrupts info from device tree */
 	unsigned int dev_idx = (unsigned int)ISP_DEV_NODE_NUM;
 
 #ifdef CONFIG_OF
@@ -6713,6 +6880,9 @@ static int ISP_probe(struct platform_device *pDev)
 					return Ret;
 				}
 
+				/* Reset irq ref cnt after request_irq by disable_irq. */
+				disable_irq(isp_devs[dev_idx].irq);
+
 				LOG_INF(
 				"G_u4DevNodeCt=%d, devnode(%s), irq=%d, ISR: %s\n",
 					atomic_read(&G_u4DevNodeCt), pDev->dev.of_node->name,
@@ -6735,15 +6905,7 @@ static int ISP_probe(struct platform_device *pDev)
 			isp_devs[dev_idx].irq);
 	}
 
-#ifdef USE_MTK_SMI_LARB_API
-	if ((strncmp(pDev->dev.of_node->name, "cam1_legacy", strlen("cam1_legacy")) == 0) ||
-		(strncmp(pDev->dev.of_node->name, "cam2_legacy", strlen("cam2_legacy")) == 0) ||
-		(strncmp(pDev->dev.of_node->name, "cam3_legacy", strlen("cam3_legacy")) == 0))
-		ISP_get_larb(pDev, dev_idx, 1);
-	else if (strncmp(pDev->dev.of_node->name, "camisp_legacy",
-		strlen("camisp_legacy")) == 0)
-		ISP_get_larb(pDev, dev_idx, 2);
-#endif
+	ISP_add_device_link(pDev);
 
 	/* Only register char driver in the 1st time */
 	if (atomic_read(&G_u4DevNodeCt) == 1) {
@@ -6755,7 +6917,7 @@ static int ISP_probe(struct platform_device *pDev)
 		}
 
 		/* Create class register */
-		pIspClass = class_create(THIS_MODULE, "ispdrv");
+		pIspClass = class_create("ispdrv");
 		if (IS_ERR(pIspClass)) {
 			Ret = PTR_ERR(pIspClass);
 			LOG_NOTICE("Unable to create class, err = %d\n", Ret);
@@ -6791,10 +6953,12 @@ static int ISP_probe(struct platform_device *pDev)
 		isp_clk.CAMSYS_LARB13_CGPDN =
 			devm_clk_get(&pDev->dev, "CAMSYS_LARB13_CGPDN");
 
-		isp_clk.CAMSYS_LARB14_CGPDN =
-			devm_clk_get(&pDev->dev, "CAMSYS_LARB14_CGPDN");
+		if (IS_LARB14_CGPDN_NECESSARY(g_platform_id)) {
+			isp_clk.CAMSYS_LARB14_CGPDN =
+				devm_clk_get(&pDev->dev, "CAMSYS_LARB14_CGPDN");
+		}
 
-		if (IS_MT6893(g_platform_id)) {
+		if (IS_LARB15_CGPDN_NECESSARY(g_platform_id)) {
 			isp_clk.CAMSYS_LARB15_CGPDN =
 				devm_clk_get(&pDev->dev, "CAMSYS_LARB15_CGPDN");
 		}
@@ -6802,17 +6966,19 @@ static int ISP_probe(struct platform_device *pDev)
 		isp_clk.CAMSYS_SENINF_CGPDN =
 			devm_clk_get(&pDev->dev, "CAMSYS_SENINF_CGPDN");
 
-		if (IS_MT6873(g_platform_id) || IS_MT6853(g_platform_id)) {
+		if (IS_CAM2MM_GALS_CGPDN_NECESSARY(g_platform_id)) {
 			isp_clk.CAMSYS_CAM2MM_GALS_CGPDN =
 				devm_clk_get(&pDev->dev,
 					"CAMSYS_MAIN_CAM2MM_GALS_CGPDN");
 		}
 
-		isp_clk.CAMSYS_TOP_MUX_CCU =
-			devm_clk_get(&pDev->dev, "TOPCKGEN_TOP_MUX_CCU");
+		if (IS_CCU_AVAILABLE(g_platform_id)) {
+			isp_clk.CAMSYS_TOP_MUX_CCU =
+				devm_clk_get(&pDev->dev, "TOPCKGEN_TOP_MUX_CCU");
 
-		isp_clk.CAMSYS_CCU0_CGPDN =
-			devm_clk_get(&pDev->dev, "CAMSYS_CCU0_CGPDN");
+			isp_clk.CAMSYS_CCU0_CGPDN =
+				devm_clk_get(&pDev->dev, "CAMSYS_CCU0_CGPDN");
+		}
 
 		isp_clk.ISP_CAM_CAMSYS =
 			devm_clk_get(&pDev->dev, "CAMSYS_CAM_CGPDN");
@@ -6820,19 +6986,18 @@ static int ISP_probe(struct platform_device *pDev)
 		isp_clk.ISP_CAM_CAMTG =
 			devm_clk_get(&pDev->dev, "CAMSYS_CAMTG_CGPDN");
 
-		isp_clk.ISP_CAM_CAMSV0 =
-			devm_clk_get(&pDev->dev, "CAMSYS_CAMSV0_CGPDN");
-
+		if (IS_CAMSV_TOP0_AVAILABLE(g_platform_id)) {
+			isp_clk.ISP_CAM_CAMSV0 =
+				devm_clk_get(&pDev->dev, "CAMSYS_CAMSV0_CGPDN");
+		}
 		isp_clk.ISP_CAM_CAMSV1 =
 			devm_clk_get(&pDev->dev, "CAMSYS_CAMSV1_CGPDN");
 
 		isp_clk.ISP_CAM_CAMSV2 =
 			devm_clk_get(&pDev->dev, "CAMSYS_CAMSV2_CGPDN");
 
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
-			isp_clk.ISP_CAM_CAMSV3 =
-				devm_clk_get(&pDev->dev, "CAMSYS_CAMSV3_CGPDN");
-		}
+		isp_clk.ISP_CAM_CAMSV3 =
+			devm_clk_get(&pDev->dev, "CAMSYS_CAMSV3_CGPDN");
 
 		isp_clk.ISP_CAM_LARB16_RAWA =
 			devm_clk_get(&pDev->dev, "CAMSYS_RAWALARB16_CGPDN");
@@ -6847,7 +7012,7 @@ static int ISP_probe(struct platform_device *pDev)
 		isp_clk.ISP_CAM_TG_RAWB =
 			devm_clk_get(&pDev->dev, "CAMSYS_RAWBTG_CGPDN");
 
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+		if (IS_3RAW_PLATFORM(g_platform_id)) {
 			isp_clk.ISP_CAM_LARB18_RAWC =
 				devm_clk_get(&pDev->dev, "CAMSYS_RAWCLARB18_CGPDN");
 			isp_clk.ISP_CAM_SUBSYS_RAWC =
@@ -6863,12 +7028,15 @@ static int ISP_probe(struct platform_device *pDev)
 			LOG_NOTICE("cannot get CAMSYS_LARB13_CGPDN clock\n");
 			return PTR_ERR(isp_clk.CAMSYS_LARB13_CGPDN);
 		}
-		if (IS_ERR(isp_clk.CAMSYS_LARB14_CGPDN)) {
-			LOG_NOTICE("cannot get CAMSYS_LARB14_CGPDN clock\n");
-			return PTR_ERR(isp_clk.CAMSYS_LARB14_CGPDN);
+
+		if (IS_LARB14_CGPDN_NECESSARY(g_platform_id)) {
+			if (IS_ERR(isp_clk.CAMSYS_LARB14_CGPDN)) {
+				LOG_NOTICE("cannot get CAMSYS_LARB14_CGPDN clock\n");
+				return PTR_ERR(isp_clk.CAMSYS_LARB14_CGPDN);
+			}
 		}
 
-		if (IS_MT6893(g_platform_id)) {
+		if (IS_LARB15_CGPDN_NECESSARY(g_platform_id)) {
 			if (IS_ERR(isp_clk.CAMSYS_LARB15_CGPDN)) {
 				LOG_NOTICE("cannot get CAMSYS_LARB15_CGPDN clock\n");
 				return PTR_ERR(isp_clk.CAMSYS_LARB15_CGPDN);
@@ -6880,7 +7048,7 @@ static int ISP_probe(struct platform_device *pDev)
 			return PTR_ERR(isp_clk.CAMSYS_SENINF_CGPDN);
 		}
 
-		if (IS_MT6873(g_platform_id) || IS_MT6853(g_platform_id)) {
+		if (IS_CAM2MM_GALS_CGPDN_NECESSARY(g_platform_id)) {
 			if (IS_ERR(isp_clk.CAMSYS_CAM2MM_GALS_CGPDN)) {
 				LOG_NOTICE(
 					"cannot get CAMSYS_CAM2MM_GALS_CGPDN clock\n");
@@ -6888,14 +7056,17 @@ static int ISP_probe(struct platform_device *pDev)
 			}
 		}
 
-		if (IS_ERR(isp_clk.CAMSYS_TOP_MUX_CCU)) {
-			LOG_NOTICE("cannot get CAMSYS_TOP_MUX_CCU clock\n");
-			return PTR_ERR(isp_clk.CAMSYS_TOP_MUX_CCU);
+		if (IS_CCU_AVAILABLE(g_platform_id)) {
+			if (IS_ERR(isp_clk.CAMSYS_TOP_MUX_CCU)) {
+				LOG_NOTICE("cannot get CAMSYS_TOP_MUX_CCU clock\n");
+				return PTR_ERR(isp_clk.CAMSYS_TOP_MUX_CCU);
+			}
+			if (IS_ERR(isp_clk.CAMSYS_CCU0_CGPDN)) {
+				LOG_NOTICE("cannot get CAMSYS_CCU0_CGPDN clock\n");
+				return PTR_ERR(isp_clk.CAMSYS_CCU0_CGPDN);
+			}
 		}
-		if (IS_ERR(isp_clk.CAMSYS_CCU0_CGPDN)) {
-			LOG_NOTICE("cannot get CAMSYS_CCU0_CGPDN clock\n");
-			return PTR_ERR(isp_clk.CAMSYS_CCU0_CGPDN);
-		}
+
 		if (IS_ERR(isp_clk.ISP_CAM_CAMSYS)) {
 			LOG_NOTICE("cannot get ISP_CAM_CAMSYS clock\n");
 			return PTR_ERR(isp_clk.ISP_CAM_CAMSYS);
@@ -6904,9 +7075,12 @@ static int ISP_probe(struct platform_device *pDev)
 			LOG_NOTICE("cannot get ISP_CAM_CAMTG clock\n");
 			return PTR_ERR(isp_clk.ISP_CAM_CAMTG);
 		}
-		if (IS_ERR(isp_clk.ISP_CAM_CAMSV0)) {
-			LOG_NOTICE("cannot get ISP_CAM_CAMSV0 clock\n");
-			return PTR_ERR(isp_clk.ISP_CAM_CAMSV0);
+
+		if (IS_CAMSV_TOP0_AVAILABLE(g_platform_id)) {
+			if (IS_ERR(isp_clk.ISP_CAM_CAMSV0)) {
+				LOG_NOTICE("cannot get ISP_CAM_CAMSV0 clock\n");
+				return PTR_ERR(isp_clk.ISP_CAM_CAMSV0);
+			}
 		}
 		if (IS_ERR(isp_clk.ISP_CAM_CAMSV1)) {
 			LOG_NOTICE("cannot get ISP_CAM_CAMSV1 clock\n");
@@ -6916,12 +7090,9 @@ static int ISP_probe(struct platform_device *pDev)
 			LOG_NOTICE("cannot get ISP_CAM_CAMSV2 clock\n");
 			return PTR_ERR(isp_clk.ISP_CAM_CAMSV2);
 		}
-
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
-			if (IS_ERR(isp_clk.ISP_CAM_CAMSV3)) {
-				LOG_NOTICE("cannot get ISP_CAM_CAMSV3 clock\n");
-				return PTR_ERR(isp_clk.ISP_CAM_CAMSV3);
-			}
+		if (IS_ERR(isp_clk.ISP_CAM_CAMSV3)) {
+			LOG_NOTICE("cannot get ISP_CAM_CAMSV3 clock\n");
+			return PTR_ERR(isp_clk.ISP_CAM_CAMSV3);
 		}
 
 		if (IS_ERR(isp_clk.ISP_CAM_LARB16_RAWA)) {
@@ -6949,7 +7120,7 @@ static int ISP_probe(struct platform_device *pDev)
 			return PTR_ERR(isp_clk.ISP_CAM_TG_RAWB);
 		}
 
-		if (IS_MT6873(g_platform_id) || IS_MT6893(g_platform_id)) {
+		if (IS_3RAW_PLATFORM(g_platform_id)) {
 			if (IS_ERR(isp_clk.ISP_CAM_LARB18_RAWC)) {
 				LOG_NOTICE("cannot get ISP_CAM_LARB18_RAWC clock\n");
 				return PTR_ERR(isp_clk.ISP_CAM_LARB18_RAWC);
@@ -6968,6 +7139,13 @@ static int ISP_probe(struct platform_device *pDev)
 			LOG_NOTICE("cannot get ISP_TOP_MUX_CAMTM clock\n");
 			return PTR_ERR(isp_clk.ISP_TOP_MUX_CAMTM);
 		}
+
+		if (IS_MT6858(g_platform_id)) {
+			cam_mmdvfs_clk = devm_clk_get(&pDev->dev, "MMDVFS_CAM");
+			if (IS_ERR_OR_NULL(cam_mmdvfs_clk))
+				LOG_NOTICE("cannot get CLK_MMDVFS_CAM clock\n");
+		}
+
 #endif
 		/*  */
 		for (i = 0; i < ISP_IRQ_TYPE_AMOUNT; i++)
@@ -7001,7 +7179,7 @@ static int ISP_probe(struct platform_device *pDev)
 		}
 
 		isr_log_wq = alloc_ordered_workqueue("ISP_BH_Workqueue",
-			WQ_UNBOUND | __WQ_ORDERED | __WQ_ORDERED_EXPLICIT);
+			WQ_UNBOUND | __WQ_ORDERED);
 		if (!isr_log_wq)
 			LOG_NOTICE("Error: allocate workqueue failed!\n");
 #endif
@@ -7132,7 +7310,7 @@ EXIT:
 /*******************************************************************************
  * Called when the device is being detached from the driver
  ******************************************************************************/
-static int ISP_remove(struct platform_device *pDev)
+static void ISP_remove(struct platform_device *pDev)
 {
 	/*    struct resource *pRes; */
 	int IrqNum;
@@ -7162,7 +7340,6 @@ static int ISP_remove(struct platform_device *pDev)
 #if (ISP_BOTTOMHALF_WORKQ == 1)
 	destroy_workqueue(isr_log_wq);
 #endif
-	return 0;
 }
 
 static int ISP_suspend(struct platform_device *pDev, pm_message_t Mesg)
@@ -7272,7 +7449,7 @@ static int ISP_pm_event_suspend(void)
 
 	for (i = ISP_CAM_A_IDX; i < ISP_DEV_NODE_NUM; i++) {
 		if (i == ISP_CAM_C_IDX) {
-			if (IS_MT6853(g_platform_id))
+			if (IS_2RAW_PLATFORM(g_platform_id))
 				continue;
 		}
 
@@ -7283,7 +7460,7 @@ static int ISP_pm_event_suspend(void)
 		if (!G_u4EnableClockCount[i]) {
 			spin_unlock(&(IspInfo.SpinLockClock));
 
-			LOG_INF("dev(%d) - X. UserCount=%d,Cnt:%d\n",
+			LOG_DBG("dev(%d) - X. UserCount=%d,Cnt:%d\n",
 				i, IspInfo.UserCount,
 				G_u4EnableClockCount[i]);
 
@@ -7326,13 +7503,13 @@ static int ISP_pm_event_suspend(void)
 			IrqType = ISP_IRQ_TYPE_INT_CAMSV_7_ST;
 			break;
 		default:
-			IrqType = ISP_IRQ_TYPE_AMOUNT;
-			break;
+			LOG_NOTICE("Invalid module(0x%x). Do nothing\n", i);
+			continue;
 		}
 
 		regVal = ISP_RD32(CAMX_REG_TG_VF_CON(i));
 		if (regVal & 0x01) {
-			LOG_INF("dev(%d) suspend,disable VF,wakelock:%d,clk:%d,devct:%d\n",
+			LOG_INF("dev(%d) suspend,disable VF,wakelock:%d,EnableClkCnt:%d\n",
 				i, g_WaitLockCt, G_u4EnableClockCount[i]);
 
 			SuspnedRecord[i] = 1;
@@ -7400,7 +7577,7 @@ static int ISP_pm_event_suspend(void)
 			regVal = ISP_RD32(CAMX_REG_TG_SEN_MODE(i));
 			ISP_WR32(CAMX_REG_TG_SEN_MODE(i), (regVal & (~0x01)));
 		} else {
-			LOG_INF("dev(%d) suspend,wakelock:%d,clk:%d,devct:%d\n", i,
+			LOG_INF("dev(%d) suspend,wakelock:%d,EnableClkCnt:%d\n", i,
 				g_WaitLockCt, G_u4EnableClockCount[i]);
 
 			SuspnedRecord[i] = 0;
@@ -7410,7 +7587,7 @@ static int ISP_pm_event_suspend(void)
 		loopCnt = G_u4EnableClockCount[i];
 		spin_unlock(&(IspInfo.SpinLockClock));
 
-		LOG_INF("dev(%d) - X. wakelock:%d, last dev node,disable clk:%d\n",
+		LOG_INF("dev(%d) - X. wakelock:%d, last dev node,EnableClkCnt:%d\n",
 			i, g_WaitLockCt, loopCnt);
 		while (loopCnt > 0) {
 			ISP_EnableClock(i, MFALSE);
@@ -7460,69 +7637,12 @@ static struct notifier_block ISP_suspend_pm_notifier_func = {
 /*******************************************************************************
  *
  ******************************************************************************/
-static ssize_t ISP_DumpRegToProc(struct file *pFile, char *pStart, size_t off,
-				 loff_t *Count)
-{
-	LOG_NOTICE("ISP_DumpRegToProc_Func: Not implement");
-	return 0;
-}
-
-/*******************************************************************************
- *
- ******************************************************************************/
-static ssize_t ISP_RegDebug(struct file *pFile, const char *pBuffer,
-			    size_t Count, loff_t *pData)
-{
-	LOG_NOTICE("ISP_RegDebug_Func: Not implement");
-	return 0;
-}
-
-/*******************************************************************************
- *
- ******************************************************************************/
-static ssize_t CAMIO_DumpRegToProc(struct file *pFile, char *pStart, size_t off,
-				   loff_t *Count)
-{
-	LOG_NOTICE("CAMIO_DumpRegToProc_Func: Not implement");
-	return 0;
-}
-
-/*******************************************************************************
- *
- ******************************************************************************/
-static ssize_t CAMIO_RegDebug(struct file *pFile, const char *pBuffer,
-			      size_t Count, loff_t *pData)
-{
-	LOG_NOTICE("CAMIO_RegDebug_Func: Not implement");
-	return 0;
-}
-
-/*******************************************************************************
- *
- ******************************************************************************/
-static const struct proc_ops fcameraisp_proc_fops = {
-	.proc_read = ISP_DumpRegToProc,
-	.proc_write = ISP_RegDebug,
-};
-
-static const struct proc_ops fcameraio_proc_fops = {
-	.proc_read = CAMIO_DumpRegToProc,
-	.proc_write = CAMIO_RegDebug,
-};
-
-/*******************************************************************************
- *
- ******************************************************************************/
 
 static int __init ISP_Init(void)
 {
 	int Ret = 0, i, j, k;
 	void *tmp;
-//	struct device_node *isp_dev_node = NULL;
 
-#if (SMI_LARB_MMU_CTL == 1)
-	struct device_node *node = NULL;
-#endif
 	/*  */
 	LOG_DBG("- E.");
 	mutex_init(&open_isp_mutex);
@@ -7542,56 +7662,6 @@ static int __init ISP_Init(void)
 		LOG_NOTICE("platform_driver_register failed\n");
 		return Ret;
 	}
-
-/* Use of_find_compatible_node() sensor registers from device tree */
-/* Don't use compatitble define in probe(). */
-/* Otherwise, probe() of Seninf driver cannot be called. */
-#if (SMI_LARB_MMU_CTL == 1)
-	do {
-		unsigned int larb_id = 0;
-
-		for (i = 0; i < ARRAY_SIZE(SMI_LARB_BASE); i++)
-			SMI_LARB_BASE[i] = 0;
-
-		for (i = 0; i < ARRAY_SIZE(SMI_LARB_BASE); i++) {
-
-			if (IS_MT6873(g_platform_id))
-				node = of_find_compatible_node(node, NULL, "mediatek,mt6873-smi-larb");
-			else if (IS_MT6853(g_platform_id))
-				node = of_find_compatible_node(node, NULL, "mediatek,mt6853-smi-larb");
-			else if (IS_MT6893(g_platform_id))
-				node = of_find_compatible_node(node, NULL, "mediatek,mt6893-smi-larb");
-
-			if (!node) {
-				if (i == 0) {
-					LOG_NOTICE("find no larb node\n");
-					break;
-				}
-
-				LOG_NOTICE("Found %d larb and Search done\n", i);
-				break;
-			}
-
-			if (of_property_read_u32(node, "mediatek,larb-id", &larb_id)) {
-				LOG_NOTICE("Error: get larb id from DTS fail!!\n");
-				break;
-			} else {
-				SMI_LARB_BASE[larb_id] = of_iomap(node, 0);
-
-				if (!SMI_LARB_BASE[larb_id]) {
-					LOG_NOTICE(
-						"unable to map SMI_LARB_BASE registers!!!\n");
-					break;
-				}
-				LOG_INF("SMI_LARB%d_BASE: 0x%p\n", larb_id, SMI_LARB_BASE[larb_id]);
-			}
-		}
-	} while (0);
-#endif
-
-	/* FIX-ME: linux-3.10 procfs API changed */
-	proc_create("driver/isp_reg", 0000, NULL, &fcameraisp_proc_fops);
-	proc_create("driver/camio_reg", 0000, NULL, &fcameraio_proc_fops);
 
 #ifdef CAM_ISP_DBGFS
 	camisp_dbg_root = debugfs_create_dir("camera_isp", NULL);
@@ -8018,7 +8088,7 @@ enum CAM_FrameST Irq_CAM_FrameStatus(enum ISP_DEV_NODE_ENUM module,
 		14,	/* _crzo_r2_  */
 	};
 
-	unsigned int dma_en, dma2_en;
+	unsigned int dma_en;
 	union FBC_CTRL_1 fbc_ctrl1[_cam_max_ + 1];
 	union FBC_CTRL_2 fbc_ctrl2[_cam_max_ + 1];
 	union FBC_CTRL_2 fbc_ctrl2_STT;
@@ -8035,10 +8105,8 @@ enum CAM_FrameST Irq_CAM_FrameStatus(enum ISP_DEV_NODE_ENUM module,
 
 	if (sec_on) {
 		dma_en = lock_reg.CAM_REG_CTL_DMA_EN[module];
-		dma2_en = lock_reg.CAM_REG_CTL_DMA2_EN[module];
 	} else {
 		dma_en = ISP_RD32(CAM_REG_CTL_DMA_EN(module));
-		dma2_en = ISP_RD32(CAM_REG_CTL_DMA2_EN(module));
 	}
 
 	if (dma_en & _IMGO_R1_EN_) {
@@ -8379,14 +8447,12 @@ enum CAM_FrameST Irq_CAM_FrameStatus(enum ISP_DEV_NODE_ENUM module,
 static void ISP_GetDmaPortsStatus(enum ISP_DEV_NODE_ENUM reg_module,
 				  unsigned int *DmaPortsStats)
 {
-	unsigned int dma_en = 0, dma2_en = 0;
+	unsigned int dma_en = 0;
 
 	if (sec_on) {
 		dma_en = lock_reg.CAM_REG_CTL_DMA_EN[reg_module];
-		dma2_en = lock_reg.CAM_REG_CTL_DMA2_EN[reg_module];
 	} else {
 		dma_en = ISP_RD32(CAM_REG_CTL_DMA_EN(reg_module));
-		dma2_en = ISP_RD32(CAM_REG_CTL_DMA2_EN(reg_module));
 	}
 	/* dma */
 	DmaPortsStats[_imgo_] = ((dma_en & _IMGO_R1_EN_) ? 1 : 0);
@@ -9960,39 +10026,7 @@ unsigned int *reg_module_array, unsigned int reg_module_count)
 			if (DmaEnStatus[index][_pdo_])
 				ISP_WR32(CAM_REG_FBC_PDO_CTL2(tmp_module),
 					g_fbc_ctrl2[index][_pdo_].Raw);
-#if 0
-			if (DmaEnStatus[index][_imgo_])
-				ISP_WR32(CAM_REG_FBC_IMGO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_imgo_].Raw);
 
-			if (DmaEnStatus[index][_rrzo_])
-				ISP_WR32(CAM_REG_FBC_RRZO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_rrzo_].Raw);
-
-			if (DmaEnStatus[index][_ufeo_])
-				ISP_WR32(CAM_REG_FBC_UFEO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_ufeo_].Raw);
-
-			if (DmaEnStatus[index][_ufgo_])
-				ISP_WR32(CAM_REG_FBC_UFGO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_ufgo_].Raw);
-
-			if (DmaEnStatus[index][_rsso_])
-				ISP_WR32(CAM_REG_FBC_RSSO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_rsso_].Raw);
-
-			if (DmaEnStatus[index][_lmvo_])
-				ISP_WR32(CAM_REG_FBC_LMVO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_lmvo_].Raw);
-
-			if (DmaEnStatus[index][_lcso_])
-				ISP_WR32(CAM_REG_FBC_LCESO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_lcso_].Raw);
-
-			if (DmaEnStatus[index][_lcesho_])
-				ISP_WR32(CAM_REG_FBC_LCESHO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_lcesho_].Raw);
-#endif
 			if (DmaEnStatus[index][_ltmso_])
 				ISP_WR32(CAM_REG_FBC_LTMSO_CTL2(tmp_module),
 					g_fbc_ctrl2[index][_ltmso_].Raw);
@@ -10000,35 +10034,6 @@ unsigned int *reg_module_array, unsigned int reg_module_count)
 			if (DmaEnStatus[index][_tsfso_])
 				ISP_WR32(CAM_REG_FBC_TSFSO_CTL2(tmp_module),
 					g_fbc_ctrl2[index][_tsfso_].Raw);
-#if 0
-			if (DmaEnStatus[index][_yuvo_])
-				ISP_WR32(CAM_REG_FBC_YUVO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_yuvo_].Raw);
-
-			if (DmaEnStatus[index][_yuvbo_])
-				ISP_WR32(CAM_REG_FBC_YUVBO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_yuvbo_].Raw);
-
-			if (DmaEnStatus[index][_yuvco_])
-				ISP_WR32(CAM_REG_FBC_YUVCO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_yuvco_].Raw);
-
-			if (DmaEnStatus[index][_crzo_])
-				ISP_WR32(CAM_REG_FBC_CRZO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_crzo_].Raw);
-
-			if (DmaEnStatus[index][_crzbo_])
-				ISP_WR32(CAM_REG_FBC_CRZBO_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_crzbo_].Raw);
-
-			if (DmaEnStatus[index][_crzo_r2_])
-				ISP_WR32(CAM_REG_FBC_CRZO_R2_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_crzo_r2_].Raw);
-
-			if (DmaEnStatus[index][_rsso_r2_])
-				ISP_WR32(CAM_REG_FBC_RSSO_R2_CTL2(tmp_module),
-					g_fbc_ctrl2[index][_rsso_r2_].Raw);
-#endif
 		}
 
 		/* 6. restore CQ base address */
@@ -10608,41 +10613,7 @@ unsigned int *reg_module_array, unsigned int reg_module_count)
 				CAM_REG_CQ_THR17_BASEADDR(tmp_module))) == 0)
 				ret = MFALSE;
 		}
-#if 0
-		cq_ctrl.Raw = (unsigned int)ISP_RD32(CAM_REG_CQ_THR20_CTL(
-			tmp_module));
-		if (cq_ctrl.Bits.CAMCQ_CQ_EN == 0x1) {
-			en_ctlStart.Raw = 0x0;
-			ISP_WR32(CAM_REG_CTL_START(tmp_module),
-				en_ctlStart.Raw);
-			en_ctlStart.Bits.CQ_THR20_START = 0x1;
-			ISP_WR32(CAM_REG_CTL_START(tmp_module),
-				en_ctlStart.Raw);
 
-			DmaStatus6.Raw = g_cqDoneStatus[index];
-			cq_done = DmaStatus6.Bits.CQ_THR20_DONE_ST;
-			m_sec = ktime_get(); /* ns */
-			do_div(m_sec, 1000); /* usec */
-			m_usec = do_div(m_sec, 1000000);/* sec and usec */
-			/* wait CQ loading done */
-			while ((ISP_RD32(CAM_REG_CTL_START_ST(tmp_module)) &
-			en_ctlStart.Bits.CQ_THR20_START) || (cq_done == 0)) {
-				sec = ktime_get(); /* ns */
-				do_div(sec, 1000); /* usec */
-				usec = do_div(sec, 1000000);/* sec and usec */
-			if ((usec - m_usec) > timeoutMs) {
-				LOG_NOTICE("wait CQ20 timeout0x%x, 0x%x\n",
-					(unsigned int)ISP_RD32(
-					CAM_REG_CTL_START_ST(tmp_module)),
-					cq_done);
-				ret = MFALSE;
-				break;
-			}
-				DmaStatus6.Raw = g_cqDoneStatus[index];
-				cq_done |= DmaStatus6.Bits.CQ_THR20_DONE_ST;
-			}
-		}
-#endif
 		cq_ctrl.Raw = (unsigned int)ISP_RD32(CAM_REG_CQ_THR24_CTL(
 			tmp_module));
 		if (cq_ctrl.Bits.CAMCQ_CQ_EN == 0x1) {
@@ -10724,8 +10695,6 @@ irqreturn_t ISP_Irq_CAM(
 	unsigned int IrqStatusX = 0, Irq2StatusX = 0, Irq3StatusX;
 	unsigned int Irq4StatusX, Irq5StatusX;
 	unsigned int cqDoneIndex = 0;
-	unsigned int dma_en = 0, dma2_en = 0;
-	unsigned int int_en = 0, int3_en = 0, int4_en = 0;
 	union FBC_CTRL_1 fbc_ctrl1[2];
 	union FBC_CTRL_2 fbc_ctrl2[2];
 
@@ -10742,7 +10711,7 @@ irqreturn_t ISP_Irq_CAM(
 	/* Avoid touch hwmodule when clock is disable. */
 	/* DEVAPC will moniter this kind of err */
 	if (G_u4EnableClockCount[cam_idx] == 0)
-		return IRQ_HANDLED;
+		LOG_NOTICE("error: power off trigger IRQ module: %d", (unsigned int)cam_idx);
 
 	ktime_get_ts64(&time_frmb);
 	usec = time_frmb.tv_nsec / 1000;
@@ -10785,9 +10754,6 @@ irqreturn_t ISP_Irq_CAM(
 		g_cqDoneStatus[cqDoneIndex] =
 			ISP_RD32(CAM_REG_CTL_RAW_INT6_STATUS(reg_module));
 	}
-	int_en = IrqStatus;
-	int3_en = ISP_RD32(CAM_REG_CTL_RAW_INT3_EN(reg_module));
-	int4_en = ISP_RD32(CAM_REG_CTL_RAW_INT4_EN(reg_module));
 
 	Dma2Status = ISP_RD32(CAM_REG_CTL_RAW_INT3_STATUS(reg_module));
 	DropStatus = ISP_RD32(CAM_REG_CTL_RAW_INT4_STATUS(reg_module));
@@ -10929,14 +10895,6 @@ irqreturn_t ISP_Irq_CAM(
 	fbc_ctrl2[0].Raw = ISP_RD32(CAM_REG_FBC_IMGO_CTL2(reg_module));
 	fbc_ctrl2[1].Raw = ISP_RD32(CAM_REG_FBC_RRZO_CTL2(reg_module));
 
-	if (sec_on) {
-		dma_en = lock_reg.CAM_REG_CTL_DMA_EN[reg_module];
-		dma2_en = lock_reg.CAM_REG_CTL_DMA2_EN[reg_module];
-	} else {
-		dma_en = ISP_RD32(CAM_REG_CTL_DMA_EN(reg_module));
-		dma2_en = ISP_RD32(CAM_REG_CTL_DMA2_EN(reg_module));
-	}
-
 #if defined(ISP_MET_READY)
 	if (trace_ISP__Pass1_CAM_enter_enabled()) {
 		/*MET:ISP EOF */
@@ -10968,27 +10926,14 @@ irqreturn_t ISP_Irq_CAM(
 		if (HwP1Done_cnt[module] > 255)
 			HwP1Done_cnt[module] -= 256;
 
-	/* these INT should read once per frame, correct timing is p1 done */
-	spin_lock(&(IspInfo.SpinLockIrq[module]));
-	IrqStatusX = ISP_RD32(CAM_REG_CTL_RAW_INT_STATUSX(inner_reg_module));
-	Irq2StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT2_STATUSX(inner_reg_module));
-	Irq3StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT3_STATUSX(inner_reg_module));
-	Irq4StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT4_STATUSX(inner_reg_module));
-	Irq5StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT5_STATUSX(inner_reg_module));
-	spin_unlock(&(IspInfo.SpinLockIrq[module]));
-#if 0
-		if (dma2_en & _RAWI_R2_EN_) {
-			IRQ_LOG_KEEPER(
-			       module, m_CurrentPPB, _LOG_INF,
-			       "module:%d, int_st=0x%x,int2_st=0x%x,int3_st=0x%x,int4_st=0x%x,int5_st=0x%x,DmaEn=0x%x,Dma2En=0x%x,int_stx=0x%x,int2_stx=0x%x,int3_stx=0x%x,int4_stx=0x%x,int5_stx=0x%x\n",
-			       module, int_en, DmaStatus, Dma2Status,
-			       DropStatus, WarnStatus, dma_en, dma2_en,
-			       IrqStatusX, Irq2StatusX,
-			       Irq3StatusX, Irq4StatusX, Irq5StatusX);
-
-			ISP_DumpDebugData(module, RAWI_R2_DEBUG);
-		}
-#endif
+		/* these INT should read once per frame, correct timing is p1 done */
+		spin_lock(&(IspInfo.SpinLockIrq[module]));
+		IrqStatusX = ISP_RD32(CAM_REG_CTL_RAW_INT_STATUSX(inner_reg_module));
+		Irq2StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT2_STATUSX(inner_reg_module));
+		Irq3StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT3_STATUSX(inner_reg_module));
+		Irq4StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT4_STATUSX(inner_reg_module));
+		Irq5StatusX = ISP_RD32(CAM_REG_CTL_RAW_INT5_STATUSX(inner_reg_module));
+		spin_unlock(&(IspInfo.SpinLockIrq[module]));
 	}
 
 	if ((IrqStatus & HW_PASS1_DON_ST) && HW_DON_LOG_ENABLE) {
@@ -10996,7 +10941,7 @@ irqreturn_t ISP_Irq_CAM(
 			/* reduce SMVR case hw p1 done log */
 			if (Irq2StatusX != 0) {
 				IRQ_LOG_KEEPER(module, m_CurrentPPB, _LOG_INF,
-					"CAM%c P1_HW_DON_%d_%d dma done(0x%x,0x%x,0x%x)int(0x%x,0x%x,0x%x)FLKBA(0x%x,0x%x,0x%x)SPR(9:0x%x,0x%x,0x%x,10:0x%x,0x%x,0x%x)THR14(0x%x,0x%x,0x%x)FBC(0x%x,0x%x,0x%x)\n",
+					"CAM%c P1_HW_DON_%d_%d dma done(0x%x,0x%x,0x%x)int(0x%x,0x%x,0x%x)dma done_2(0x%x_0x%x)drop(0x%x_0x%x)err(0x%x_0x%x)FLKBA(0x%x,0x%x,0x%x)SPR(9:0x%x,0x%x,0x%x,10:0x%x,0x%x,0x%x)THR14(0x%x,0x%x,0x%x)FBC(0x%x,0x%x,0x%x)\n",
 		'A' + cardinalNum,
 		(sof_count[module]) ? (sof_count[module] - 1)
 		: (sof_count[module]),
@@ -11015,6 +10960,7 @@ irqreturn_t ISP_Irq_CAM(
 		(unsigned int)ISP_RD32(
 		CAM_REG_CTL_RAW_INT_STATUSX(
 		ISP_CAM_C_INNER_IDX)),
+		Irq3StatusX, Dma2Status, Irq4StatusX, DropStatus, Irq5StatusX, WarnStatus,
 		ISP_RD32(CAM_REG_FLKO_BASE_ADDR(ISP_CAM_A_INNER_IDX)),
 		ISP_RD32(CAM_REG_FLKO_BASE_ADDR(ISP_CAM_B_INNER_IDX)),
 		ISP_RD32(CAM_REG_FLKO_BASE_ADDR(ISP_CAM_C_INNER_IDX)),
@@ -11580,69 +11526,6 @@ irqreturn_t ISP_Irq_CAM(
 			}
 #endif /* (TIMESTAMP_QUEUE_EN == 1) */
 
-#if 0
-			IRQ_LOG_KEEPER(
-				module, m_CurrentPPB, _LOG_INF,
-				"%s,%s,CAM_%c P1_SOF_%d_%d(0x%08x_0x%08x,0x%08x_0x%08x,0x%08x,0x%08x,0x%x),int_us:%d,cq:0x%08x, DMA 0x%x,0x%x, LTMS/FLK/AA/AAH/TSFS(0x%x, 0x%x, 0x%x, 0x%x, 0x%x) pa(0x%x,0x%x,0x%x,0x%x,0x%x),0x%x,0x%x,0x%x)\n",
-				gPass1doneLog[module]._str,
-				gLostPass1doneLog[module]._str,
-				'A' + cardinalNum, sof_count[module], cur_v_cnt,
-				(unsigned int)(ISP_RD32(
-					CAM_REG_FBC_IMGO_CTL1(reg_module))),
-				(unsigned int)(ISP_RD32(
-					CAM_REG_FBC_IMGO_CTL2(reg_module))),
-				(unsigned int)(ISP_RD32(
-					CAM_REG_FBC_RRZO_CTL1(reg_module))),
-				(unsigned int)(ISP_RD32(
-					CAM_REG_FBC_RRZO_CTL2(reg_module))),
-				ISP_RD32(CAM_REG_IMGO_BASE_ADDR(reg_module)),
-				ISP_RD32(CAM_REG_RRZO_BASE_ADDR(reg_module)),
-				magic_num,
-				(unsigned int)((sec * 1000000 + usec) -
-				(1000000 * m_sec[module] + m_usec[module])),
-				(unsigned int)ISP_RD32(
-					CAM_REG_CQ_THR0_BASEADDR(reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_CTL_DMA_EN(reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_CTL_DMA_EN(
-						inner_reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_FBC_LTMSO_CTL2(reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_FBC_FLKO_CTL2(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_FBC_AAO_CTL2(reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_FBC_AAHO_CTL2(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_FBC_TSFSO_CTL2(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_LTMSO_BASE_ADDR(reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_FLKO_BASE_ADDR(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_AAO_BASE_ADDR(reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_AAHO_BASE_ADDR(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_TSFSO_BASE_ADDR(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_FLKO_FH_BASE_ADDR(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_AAO_FH_BASE_ADDR(
-						reg_module)),
-				(unsigned int)ISP_RD32(
-					CAM_REG_AAHO_FH_BASE_ADDR(
-						reg_module)));
-#else
 			if (sec_on)
 				IRQ_LOG_KEEPER(
 				module, m_CurrentPPB, _LOG_INF,
@@ -11908,7 +11791,6 @@ irqreturn_t ISP_Irq_CAM(
 					CAM_REG_CTL_EN2(
 						ISP_CAM_C_INNER_IDX)));
 			}
-#endif
 
 			if (snprintf(gPass1doneLog[module]._str, P1DONE_STR_LEN, "\\") < 0)
 				LOG_NOTICE("Error: snprintf fail\n");
@@ -12117,18 +11999,18 @@ static void SMI_INFO_DUMP(enum ISP_IRQ_TYPE_ENUM irq_module)
 	case ISP_IRQ_TYPE_INT_CAM_A_ST:
 	case ISP_IRQ_TYPE_INT_CAM_B_ST:
 	case ISP_IRQ_TYPE_INT_CAM_C_ST:
-		if ((g_ISPIntStatus_SMI[irq_module].ispIntErr & DMA_ERR_ST) &&
-			!(g_ISPIntStatus_SMI[irq_module].ispIntErr
-			& TG_GBERR_ST)){
-			if (g_ISPIntStatus_SMI[irq_module].ispInt5Err &
-			    INT_ST_MASK_CAM_WARN) {
+		if (((g_ISPIntStatus_SMI[irq_module].ispIntErr & DMA_ERR_ST) &&
+			!(g_ISPIntStatus_SMI[irq_module].ispIntErr & TG_GBERR_ST)) ||
+			(g_ISPIntStatus_SMI[irq_module].ispIntErr & TG_ERR_ST)){
+			if ((g_ISPIntStatus_SMI[irq_module].ispInt5Err & INT_ST_MASK_CAM_WARN) ||
+				((g_ISPIntStatus_SMI[irq_module].ispIntErr & TG_ERR_ST) && !fst_tg_err)) {
 
+				fst_tg_err = MTRUE;
 				LOG_NOTICE("ERR:SMI_DUMP by module:%d\n",
 					   irq_module);
-#if IS_ENABLED(CONFIG_MTK_SMI_EXT)
-		if (smi_debug_bus_hang_detect(false, "camera_isp") != 0)
-			LOG_NOTICE("ERR:smi_debug_bus_hang_detect");
-#endif
+
+				mtk_smi_dbg_hang_detect("camera_isp");
+
 			}
 			g_ISPIntStatus_SMI[irq_module].ispIntErr =
 				g_ISPIntStatus_SMI[irq_module].ispInt5Err = 0;
@@ -12157,14 +12039,7 @@ static void SMI_INFO_DUMP(enum ISP_IRQ_TYPE_ENUM irq_module)
 EXIT_CQ_RECOVER:
 				LOG_NOTICE("-CQ recover");
 #endif
-			/*
-			 * LOG_NOTICE("ERR:SMI_DUMP by module:%d\n",
-			 * irq_module);
-			 * if (smi_debug_bus_hang_detect(
-			 *              SMI_PARAM_BUS_OPTIMIZATION,
-			 *              true, false, true) != 0)
-			 *      LOG_NOTICE("ERR:smi_debug_bus_hang_detect");
-			 */
+
 			g_ISPIntStatus_SMI[irq_module].ispIntErr =
 				g_ISPIntStatus_SMI[irq_module].ispInt5Err = 0;
 		}
@@ -12184,10 +12059,7 @@ EXIT_CQ_RECOVER:
 				LOG_NOTICE("ERR:SMI_DUMP by module:%d\n",
 					   irq_module);
 
-#if IS_ENABLED(CONFIG_MTK_SMI_EXT)
-		if (smi_debug_bus_hang_detect(false, "camera_isp_camsv") != 0)
-			LOG_NOTICE("ERR:smi_debug_bus_hang_detect");
-#endif
+				mtk_smi_dbg_hang_detect("camera_isp_camsv");
 
 			}
 			g_ISPIntStatus_SMI[irq_module].ispIntErr = 0;

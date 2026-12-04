@@ -7,7 +7,8 @@
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/kmemleak.h>
-#include <drm/mediatek_drm.h>
+#include <linux/semaphore.h>
+#include <uapi/drm/mediatek_drm.h>
 #include "mtk_drm_crtc.h"
 #include "mtk_drm_ddp_comp.h"
 #include "mtk_drm_drv.h"
@@ -29,7 +30,7 @@
 
 #define MTK_FB_ALIGNMENT 32
 
-static DEFINE_SEMAPHORE(dal_sem);
+static DEFINE_SEMAPHORE(dal_sem,1);
 
 static inline int DAL_LOCK(void)
 {
@@ -161,13 +162,20 @@ static struct mtk_ddp_comp *_handle_phy_top_plane(struct mtk_drm_crtc *mtk_crtc)
 	struct mtk_plane_comp_state comp_state;
 	struct mtk_ddp_comp *ovl_comp = NULL;
 	struct mtk_ddp_comp *comp;
+	struct mtk_drm_private *priv = NULL;
 
-	for_each_comp_in_cur_crtc_path(comp, mtk_crtc, i, j) {
-		type = mtk_ddp_comp_get_type(comp->id);
-		if (type == MTK_DISP_OVL)
-			ovl_comp = comp;
-		else if (type == MTK_DISP_RDMA)
-			break;
+
+	priv = mtk_crtc->base.dev->dev_private;
+	if (priv && priv->data->mmsys_id == MMSYS_MT6991) {
+		ovl_comp = priv->ddp_comp[DDP_COMPONENT_OVL_EXDMA8];
+	} else {
+		for_each_comp_in_cur_crtc_path(comp, mtk_crtc, i, j) {
+			type = mtk_ddp_comp_get_type(comp->id);
+			if (type == MTK_DISP_OVL || type == MTK_OVL_EXDMA) {
+				ovl_comp = comp;
+			} else if (type == MTK_DISP_RDMA)
+				break;
+		}
 	}
 
 	if (ovl_comp == NULL) {
@@ -199,7 +207,7 @@ static struct mtk_ddp_comp *_handle_phy_top_plane(struct mtk_drm_crtc *mtk_crtc)
 }
 
 #ifndef DRM_CMDQ_DISABLE
-#ifndef MTK_DRM_FB_LEAK
+#ifndef MTK_DRM_ASYNC_HANDLE
 static void mtk_drm_cmdq_done(struct cmdq_cb_data data)
 {
 	struct cmdq_pkt *cmdq_handle = data.data;
@@ -219,6 +227,7 @@ static struct mtk_plane_state *drm_set_dal_plane_state(struct drm_crtc *crtc,
 	struct mtk_ddp_comp *ovl_comp = _handle_phy_top_plane(mtk_crtc);
 	struct MFC_CONTEXT *ctxt = (struct MFC_CONTEXT *)mfc_handle;
 	int layer_id = -1;
+	struct mtk_drm_private *priv = NULL;
 
 	if (ovl_comp)
 		layer_id = mtk_ovl_layer_num(ovl_comp) - 1;
@@ -232,9 +241,15 @@ static struct mtk_plane_state *drm_set_dal_plane_state(struct drm_crtc *crtc,
 		return NULL;
 	}
 
-	plane = &mtk_crtc->planes[mtk_crtc->layer_nr - 1].base;
+	priv = crtc->dev->dev_private;
+
+	if (priv && priv->data->mmsys_id == MMSYS_MT6991)
+		plane = &mtk_crtc->planes[5].base;
+	else
+		plane = &mtk_crtc->planes[mtk_crtc->layer_nr - 1].base;
 	plane_state = to_mtk_plane_state(plane->state);
 	pending = &plane_state->pending;
+	memset(pending, 0, sizeof(struct mtk_plane_pending_state));
 
 	plane_state->pending.addr = dal_pa;
 	plane_state->pending.pitch = ctxt->fb_width * DAL_BPP;
@@ -250,14 +265,14 @@ static struct mtk_plane_state *drm_set_dal_plane_state(struct drm_crtc *crtc,
 	plane_state->pending.enable = !!enable;
 	plane_state->pending.is_sec = false;
 
-	pending->prop_val[PLANE_PROP_ALPHA_CON] = 0x1;
-	pending->prop_val[PLANE_PROP_PLANE_ALPHA] = 0x80;
+	plane->state->alpha = ((0x80 << 8) | 0xFF);
 	pending->prop_val[PLANE_PROP_COMPRESS] = 0;
 
 	plane_state->comp_state.comp_id = ovl_comp->id;
 	plane_state->comp_state.lye_id = layer_id;
 	plane_state->comp_state.ext_lye_id = 0;
 	plane_state->base.crtc = crtc;
+	plane_state->base.visible = false;
 
 	return plane_state;
 }
@@ -302,7 +317,13 @@ static void disable_attached_layer(struct drm_crtc *crtc, struct mtk_ddp_comp *o
 			unsigned int r_comp_id;
 
 			r_comp_id = dual_pipe_comp_mapping(priv->data->mmsys_id, comp_id);
-			r_comp = priv->ddp_comp[r_comp_id];
+			if (r_comp_id < DDP_COMPONENT_ID_MAX)
+				r_comp = priv->ddp_comp[r_comp_id];
+			else {
+				DDPPR_ERR("%s:%d r_comp_id:%d is invalid!\n",
+					__func__, __LINE__, r_comp_id);
+				return;
+			}
 			mtk_ddp_comp_layer_off(r_comp, layer_id,
 						ext_lye_id, cmdq_handle);
 		}
@@ -315,25 +336,54 @@ int drm_show_dal(struct drm_crtc *crtc, bool enable)
 #ifdef DRM_CMDQ_DISABLE
 	return 0;
 #else
-	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
-	struct mtk_plane_state *plane_state;
-	struct mtk_ddp_comp *ovl_comp = _handle_phy_top_plane(mtk_crtc);
-	struct cmdq_pkt *cmdq_handle;
-	int layer_id;
+	struct mtk_drm_crtc *mtk_crtc = NULL;
+	struct mtk_drm_private *priv = NULL;
+	struct mtk_plane_state *plane_state = NULL;
+	struct mtk_ddp_comp *ovl_comp = NULL;
+	struct cmdq_pkt *cmdq_handle = NULL;
+	int layer_id = 0;
+	int ret = 0;
+	u32 bw_base;
 
+	if ((crtc == NULL) || (crtc->dev == NULL)) {
+		DDPPR_ERR("%s: crtc is null\n", __func__);
+		return 0;
+	}
+
+	mtk_crtc = to_mtk_crtc(crtc);
+	if (mtk_crtc == NULL) {
+		DDPPR_ERR("%s: mtk_crtc is null\n", __func__);
+		return 0;
+	}
+
+	ovl_comp = _handle_phy_top_plane(mtk_crtc);
 	if (ovl_comp == NULL) {
 		DDPPR_ERR("%s: can't find ovl comp\n", __func__);
 		return 0;
 	}
+
+	priv = crtc->dev->dev_private;
+	if (IS_ERR_OR_NULL(priv)) {
+		DDPPR_ERR("%s: can't find priv\n", __func__);
+		return 0;
+	}
+
+	if (priv->data->support_bif)
+		return 0;
+
 	layer_id = mtk_ovl_layer_num(ovl_comp) - 1;
 	if (layer_id < 0) {
 		DDPPR_ERR("%s invalid layer id:%d\n", __func__, layer_id);
 		return 0;
 	}
 
+	DDP_COMMIT_LOCK(&priv->commit.lock, __func__, __LINE__);
 	DDP_MUTEX_LOCK(&mtk_crtc->lock, __func__, __LINE__);
+
+	drm_dal_enable = enable;
 	if (!mtk_crtc->enabled) {
 		DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
+		DDP_COMMIT_UNLOCK(&priv->commit.lock, __func__, __LINE__);
 		return 0;
 	}
 
@@ -341,32 +391,50 @@ int drm_show_dal(struct drm_crtc *crtc, bool enable)
 	if (!plane_state) {
 		DDPPR_ERR("%s: can't set dal plane_state\n", __func__);
 		DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
+		DDP_COMMIT_UNLOCK(&priv->commit.lock, __func__, __LINE__);
 		return 0;
 	}
 
 	mtk_drm_idlemgr_kick(__func__, crtc, 0);
 
+	if (enable && priv->data->mmsys_id == MMSYS_MT6991) {
+		bw_base = mtk_drm_primary_frame_bw(crtc);
+		mtk_crtc->usage_ovl_fmt[6] = 4;
+		mtk_ddp_comp_io_cmd(ovl_comp, NULL, PMQOS_SET_HRT_BW, &bw_base);
+	}
+
+	if (priv->data->mmsys_id == MMSYS_MT6991)
+		layer_id = 5;
+
 	/* set DAL config and trigger display */
 	cmdq_handle = mtk_crtc_gce_commit_begin(crtc, NULL, NULL, false);
 
+	if (priv->data->mmsys_id == MMSYS_MT6991)
+		mtk_ddp_comp_config_begin(ovl_comp, cmdq_handle, 5);
+
 	disable_attached_layer(crtc, ovl_comp, layer_id, cmdq_handle);
 
-	if (mtk_crtc->is_dual_pipe) {
+	if (mtk_crtc->is_dual_pipe)
 		mtk_crtc_dual_layer_config(mtk_crtc, ovl_comp, layer_id, plane_state, cmdq_handle);
-	} else {
+	else
 		mtk_ddp_comp_layer_config(ovl_comp, layer_id, plane_state, cmdq_handle);
-	}
 
 	plane_state->base.crtc = NULL;
 
-#ifdef MTK_DRM_FB_LEAK
-	mtk_crtc_gce_flush(crtc, NULL, cmdq_handle, cmdq_handle);
-	cmdq_pkt_wait_complete(cmdq_handle);
-	cmdq_pkt_destroy(cmdq_handle);
+	mtk_vidle_user_power_release_by_gce(DISP_VIDLE_USER_DISP_CMDQ, cmdq_handle);
+#ifdef MTK_DRM_ASYNC_HANDLE
+	ret = mtk_crtc_gce_flush(crtc, NULL, cmdq_handle, cmdq_handle);
+	if (ret == -1) {
+		DDPPR_ERR("%s mtk_crtc_gce_flush failed %d\n", __func__, __LINE__);
+	} else {
+		cmdq_pkt_wait_complete(cmdq_handle);
+		cmdq_pkt_destroy(cmdq_handle);
+	}
 #else
 	mtk_crtc_gce_flush(crtc, mtk_drm_cmdq_done, cmdq_handle, cmdq_handle);
 #endif
 	DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
+	DDP_COMMIT_UNLOCK(&priv->commit.lock, __func__, __LINE__);
 	return 0;
 #endif
 }
@@ -376,6 +444,7 @@ void drm_set_dal(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle)
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_plane_state *plane_state;
 	struct mtk_ddp_comp *ovl_comp = _handle_phy_top_plane(mtk_crtc);
+	struct mtk_drm_private *priv = NULL;
 	int layer_id;
 
 	if (ovl_comp == NULL) {
@@ -396,30 +465,44 @@ void drm_set_dal(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle)
 
 	disable_attached_layer(crtc, ovl_comp, layer_id, cmdq_handle);
 
-	if (mtk_crtc->is_dual_pipe) {
-		mtk_crtc_dual_layer_config(mtk_crtc, ovl_comp, layer_id, plane_state, cmdq_handle);
-	} else {
-		mtk_ddp_comp_layer_config(ovl_comp, layer_id, plane_state, cmdq_handle);
+	priv = crtc->dev->dev_private;
+	if (priv && priv->data->mmsys_id == MMSYS_MT6991) {
+		mtk_crtc->usage_ovl_fmt[6] = 4;
+		layer_id = 5;
 	}
+	if (mtk_crtc->is_dual_pipe)
+		mtk_crtc_dual_layer_config(mtk_crtc, ovl_comp, layer_id, plane_state, cmdq_handle);
+	else
+		mtk_ddp_comp_layer_config(ovl_comp, layer_id, plane_state, cmdq_handle);
 
 	plane_state->base.crtc = NULL;
 }
 
 void drm_update_dal(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle)
 {
+	struct MFC_CONTEXT *ctxt = (struct MFC_CONTEXT *)mfc_handle;
+	unsigned int width;
+	u64 height;
+
 	if (!mfc_handle)
 		return;
 
 	DAL_LOCK();
-	MFC_SetWH(mfc_handle, crtc->state->mode.hdisplay,
-		     crtc->state->mode.vdisplay);
+	width = crtc->state->mode.hdisplay;
+	height = crtc->state->mode.vdisplay;
+	/* check DAL buffer size is available after width/height change */
+	if (ctxt->buffer_size < width * height * DAL_BPP) {
+		height = ctxt->buffer_size;
+		do_div(height, (DAL_BPP * width));
+	}
+	MFC_SetWH(mfc_handle, width, height);
 	DAL_SetScreenColor(DAL_COLOR_RED);
 
 	if (drm_dal_enable)
 		MFC_Print(mfc_handle, "Resolution switch, clean dal!\n");
 	DAL_UNLOCK();
 
-	if (drm_dal_enable)
+	if (drm_dal_enable && cmdq_handle)
 		drm_set_dal(crtc, cmdq_handle);
 }
 
@@ -437,10 +520,8 @@ int DAL_Clean(void)
 	ctxt->screen_color = 0;
 	DAL_SetScreenColor(DAL_COLOR_RED);
 
-	if (drm_dal_enable == 1) {
-		drm_dal_enable = 0;
+	if (drm_dal_enable == 1)
 		drm_show_dal(dal_crtc, false);
-	}
 
 end:
 	DAL_UNLOCK();
@@ -471,9 +552,6 @@ int DAL_Printf(const char *fmt, ...)
 	}
 
 	MFC_Print(mfc_handle, drm_dal_str_buf);
-
-	if (drm_dal_enable == 0)
-		drm_dal_enable = 1;
 
 #ifndef DRM_CMDQ_DISABLE
 	drm_show_dal(dal_crtc, true);
@@ -514,9 +592,9 @@ void mtk_drm_assert_fb_init(struct drm_device *dev, u32 width, u32 height)
 
 void mtk_drm_assert_init(struct drm_device *dev)
 {
-	struct mtk_drm_gem_obj *mtk_gem;
-	struct drm_crtc *crtc;
-	u32 width, height, size;
+	struct mtk_drm_gem_obj *mtk_gem = NULL;
+	struct drm_crtc *crtc = NULL;
+	u32 width = 0, height = 0, size = 0;
 
 	crtc = list_first_entry(&(dev)->mode_config.crtc_list,
 		typeof(*crtc), head);
@@ -532,7 +610,6 @@ void mtk_drm_assert_init(struct drm_device *dev)
 	mtk_gem = mtk_drm_gem_create(dev, size, true);
 	if (IS_ERR(mtk_gem)) {
 		DDPINFO("alloc buffer fail\n");
-		drm_gem_object_release(&mtk_gem->base);
 		return;
 	}
 	//Avoid kmemleak to scan

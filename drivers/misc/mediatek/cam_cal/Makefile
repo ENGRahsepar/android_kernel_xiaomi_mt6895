@@ -1,15 +1,20 @@
-#
-# Copyright (C) 2015 MediaTek Inc.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License version 2 as
-# published by the Free Software Foundation.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU General Public License for more details.
-#
+# SPDX-License-Identifier: GPL-2.0
+# Copyright (C) 2020 MediaTek Inc.
 
+# obj-$(CONFIG_MTK_CAM_CAL_ISP3_Z) += src/
+# obj-$(CONFIG_MTK_CAM_CAL_ISP3_M) += src/
+# obj-$(CONFIG_MTK_CAM_CAL_ISP4_T) += src/
+# obj-$(CONFIG_MTK_CAM_CAL_ISP4_C) += src/
+# obj-$(CONFIG_MTK_CAM_CAL) += src/
+# obj-$(CONFIG_MTK_CAM_CAL_ISP6S_MON) += src/
+# obj-$(CONFIG_MTK_CAM_CAL_ISP6S_MOU) += src/
+# obj-$(CONFIG_MTK_CAM_CAL_ISP6S_LAG) += src/
 
-obj-$(CONFIG_MTK_CAM_CAL) += src/
+# $(info imgsensor CONFIG_MTK_CAM_CAL_ISP3_Z = $(CONFIG_MTK_CAM_CAL_ISP3_Z))
+# $(info imgsensor CONFIG_MTK_CAM_CAL_ISP3_M = $(CONFIG_MTK_CAM_CAL_ISP3_M))
+# $(info imgsensor CONFIG_MTK_CAM_CAL_ISP4_T = $(CONFIG_MTK_CAM_CAL_ISP4_T))
+# $(info imgsensor CONFIG_MTK_CAM_CAL_ISP4_C = $(CONFIG_MTK_CAM_CAL_ISP4_C))
+# $(info imgsensor CONFIG_MTK_CAM_CAL = $(CONFIG_MTK_CAM_CAL))
+# $(info imgsensor CONFIG_MTK_CAM_CAL_ISP6S_MON = $(CONFIG_MTK_CAM_CAL_ISP6S_MON))
+# $(info imgsensor CONFIG_MTK_CAM_CAL_ISP6S_MOU = $(CONFIG_MTK_CAM_CAL_ISP6S_MOU))
+# $(info imgsensor CONFIG_MTK_CAM_CAL_ISP6S_LAG = $(CONFIG_MTK_CAM_CAL_ISP6S_LAG))

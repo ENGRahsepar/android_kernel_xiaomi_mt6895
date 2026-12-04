@@ -7,8 +7,8 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 
-#include "clk-mtk.h"
-#include "clk-gate.h"
+#include "clk-mtk-mtk.h"
+#include "clk-gate-mtk.h"
 
 #include <dt-bindings/clock/mt8192-clk.h>
 

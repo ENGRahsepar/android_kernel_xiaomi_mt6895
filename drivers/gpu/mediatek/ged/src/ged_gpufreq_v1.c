@@ -130,3 +130,4 @@ unsigned int ged_gpufreq_get_power_state(void)
 	// For v1 usage, always consider as POWER ON
 	return 1;
 }
+

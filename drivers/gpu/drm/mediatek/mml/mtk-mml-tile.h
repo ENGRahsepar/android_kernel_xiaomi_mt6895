@@ -19,17 +19,8 @@ struct rdma_tile_data {
 	u32 blk_shift_h;
 	struct mml_rect crop;
 	u32 max_width;
-};
-
-struct hdr_tile_data {
-	bool relay_mode;
-	u32 min_width;
-};
-
-struct aal_tile_data {
-	u32 min_width;
-	u32 max_width;
-	u32 min_hist_width;
+	u8 align_x;
+	u16 read_rotate;
 };
 
 struct rsz_tile_data {
@@ -51,9 +42,16 @@ struct rsz_tile_data {
 	bool ver_first;
 	bool ver_cubic_trunc;
 	u32 max_width;
+	bool crop_aal_tile_loss;
 };
 
 struct tdshp_tile_data {
+	bool relay_mode;
+	u32 max_width;
+};
+
+struct chist_tile_data {
+	bool relay_mode;
 	u32 max_width;
 };
 
@@ -61,35 +59,50 @@ struct wrot_tile_data {
 	enum mml_color dest_fmt;
 	u32 rotate;
 	bool flip;
-	bool alpharot;
+	bool alpha;
 	bool racing;
+	u8 racing_h;
+	bool enable_x_crop;
+	bool enable_y_crop;
+	bool yuv_pending;
+	struct mml_rect crop;
+	u32 max_width;
+	u8 align_x;
+	u8 align_y;
+	bool first_x_pad;
+	bool first_y_pad;
+};
+
+struct wdma_tile_data {
+	enum mml_color dest_fmt;
+	u32 rotate;
+	bool flip;
+	bool alpha;
+	bool racing;
+	u8 racing_h;
 	bool enable_x_crop;
 	bool enable_y_crop;
 	struct mml_rect crop;
 	u32 max_width;
-	u8 racing_h;
 };
 
 struct dlo_tile_data {
 	bool enable_x_crop;
-	u32 crop_left;
-	u32 crop_width;
+	struct mml_rect crop;
 };
 
 union mml_tile_data {
 	struct rdma_tile_data rdma;
-	struct hdr_tile_data hdr;
-	struct aal_tile_data aal;
 	struct rsz_tile_data rsz;
 	struct tdshp_tile_data tdshp;
+	struct chist_tile_data chist;
 	struct wrot_tile_data wrot;
+	struct wdma_tile_data wdma;
 	struct dlo_tile_data dlo;
 };
 
-s32 calc_tile(struct mml_task *task, u32 pipe_idx, struct mml_tile_cache *tile_cache);
-
-void destroy_tile_output(struct mml_tile_output *output);
-
-void dump_tile_output(struct mml_task *task, u32 pipe_idx);
+s32 calc_tile(struct mml_task *task, u32 pipe, struct mml_tile_cache *tile_cache);
+void destroy_frame_tile(struct mml_frame_tile *frame_tile);
+void dump_frame_tile(struct mml_frame_tile *frame_tile);
 
 #endif	/* __MTK_MML_TILE_H__ */

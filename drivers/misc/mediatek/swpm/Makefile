@@ -1,23 +1,28 @@
-SWPM_BUILD_FOLDER=$(srctree)/drivers/misc/mediatek/swpm
+SWPM_BUILD_FOLDER=$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/swpm
 
-ifeq ($(CONFIG_MTK_TINYSYS_SSPM_V2),y)
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/sspm/v2
-endif
+#ifeq ($(CONFIG_MTK_TINYSYS_SSPM_V2),y)
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/sspm/v2
+#endif
 
-ifeq ($(CONFIG_MTK_TINYSYS_SSPM_V3),y)
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/sspm/v3
-endif
+#ifeq ($(CONFIG_MTK_TINYSYS_SSPM_V3),y)
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/sspm/v3
+#endif
 
-ifeq ($(CONFIG_MTK_QOS_FRAMEWORK),m)
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/qos
-endif
+#ifeq ($(CONFIG_MTK_QOS_FRAMEWORK),m)
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/qos
+#endif
 
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/include/
-ccflags-y += -I$(SWPM_BUILD_FOLDER)/inc/
+#ifneq ($(CONFIG_MTK_TINYSYS_SCMI),)
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/tinysys_scmi/
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/pmsr/v3/
+#endif
 
-subdir-ccflags-y += -I$(SWPM_BUILD_FOLDER)/inc/
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/
+#ccflags-y += -I$(SWPM_BUILD_FOLDER)/inc/
+
+#subdir-ccflags-y += -I$(SWPM_BUILD_FOLDER)/inc/
 #subdir-ccflags-y += -I$(SWPM_BUILD_FOLDER)/swpm_trace_event/
-subdir-ccflags-y += -I$(SWPM_BUILD_FOLDER)/mtk_swpm_fs/
+#subdir-ccflags-y += -I$(SWPM_BUILD_FOLDER)/mtk_swpm_fs/
 
 ifeq ($(CONFIG_MTK_SWPM_MODULE),$(filter $(CONFIG_MTK_SWPM_MODULE),m))
 ccflags-y += -DMTK_SWPM_KERNEL_MODULE
@@ -26,9 +31,9 @@ endif
 
 
 #mtk-swpm fs source files
-include $(SWPM_BUILD_FOLDER)/mtk_swpm_fs/Makefile
-ccflags-y += -I$(SWPM_BUILD_FOLDER)/mtk_swpm_fs/
-MTK_SWPM_FS = $(mtk_swpm_fs_objs:%.o=mtk_swpm_fs/%.o)
+#include $(SWPM_BUILD_FOLDER)/mtk_swpm_fs/Makefile
+#ccflags-y += -I$(SWPM_BUILD_FOLDER)/mtk_swpm_fs/
+#MTK_SWPM_FS = $(mtk_swpm_fs_objs:%.o=mtk_swpm_fs/%.o)
 
 
 #mtk-swpm platform source files
@@ -46,20 +51,17 @@ MTK_SWPM_FS = $(mtk_swpm_fs_objs:%.o=mtk_swpm_fs/%.o)
 
 
 #mtk-swpm common source files
-SWPM_MODULE += swpm_module.o
-SWPM_MODULE += swpm_module_ext.o
+#SWPM_MODULE += swpm_module.o
+#SWPM_MODULE += swpm_module_psp.o
 #SWPM_MODULE += swpm_call.o
 #SWPM_MODULE += swpm_registry.o
 
 
 #Generic build
-SWPM_SRC = $(SWPM_MODULE) $(MTK_SWPM_FS)
-obj-$(CONFIG_MTK_SWPM_MODULE) += mtk-swpm.o
-mtk-swpm-objs := $(SWPM_SRC)
+#SWPM_SRC = $(SWPM_MODULE) $(MTK_SWPM_FS)
+#obj-$(CONFIG_MTK_SWPM_MODULE) += mtk-swpm.o
+#mtk-swpm-objs := $(SWPM_SRC)
 
-#PERF ARM PMU with CAP_SYS_ADMIN privilege
-obj-$(CONFIG_MTK_SWPM_PERF_ARMV8_PMU) += mtk-swpm-perf-arm-pmu.o
-mtk-swpm-perf-arm-pmu-objs := swpm_perf_arm_pmu.o
 
 #Generic subdir build
 obj-$(CONFIG_MTK_SWPM_MODULE) += modules/

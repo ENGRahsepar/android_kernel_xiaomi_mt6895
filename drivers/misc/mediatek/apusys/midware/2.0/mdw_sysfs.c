@@ -13,6 +13,29 @@
 
 static uint32_t g_sched_plcy_show;
 
+static ssize_t reserv_time_remain_show(struct device *dev,
+	struct device_attribute *attr, char *buf)
+{
+	struct mdw_device *mdev = mdw_dev;
+	int ret = 0;
+	uint32_t num = 0;
+
+	if (!mdev) {
+		mdw_drv_err("no mdw device\n");
+		ret = -ENODEV;
+		goto out;
+	}
+
+	/* get dma normal task num */
+	num = mdev->plat_funcs->get_info(mdev, MDW_INFO_RESERV_TIME_REMAIN);
+	ret = sprintf(buf, "%u\n", num);
+	if (ret < 0)
+		mdw_drv_warn("show reserv_time_remain fail(%d)\n", ret);
+
+out:
+	return ret;
+}
+static DEVICE_ATTR_RO(reserv_time_remain);
 
 static ssize_t dsp_task_num_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
@@ -28,7 +51,7 @@ static ssize_t dsp_task_num_show(struct device *dev,
 	}
 
 	/* get dma normal task num */
-	num = mdev->dev_funcs->get_info(mdev, MDW_INFO_NORMAL_TASK_DSP);
+	num = mdev->plat_funcs->get_info(mdev, MDW_INFO_NORMAL_TASK_DSP);
 	ret = sprintf(buf, "%u\n", num);
 	if (ret < 0)
 		mdw_drv_warn("show dsp task num fail(%d)\n", ret);
@@ -52,7 +75,7 @@ static ssize_t dla_task_num_show(struct device *dev,
 	}
 
 	/* get dla normal task num */
-	num = mdev->dev_funcs->get_info(mdev, MDW_INFO_NORMAL_TASK_DLA);
+	num = mdev->plat_funcs->get_info(mdev, MDW_INFO_NORMAL_TASK_DLA);
 	ret = sprintf(buf, "%u\n", num);
 	if (ret < 0)
 		mdw_drv_warn("show dla task num fail(%d)\n", ret);
@@ -76,7 +99,7 @@ static ssize_t dma_task_num_show(struct device *dev,
 	}
 
 	/* get dma normal task num */
-	num = mdev->dev_funcs->get_info(mdev, MDW_INFO_NORMAL_TASK_DMA);
+	num = mdev->plat_funcs->get_info(mdev, MDW_INFO_NORMAL_TASK_DMA);
 	ret = sprintf(buf, "%u\n", num);
 	if (ret < 0)
 		mdw_drv_warn("show dma task num fail(%d)\n", ret);
@@ -115,6 +138,7 @@ static DEVICE_ATTR_RW(policy);
 
 static struct attribute *mdw_sched_attrs[] = {
 	&dev_attr_policy.attr,
+	&dev_attr_reserv_time_remain.attr,
 	NULL,
 };
 
@@ -160,7 +184,7 @@ static ssize_t ulog_show(struct device *dev,
 		goto out;
 	}
 
-	log_lv = mdev->dev_funcs->get_info(mdev, MDW_INFO_ULOG);
+	log_lv = mdev->plat_funcs->get_info(mdev, MDW_INFO_ULOG);
 	ret = sprintf(buf, "%u\n", log_lv);
 	if (ret < 0)
 		mdw_drv_warn("show ulog fail(%d)\n", log_lv);
@@ -181,9 +205,9 @@ static ssize_t ulog_store(struct device *dev,
 		return -ENODEV;
 	}
 
-	if (!kstrtouint(buf, 10, &val)) {
+	if (!kstrtouint(buf, 0, &val)) {
 		mdw_drv_info("set ulog(%u)\n", val);
-		mdev->dev_funcs->set_param(mdev, MDW_INFO_ULOG, val);
+		mdev->plat_funcs->set_param(mdev, MDW_INFO_ULOG, val);
 	}
 
 	return count;
@@ -203,7 +227,7 @@ static ssize_t klog_show(struct device *dev,
 		goto out;
 	}
 
-	log_lv = mdev->dev_funcs->get_info(mdev, MDW_INFO_KLOG);
+	log_lv = mdev->plat_funcs->get_info(mdev, MDW_INFO_KLOG);
 	ret = sprintf(buf, "%u\n", log_lv);
 	if (ret < 0)
 		mdw_drv_warn("show klog fail(%d)\n", log_lv);
@@ -224,9 +248,9 @@ static ssize_t klog_store(struct device *dev,
 		return -ENODEV;
 	}
 
-	if (!kstrtouint(buf, 10, &val)) {
+	if (!kstrtouint(buf, 0, &val)) {
 		mdw_drv_info("set klog(%u)\n", val);
-		mdev->dev_funcs->set_param(mdev, MDW_INFO_KLOG, val);
+		mdev->plat_funcs->set_param(mdev, MDW_INFO_KLOG, val);
 	}
 
 	return count;
@@ -253,7 +277,7 @@ static ssize_t tlog_store(struct device *dev,
 {
 	uint32_t val = 0;
 
-	if (!kstrtouint(buf, 10, &val)) {
+	if (!kstrtouint(buf, 0, &val)) {
 		mdw_drv_info("set tlog(%u)\n", val);
 		cfg_apusys_trace = val;
 	}

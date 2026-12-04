@@ -74,3 +74,4 @@ enum IMGSYS_REG_MAP_E {
 };
 
 #endif /* _MTK_IMGSYS_ENGINE_H_ */
+

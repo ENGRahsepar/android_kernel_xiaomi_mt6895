@@ -39,7 +39,7 @@ static uint32_t apusys_rv_smc_call(struct device *dev, uint32_t smc_id,
 	arm_smccc_smc(MTK_SIP_APUSYS_CONTROL, smc_id,
 				a2, 0, 0, 0, 0, 0, &res);
 	if (((int) res.a0) < 0)
-		dev_info(dev, "%s: smc call %d return error(%d)\n",
+		dev_info(dev, "%s: smc call %d return error(%ld)\n",
 			__func__,
 			smc_id, res.a0);
 
@@ -368,12 +368,13 @@ static int mt6895_apu_power_init(struct mtk_apu *apu)
 
 static int mt6895_apu_power_on(struct mtk_apu *apu)
 {
+	struct device *dev = apu->dev;
 	int ret, timeout, i;
 
 	/* to force apu top power on synchronously */
 	ret = pm_runtime_get_sync(apu->power_dev);
 	if (ret < 0) {
-		dev_info(apu->dev,
+		dev_info(dev,
 			 "%s: call to get_sync(power_dev) failed, ret=%d\n",
 			 __func__, ret);
 		/* apusys_rv_aee_warn("APUSYS_RV", "APUSYS_RV_RPM_GET_PWR_ERROR"); */
@@ -464,11 +465,12 @@ error_put_power_dev:
 
 static int mt6895_apu_power_off(struct mtk_apu *apu)
 {
+	struct device *dev = apu->dev;
 	int ret, timeout, i;
 
 	ret = pm_runtime_put_sync(apu->dev);
 	if (ret) {
-		dev_info(apu->dev,
+		dev_info(dev,
 			 "%s: call to put_sync(dev) failed, ret=%d\n",
 			 __func__, ret);
 		apusys_rv_aee_warn("APUSYS_RV", "APUSYS_RV_RPM_PUT_ERROR");
@@ -688,6 +690,7 @@ static int mt6895_apu_memmap_init(struct mtk_apu *apu)
 		dev_info(dev, "%s: md32_tcm remap base fail\n", __func__);
 		return -ENOMEM;
 	}
+	apu->md32_tcm_sz = res->end - res->start + 1;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "md32_cache_dump");
 	if (res == NULL) {
@@ -723,7 +726,7 @@ static void mt6895_rv_cachedump(struct mtk_apu *apu)
 	unsigned long flags;
 
 	struct apu_coredump *coredump =
-		(struct apu_coredump *) apu->coredump_buf;
+		(struct apu_coredump *) apu->coredump;
 
 	spin_lock_irqsave(&apu->reg_lock, flags);
 	/* set APU_UP_SYS_DBG_EN for cache dump enable through normal APB */

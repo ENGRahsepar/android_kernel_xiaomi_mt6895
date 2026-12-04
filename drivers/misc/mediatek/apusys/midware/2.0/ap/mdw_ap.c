@@ -4,10 +4,11 @@
  */
 
 #include <linux/bitmap.h>
+#include "mdw_cmd.h"
 #include "mdw_cmn.h"
 #include "mdw_ap.h"
 #include "mdw_ap_tag.h"
-#include "mdw_dmy.h"
+#include "mdw_sample.h"
 
 static int mdw_ap_sw_init(struct mdw_device *mdev)
 {
@@ -42,7 +43,7 @@ static int mdw_ap_sw_init(struct mdw_device *mdev)
 free_dinfo:
 	for (i = 0; i < MDW_DEV_MAX; i++) {
 		if (mdev->dinfos[i] != NULL) {
-			kfree(&mdev->dinfos[i]);
+			kfree(mdev->dinfos[i]);
 			mdev->dinfos[i] = NULL;
 		}
 	}
@@ -57,7 +58,7 @@ static void mdw_ap_sw_deinit(struct mdw_device *mdev)
 
 	for (i = 0; i < MDW_DEV_MAX; i++) {
 		if (mdev->dinfos[i] != NULL) {
-			kfree(&mdev->dinfos[i]);
+			kfree(mdev->dinfos[i]);
 			mdev->dinfos[i] = NULL;
 		}
 	}
@@ -76,10 +77,10 @@ static int mdw_ap_late_init(struct mdw_device *mdev)
 		goto out;
 	}
 
-	/* init dmy driver */
-	ret = mdw_dmy_init();
+	/* init sample driver */
+	ret = mdw_sample_init();
 	if (ret) {
-		mdw_drv_err("init dmy dev fail\n");
+		mdw_drv_err("init sample dev fail\n");
 		goto rsc_deinit;
 	}
 
@@ -95,6 +96,7 @@ static int mdw_ap_late_init(struct mdw_device *mdev)
 		bitmap_set(mdev->mem_mask, MDW_MEM_TYPE_VLM, 1);
 	}
 
+	mdev->support_power_fast_on_off = false;
 	mdev->inited = true;
 
 	goto out;
@@ -107,7 +109,7 @@ out:
 
 static void mdw_ap_late_deinit(struct mdw_device *mdev)
 {
-	mdw_dmy_deinit();
+	mdw_sample_deinit();
 	mdw_rsc_deinit();
 	mdw_ap_tag_deinit();
 }
@@ -200,12 +202,15 @@ static uint32_t mdw_ap_get_info(struct mdw_device *mdev,
 	return ret;
 }
 
-static const struct mdw_dev_func mdw_ap_func = {
+const struct mdw_plat_func ap_plat_drv_v1 = {
 	.sw_init = mdw_ap_sw_init,
 	.sw_deinit = mdw_ap_sw_deinit,
 	.late_init = mdw_ap_late_init,
 	.late_deinit = mdw_ap_late_deinit,
+	.prepare_cmd = mdw_cmd_ioctl_v2,
+	.get_cmdbuf = mdw_cmd_get_cmdbufs,
 	.run_cmd = mdw_ap_run_cmd,
+	.release_cmd = mdw_cmd_mpriv_release_without_stale,
 	.set_power = mdw_ap_set_power,
 	.ucmd = mdw_ap_ucmd,
 	.set_param = mdw_ap_set_param,
@@ -213,15 +218,3 @@ static const struct mdw_dev_func mdw_ap_func = {
 	.register_device = mdw_rsc_register_device,
 	.unregister_device = mdw_rsc_unregister_device,
 };
-
-void mdw_ap_set_func(struct mdw_device *mdev)
-{
-	/* check mdw ap version support */
-	if (mdev->mdw_ver != 1) {
-		mdw_drv_err("invalid version(%u) for ap\n", mdev->mdw_ver);
-		return;
-	}
-
-	mdev->dev_funcs = &mdw_ap_func;
-	mdev->uapi_ver = 2;
-}

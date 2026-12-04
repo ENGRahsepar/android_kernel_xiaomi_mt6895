@@ -106,8 +106,6 @@ void apu_device_set_opp(enum DVFS_USER user, uint8_t opp)
 		return;
 
 	/* restrict opp in current spec */
-	if (opp < 0)
-		opp = 0;
 	if (opp > ad->df->profile->max_state - 1)
 		opp = ad->df->profile->max_state - 1;
 
@@ -279,7 +277,7 @@ EXPORT_SYMBOL(apu_power_device_register);
 
 void apu_power_device_unregister(enum DVFS_USER user)
 {
-	pr_debug("[%s] user %d\n", user);
+	pr_debug("[%s] user %d\n", __func__, user);
 }
 EXPORT_SYMBOL(apu_power_device_unregister);
 
@@ -315,12 +313,11 @@ static int apusys_power_probe(struct platform_device *pdev)
 	return err;
 }
 
-static int apusys_power_remove(struct platform_device *pdev)
+static void apusys_power_remove(struct platform_device *pdev)
 {
 	dev_info(&pdev->dev, "%s %d\n", __func__, __LINE__);
 	of_platform_depopulate(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
-	return 0;
 }
 
 static const struct of_device_id apusys_power_of_match[] = {
@@ -379,6 +376,9 @@ int apu_power_init(void)
 	ret = platform_driver_register(&apusys_power_driver);
 	if (ret)
 		return ret;
+	ret = platform_driver_register(&vb_driver);
+	if (ret)
+		return ret;
 	return 0;
 }
 
@@ -386,6 +386,7 @@ void apu_power_exit(void)
 {
 	int ret = 0;
 
+	platform_driver_unregister(&vb_driver);
 	platform_driver_unregister(&mdla_devfreq_driver);
 	platform_driver_unregister(&vpu_devfreq_driver);
 	platform_driver_unregister(&apu_cb_driver);

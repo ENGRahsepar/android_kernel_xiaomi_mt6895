@@ -12,7 +12,7 @@
 #include <soc/mediatek/emi.h>
 #endif
 #include "adsp_reserved_mem.h"
-#include "adsp_platform.h"
+#include "adsp_platform_interface.h"
 #include "adsp_core.h"
 
 
@@ -42,10 +42,20 @@ static struct adsp_reserve_mblock adsp_reserve_mblocks[] = {
 		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-core-dump-a"),
 	[ADSP_B_CORE_DUMP_MEM_ID]
 		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-core-dump-b"),
-#if !IS_ENABLED(CONFIG_FPGA_EARLY_PORTING)
+	[ADSP_A_MBRAIN_MEM_ID]
+		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-mbrain-a"),
+	[ADSP_B_MBRAIN_MEM_ID]
+		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-mbrain-b"),
+	[ADSP_PCIE_MEM_ID]
+		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-pcie"),
+	[ADSP_L2SRAM_CTRL_MEM_ID]
+		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-l2sram"),
+#if IS_ENABLED(CONFIG_MTK_USB_OFFLOAD)
+	[ADSP_XHCI_MEM_ID]
+		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-xhci"),
+#endif
 	[ADSP_AUDIO_COMMON_MEM_ID]
 		= ADSP_RESERVE_MEMORY_BLOCK("adsp-rsv-audio"),
-#endif
 };
 
 static struct adsp_reserve_mblock *adsp_get_reserve_mblock(
@@ -91,15 +101,17 @@ EXPORT_SYMBOL(adsp_get_reserve_mem_size);
 
 void adsp_set_emimpu_shared_region(void)
 {
-#if IS_ENABLED(CONFIG_MTK_EMI)
+#if IS_ENABLED(CONFIG_MTK_EMI_LEGACY)
 	struct emimpu_region_t adsp_region;
 	struct adsp_reserve_mblock *mem = &adsp_reserve_mem;
 	int ret = 0;
 
 	ret = mtk_emimpu_init_region(&adsp_region,
 				     MPU_PROCT_REGION_ADSP_SHARED);
-	if (ret < 0)
+	if (ret < 0) {
 		pr_info("%s fail to init emimpu region\n", __func__);
+		return;
+	}
 	mtk_emimpu_set_addr(&adsp_region, mem->phys_addr,
 			    (mem->phys_addr + mem->size - 0x1));
 	mtk_emimpu_set_apc(&adsp_region, MPU_PROCT_D0_AP,
@@ -128,8 +140,10 @@ static int adsp_init_reserve_memory(struct platform_device *pdev, struct adsp_re
 	if (!ret) {
 		mem->phys_addr = (phys_addr_t)mem_info[0];
 		mem->size = (size_t)mem_info[1];
+#ifdef MEM_DEBUG
 		pr_info("%s(), get \"shared_memory\" property from dts, (%llx, %zx)\n",
 				__func__, mem->phys_addr, mem->size);
+#endif
 		goto RSV_IOREMAP;
 	}
 	/* Otherwise, get reserved memory from reserved node */
@@ -171,14 +185,14 @@ int adsp_mem_device_probe(struct platform_device *pdev)
 	enum adsp_reserve_mem_id_t id;
 	struct adsp_reserve_mblock *mem = &adsp_reserve_mem;
 	size_t acc_size = 0;
-	u32 size;
+	u32 size = 0;
 
 	ret = adsp_init_reserve_memory(pdev, mem);
 	if (ret)
 		return ret;
 
 	for (id = 0; id < ADSP_NUMS_MEM_ID; id++) {
-		of_property_read_u32(pdev->dev.of_node,
+		ret = of_property_read_u32(pdev->dev.of_node,
 		      adsp_reserve_mblocks[id].name,
 		      &size);
 		if (!ret)
@@ -187,6 +201,8 @@ int adsp_mem_device_probe(struct platform_device *pdev)
 
 	/* assign to each memory block */
 	for (id = 0; id < ADSP_NUMS_MEM_ID; id++) {
+		if (adsp_reserve_mblocks[id].size == 0)
+			continue;
 		adsp_reserve_mblocks[id].phys_addr = mem->phys_addr + acc_size;
 		adsp_reserve_mblocks[id].virt_addr = mem->virt_addr + acc_size;
 		acc_size += ALIGN(adsp_reserve_mblocks[id].size, RSV_BLOCK_ALIGN);
@@ -226,15 +242,28 @@ ssize_t adsp_reserve_memory_dump(char *buffer, int size)
 	return n;
 }
 
+/* Deprecated APIs: only support legacy platform of version 1 */
 void adsp_update_mpu_memory_info(struct adsp_priv *pdata)
 {
-	struct adsp_mpu_info_t mpu_info;
+	u32 info[2];
 
-	mpu_info.share_dram_addr = (u32)adsp_reserve_mem.phys_addr;
-	mpu_info.share_dram_size = (u32)adsp_reserve_mem.size;
+	info[0] = (u32)adsp_reserve_mem.phys_addr;
+	info[1] = (u32)adsp_reserve_mem.size;
 
-	pr_info("[ADSP] mpu info=(0x%x, 0x%x)\n",
-		 mpu_info.share_dram_addr, mpu_info.share_dram_size);
 	adsp_copy_to_sharedmem(pdata, ADSP_SHAREDMEM_MPUINFO,
-		&mpu_info, sizeof(struct adsp_mpu_info_t));
+			       info, sizeof(info));
+
+	pr_info("[ADSP] mpu info=(0x%x, 0x%x)\n", info[0], info[1]);
+}
+
+/* Deprecated APIs: only support legacy platform of version 1 */
+void adsp_update_c2c_memory_info(struct adsp_priv *pdata)
+{
+	u32 info[2];
+
+	info[0] = (u32)adsp_get_reserve_mem_phys(ADSP_C2C_MEM_ID);
+	info[1] = (u32)adsp_get_reserve_mem_size(ADSP_C2C_MEM_ID);
+
+	adsp_copy_to_sharedmem(pdata, ADSP_SHAREDMEM_C2C_BUFINFO,
+			       info, sizeof(info));
 }

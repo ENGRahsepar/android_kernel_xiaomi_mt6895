@@ -14,6 +14,7 @@
 #include "scp_helper.h"
 #include "scp_excep.h"
 #include "scp_dvfs.h"
+#include "sap.h"
 
 static inline void scp_wdt_clear(uint32_t coreid)
 {
@@ -25,22 +26,25 @@ static void wait_scp_ready_to_reboot(void)
 {
 	int retry = 0;
 	unsigned long c0, c1;
+	bool sap_ready_to_reboot = false;
 
 	/* clr after SCP side INT trigger,
 	 * or SCP may lost INT max wait = 200ms
 	 */
-	for (retry = SCP_AWAKE_TIMEOUT; retry > 0; retry--) {
+	for (retry = SCP_WFI_WAIT_TIMEOUT; retry > 0; retry--) {
 		c0 = readl(SCP_GPR_CORE0_REBOOT);
 		c1 = scpreg.core_nums == 2 ? readl(SCP_GPR_CORE1_REBOOT) :
 			CORE_RDY_TO_REBOOT;
-
-		if ((c0 == CORE_RDY_TO_REBOOT) && (c1 == CORE_RDY_TO_REBOOT))
+		sap_ready_to_reboot = is_sap_ready_to_reboot();
+		if ((c0 == CORE_RDY_TO_REBOOT) && (c1 == CORE_RDY_TO_REBOOT)
+			&& sap_ready_to_reboot)
 			break;
 		udelay(2);
 	}
 
 	if (retry == 0)
-		pr_notice("[SCP] SCP don't stay in wfi c0:%x c1:%x\n", c0, c1);
+		pr_notice("[SCP] SCP don't stay in wfi c0:%lx c1:%lx sap:%d\n",
+			c0, c1, sap_ready_to_reboot);
 	udelay(10);
 }
 
@@ -53,21 +57,26 @@ static void scp_A_wdt_handler(struct tasklet_struct *t)
 	unsigned int reg0 = readl(R_CORE0_WDT_IRQ);
 	unsigned int reg1 = scpreg.core_nums == 2 ?
 		readl(R_CORE1_WDT_IRQ) : 0;
+
 #if SCP_RECOVERY_SUPPORT
 	if (scp_set_reset_status() == RESET_STATUS_STOP) {
 		pr_debug("[SCP] start to reset scp...\n");
 		scp_dump_last_regs();
+		sap_dump_last_regs();
 		scp_send_reset_wq(RESET_TYPE_WDT);
 	} else
 		pr_notice("%s: scp resetting\n", __func__);
 #endif
 	wait_scp_ready_to_reboot();
+
 #if SCP_RESERVED_MEM && IS_ENABLED(CONFIG_OF_RESERVED_MEM)
 	if (scpreg.secure_dump) {
 		if (reg0)
 			scp_do_wdt_clear(0);
 		if (reg1)
 			scp_do_wdt_clear(1);
+		if (is_sap_trigger_wdt())
+			scp_do_wdt_clear(sap_get_core_id());
 	} else
 #endif
 	{

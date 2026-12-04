@@ -17,9 +17,15 @@
 #include <linux/ktime.h>
 #include <linux/delay.h>
 #include <linux/vmalloc.h>
-#include "mt-plat/mtk_ccci_common.h"
+#include <linux/of.h>
+#include <linux/of_fdt.h>
+#include <linux/of_reserved_mem.h>
+#include <mt-plat/mtk_ccci_common.h>
 #include <linux/rtc.h>
 #include "ccci_util_log.h"
+#include "ccci_util_lib_reserved_mem.h"
+
+
 
 /******************************************************************************/
 /* Ring buffer part, this type log is block read, used for temp debug purpose */
@@ -80,6 +86,12 @@ int ccci_log_write(const char *fmt, ...)
 			CCCI_LOG_MAX_WRITE - write_len,
 			fmt, args);
 	va_end(args);
+
+	if (write_len >= CCCI_LOG_MAX_WRITE) {
+		pr_notice("%s-%d: string too long, write_len(%d) is over max(%d)\n",
+			__func__, __LINE__, write_len, CCCI_LOG_MAX_WRITE);
+		write_len = CCCI_LOG_MAX_WRITE - 1;
+	}
 
 	spin_lock_irqsave(&ccci_log_buf.write_lock, flags);
 	if (ccci_log_buf.write_pos + write_len > CCCI_LOG_BUF_SIZE) {
@@ -142,16 +154,20 @@ int ccci_log_write_raw(unsigned int set_flags, const char *fmt, ...)
 
 	if (set_flags & CCCI_DUMP_CURR_FLAG) {
 		write_len += scnprintf(temp_log + write_len,
-						CCCI_LOG_MAX_WRITE - write_len,
-						"[%d:%s]",
-						current->pid, current->comm);
+				CCCI_LOG_MAX_WRITE - write_len,
+				"[%d:%s]", current->pid, current->comm);
 	}
 
 	va_start(args, fmt);
 	write_len += vsnprintf(temp_log + write_len,
-					CCCI_LOG_MAX_WRITE - write_len,
-					fmt, args);
+			CCCI_LOG_MAX_WRITE - write_len, fmt, args);
 	va_end(args);
+
+	if (write_len >= CCCI_LOG_MAX_WRITE) {
+		pr_notice("%s-%d: string too long, write_len(%d) is over max(%d)\n",
+			__func__, __LINE__, write_len, CCCI_LOG_MAX_WRITE);
+		write_len = CCCI_LOG_MAX_WRITE - 1;
+	}
 
 	spin_lock_irqsave(&ccci_log_buf.write_lock, flags);
 	if (ccci_log_buf.write_pos + write_len > CCCI_LOG_BUF_SIZE) {
@@ -263,11 +279,10 @@ static const struct proc_ops ccci_log_fops = {
 	.proc_poll = ccci_log_poll,
 };
 
-
 /******************************************************************************/
 /* Dump buffer part, this type log is NON block read, used for AED dump       */
 /******************************************************************************/
-#define CCCI_INIT_SETTING_BUF		(4096 * 2)
+#define CCCI_INIT_SETTING_BUF		(4096 * 4)
 #define CCCI_BOOT_UP_BUF		(4096 * 16)
 #define CCCI_NORMAL_BUF			(4096 * 2)
 #define CCCI_REPEAT_BUF			(4096 * 32)
@@ -277,14 +292,6 @@ static const struct proc_ops ccci_log_fops = {
 #define CCCI_KE_DUMP_BUF		(1024 * 32)
 #define CCCI_DPMAIF_DUMP_BUF		(1024 * 256 * 8)
 
-#define MD3_CCCI_INIT_SETTING_BUF	(64)
-#define MD3_CCCI_BOOT_UP_BUF		(64)
-#define MD3_CCCI_NORMAL_BUF		(64)
-#define MD3_CCCI_REPEAT_BUF		(64)
-#define MD3_CCCI_REG_DUMP_BUF		(64)
-#define MD3_CCCI_HISTORY_BUF		(64)
-#define MD3_CCCI_DPMAIF_DUMP_BUF	(64)
-
 struct ccci_dump_buffer {
 	void *buffer;
 	unsigned int buf_size;
@@ -292,14 +299,17 @@ struct ccci_dump_buffer {
 	unsigned int write_pos;
 	unsigned int max_num;
 	unsigned int attr;
+	unsigned long long buf_pa;
 	spinlock_t lock;
 };
 
 struct ccci_user_ctlb {
-	unsigned int read_idx[2][CCCI_DUMP_MAX];
-	unsigned int sep_cnt1[2][CCCI_DUMP_MAX];
-	unsigned int sep_cnt2[2]; /* 1st MD; 2nd MD */
+	unsigned int read_idx[CCCI_DUMP_MAX];
+	unsigned int sep_cnt1[CCCI_DUMP_MAX];
+	unsigned int sep_cnt2;
 	unsigned int busy;
+	char sep_buf[64];
+	char md_sep_buf[64];
 };
 static spinlock_t file_lock;
 
@@ -313,11 +323,6 @@ static struct ccci_dump_buffer ke_dump_ctlb[2];
 static struct ccci_dump_buffer md_init_buf[2];
 static struct ccci_dump_buffer dpmaif_dump_buf[2];
 
-static int buff_bind_md_id[5];
-static int md_id_bind_buf_id[5];
-static unsigned int buff_en_bit_map;
-static char sep_buf[64];
-static char md_sep_buf[64];
 
 struct buffer_node {
 	struct ccci_dump_buffer *ctlb_ptr;
@@ -330,61 +335,25 @@ struct buffer_node {
 #define CCCI_DUMP_ATTR_BUSY	(1U<<0)
 #define CCCI_DUMP_ATTR_RING	(1U<<1)
 
-static int get_plat_capbility(int md_id)
-{
-	unsigned int en_flag = 0;
-
-	/* MD1 */
-	/* Fix me, may design more better solution to reduce memory usage */
-	en_flag |= (1<<0);
-
-	/* MD3 */
-	en_flag |= (1<<2);
-
-	return (en_flag & (1<<md_id));
-}
-
-static struct buffer_node node_array[2][CCCI_DUMP_MAX+1] = {
-	{
-		{&init_setting_ctlb[0], CCCI_INIT_SETTING_BUF,
-		0, CCCI_DUMP_INIT},
-		{&boot_up_ctlb[0], CCCI_BOOT_UP_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_BOOTUP},
-		{&normal_ctlb[0], CCCI_NORMAL_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_NORMAL},
-		{&repeat_ctlb[0], CCCI_REPEAT_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_REPEAT},
-		{&reg_dump_ctlb[0], CCCI_REG_DUMP_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_MEM_DUMP},
-		{&history_ctlb[0], CCCI_HISTORY_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_HISTORY},
-		{&ke_dump_ctlb[0], CCCI_KE_DUMP_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_REGISTER},
-		{&md_init_buf[0], CCCI_DUMP_MD_INIT_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_MD_INIT},
-		{&dpmaif_dump_buf[0], CCCI_DPMAIF_DUMP_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_DPMAIF},
-	},
-	{
-		{&init_setting_ctlb[1], MD3_CCCI_INIT_SETTING_BUF,
-		0, CCCI_DUMP_INIT},
-		{&boot_up_ctlb[1], MD3_CCCI_BOOT_UP_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_BOOTUP},
-		{&normal_ctlb[1], MD3_CCCI_NORMAL_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_NORMAL},
-		{&repeat_ctlb[1], MD3_CCCI_REPEAT_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_REPEAT},
-		{&reg_dump_ctlb[1], MD3_CCCI_REG_DUMP_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_MEM_DUMP},
-		{&history_ctlb[1], MD3_CCCI_HISTORY_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_HISTORY},
-		{&ke_dump_ctlb[1], 1*1024,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_REGISTER},
-		{&md_init_buf[1], 64,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_MD_INIT},
-		{&dpmaif_dump_buf[1], MD3_CCCI_DPMAIF_DUMP_BUF,
-		CCCI_DUMP_ATTR_RING, CCCI_DUMP_DPMAIF},
-	}
+static struct buffer_node node_array[CCCI_DUMP_MAX+1] = {
+	{&init_setting_ctlb[0], CCCI_INIT_SETTING_BUF,
+	0, CCCI_DUMP_INIT},
+	{&boot_up_ctlb[0], CCCI_BOOT_UP_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_BOOTUP},
+	{&normal_ctlb[0], CCCI_NORMAL_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_NORMAL},
+	{&repeat_ctlb[0], CCCI_REPEAT_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_REPEAT},
+	{&reg_dump_ctlb[0], CCCI_REG_DUMP_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_MEM_DUMP},
+	{&history_ctlb[0], CCCI_HISTORY_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_HISTORY},
+	{&ke_dump_ctlb[0], CCCI_KE_DUMP_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_REGISTER},
+	{&md_init_buf[0], CCCI_DUMP_MD_INIT_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_MD_INIT},
+	{&dpmaif_dump_buf[0], CCCI_DPMAIF_DUMP_BUF,
+	CCCI_DUMP_ATTR_RING, CCCI_DUMP_DPMAIF},
 };
 
 #define CCCI_DUMP_WRITE_MAX_LEN 255
@@ -404,16 +373,15 @@ static ssize_t ccci_dump_fops_write(struct file *file,
 	infor_buf[size] = '\0';
 
 	dump_flag = CCCI_DUMP_TIME_FLAG | CCCI_DUMP_ANDROID_TIME_FLAG;
-	res = ccci_dump_write(0, CCCI_DUMP_MD_INIT, dump_flag, "%s\n", infor_buf);
+	res = ccci_dump_write(CCCI_DUMP_MD_INIT, dump_flag, "%s\n", infor_buf);
 	if (unlikely(res < 0)) {
-		pr_info("[ccci0/util]ccci dump write fail, size=%d, info:%s, res:%d\n",
+		pr_info("[ccci0/util]ccci dump write fail, size=%zu, info:%s, res:%d\n",
 		       size, infor_buf, res);
 	}
 	return size;
 }
 
-int ccci_dump_write(int md_id, int buf_type,
-	unsigned int flag, const char *fmt, ...)
+int ccci_dump_write(unsigned int buf_type, unsigned int flag, const char *fmt, ...)
 {
 	va_list args;
 	unsigned int write_len = 0;
@@ -423,7 +391,6 @@ int ccci_dump_write(int md_id, int buf_type,
 	char state;
 	u64 ts_nsec;
 	unsigned long rem_nsec;
-	int buf_id;
 	int can_be_write;
 	int actual_write;
 	struct ccci_dump_buffer *ptr = NULL;
@@ -431,22 +398,16 @@ int ccci_dump_write(int md_id, int buf_type,
 	struct rtc_time android_time;
 
 	/* parameter check */
-	if (unlikely(md_id >= MAX_MD_NUM))
-		return -1;
-	if (unlikely(md_id < 0))
-		md_id = 0;
 	if (unlikely(buf_type >= CCCI_DUMP_MAX))
 		return -2;
-	buf_id = buff_bind_md_id[md_id];
-	if (buf_id == -1)
-		return -3;
-	if (unlikely(node_array[buf_id][buf_type].index != buf_type))
+
+	if (unlikely(node_array[buf_type].index != buf_type))
 		return -4;
-	if (unlikely(node_array[buf_id][buf_type].ctlb_ptr->buffer == NULL))
+	if (unlikely(node_array[buf_type].ctlb_ptr->buffer == NULL))
 		return -5;
 
 	/* using local ptr */
-	ptr = node_array[buf_id][buf_type].ctlb_ptr;
+	ptr = node_array[buf_type].ctlb_ptr;
 
 	/* if ring buffer mode, write pointer always can be updated */
 	/* if one short mode,
@@ -471,37 +432,37 @@ int ccci_dump_write(int md_id, int buf_type,
 		rem_nsec = do_div(ts_nsec, 1000000000);
 
 		if (flag & CCCI_DUMP_ANDROID_TIME_FLAG) {
-                	ktime_get_real_ts64(&save_time);
-                	save_time.tv_sec -= sys_tz.tz_minuteswest * 60;
-                	rtc_time64_to_tm(save_time.tv_sec, &android_time);
+			ktime_get_real_ts64(&save_time);
+			save_time.tv_sec -= (time64_t)sys_tz.tz_minuteswest * 60;
+			rtc_time64_to_tm(save_time.tv_sec, &android_time);
 
 			write_len = scnprintf(temp_log, CCCI_LOG_MAX_WRITE,
-					     "[%d-%02d-%02d %02d:%02d:%02d.%03d]",
-					     android_time.tm_year + 1900,
-					     android_time.tm_mon + 1,
-					     android_time.tm_mday,
-					     android_time.tm_hour,
-					     android_time.tm_min,
-					     android_time.tm_sec,
-					     (unsigned int)save_time.tv_nsec / 1000);
+				"[%d-%02d-%02d %02d:%02d:%02d.%03d]",
+				android_time.tm_year + 1900,
+				android_time.tm_mon + 1,
+				android_time.tm_mday,
+				android_time.tm_hour,
+				android_time.tm_min,
+				android_time.tm_sec,
+				(unsigned int)save_time.tv_nsec / 1000);
 
 			write_len += scnprintf(temp_log + write_len,
-					      CCCI_LOG_MAX_WRITE - write_len,
-					      "[%5lu.%06lu]",
-					      (unsigned long)ts_nsec,
-					      rem_nsec / 1000);
+				CCCI_LOG_MAX_WRITE - write_len,
+				"[%5lu.%06lu]",
+				(unsigned long)ts_nsec,
+				rem_nsec / 1000);
 		} else {
 			preempt_disable();
 			this_cpu = smp_processor_id();
 			preempt_enable();
 
 			write_len = scnprintf(temp_log, CCCI_LOG_MAX_WRITE,
-                                             "[%5lu.%06lu]%c(%x)[%d:%s]",
-                                             (unsigned long)ts_nsec,
-                                             rem_nsec / 1000, state,
-                                             this_cpu,
-                                             current->pid,
-                                             current->comm);
+				"[%5lu.%06lu]%c(%x)[%d:%s]",
+				(unsigned long)ts_nsec,
+				rem_nsec / 1000, state,
+				this_cpu,
+				current->pid,
+				current->comm);
 		}
 	}
 
@@ -515,7 +476,7 @@ int ccci_dump_write(int md_id, int buf_type,
 		pr_notice("%s-%d: string too long, write_len(%d) is over max(%d)\n",
 			__func__, __LINE__, write_len, CCCI_LOG_MAX_WRITE);
 		write_len = CCCI_LOG_MAX_WRITE - 1;
-        }
+	}
 
 	spin_lock_irqsave(&ptr->lock, flags);
 	if (flag & CCCI_DUMP_CLR_BUF_FLAG) {
@@ -552,10 +513,10 @@ int ccci_dump_write(int md_id, int buf_type,
 					write_len);
 		}
 		actual_write = write_len;
-		ptr->data_size += actual_write;
-		if (ptr->data_size > ptr->buf_size)
+		if ((ptr->data_size + actual_write) > ptr->buf_size)
 			ptr->data_size = ptr->buf_size + 1;
-
+		else
+			ptr->data_size = ptr->data_size + actual_write;
 		ptr->write_pos = (ptr->write_pos + actual_write)
 							&(ptr->buf_size-1);
 	}
@@ -627,7 +588,6 @@ static ssize_t ccci_dump_fops_read(struct file *file, char __user *buf,
 {
 	unsigned int available, read_len;
 	int ret;
-	int i;
 	int has_read = 0;
 	int left = size;
 	int read_pos;
@@ -653,140 +613,128 @@ static ssize_t ccci_dump_fops_read(struct file *file, char __user *buf,
 	if (has_closed)
 		return 0;
 
-	for (i = 0; i < 2; i++) {
-		if (!(buff_en_bit_map & (1U << i)))
-			continue;
+	user_info->md_sep_buf[13] = '0';
+	/* dump data begin */
+	node_ptr = &node_array[0];
 
-		md_sep_buf[13] = '0' + i;
-		/* dump data begin */
-		node_ptr = &node_array[i][0];
+	/* insert separator "===" to buf */
+	curr = user_info->sep_cnt2;
+	if (curr < 64) {
+		available = 64 - curr;
+		read_len = left < available ? left : available;
+		if (read_len == 0)
+			goto _out;
+		ret = copy_to_user(&buf[has_read],
+				&(user_info->md_sep_buf[curr]), read_len);
+		if (ret == 0) {
+			has_read += read_len;
+			left -= read_len;
+			user_info->sep_cnt2 += read_len;
+		} else
+			pr_notice("[ccci0/util]dump copy to user fail%d[-1]\n",
+				ret);
+	}
 
-		/* insert separator "===" to buf */
-		curr = user_info->sep_cnt2[i];
+	while (node_ptr->ctlb_ptr != NULL) {
+		ptr = node_ptr->ctlb_ptr;
+		index = node_ptr->index;
+		node_ptr++;
+
+		format_separate_str(user_info->sep_buf, index);
+		user_info->sep_buf[9] = '0' + 1;
+		/* insert region separator "___" to buf */
+		curr = user_info->sep_cnt1[index];
 		if (curr < 64) {
 			available = 64 - curr;
 			read_len = left < available ? left : available;
 			if (read_len == 0)
 				goto _out;
-			ret = copy_to_user(&buf[has_read],
-					&md_sep_buf[curr], read_len);
+			ret = copy_to_user(
+					&buf[has_read],
+					&(user_info->sep_buf[curr]),
+					read_len);
 			if (ret == 0) {
 				has_read += read_len;
 				left -= read_len;
-				user_info->sep_cnt2[i] += read_len;
+				user_info->sep_cnt1[index]
+					+= read_len;
 			} else
-				pr_notice("[ccci0/util]dump copy to ser fail%d[-1]\n",
+				pr_notice("[ccci0/util]dump copy to ser fail%d[-2]\n",
 					ret);
 		}
 
-		while (node_ptr->ctlb_ptr != NULL) {
-			ptr = node_ptr->ctlb_ptr;
-			index = node_ptr->index;
-			node_ptr++;
-
-			format_separate_str(sep_buf, index);
-			/*set log title md id */
-			sep_buf[9] = '0' + md_id_bind_buf_id[i];
-			/* insert region separator "___" to buf */
-			curr = user_info->sep_cnt1[i][index];
-			if (curr < 64) {
-				available = 64 - curr;
-				read_len = left < available ? left : available;
-				if (read_len == 0)
-					goto _out;
-				ret = copy_to_user(
-						&buf[has_read],
-						&sep_buf[curr],
-						read_len);
-				if (ret == 0) {
-					has_read += read_len;
-					left -= read_len;
-					user_info->sep_cnt1[i][index]
-						+= read_len;
-				} else
-					pr_notice(
-					"[ccci0/util]dump copy to ser fail%d[-2]\n",
-						ret);
+		/* insert region data */
+		/* One short read */
+		if ((ptr->attr & CCCI_DUMP_ATTR_RING) == 0) {
+			read_pos = user_info->read_idx[index];
+			available = ptr->write_pos - read_pos;
+			if (available == 0)
+				continue;
+			read_len = left < available ? left : available;
+			if (read_len == 0)
+				goto _out;
+			ret = copy_to_user(
+					&buf[has_read],
+					ptr->buffer + read_pos,
+					read_len);
+			if (ret == 0) {
+				has_read += read_len;
+				left -= read_len;
+				user_info->read_idx[index]
+					+= read_len;
+			} else
+				pr_notice(
+				"[ccci0/util]dump copy to ser fail%d\n",
+					ret);
+		} else { /* ring buffer read */
+			if (ptr->data_size > ptr->buf_size) {
+				read_pos = ptr->write_pos
+					+ user_info->read_idx[index];
+				read_pos &= ptr->buf_size - 1;
+			} else {
+				read_pos =
+					user_info->read_idx[index];
 			}
-
-			/* insert region data */
-			/* One short read */
-			if ((ptr->attr & CCCI_DUMP_ATTR_RING) == 0) {
-				read_pos = user_info->read_idx[i][index];
-				available = ptr->write_pos - read_pos;
-				if (available == 0)
-					continue;
-				read_len = left < available ? left : available;
-				if (read_len == 0)
-					goto _out;
-				ret = copy_to_user(
-						&buf[has_read],
+			available = ptr->data_size - user_info->read_idx[index];
+			if (available == 0)
+				continue;
+			read_len = left < available ? left : available;
+			if (read_len == 0)
+				goto _out;
+			available = read_len;
+			if (read_pos + available > ptr->buf_size) {
+				read_len = ptr->buf_size - read_pos;
+				ret = copy_to_user(&buf[has_read],
 						ptr->buffer + read_pos,
 						read_len);
 				if (ret == 0) {
 					has_read += read_len;
 					left -= read_len;
-					user_info->read_idx[i][index]
-						+= read_len;
+					user_info->read_idx[index] += read_len;
 				} else
-					pr_notice(
-					"[ccci0/util]dump copy to ser fail%d\n",
-						ret);
-			} else { /* ring buffer read */
-				if (ptr->data_size > ptr->buf_size) {
-					read_pos = ptr->write_pos
-						+ user_info->read_idx[i][index];
-					read_pos &= ptr->buf_size - 1;
-				} else {
-					read_pos =
-						user_info->read_idx[i][index];
-				}
-				available = ptr->data_size
-					- user_info->read_idx[i][index];
-				if (available == 0)
-					continue;
-				read_len = left < available ? left : available;
-				if (read_len == 0)
-					goto _out;
-				available = read_len;
-				if (read_pos + available > ptr->buf_size) {
-					read_len = ptr->buf_size - read_pos;
-					ret = copy_to_user(&buf[has_read],
-							ptr->buffer + read_pos,
-							read_len);
-					if (ret == 0) {
-						has_read += read_len;
-						left -= read_len;
-						user_info->read_idx[i][index]
-							+= read_len;
-					} else
-						pr_notice("[ccci0/util]dump copy to ser fail%d[1]\n",
-									ret);
-					ret = copy_to_user(&buf[has_read],
-						ptr->buffer,
-						available - read_len);
-					if (ret == 0) {
-						has_read +=
-							available - read_len;
-						left -= available - read_len;
-						user_info->read_idx[i][index]
-							+= available - read_len;
-					} else
-						pr_notice("[ccci0/util]dump copy to ser fail%d[2]\n",
-									ret);
-				} else {
-					ret = copy_to_user(&buf[has_read],
-							ptr->buffer + read_pos,
-							available);
-					if (ret == 0) {
-						has_read += available;
-						left -= available;
-						user_info->read_idx[i][index]
-							+= available;
-					} else
-						pr_notice("[ccci0/util]dump copy to ser fail%d[3]\n",
-									ret);
-				}
+					pr_notice("[ccci0/util]dump copy to ser fail%d[1]\n",
+								ret);
+				ret = copy_to_user(&buf[has_read], ptr->buffer,
+					available - read_len);
+				if (ret == 0) {
+					has_read += available - read_len;
+					left -= available - read_len;
+					user_info->read_idx[index]
+						+= available - read_len;
+				} else
+					pr_notice("[ccci0/util]dump copy to ser fail%d[2]\n",
+								ret);
+			} else {
+				ret = copy_to_user(&buf[has_read],
+						ptr->buffer + read_pos,
+						available);
+				if (ret == 0) {
+					has_read += available;
+					left -= available;
+					user_info->read_idx[index] += available;
+				} else
+					pr_notice("[ccci0/util]dump copy to ser fail%d[3]\n",
+								ret);
 			}
 		}
 	}
@@ -807,12 +755,28 @@ unsigned int ccci_dump_fops_poll(struct file *fp, struct poll_table_struct *poll
 static int ccci_dump_fops_open(struct inode *inode, struct file *file)
 {
 	struct ccci_user_ctlb *user_info;
+	int i = 0;
 
 	user_info = kzalloc(sizeof(struct ccci_user_ctlb), GFP_KERNEL);
 	if (user_info == NULL) {
 		/*pr_notice("[ccci0/util]fail to alloc memory for ctlb\n"); */
 		return -1;
 	}
+
+	for (i = 1; i < (64-1); i++) {
+		user_info->sep_buf[i] = '_';
+		user_info->md_sep_buf[i] = '=';
+	}
+	user_info->sep_buf[i] = '\n';
+	user_info->md_sep_buf[i] = '\n';
+	user_info->sep_buf[0] = '\n';
+	user_info->md_sep_buf[0] = '\n';
+	user_info->md_sep_buf[8] = ' ';
+	user_info->md_sep_buf[9] = 'B';
+	user_info->md_sep_buf[10] = 'U';
+	user_info->md_sep_buf[11] = 'F';
+	user_info->md_sep_buf[12] = 'F';
+	user_info->md_sep_buf[14] = ' ';
 
 	file->private_data = user_info;
 	user_info->busy = 0;
@@ -857,77 +821,107 @@ static const struct proc_ops ccci_dump_fops = {
 	.proc_poll = ccci_dump_fops_poll,
 };
 
+#ifdef MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+phys_addr_t cccimdee_reserved_phy_addr;
+void *cccimdee_reserved_vir_addr;
+unsigned int cccimdee_reserved_size;
+static int cccimdee_reserve_memory_alloc(unsigned int size, struct ccci_dump_buffer *ctlb_ptr);
+static int cccimdee_reserve_memory_init(void);
+#endif
+
 static void ccci_dump_buffer_init(void)
 {
-	int i = 0;
-	int j = 0;
 	struct proc_dir_entry *ccci_dump_proc;
 	struct buffer_node *node_ptr = NULL;
 	struct ccci_dump_buffer *ptr = NULL;
+#ifdef MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+	pgprot_t prot;
+#endif
 
-	ccci_dump_proc = proc_create("ccci_dump", 0664, NULL, &ccci_dump_fops);
+	ccci_dump_proc = proc_create("ccci_dump", 0660, NULL, &ccci_dump_fops);
 	if (ccci_dump_proc == NULL) {
 		pr_notice("[ccci0/util]fail to create proc entry for dump\n");
 		return;
 	}
 
+#ifdef MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+	cccimdee_reserved_phy_addr &= PAGE_MASK;
+	if (!pfn_valid(__phys_to_pfn(cccimdee_reserved_phy_addr)))
+		cccimdee_reserved_vir_addr =
+			ioremap_wc(cccimdee_reserved_phy_addr,
+				cccimdee_reserved_size);
+	else {
+		prot = pgprot_writecombine(PAGE_KERNEL);
+		cccimdee_reserved_vir_addr =
+			vmap_reserved_mem(cccimdee_reserved_phy_addr,
+				cccimdee_reserved_size, prot);
+	}
+#endif
+
 	spin_lock_init(&file_lock);
 
-	for (i = 1; i < (64-1); i++) {
-		sep_buf[i] = '_';
-		md_sep_buf[i] = '=';
-	}
-	sep_buf[i] = '\n';
-	md_sep_buf[i] = '\n';
-	sep_buf[0] = '\n';
-	md_sep_buf[0] = '\n';
-	md_sep_buf[8] = ' ';
-	md_sep_buf[9] = 'B';
-	md_sep_buf[10] = 'U';
-	md_sep_buf[11] = 'F';
-	md_sep_buf[12] = 'F';
-	md_sep_buf[14] = ' ';
-
-	for (i = 0; i < 5; i++) {
-		buff_bind_md_id[i] = -1;
-		if (j >= 2)
-			continue;
-		if (get_plat_capbility(MD_SYS1 + i)) {
-			buff_bind_md_id[MD_SYS1 + i] = j;
-			buff_en_bit_map |= 1<<j;
-			md_id_bind_buf_id[j] = MD_SYS1 + i + 1;
-			j++;
-		}
-	}
-
-	for (i = 0; i < 2; i++) {
-		node_ptr = &node_array[i][0];
-		while (node_ptr->ctlb_ptr != NULL) {
-			ptr = node_ptr->ctlb_ptr;
-			spin_lock_init(&ptr->lock);
-			if (buff_en_bit_map & (1U<<i) && node_ptr->init_size) {
-				/* allocate buffer */
-				ptr->buffer = kmalloc(node_ptr->init_size,
-						GFP_KERNEL);
-				if (ptr->buffer != NULL) {
-					ptr->buf_size = node_ptr->init_size;
-					ptr->attr = node_ptr->init_attr;
-				} else
-					pr_notice("[ccci0/util]fail to allocate buff index %d\n",
-						node_ptr->index);
+	node_ptr = &node_array[0];
+	while (node_ptr->ctlb_ptr != NULL) {
+		ptr = node_ptr->ctlb_ptr;
+		spin_lock_init(&ptr->lock);
+		if (node_ptr->init_size) {
+			/* allocate buffer */
+#ifdef MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+			if (cccimdee_reserve_memory_alloc(node_ptr->init_size, ptr)) {
+				ptr->buffer = kmalloc(node_ptr->init_size, GFP_KERNEL);
+				ptr->buf_pa = 0;
+				pr_notice("[ccci]alloc ee dump memory: size:0x%x\n", node_ptr->init_size);
 			}
-			node_ptr++;
+#else
+			ptr->buffer = kmalloc(node_ptr->init_size,
+					GFP_KERNEL);
+#endif
+			if (ptr->buffer != NULL) {
+				ptr->buf_size = node_ptr->init_size;
+				ptr->attr = node_ptr->init_attr;
+			} else
+				pr_notice("[ccci0/util]fail to allocate buff index %d\n",
+					node_ptr->index);
 		}
+		node_ptr++;
 	}
+
+/*
+ *kernel __pa is available for LM VA
+ *so, if it's belongs to ioremap/vmap for DTS reserved memory
+ *it should not use mrdump_mini_add_misc() directly
+ *instead of it, it should fill pa explicitly
+ */
+#ifdef MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+	if (reg_dump_ctlb[0].buf_pa)
+		mrdump_mini_add_extra_file((unsigned long)reg_dump_ctlb[0].buffer,
+			(unsigned long)reg_dump_ctlb[0].buf_pa,
+			CCCI_REG_DUMP_BUF, "_EXTRA_MD_");
+
+	if (ke_dump_ctlb[0].buf_pa)
+		mrdump_mini_add_extra_file((unsigned long)ke_dump_ctlb[0].buffer,
+			(unsigned long)ke_dump_ctlb[0].buf_pa,
+			CCCI_KE_DUMP_BUF, "_EXTRA_CCCI_");
+#else
 
 #if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
+#if IS_ENABLED(CONFIG_ARM64)
 	mrdump_mini_add_extra_file((unsigned long)reg_dump_ctlb[0].buffer,
 		__pa_nodebug(reg_dump_ctlb[0].buffer),
 		CCCI_REG_DUMP_BUF, "EXTRA_MD");
 	mrdump_mini_add_extra_file((unsigned long)ke_dump_ctlb[0].buffer,
 		__pa_nodebug(ke_dump_ctlb[0].buffer),
 		CCCI_KE_DUMP_BUF, "EXTRA_CCCI");
+#else
+	mrdump_mini_add_extra_file((unsigned long)reg_dump_ctlb[0].buffer,
+		__pa(reg_dump_ctlb[0].buffer),
+		CCCI_REG_DUMP_BUF, "EXTRA_MD");
+	mrdump_mini_add_extra_file((unsigned long)ke_dump_ctlb[0].buffer,
+		__pa(ke_dump_ctlb[0].buffer),
+		CCCI_KE_DUMP_BUF, "EXTRA_CCCI");
 #endif
+#endif
+#endif /* MTK_TC10_FEATURE_DUMP_BUF_FROM_DT */
 }
 
 /* functions will be called by external */
@@ -961,7 +955,7 @@ int get_dump_buf_usage(char buf[], int size)
 	return ret;
 }
 
-void ccci_util_mem_dump(int md_id, int buf_type, void *start_addr, int len)
+void ccci_util_mem_dump(int buf_type, void *start_addr, int len)
 {
 	unsigned int *curr_p = (unsigned int *)start_addr;
 	unsigned char *curr_ch_p = NULL;
@@ -971,19 +965,19 @@ void ccci_util_mem_dump(int md_id, int buf_type, void *start_addr, int len)
 	int i, j;
 
 	if (curr_p == NULL) {
-		ccci_dump_write(md_id, buf_type, 0, "start_addr <NULL>\n");
+		ccci_dump_write(buf_type, 0, "start_addr <NULL>\n");
 		return;
 	}
 	if (len == 0) {
-		ccci_dump_write(md_id, buf_type, 0, "len [0]\n");
+		ccci_dump_write(buf_type, 0, "len [0]\n");
 		return;
 	}
 
-	ccci_dump_write(md_id, buf_type, 0, "Base: %lx\n",
+	ccci_dump_write(buf_type, 0, "Base: %lx\n",
 		(unsigned long)start_addr);
 	/* Fix section */
 	for (i = 0; i < _16_fix_num; i++) {
-		ccci_dump_write(md_id, buf_type, 0,
+		ccci_dump_write(buf_type, 0,
 				"%03X: %08X %08X %08X %08X\n",
 				i * 16, *curr_p, *(curr_p + 1),
 				*(curr_p + 2), *(curr_p + 3));
@@ -1000,7 +994,7 @@ void ccci_util_mem_dump(int md_id, int buf_type, void *start_addr, int len)
 		for (; j < 16; j++)
 			buf[j] = 0;
 		curr_p = (unsigned int *)buf;
-		ccci_dump_write(md_id, buf_type, 0,
+		ccci_dump_write(buf_type, 0,
 				"%03X: %08X %08X %08X %08X\n",
 				i * 16, *curr_p, *(curr_p + 1),
 				*(curr_p + 2), *(curr_p + 3));
@@ -1008,7 +1002,7 @@ void ccci_util_mem_dump(int md_id, int buf_type, void *start_addr, int len)
 }
 EXPORT_SYMBOL(ccci_util_mem_dump);
 
-void ccci_util_cmpt_mem_dump(int md_id, int buf_type,
+void ccci_util_cmpt_mem_dump(int buf_type,
 	void *start_addr, int len)
 {
 	unsigned int *curr_p = (unsigned int *)start_addr;
@@ -1019,17 +1013,17 @@ void ccci_util_cmpt_mem_dump(int md_id, int buf_type,
 	int i, j;
 
 	if (curr_p == NULL) {
-		ccci_dump_write(md_id, buf_type, 0, "start_addr <NULL>\n");
+		ccci_dump_write(buf_type, 0, "start_addr <NULL>\n");
 		return;
 	}
 	if (len == 0) {
-		ccci_dump_write(md_id, buf_type, 0, "len [0]\n");
+		ccci_dump_write(buf_type, 0, "len [0]\n");
 		return;
 	}
 
 	/* Fix section */
 	for (i = 0; i < _64_fix_num; i++) {
-		ccci_dump_write(md_id, buf_type, 0,
+		ccci_dump_write(buf_type, 0,
 			"%03X: %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X\n",
 			i * 64,
 			*curr_p, *(curr_p + 1),
@@ -1053,7 +1047,7 @@ void ccci_util_cmpt_mem_dump(int md_id, int buf_type,
 		for (; j < 64; j++)
 			buf[j] = 0;
 		curr_p = (unsigned int *)buf;
-		ccci_dump_write(md_id, buf_type, 0,
+		ccci_dump_write(buf_type, 0,
 			"%03X: %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X\n",
 			i * 64,
 			*curr_p, *(curr_p + 1),
@@ -1066,6 +1060,7 @@ void ccci_util_cmpt_mem_dump(int md_id, int buf_type,
 			*(curr_p + 14), *(curr_p + 15));
 	}
 }
+EXPORT_SYMBOL(ccci_util_cmpt_mem_dump);
 
 /******************************************************************************/
 /* Ring buffer part, this type log is block read, used for temp debug purpose */
@@ -1134,7 +1129,7 @@ int ccci_event_log(const char *fmt, ...)
 	tv_android.tv_nsec = tv.tv_nsec;
 
 	rtc_time64_to_tm(tv.tv_sec, &tm);
-	tv_android.tv_sec -= sys_tz.tz_minuteswest * 60;
+	tv_android.tv_sec -= (time64_t)sys_tz.tz_minuteswest * 60;
 	rtc_time64_to_tm(tv_android.tv_sec, &tm_android);
 
 	write_len = scnprintf(temp_log, CCCI_LOG_MAX_WRITE,
@@ -1154,11 +1149,15 @@ int ccci_event_log(const char *fmt, ...)
 			current->comm);
 
 	va_start(args, fmt);
-	write_len += vsnprintf(temp_log
-					+ write_len,
-					CCCI_LOG_MAX_WRITE - write_len,
-					fmt, args);
+	write_len += vsnprintf(temp_log + write_len,
+			CCCI_LOG_MAX_WRITE - write_len, fmt, args);
 	va_end(args);
+
+	if (write_len >= CCCI_LOG_MAX_WRITE) {
+		pr_notice("%s-%d: string too long, write_len(%d) is over max(%d)\n",
+			__func__, __LINE__, write_len, CCCI_LOG_MAX_WRITE);
+		write_len = CCCI_LOG_MAX_WRITE - 1;
+	}
 
 	spin_lock_irqsave(&ccci_event_buffer.lock, flags);
 
@@ -1231,7 +1230,7 @@ void ccci_log_init(void)
 {
 	struct proc_dir_entry *ccci_log_proc;
 
-	ccci_log_proc = proc_create("ccci_log", 0444, NULL, &ccci_log_fops);
+	ccci_log_proc = proc_create("ccci_log", 0440, NULL, &ccci_log_fops);
 	if (ccci_log_proc == NULL) {
 		pr_notice("[ccci0/util]fail to create proc entry for log\n");
 		return;
@@ -1244,6 +1243,62 @@ void ccci_log_init(void)
 	init_waitqueue_head(&ccci_log_buf.log_wq);
 	ccci_log_buf.ch_num = 0;
 	atomic_set(&ccci_log_buf.reader_cnt, 0);
+#ifdef MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+	cccimdee_reserve_memory_init();
+#endif
 	ccci_dump_buffer_init();
 	ccci_event_buffer_init();
 }
+
+#ifdef MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+static int cccimdee_reserve_memory_init(void)
+{
+	struct device_node  *rmem_node = NULL;
+	struct reserved_mem *rmem = NULL;
+
+	/* for reserved memory  */
+	rmem_node = of_find_compatible_node(NULL, NULL, "mediatek,ccci-md-ee-dump");
+	if (!rmem_node) {
+		pr_notice("[%s] error: find node fail.\n", __func__);
+		return -1;
+	}
+
+	rmem = of_reserved_mem_lookup(rmem_node);
+	if (!rmem) {
+		pr_notice("[%s] error: cannot lookup reserved cache memory.\n", __func__);
+		return -1;
+	}
+
+	cccimdee_reserved_phy_addr = rmem->base;
+	cccimdee_reserved_size = rmem->size;
+
+	pr_notice("[memblock]%s: 0x%llx - 0x%llx (0x%llx)\n",
+		"ccci-md-ee-dump", (unsigned long long)rmem->base,
+		(unsigned long long)rmem->base + (unsigned long long)rmem->size,
+		(unsigned long long)rmem->size);
+
+	return 0;
+}
+
+static int cccimdee_reserve_memory_alloc(unsigned int size, struct ccci_dump_buffer *ctlb_ptr)
+{
+	static unsigned int total_size;
+
+	total_size += size;
+
+	if (total_size > cccimdee_reserved_size || !cccimdee_reserved_vir_addr) {
+		pr_notice("[ccci]err:alloc total_size(0x%x) > cccimdee_reserved_size(0x%x)|| cccimdee_reserved_vir_addr = 0x%lx\n",
+			total_size, cccimdee_reserved_size,
+			(unsigned long)cccimdee_reserved_vir_addr);
+		return -1;
+	}
+	ctlb_ptr->buffer = cccimdee_reserved_vir_addr;
+	ctlb_ptr->buf_pa = cccimdee_reserved_phy_addr;
+	pr_notice("[ccci]%s:size:0x%x, virt:0x%lx, phy:0x%llx\n",
+		__func__, size, (unsigned long)ctlb_ptr->buffer, ctlb_ptr->buf_pa);
+	cccimdee_reserved_vir_addr += size;
+	cccimdee_reserved_phy_addr += size;
+	return 0;
+}
+
+#endif

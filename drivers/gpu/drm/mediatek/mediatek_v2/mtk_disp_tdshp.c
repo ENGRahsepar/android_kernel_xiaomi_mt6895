@@ -4,72 +4,522 @@
  */
 
 #include "mtk_disp_tdshp.h"
+#include "mtk_disp_pq_helper.h"
+#include "mtk_disp_aal.h"
 
-static DECLARE_WAIT_QUEUE_HEAD(g_tdshp_size_wq);
-static bool g_tdshp_get_size_available;
-static struct DISP_TDSHP_DISPLAY_SIZE g_tdshp_size;
+ /*******************************/
+ /* field definition */
+ /* ------------------------------------- */
+ /* DISP TDSHP */
+#define DISP_TDSHP_00              (0x000)
+#define DISP_TDSHP_01              (0x004)
+#define DISP_TDSHP_02              (0x008)
+#define DISP_TDSHP_03              (0x00C)
+#define DISP_TDSHP_05              (0x014)
+#define DISP_TDSHP_06              (0x018)
+#define DISP_TDSHP_07              (0x01C)
+#define DISP_TDSHP_08              (0x020)
+#define DISP_TDSHP_09              (0x024)
+#define DISP_PBC_00                (0x040)
+#define DISP_PBC_01                (0x044)
+#define DISP_PBC_02                (0x048)
+#define DISP_PBC_03                (0x04C)
+#define DISP_PBC_04                (0x050)
+#define DISP_PBC_05                (0x054)
+#define DISP_PBC_06                (0x058)
+#define DISP_PBC_07                (0x05C)
+#define DISP_PBC_08                (0x060)
+#define DISP_HIST_CFG_00           (0x064)
+#define DISP_HIST_CFG_01           (0x068)
+#define DISP_LUMA_HIST_00          (0x06C)
+#define DISP_LUMA_HIST_01          (0x070)
+#define DISP_LUMA_HIST_02          (0x074)
+#define DISP_LUMA_HIST_03          (0x078)
+#define DISP_LUMA_HIST_04          (0x07C)
+#define DISP_LUMA_HIST_05          (0x080)
+#define DISP_LUMA_HIST_06          (0x084)
+#define DISP_LUMA_HIST_07          (0x08C)
+#define DISP_LUMA_HIST_08          (0x090)
+#define DISP_LUMA_HIST_09          (0x094)
+#define DISP_LUMA_HIST_10          (0x098)
+#define DISP_LUMA_HIST_11          (0x09C)
+#define DISP_LUMA_HIST_12          (0x0A0)
+#define DISP_LUMA_HIST_13          (0x0A4)
+#define DISP_LUMA_HIST_14          (0x0A8)
+#define DISP_LUMA_HIST_15          (0x0AC)
+#define DISP_LUMA_HIST_16          (0x0B0)
+#define DISP_LUMA_SUM              (0x0B4)
+#define DISP_Y_FTN_1_0_MAIN        (0x0BC)
+#define DISP_Y_FTN_3_2_MAIN        (0x0C0)
+#define DISP_Y_FTN_5_4_MAIN        (0x0C4)
+#define DISP_Y_FTN_7_6_MAIN        (0x0C8)
+#define DISP_Y_FTN_9_8_MAIN        (0x0CC)
+#define DISP_Y_FTN_11_10_MAIN      (0x0D0)
+#define DISP_Y_FTN_13_12_MAIN      (0x0D4)
+#define DISP_Y_FTN_15_14_MAIN      (0x0D8)
+#define DISP_Y_FTN_17_16_MAIN      (0x0DC)
+#define DISP_C_BOOST_MAIN          (0x0E0)
+#define DISP_C_BOOST_MAIN_2        (0x0E4)
+#define DISP_TDSHP_C_BOOST_MAIN    (0x0E8)
+#define DISP_TDSHP_C_BOOST_MAIN_2  (0x0EC)
+#define DISP_TDSHP_ATPG            (0x0FC)
+#define DISP_TDSHP_CTRL            (0x100)
+#define DISP_TDSHP_INTEN           (0x104)
+#define DISP_TDSHP_INTSTA          (0x108)
+#define DISP_TDSHP_STATUS          (0x10C)
+#define DISP_TDSHP_CFG             (0x110)
+#define DISP_TDSHP_INPUT_COUNT     (0x114)
+#define DISP_TDSHP_CHKSUM          (0x118)
+#define DISP_TDSHP_OUTPUT_COUNT    (0x11C)
+#define DISP_TDSHP_INPUT_SIZE      (0x120)
+#define DISP_TDSHP_OUTPUT_OFFSET   (0x124)
+#define DISP_TDSHP_OUTPUT_SIZE     (0x128)
+#define DISP_TDSHP_BLANK_WIDTH     (0x12C)
+#define DISP_TDSHP_DEMO_HMASK      (0x130)
+#define DISP_TDSHP_DEMO_VMASK      (0x134)
+#define DISP_TDSHP_DUMMY_REG        (0x14C)
+#define DISP_LUMA_HIST_INIT_00      (0x200)
+#define DISP_LUMA_HIST_INIT_01      (0x204)
+#define DISP_LUMA_HIST_INIT_02      (0x208)
+#define DISP_LUMA_HIST_INIT_03      (0x20C)
+#define DISP_LUMA_HIST_INIT_04      (0x210)
+#define DISP_LUMA_HIST_INIT_05      (0x214)
+#define DISP_LUMA_HIST_INIT_06      (0x218)
+#define DISP_LUMA_HIST_INIT_07      (0x21C)
+#define DISP_LUMA_HIST_INIT_08      (0x220)
+#define DISP_LUMA_HIST_INIT_09      (0x224)
+#define DISP_LUMA_HIST_INIT_10      (0x228)
+#define DISP_LUMA_HIST_INIT_11      (0x22C)
+#define DISP_LUMA_HIST_INIT_12      (0x230)
+#define DISP_LUMA_HIST_INIT_13      (0x234)
+#define DISP_LUMA_HIST_INIT_14      (0x238)
+#define DISP_LUMA_HIST_INIT_15      (0x23C)
+#define DISP_LUMA_HIST_INIT_16      (0x240)
+#define DISP_LUMA_SUM_INIT          (0x244)
 
-// define spinlock here
-static DEFINE_MUTEX(g_tdshp_global_lock);
-static DEFINE_SPINLOCK(g_tdshp_clock_lock);
+/*MT6755 New feature*/
+#define DISP_DC_DBG_CFG_MAIN            (0x250)
+#define DISP_DC_WIN_X_MAIN              (0x254)
+#define DISP_DC_WIN_Y_MAIN              (0x258)
+#define DISP_DC_TWO_D_W1                (0x25C)
+#define DISP_DC_TWO_D_W1_RESULT_INIT    (0x260)
+#define DISP_DC_TWO_D_W1_RESULT         (0x264)
+/*MT6797 New feature*/
+#define DISP_EDF_GAIN_00                (0x300)
+#define DISP_EDF_GAIN_01                (0x304)
+#define DISP_EDF_GAIN_02                (0x308)
+#define DISP_EDF_GAIN_03                (0x30C)
+#define DISP_EDF_GAIN_04                (0x310)
+#define DISP_EDF_GAIN_05                (0x314)
+#define DISP_TDSHP_10                   (0x320)
+#define DISP_TDSHP_11                   (0x324)
+#define DISP_TDSHP_12                   (0x328)
+#define DISP_TDSHP_13                   (0x32C)
 
-// It's a work around for no comp assigned in functions.
-static struct mtk_ddp_comp *default_comp;
-static struct mtk_ddp_comp *tdshp1_default_comp;
+#define PAT1_GEN_SET               (0x330)
+#define PAT1_GEN_FRM_SIZE          (0x334)
+#define PAT1_GEN_COLOR0            (0x338)
+#define PAT1_GEN_COLOR1            (0x33C)
+#define PAT1_GEN_COLOR2            (0x340)
+#define PAT1_GEN_POS               (0x344)
+#define PAT1_GEN_TILE_POS          (0x354)
+#define PAT1_GEN_TILE_OV           (0x358)
+#define PAT2_GEN_SET               (0x360)
+#define PAT2_GEN_COLOR0            (0x368)
+#define PAT2_GEN_COLOR1            (0x36C)
+#define PAT2_GEN_POS               (0x374)
+#define PAT2_GEN_CURSOR_RB0        (0x378)
+#define PAT2_GEN_CURSOR_RB1        (0x37C)
+#define PAT2_GEN_TILE_POS          (0x384)
+#define PAT2_GEN_TILE_OV           (0x388)
 
-#define index_of_tdshp(module) ((module == DDP_COMPONENT_TDSHP0) ? 0 : 1)
-#define DISP_TDSHP_HW_ENGINE_NUM (2)
-static unsigned int g_tdshp_relay_value[DISP_TDSHP_HW_ENGINE_NUM] = { 0, 0 };
-static struct DISP_TDSHP_REG *g_disp_tdshp_regs[DISP_TDSHP_HW_ENGINE_NUM] = { NULL };
+#define DISP_BITPLUS_00                (0x38C)
+#define DISP_BITPLUS_01                (0x390)
+#define DISP_BITPLUS_02                (0x394)
+#define DISP_DC_SKIN_RANGE0            (0x420)
 
-static atomic_t g_tdshp_is_clock_on[DISP_TDSHP_HW_ENGINE_NUM] = { ATOMIC_INIT(0),
-	ATOMIC_INIT(0)};
+#define DISP_CONTOUR_HIST_INIT_00      (0x398)
+#define DISP_CONTOUR_HIST_INIT_01      (0x39C)
+#define DISP_CONTOUR_HIST_INIT_02      (0x3A0)
+#define DISP_CONTOUR_HIST_INIT_03      (0x3A4)
+#define DISP_CONTOUR_HIST_INIT_04      (0x3A8)
+#define DISP_CONTOUR_HIST_INIT_05      (0x3AC)
+#define DISP_CONTOUR_HIST_INIT_06      (0x3B0)
+#define DISP_CONTOUR_HIST_INIT_07      (0x3B4)
+#define DISP_CONTOUR_HIST_INIT_08      (0x3B8)
+#define DISP_CONTOUR_HIST_INIT_09      (0x3BC)
+#define DISP_CONTOUR_HIST_INIT_10      (0x3C0)
+#define DISP_CONTOUR_HIST_INIT_11      (0x3C4)
+#define DISP_CONTOUR_HIST_INIT_12      (0x3C8)
+#define DISP_CONTOUR_HIST_INIT_13      (0x3CC)
+#define DISP_CONTOUR_HIST_INIT_14      (0x3D0)
+#define DISP_CONTOUR_HIST_INIT_15      (0x3D4)
+#define DISP_CONTOUR_HIST_INIT_16      (0x3D8)
+#define DISP_CONTOUR_HIST_00           (0x3DC)
+#define DISP_CONTOUR_HIST_01           (0x3E0)
+#define DISP_CONTOUR_HIST_02           (0x3E4)
+#define DISP_CONTOUR_HIST_03           (0x3E8)
+#define DISP_CONTOUR_HIST_04           (0x3EC)
+#define DISP_CONTOUR_HIST_05           (0x3F0)
+#define DISP_CONTOUR_HIST_06           (0x3F4)
+#define DISP_CONTOUR_HIST_07           (0x3F8)
+#define DISP_CONTOUR_HIST_08           (0x3FC)
+#define DISP_CONTOUR_HIST_09           (0x400)
+#define DISP_CONTOUR_HIST_10           (0x404)
+#define DISP_CONTOUR_HIST_11           (0x408)
+#define DISP_CONTOUR_HIST_12           (0x40C)
+#define DISP_CONTOUR_HIST_13           (0x410)
+#define DISP_CONTOUR_HIST_14           (0x414)
+#define DISP_CONTOUR_HIST_15           (0x418)
+#define DISP_CONTOUR_HIST_16           (0x41C)
+#define DISP_DC_SKIN_RANGE1            (0x424)
+#define DISP_DC_SKIN_RANGE2            (0x428)
+#define DISP_DC_SKIN_RANGE3            (0x42C)
+#define DISP_DC_SKIN_RANGE4            (0x430)
+#define DISP_DC_SKIN_RANGE5            (0x434)
+#define DISP_POST_YLEV_00              (0x480)
+#define DISP_POST_YLEV_01              (0x484)
+#define DISP_POST_YLEV_02              (0x488)
+#define DISP_POST_YLEV_03              (0x48C)
+#define DISP_POST_YLEV_04              (0x490)
 
-enum TDSHP_IOCTL_CMD {
-	SET_TDSHP_REG,
-	BYPASS_TDSHP,
-};
+#define DISP_HFG_CTRL                  (0x500)
+#define DISP_HFG_RAN_0                 (0x504)
+#define DISP_HFG_RAN_1                 (0x508)
+#define DISP_HFG_RAN_2                 (0x50C)
+#define DISP_HFG_RAN_3                 (0x510)
+#define DISP_HFG_RAN_4                 (0x514)
+#define DISP_HFG_CROP_X                (0x518)
+#define DISP_HFG_CROP_Y                (0x51C)
+#define DISP_HFC_CON_0                 (0x524)
+#define DISP_HFC_LUMA_0                (0x528)
+#define DISP_HFC_LUMA_1                (0x52C)
+#define DISP_HFC_LUMA_2                (0x530)
+#define DISP_HFC_SL2_0                 (0x534)
+#define DISP_HFC_SL2_1                 (0x538)
+#define DISP_HFC_SL2_2                 (0x53C)
+#define DISP_SL2_CEN                   (0x544)
+#define DISP_SL2_RR_CON0               (0x548)
+#define DISP_SL2_RR_CON1               (0x54C)
+#define DISP_SL2_GAIN                  (0x550)
+#define DISP_SL2_RZ                    (0x554)
+#define DISP_SL2_XOFF                  (0x558)
+#define DISP_SL2_YOFF                  (0x55C)
+#define DISP_SL2_SLP_CON0              (0x560)
+#define DISP_SL2_SLP_CON1              (0x564)
+#define DISP_SL2_SLP_CON2              (0x568)
+#define DISP_SL2_SLP_CON3              (0x66C)
+#define DISP_SL2_SIZE                  (0x670)
+#define DISP_HFG_OUTPUT_COUNT          (0x678)
+#define DISP_TDSHP_SHADOW_CTRL         (0x724)
 
-struct mtk_disp_tdshp_data {
-	bool support_shadow;
-	bool need_bypass_shadow;
-};
+#define DISP_TDSHP_EN BIT(0)
+#define TDSHP_RELAY_MODE BIT(0)
 
-struct mtk_disp_tdshp {
-	struct mtk_ddp_comp ddp_comp;
-	struct drm_crtc *crtc;
-	const struct mtk_disp_tdshp_data *data;
-};
+static void disp_tdshp_bypass(struct mtk_ddp_comp *comp, int bypass,
+	int caller, struct cmdq_pkt *handle);
 
-static inline struct mtk_disp_tdshp *comp_to_disp_tdshp(struct mtk_ddp_comp *comp)
+static inline struct mtk_disp_tdshp *comp_to_tdshp(struct mtk_ddp_comp *comp)
 {
 	return container_of(comp, struct mtk_disp_tdshp, ddp_comp);
 }
 
-static int mtk_disp_tdshp_write_reg(struct mtk_ddp_comp *comp,
+static int disp_tdshp_write_clarity_reg(struct mtk_ddp_comp *comp,
 	struct cmdq_pkt *handle, int lock)
 {
-	struct DISP_TDSHP_REG *disp_tdshp_regs;
-
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
+	struct DISP_TDSHP_CLARITY_REG *disp_tdshp_regs;
 	int ret = 0;
-	int id = index_of_tdshp(comp->id);
 
 	if (lock)
-		mutex_lock(&g_tdshp_global_lock);
+		mutex_lock(&primary_data->data_lock);
 
-	disp_tdshp_regs = g_disp_tdshp_regs[id];
+	disp_tdshp_regs = &primary_data->tdshp_regs->disp_clarity_regs;
 	if (disp_tdshp_regs == NULL) {
-		DDPINFO("%s: table [%d] not initialized\n", __func__, id);
+		DDPINFO("%s: comp %d not initialized\n", __func__, comp->id);
+		ret = -EFAULT;
+		goto clarity_write_reg_unlock;
+	}
+
+	DDPINFO("%s: write clarity reg\n", __func__);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_V_CUST_FLT1_00,
+		(disp_tdshp_regs->mid_coef_v_custom_range_flt_0_0 << 0 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_0_1 << 8 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_0_2 << 16 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_0_3 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_V_CUST_FLT1_01,
+		(disp_tdshp_regs->mid_coef_v_custom_range_flt_0_4 << 0 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_1_0 << 8 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_1_1 << 16 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_1_2 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_V_CUST_FLT1_02,
+		(disp_tdshp_regs->mid_coef_v_custom_range_flt_1_3 << 0 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_1_4 << 8 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_2_0 << 16 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_2_1 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_V_CUST_FLT1_03,
+		(disp_tdshp_regs->mid_coef_v_custom_range_flt_2_2 << 0 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_2_3 << 8 |
+		disp_tdshp_regs->mid_coef_v_custom_range_flt_2_4 << 16), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_H_CUST_FLT1_00,
+		(disp_tdshp_regs->mid_coef_h_custom_range_flt_0_0 << 0 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_0_1 << 8 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_0_2 << 16 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_0_3 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_H_CUST_FLT1_01,
+		(disp_tdshp_regs->mid_coef_h_custom_range_flt_0_4 << 0 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_1_0 << 8 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_1_1 << 16 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_1_2 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_H_CUST_FLT1_02,
+		(disp_tdshp_regs->mid_coef_h_custom_range_flt_1_3 << 0 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_1_4 << 8 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_2_0 << 16 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_2_1 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MIDBAND_COEF_H_CUST_FLT1_03,
+		(disp_tdshp_regs->mid_coef_h_custom_range_flt_2_2 << 0 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_2_3 << 8 |
+		disp_tdshp_regs->mid_coef_h_custom_range_flt_2_4 << 16), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_V_CUST_FLT1_00,
+		(disp_tdshp_regs->high_coef_v_custom_range_flt_0_0 << 0 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_0_1 << 8 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_0_2 << 16 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_0_3 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_V_CUST_FLT1_01,
+		(disp_tdshp_regs->high_coef_v_custom_range_flt_0_4 << 0 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_1_0 << 8 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_1_1 << 16 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_1_2 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_V_CUST_FLT1_02,
+		(disp_tdshp_regs->high_coef_v_custom_range_flt_1_3 << 0 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_1_4 << 8 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_2_0 << 16 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_2_1 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_V_CUST_FLT1_03,
+		(disp_tdshp_regs->high_coef_v_custom_range_flt_2_2 << 0 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_2_3 << 8 |
+		disp_tdshp_regs->high_coef_v_custom_range_flt_2_4 << 16), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_H_CUST_FLT1_00,
+		(disp_tdshp_regs->high_coef_h_custom_range_flt_0_0 << 0 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_0_1 << 8 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_0_2 << 16 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_0_3 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_H_CUST_FLT1_01,
+		(disp_tdshp_regs->high_coef_h_custom_range_flt_0_4 << 0 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_1_0 << 8 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_1_1 << 16 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_1_2 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_H_CUST_FLT1_02,
+		(disp_tdshp_regs->high_coef_h_custom_range_flt_1_3 << 0 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_1_4 << 8 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_2_0 << 16 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_2_1 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_H_CUST_FLT1_03,
+		(disp_tdshp_regs->high_coef_h_custom_range_flt_2_2 << 0 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_2_3 << 8 |
+		disp_tdshp_regs->high_coef_h_custom_range_flt_2_4 << 16), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_RD_CUST_FLT1_00,
+		(disp_tdshp_regs->high_coef_rd_custom_range_flt_0_0 << 0 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_0_1 << 8 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_0_2 << 16 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_0_3 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_RD_CUST_FLT1_01,
+		(disp_tdshp_regs->high_coef_rd_custom_range_flt_0_4 << 0 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_1_0 << 8 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_1_1 << 16 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_1_2 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_RD_CUST_FLT1_02,
+		(disp_tdshp_regs->high_coef_rd_custom_range_flt_1_3 << 0 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_1_4 << 8 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_2_0 << 16 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_2_1 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_RD_CUST_FLT1_03,
+		(disp_tdshp_regs->high_coef_rd_custom_range_flt_2_2 << 0 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_2_3 << 8 |
+		disp_tdshp_regs->high_coef_rd_custom_range_flt_2_4 << 16), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_LD_CUST_FLT1_00,
+		(disp_tdshp_regs->high_coef_ld_custom_range_flt_0_0 << 0 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_0_1 << 8 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_0_2 << 16 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_0_3 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_LD_CUST_FLT1_01,
+		(disp_tdshp_regs->high_coef_ld_custom_range_flt_0_4 << 0 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_1_0 << 8 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_1_1 << 16 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_1_2 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_LD_CUST_FLT1_02,
+		(disp_tdshp_regs->high_coef_ld_custom_range_flt_1_3 << 0 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_1_4 << 8 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_2_0 << 16 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_2_1 << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + HIGHBAND_COEF_LD_CUST_FLT1_03,
+		(disp_tdshp_regs->high_coef_ld_custom_range_flt_2_2 << 0 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_2_3 << 8 |
+		disp_tdshp_regs->high_coef_ld_custom_range_flt_2_4 << 16), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + ACTIVE_PARA,
+		(disp_tdshp_regs->mid_negative_offset << 0 |
+		disp_tdshp_regs->mid_positive_offset << 8 |
+		disp_tdshp_regs->high_negative_offset << 16 |
+		disp_tdshp_regs->high_positive_offset << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + ACTIVE_PARA_FREQ_D,
+		(disp_tdshp_regs->D_active_parameter_N_gain << 0 |
+		disp_tdshp_regs->D_active_parameter_N_offset << 8 |
+		disp_tdshp_regs->D_active_parameter_P_offset << 16 |
+		disp_tdshp_regs->D_active_parameter_P_gain << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + ACTIVE_PARA_FREQ_H,
+		(disp_tdshp_regs->High_active_parameter_N_gain << 0 |
+		disp_tdshp_regs->High_active_parameter_N_offset << 8 |
+		disp_tdshp_regs->High_active_parameter_P_offset << 16 |
+		disp_tdshp_regs->High_active_parameter_P_gain << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + ACTIVE_PARA_FREQ_L,
+		(disp_tdshp_regs->L_active_parameter_N_gain << 0 |
+		disp_tdshp_regs->L_active_parameter_N_offset << 8 |
+		disp_tdshp_regs->L_active_parameter_P_offset << 16 |
+		disp_tdshp_regs->L_active_parameter_P_gain << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + ACTIVE_PARA_FREQ_M,
+		(disp_tdshp_regs->Mid_active_parameter_N_gain << 0 |
+		disp_tdshp_regs->Mid_active_parameter_N_offset << 8 |
+		disp_tdshp_regs->Mid_active_parameter_P_offset << 16 |
+		disp_tdshp_regs->Mid_active_parameter_P_gain << 24), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MDP_TDSHP_SIZE_PARA,
+		(disp_tdshp_regs->SIZE_PARA_SMALL_MEDIUM << 0 |
+		disp_tdshp_regs->SIZE_PARA_MEDIUM_BIG << 6 |
+		disp_tdshp_regs->SIZE_PARA_BIG_HUGE << 12), 0x3FFFF);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + FINAL_SIZE_ADAPTIVE_WEIGHT_HUGE,
+		(disp_tdshp_regs->Mid_size_adaptive_weight_HUGE << 0 |
+		disp_tdshp_regs->Mid_auto_adaptive_weight_HUGE << 5 |
+		disp_tdshp_regs->high_size_adaptive_weight_HUGE << 10 |
+		disp_tdshp_regs->high_auto_adaptive_weight_HUGE << 15), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + FINAL_SIZE_ADAPTIVE_WEIGHT_BIG,
+		(disp_tdshp_regs->Mid_size_adaptive_weight_BIG << 0 |
+		disp_tdshp_regs->Mid_auto_adaptive_weight_BIG << 5 |
+		disp_tdshp_regs->high_size_adaptive_weight_BIG << 10 |
+		disp_tdshp_regs->high_auto_adaptive_weight_BIG << 15), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + FINAL_SIZE_ADAPTIVE_WEIGHT_MEDIUM,
+		(disp_tdshp_regs->Mid_size_adaptive_weight_MEDIUM << 0 |
+		disp_tdshp_regs->Mid_auto_adaptive_weight_MEDIUM << 5 |
+		disp_tdshp_regs->high_size_adaptive_weight_MEDIUM << 10 |
+		disp_tdshp_regs->high_auto_adaptive_weight_MEDIUM << 15), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + FINAL_SIZE_ADAPTIVE_WEIGHT_SMALL,
+		(disp_tdshp_regs->Mid_size_adaptive_weight_SMALL << 0 |
+		disp_tdshp_regs->Mid_auto_adaptive_weight_SMALL << 5 |
+		disp_tdshp_regs->high_size_adaptive_weight_SMALL << 10 |
+		disp_tdshp_regs->high_auto_adaptive_weight_SMALL << 15), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MDP_TDSHP_CFG,
+		(disp_tdshp_regs->FREQ_EXTRACT_ENHANCE << 12 |
+		disp_tdshp_regs->FILTER_HIST_EN << 16),
+		((0x1 << 16) | (0x1 << 12)));
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + MDP_TDSHP_FREQUENCY_WEIGHTING,
+		(disp_tdshp_regs->freq_M_weighting << 0 |
+		disp_tdshp_regs->freq_H_weighting << 4 |
+		disp_tdshp_regs->freq_D_weighting << 8 |
+		disp_tdshp_regs->freq_L_weighting << 12), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + MDP_TDSHP_FREQUENCY_WEIGHTING_FINAL,
+		(disp_tdshp_regs->freq_M_final_weighting << 0 |
+		disp_tdshp_regs->freq_D_final_weighting << 5 |
+		disp_tdshp_regs->freq_L_final_weighting << 10 |
+		disp_tdshp_regs->freq_WH_final_weighting << 15), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + LUMA_CHROMA_PARAMETER,
+		(disp_tdshp_regs->luma_low_gain << 0 |
+		disp_tdshp_regs->luma_low_index << 3 |
+		disp_tdshp_regs->luma_high_index << 8 |
+		disp_tdshp_regs->luma_high_gain << 13 |
+		disp_tdshp_regs->chroma_low_gain << 16 |
+		disp_tdshp_regs->chroma_low_index << 19 |
+		disp_tdshp_regs->chroma_high_index << 24 |
+		disp_tdshp_regs->chroma_high_gain << 29), ~0);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + SIZE_PARAMETER_MODE_SEGMENTATION_LENGTH,
+		(disp_tdshp_regs->Luma_adaptive_mode << 0 |
+		disp_tdshp_regs->Chroma_adaptive_mode << 1 |
+		disp_tdshp_regs->SIZE_PARAMETER << 2 |
+		disp_tdshp_regs->Luma_shift << 12 |
+		disp_tdshp_regs->Chroma_shift << 15 |
+		disp_tdshp_regs->Regional_en << 18),
+		(1 << 18) | (0x7 << 15) | (0x7 << 12) | (0x1F << 2) | (1 << 1) | (1 << 0));
+
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + CLASS_0_2_GAIN,
+		(disp_tdshp_regs->class_0_positive_gain << 0 |
+		disp_tdshp_regs->class_0_negative_gain << 5),
+		0x3FF);
+
+clarity_write_reg_unlock:
+	if (lock)
+		mutex_unlock(&primary_data->data_lock);
+
+	return ret;
+}
+static int disp_tdshp_write_tdshp_reg(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, int lock)
+{
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
+	struct DISP_TDSHP_REG *disp_tdshp_regs;
+	int ret = 0;
+
+	if (lock)
+		mutex_lock(&primary_data->data_lock);
+
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + DISP_TDSHP_CFG, 0x2, 0x2);
+
+	/* to avoid different show of dual pipe, pipe1 use pipe0's config data */
+	disp_tdshp_regs = &primary_data->tdshp_regs->disp_tdshp_regs;
+	if (disp_tdshp_regs == NULL) {
+		DDPINFO("%s: comp %d not initialized\n", __func__, comp->id);
 		ret = -EFAULT;
 		goto thshp_write_reg_unlock;
 	}
 
-	pr_notice("tdshp_en: %x, tdshp_limit: %x, tdshp_ylev_256: %x",
-			disp_tdshp_regs->tdshp_en, disp_tdshp_regs->tdshp_limit,
-			disp_tdshp_regs->tdshp_ylev_256);
-
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_TDSHP_CFG, 0x2 | g_tdshp_relay_value[id], 0x11);
+	DDPINFO("%s: tdshp_en: %x, tdshp_limit: %x, tdshp_ylev_256: %x, tdshp_gain_high:%d, tdshp_gain_mid:%d\n",
+			__func__, disp_tdshp_regs->tdshp_en, disp_tdshp_regs->tdshp_limit,
+			disp_tdshp_regs->tdshp_ylev_256, disp_tdshp_regs->tdshp_gain_high,
+			disp_tdshp_regs->tdshp_gain_mid);
 
 	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_TDSHP_00,
 		(disp_tdshp_regs->tdshp_softcoring_gain << 0 |
@@ -80,6 +530,7 @@ static int mtk_disp_tdshp_write_reg(struct mtk_ddp_comp *comp,
 				disp_tdshp_regs->tdshp_bypass_mid << 30 |
 				disp_tdshp_regs->tdshp_en << 31), ~0);
 
+
 	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_TDSHP_01,
 		(disp_tdshp_regs->tdshp_limit_ratio << 0 |
 				disp_tdshp_regs->tdshp_gain << 4 |
@@ -88,15 +539,15 @@ static int mtk_disp_tdshp_write_reg(struct mtk_ddp_comp *comp,
 
 	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_TDSHP_02,
 		(disp_tdshp_regs->tdshp_coring_value << 8 |
-				disp_tdshp_regs->tdshp_bound << 16 |
-				disp_tdshp_regs->tdshp_limit << 24), ~0);
+		disp_tdshp_regs->tdshp_bound << 16 |
+		disp_tdshp_regs->tdshp_limit << 24), ~0);
 
 	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_TDSHP_03,
 		(disp_tdshp_regs->tdshp_sat_proc << 0 |
-				disp_tdshp_regs->tdshp_ac_lpf_coe << 8 |
-				disp_tdshp_regs->tdshp_clip_thr << 16 |
-				disp_tdshp_regs->tdshp_clip_ratio << 24 |
-				disp_tdshp_regs->tdshp_clip_en << 31), ~0);
+		disp_tdshp_regs->tdshp_ac_lpf_coe << 8 |
+		disp_tdshp_regs->tdshp_clip_thr << 16 |
+		disp_tdshp_regs->tdshp_clip_ratio << 24 |
+		disp_tdshp_regs->tdshp_clip_en << 31), ~0);
 
 	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_TDSHP_05,
 		(disp_tdshp_regs->tdshp_ylev_p048 << 0 |
@@ -295,94 +746,112 @@ static int mtk_disp_tdshp_write_reg(struct mtk_ddp_comp *comp,
 
 thshp_write_reg_unlock:
 	if (lock)
-		mutex_unlock(&g_tdshp_global_lock);
+		mutex_unlock(&primary_data->data_lock);
 
 	return ret;
 }
 
-static int mtk_disp_tdshp_set_reg(struct mtk_ddp_comp *comp,
-	struct cmdq_pkt *handle, struct DISP_TDSHP_REG *user_tdshp_regs)
+static int disp_tdshp_update_param(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, struct TDSHP_CLARITY_REG *user_tdshp_regs)
 {
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
 	int ret = 0;
-	int id;
-	struct DISP_TDSHP_REG *tdshp_regs, *old_tdshp_regs;
+	struct TDSHP_CLARITY_REG *tdshp_regs;
 
-	pr_notice("%s\n", __func__);
+	if (primary_data->tdshp_regs == NULL) {
+		tdshp_regs = kmalloc(sizeof(struct TDSHP_CLARITY_REG), GFP_KERNEL);
+		if (tdshp_regs == NULL) {
+			PQ_ERR("%s: no memory\n", __func__);
+			return -EFAULT;
+		}
 
-	tdshp_regs = kmalloc(sizeof(struct DISP_TDSHP_REG), GFP_KERNEL);
-	if (tdshp_regs == NULL) {
-		DDPPR_ERR("%s: no memory\n", __func__);
-		return -EFAULT;
+		primary_data->tdshp_regs = tdshp_regs;
 	}
 
 	if (user_tdshp_regs == NULL) {
 		ret = -EFAULT;
-		kfree(tdshp_regs);
 	} else {
-		memcpy(tdshp_regs, user_tdshp_regs,
+		mutex_lock(&primary_data->data_lock);
+		primary_data->tdshp_regs->dirty_flg = user_tdshp_regs->dirty_flg;
+
+		DDPINFO("%s: comp_id:%d dirty_flg:0x%x\n",
+			__func__, comp->id, primary_data->tdshp_regs->dirty_flg);
+		if (primary_data->tdshp_regs->dirty_flg & TDSHP_REG_DIRTY) {
+			memcpy(&primary_data->tdshp_regs->disp_tdshp_regs, &user_tdshp_regs->disp_tdshp_regs,
 			sizeof(struct DISP_TDSHP_REG));
-		id = index_of_tdshp(comp->id);
+			ret |= disp_tdshp_write_tdshp_reg(comp, handle, 0);
+			if (!(primary_data->tdshp_reg_valid & TDSHP_REG_DIRTY))
+				primary_data->tdshp_reg_valid |= TDSHP_REG_DIRTY;
+		}
+		if (primary_data->tdshp_regs->dirty_flg & CLARITY_REG_DIRTY) {
+			memcpy(&primary_data->tdshp_regs->disp_clarity_regs, &user_tdshp_regs->disp_clarity_regs,
+			sizeof(struct DISP_TDSHP_CLARITY_REG));
+			ret |= disp_tdshp_write_clarity_reg(comp, handle, 0);
+			if (!(primary_data->tdshp_reg_valid & CLARITY_REG_DIRTY))
+				primary_data->tdshp_reg_valid |= CLARITY_REG_DIRTY;
+		}
+		mutex_unlock(&primary_data->data_lock);
+	}
 
-		if (id >= 0 && id < 2) {
-			mutex_lock(&g_tdshp_global_lock);
+	return ret;
+}
 
-			old_tdshp_regs = g_disp_tdshp_regs[id];
-			g_disp_tdshp_regs[id] = tdshp_regs;
+static int disp_tdshp_wait_size(struct mtk_ddp_comp *comp, unsigned long timeout)
+{
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
+	int ret = 0;
 
-			pr_notice("%s: Set module(%d) lut\n", __func__, comp->id);
-			ret = mtk_disp_tdshp_write_reg(comp, handle, 0);
+	if (primary_data->get_size_available == false) {
+		ret = wait_event_interruptible(primary_data->size_wq,
+			primary_data->get_size_available == true);
 
-			mutex_unlock(&g_tdshp_global_lock);
+		DDPINFO("size_available = 1, Wake up, ret = %d\n", ret);
+	} else {
+		DDPINFO("size_available = 0\n");
+	}
 
-			if (old_tdshp_regs != NULL)
-				kfree(old_tdshp_regs);
-		} else {
-			DDPPR_ERR("%s: invalid ID = %d\n", __func__, comp->id);
-			ret = -EFAULT;
+	return ret;
+}
+
+static int disp_tdshp_cfg_set_reg(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, void *data, unsigned int data_size)
+{
+
+	int ret = 0;
+	struct TDSHP_CLARITY_REG *config = data;
+	struct mtk_disp_tdshp *tdshp = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp->primary_data;
+
+	if (primary_data->tdshp_reg_valid == DIRTY_NONE)
+		disp_tdshp_bypass(comp, 0, PQ_FEATURE_DEFAULT, handle);
+
+	if (disp_tdshp_update_param(comp, handle, config) < 0) {
+		PQ_ERR("%s: failed\n", __func__);
+		return -EFAULT;
+	}
+	if (comp->mtk_crtc->is_dual_pipe) {
+		struct mtk_ddp_comp *comp_tdshp1 = tdshp->companion;
+
+		if (disp_tdshp_update_param(comp_tdshp1, handle, config) < 0) {
+			PQ_ERR("%s: comp_tdshp1 failed\n", __func__);
+			return -EFAULT;
 		}
 	}
 
 	return ret;
 }
 
-static int disp_tdshp_wait_size(unsigned long timeout)
+int disp_tdshp_act_get_size(struct mtk_ddp_comp *comp, void *data)
 {
-	int ret = 0;
-
-	if (g_tdshp_get_size_available == false) {
-		ret = wait_event_interruptible(g_tdshp_size_wq,
-			g_tdshp_get_size_available == true);
-
-		pr_notice("%s: size_available = 1, Wake up, ret = %d\n", __func__, ret);
-	} else {
-		pr_notice("%s: size_available = 0\n", __func__);
-	}
-
-	return ret;
-}
-
-int mtk_drm_ioctl_tdshp_set_reg(struct drm_device *dev, void *data,
-		struct drm_file *file_priv)
-{
-	struct mtk_drm_private *private = dev->dev_private;
-	struct mtk_ddp_comp *comp = private->ddp_comp[DDP_COMPONENT_TDSHP0];
-	struct drm_crtc *crtc = private->crtc[0];
-
-	return mtk_crtc_user_cmd(crtc, comp, SET_TDSHP_REG, data);
-}
-
-int mtk_drm_ioctl_tdshp_get_size(struct drm_device *dev, void *data,
-		struct drm_file *file_priv)
-{
-	struct drm_crtc *crtc;
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
 	u32 width = 0, height = 0;
 	struct DISP_TDSHP_DISPLAY_SIZE *dst =
 			(struct DISP_TDSHP_DISPLAY_SIZE *)data;
-
-	pr_notice("%s", __func__);
-
-	crtc = list_first_entry(&(dev)->mode_config.crtc_list,
-		typeof(*crtc), head);
 
 	mtk_drm_crtc_get_panel_original_size(crtc, &width, &height);
 	if (width == 0 || height == 0) {
@@ -391,24 +860,93 @@ int mtk_drm_ioctl_tdshp_get_size(struct drm_device *dev, void *data,
 		height = crtc->mode.vdisplay;
 	}
 
-	g_tdshp_size.lcm_width = width;
-	g_tdshp_size.lcm_height = height;
+	primary_data->tdshp_size.lcm_width = width;
+	primary_data->tdshp_size.lcm_height = height;
 
-	disp_tdshp_wait_size(60);
-
-	pr_notice("%s ---", __func__);
-	memcpy(dst, &g_tdshp_size, sizeof(g_tdshp_size));
+	disp_tdshp_wait_size(comp, 60);
+	memcpy(dst, &primary_data->tdshp_size, sizeof(primary_data->tdshp_size));
 
 	return 0;
 }
 
-static void mtk_disp_tdshp_config(struct mtk_ddp_comp *comp,
+static void disp_tdshp_config_overhead(struct mtk_ddp_comp *comp,
+	struct mtk_ddp_config *cfg)
+{
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
+
+	DDPINFO("line: %d\n", __LINE__);
+
+	if (cfg->tile_overhead.is_support) {
+		/*set component overhead*/
+		if (!tdshp_data->is_right_pipe) {
+			if (priv->data->mmsys_id == MMSYS_MT6991 ||
+			    priv->data->mmsys_id == MMSYS_MT6993)
+				tdshp_data->tile_overhead.comp_overhead = 4;
+			else
+				tdshp_data->tile_overhead.comp_overhead = 3;
+			/*add component overhead on total overhead*/
+			cfg->tile_overhead.left_overhead +=
+				tdshp_data->tile_overhead.comp_overhead;
+			cfg->tile_overhead.left_in_width +=
+					tdshp_data->tile_overhead.comp_overhead;
+			/*copy from total overhead info*/
+			tdshp_data->tile_overhead.in_width =
+				cfg->tile_overhead.left_in_width;
+			tdshp_data->tile_overhead.overhead =
+				cfg->tile_overhead.left_overhead;
+		} else {
+			if (priv->data->mmsys_id == MMSYS_MT6991 ||
+			    priv->data->mmsys_id == MMSYS_MT6993)
+				tdshp_data->tile_overhead.comp_overhead = 4;
+			else
+				tdshp_data->tile_overhead.comp_overhead = 3;
+			/*add component overhead on total overhead*/
+			cfg->tile_overhead.right_overhead +=
+				tdshp_data->tile_overhead.comp_overhead;
+			cfg->tile_overhead.right_in_width +=
+				tdshp_data->tile_overhead.comp_overhead;
+			/*copy from total overhead info*/
+			tdshp_data->tile_overhead.in_width =
+				cfg->tile_overhead.right_in_width;
+			tdshp_data->tile_overhead.overhead =
+				cfg->tile_overhead.right_overhead;
+		}
+	}
+}
+
+static void disp_tdshp_config_overhead_v(struct mtk_ddp_comp *comp,
+	struct total_tile_overhead_v  *tile_overhead_v)
+{
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+
+	DDPDBG("line: %d\n", __LINE__);
+
+	/*set component overhead*/
+	tdshp_data->tile_overhead_v.comp_overhead_v = 2;
+	/*add component overhead on total overhead*/
+	tile_overhead_v->top_overhead_v +=
+		tdshp_data->tile_overhead_v.comp_overhead_v;
+	tile_overhead_v->bot_overhead_v +=
+		tdshp_data->tile_overhead_v.comp_overhead_v;
+	/*copy from total overhead info*/
+	tdshp_data->tile_overhead_v.top_overhead_v = tile_overhead_v->top_overhead_v;
+	tdshp_data->tile_overhead_v.bot_overhead_v = tile_overhead_v->bot_overhead_v;
+}
+
+static void disp_tdshp_config(struct mtk_ddp_comp *comp,
 	struct mtk_ddp_config *cfg, struct cmdq_pkt *handle)
 {
-	unsigned int width;
-	unsigned int val;
+	unsigned int in_width, out_width;
+	unsigned int in_val, out_val;
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
+	unsigned int top_overhead_v, bot_overhead_v;
+	unsigned int top_comp_overhead_v, bot_comp_overhead_v;
 
-	pr_notice("%s, line: %d\n", __func__, __LINE__);
+	DDPINFO("line: %d\n", __LINE__);
 
 	if (cfg->source_bpc == 8)
 		cmdq_pkt_write(handle, comp->cmdq_base,
@@ -417,166 +955,359 @@ static void mtk_disp_tdshp_config(struct mtk_ddp_comp *comp,
 		cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + DISP_TDSHP_CTRL, ((0x0 << 2) | 0x1), ~0);
 	else
-		DDPPR_ERR("%s: Invalid bpc: %u\n", __func__, cfg->bpc);
+		PQ_ERR("%s: Invalid bpc: %u\n", __func__, cfg->bpc);
 
-	if (comp->mtk_crtc->is_dual_pipe)
-		width = cfg->w / 2;
-	else
-		width = cfg->w;
+	if (comp->mtk_crtc->is_dual_pipe && cfg->tile_overhead.is_support) {
+		in_width = tdshp_data->tile_overhead.in_width;
+		out_width = in_width - tdshp_data->tile_overhead.comp_overhead;
+	} else {
+		if (comp->mtk_crtc->is_dual_pipe)
+			in_width = cfg->w / 2;
+		else
+			in_width = cfg->w;
 
-	val = (width << 16) | (cfg->h);
-
-	DDPINFO("%s: 0x%08x\n", __func__, val);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_TDSHP_INPUT_SIZE, val, ~0);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_TDSHP_OUTPUT_SIZE, val, ~0);
-	// DISP_TDSHP_OUTPUT_OFFSET
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		comp->regs_pa + DISP_TDSHP_OUTPUT_OFFSET, 0x0, ~0);
-
-	g_tdshp_size.height = cfg->h;
-	g_tdshp_size.width = cfg->w;
-	if (g_tdshp_get_size_available == false) {
-		g_tdshp_get_size_available = true;
-		wake_up_interruptible(&g_tdshp_size_wq);
-		pr_notice("size available: (w, h)=(%d, %d)+\n", width, cfg->h);
+		out_width = in_width;
 	}
-}
 
-static void mtk_disp_tdshp_bypass(struct mtk_ddp_comp *comp, int bypass,
-	struct cmdq_pkt *handle)
-{
-	pr_notice("%s, comp_id: %d, bypass: %d\n",
-			__func__, index_of_tdshp(comp->id));
+	if (tdshp_data->set_partial_update != MTK_PARTIAL_UPDATE_SISO) {
+		in_val = (in_width << 16) | (cfg->h);
+		out_val = (out_width << 16) | (cfg->h);
+	} else {
+		top_overhead_v = (!comp->mtk_crtc->tile_overhead_v.top_overhead_v)
+					? 0 : tdshp_data->tile_overhead_v.top_overhead_v;
+		bot_overhead_v = (!comp->mtk_crtc->tile_overhead_v.bot_overhead_v)
+					? 0 : tdshp_data->tile_overhead_v.bot_overhead_v;
+		top_comp_overhead_v = (!top_overhead_v)
+					? 0 : tdshp_data->tile_overhead_v.comp_overhead_v;
+		bot_comp_overhead_v = (!bot_overhead_v)
+					? 0 : tdshp_data->tile_overhead_v.comp_overhead_v;
 
-	if (bypass == 1) {
+		in_val = (in_width << 16) |
+				  (tdshp_data->roi_height + top_overhead_v + bot_overhead_v);
+		out_val = (out_width << 16) |
+				 (tdshp_data->roi_height +
+				  (top_overhead_v - top_comp_overhead_v) +
+				  (bot_overhead_v - bot_comp_overhead_v));
+	}
+
+	DDPINFO("%s: in: 0x%08x, out: 0x%08x\n", __func__, in_val, out_val);
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + DISP_TDSHP_INPUT_SIZE, in_val, ~0);
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + DISP_TDSHP_OUTPUT_SIZE, out_val, ~0);
+	// DISP_TDSHP_OUTPUT_OFFSET
+	if (comp->mtk_crtc->is_dual_pipe && cfg->tile_overhead.is_support) {
+		if (!tdshp_data->is_right_pipe)
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_TDSHP_OUTPUT_OFFSET, 0x0, ~0);
+		else
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_TDSHP_OUTPUT_OFFSET,
+				tdshp_data->tile_overhead.comp_overhead << 16 | 0, ~0);
+	} else {
+		if (tdshp_data->set_partial_update != MTK_PARTIAL_UPDATE_SISO)
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_TDSHP_OUTPUT_OFFSET, 0x0, ~0);
+		else
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_TDSHP_OUTPUT_OFFSET,
+				top_comp_overhead_v, ~0);
+	}
+
+	// DISP_TDSHP_SWITCH
+	cmdq_pkt_write(handle, comp->cmdq_base,
+		comp->regs_pa + DISP_TDSHP_CFG, 0x1 << 13, 0x1 << 13);
+
+	if (tdshp_data->data->need_bypass_shadow)
 		cmdq_pkt_write(handle, comp->cmdq_base,
-			comp->regs_pa + DISP_TDSHP_CFG, 0x1, 0x1);
+			comp->regs_pa + DISP_TDSHP_SHADOW_CTRL, 0x1, 0x1);
+	else
 		cmdq_pkt_write(handle, comp->cmdq_base,
-			comp->regs_pa + DISP_TDSHP_00, (0x1 << 31), (0x1 << 31));
+			comp->regs_pa + DISP_TDSHP_SHADOW_CTRL, 0x0, 0x1);
+
+	// for Display Clarity
+	if (primary_data->tdshp_clarity_support) {
 		cmdq_pkt_write(handle, comp->cmdq_base,
-			comp->regs_pa + DISP_TDSHP_CTRL, 0xfffffffd, ~0);
-		g_tdshp_relay_value[index_of_tdshp(comp->id)] = 0x1;
+			comp->regs_pa + DISP_TDSHP_00, 0x1 << 31, 0x1 << 31);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_CFG, 0x1F << 12, 0x1F << 12);
 	} else {
 		cmdq_pkt_write(handle, comp->cmdq_base,
-			comp->regs_pa + DISP_TDSHP_CFG, 0x0, 0x1);
-		g_tdshp_relay_value[index_of_tdshp(comp->id)] = 0x0;
+			comp->regs_pa + DISP_TDSHP_CFG, 0x0 << 12, 0x1 << 12);
+	}
+
+	if (primary_data->tdshp_reg_valid & TDSHP_REG_DIRTY)
+		disp_tdshp_write_tdshp_reg(comp, handle, 0);
+	if (primary_data->tdshp_clarity_support
+			&& (primary_data->tdshp_reg_valid & CLARITY_REG_DIRTY))
+		disp_tdshp_write_clarity_reg(comp, handle, 0);
+
+	if (primary_data->relay_state != 0)
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_CFG, TDSHP_RELAY_MODE, TDSHP_RELAY_MODE);
+
+	primary_data->tdshp_size.height = cfg->h;
+	primary_data->tdshp_size.width = cfg->w;
+	if (primary_data->get_size_available == false) {
+		primary_data->get_size_available = true;
+		wake_up_interruptible(&primary_data->size_wq);
+		DDPINFO("size available: (w, h)=(%d, %d)+\n", cfg->w, cfg->h);
 	}
 }
 
-static int mtk_disp_tdshp_user_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
-	unsigned int cmd, void *data)
+static void disp_tdshp_bypass(struct mtk_ddp_comp *comp, int bypass,
+	int caller, struct cmdq_pkt *handle)
 {
-	pr_notice("%s, cmd: %d\n", __func__, cmd);
-	switch (cmd) {
-	case SET_TDSHP_REG:
-	{
-		struct DISP_TDSHP_REG *config = data;
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
+	struct mtk_ddp_comp *companion = tdshp_data->companion;
 
-		if (mtk_disp_tdshp_set_reg(comp, handle, config) < 0) {
-			DDPPR_ERR("%s: failed\n", __func__);
-			return -EFAULT;
-		}
-		if (comp->mtk_crtc->is_dual_pipe) {
-			struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-			struct drm_crtc *crtc = &mtk_crtc->base;
-			struct mtk_drm_private *priv = crtc->dev->dev_private;
-			struct mtk_ddp_comp *comp_tdshp1 = priv->ddp_comp[DDP_COMPONENT_TDSHP1];
+	DDPINFO("%s: comp: %s, bypass: %d, caller: %d, relay_state: 0x%x\n",
+		__func__, mtk_dump_comp_str(comp), bypass, caller, primary_data->relay_state);
 
-			if (mtk_disp_tdshp_set_reg(comp_tdshp1, handle, config) < 0) {
-				DDPPR_ERR("%s: comp_tdshp1 failed\n", __func__);
-				return -EFAULT;
+	mutex_lock(&primary_data->data_lock);
+	if (bypass == 1) {
+		if (primary_data->relay_state == 0) {
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_TDSHP_CFG, TDSHP_RELAY_MODE, TDSHP_RELAY_MODE);
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_TDSHP_00, (0x1 << 31), (0x1 << 31));
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_TDSHP_CTRL, 0xfffffffd, ~0);
+			if (comp->mtk_crtc->is_dual_pipe && companion) {
+				cmdq_pkt_write(handle, companion->cmdq_base,
+					companion->regs_pa + DISP_TDSHP_CFG,
+					TDSHP_RELAY_MODE, TDSHP_RELAY_MODE);
+				cmdq_pkt_write(handle, companion->cmdq_base,
+					companion->regs_pa + DISP_TDSHP_00, (0x1 << 31), (0x1 << 31));
+				cmdq_pkt_write(handle, companion->cmdq_base,
+					companion->regs_pa + DISP_TDSHP_CTRL, 0xfffffffd, ~0);
 			}
 		}
-
-		mtk_crtc_check_trigger(comp->mtk_crtc, false, false);
-	}
-	break;
-	case BYPASS_TDSHP:
-	{
-		unsigned int *value = data;
-
-		mtk_disp_tdshp_bypass(comp, *value, handle);
-		if (comp->mtk_crtc->is_dual_pipe) {
-			struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-			struct drm_crtc *crtc = &mtk_crtc->base;
-			struct mtk_drm_private *priv = crtc->dev->dev_private;
-			struct mtk_ddp_comp *comp_tdshp1 = priv->ddp_comp[DDP_COMPONENT_TDSHP1];
-
-			mtk_disp_tdshp_bypass(comp_tdshp1, *value, handle);
+		primary_data->relay_state |= (1 << caller);
+	} else {
+		if (primary_data->relay_state != 0) {
+			primary_data->relay_state &= ~ (0x1 << caller);
+			if (primary_data->relay_state == 0) {
+				cmdq_pkt_write(handle, comp->cmdq_base,
+					comp->regs_pa + DISP_TDSHP_CFG, 0x0, TDSHP_RELAY_MODE);
+				if (comp->mtk_crtc->is_dual_pipe && companion)
+					cmdq_pkt_write(handle, companion->cmdq_base,
+						companion->regs_pa + DISP_TDSHP_CFG,
+						0x0, TDSHP_RELAY_MODE);
+			}
 		}
 	}
-	break;
+	mutex_unlock(&primary_data->data_lock);
+}
+
+static int disp_tdshp_user_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+	unsigned int cmd, void *data)
+{
+	DDPINFO("%s, cmd: %d\n", __func__, cmd);
+	switch (cmd) {
 	default:
-		DDPPR_ERR("%s: error cmd: %d\n", __func__, cmd);
+		PQ_ERR("%s: error cmd: %d\n", __func__, cmd);
 		return -EINVAL;
 	}
 	return 0;
 }
 
-static void mtk_disp_tdshp_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
+static void disp_tdshp_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	pr_notice("%s, line: %d\n", __func__, __LINE__);
+	DDPINFO("line: %d\n", __LINE__);
+
 	cmdq_pkt_write(handle, comp->cmdq_base,
 		comp->regs_pa + DISP_TDSHP_CTRL, DISP_TDSHP_EN, 0x1);
-	mtk_disp_tdshp_write_reg(comp, handle, 0);
 }
 
-static void mtk_disp_tdshp_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
+static void disp_tdshp_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	pr_notice("%s, line: %d\n", __func__, __LINE__);
+	DDPINFO("line: %d\n", __LINE__);
 	cmdq_pkt_write(handle, comp->cmdq_base,
 		comp->regs_pa + DISP_TDSHP_CTRL, 0x0, 0x1);
 }
 
-static void mtk_disp_tdshp_prepare(struct mtk_ddp_comp *comp)
+static void disp_tdshp_prepare(struct mtk_ddp_comp *comp)
 {
-	struct mtk_disp_tdshp *tdshp = comp_to_disp_tdshp(comp);
-
-	pr_notice("%s\n", __func__);
+	DDPINFO("id(%d)\n", comp->id);
 	mtk_ddp_comp_clk_prepare(comp);
-	atomic_set(&g_tdshp_is_clock_on[index_of_tdshp(comp->id)], 1);
-
-	if (tdshp->data->need_bypass_shadow)
-		mtk_ddp_write_mask_cpu(comp, TDSHP_BYPASS_SHADOW,
-			DISP_TDSHP_SHADOW_CTRL, TDSHP_BYPASS_SHADOW);
 }
 
-static void mtk_disp_tdshp_unprepare(struct mtk_ddp_comp *comp)
+static void disp_tdshp_unprepare(struct mtk_ddp_comp *comp)
 {
-	unsigned long flags;
-
-	pr_notice("%s\n", __func__);
-	spin_lock_irqsave(&g_tdshp_clock_lock, flags);
-	DDPINFO("%s @ %d......... spin_trylock_irqsave -- ",
-		__func__, __LINE__);
-	atomic_set(&g_tdshp_is_clock_on[index_of_tdshp(comp->id)], 0);
-	spin_unlock_irqrestore(&g_tdshp_clock_lock, flags);
-	DDPINFO("%s @ %d......... spin_unlock_irqrestore ",
-		__func__, __LINE__);
+	DDPINFO("id(%d)\n", comp->id);
 	mtk_ddp_comp_clk_unprepare(comp);
 }
 
-void mtk_disp_tdshp_first_cfg(struct mtk_ddp_comp *comp,
+static void disp_tdshp_init_primary_data(struct mtk_ddp_comp *comp)
+{
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	struct mtk_disp_tdshp *companion_data = comp_to_tdshp(tdshp_data->companion);
+	struct mtk_disp_tdshp_primary *primary_data = tdshp_data->primary_data;
+
+	if (tdshp_data->is_right_pipe) {
+		kfree(tdshp_data->primary_data);
+		tdshp_data->primary_data = companion_data->primary_data;
+		return;
+	}
+
+	init_waitqueue_head(&primary_data->size_wq);
+	mutex_init(&primary_data->data_lock);
+	primary_data->tdshp_reg_valid = DIRTY_NONE;
+	primary_data->relay_state = 0x1 << PQ_FEATURE_DEFAULT;
+}
+
+static int disp_tdshp_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+							enum mtk_ddp_io_cmd cmd, void *params)
+{
+	struct mtk_disp_tdshp *data = comp_to_tdshp(comp);
+
+	switch (cmd) {
+	case PQ_FILL_COMP_PIPE_INFO:
+	{
+		bool *is_right_pipe = &data->is_right_pipe;
+		int ret, *path_order = &data->path_order;
+		struct mtk_ddp_comp **companion = &data->companion;
+		struct mtk_disp_tdshp *companion_data;
+
+		if (atomic_read(&comp->mtk_crtc->pq_data->pipe_info_filled) == 1)
+			break;
+		ret = disp_pq_helper_fill_comp_pipe_info(comp, path_order, is_right_pipe, companion);
+		if (!ret && comp->mtk_crtc->is_dual_pipe && data->companion) {
+			companion_data = comp_to_tdshp(data->companion);
+			companion_data->path_order = data->path_order;
+			companion_data->is_right_pipe = !data->is_right_pipe;
+			companion_data->companion = comp;
+		}
+		disp_tdshp_init_primary_data(comp);
+		if (comp->mtk_crtc->is_dual_pipe && data->companion)
+			disp_tdshp_init_primary_data(data->companion);
+	}
+		break;
+	case GET_PQ_CAPS:
+	{
+		struct DISP_PQ_CAPS *pq_caps = (struct DISP_PQ_CAPS *)params;
+		struct DISP_PQ_HW_CAPS *comp_caps = &pq_caps->caps[MTK_DISP_PQ_TDSHP];
+
+		comp_caps->valid = 1;
+	}
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
+void disp_tdshp_first_cfg(struct mtk_ddp_comp *comp,
 		struct mtk_ddp_config *cfg, struct cmdq_pkt *handle)
 {
 	pr_notice("%s\n", __func__);
-	mtk_disp_tdshp_config(comp, cfg, handle);
+	disp_tdshp_config(comp, cfg, handle);
+}
+
+static int disp_tdshp_frame_config(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, unsigned int cmd, void *data, unsigned int data_size)
+{
+	int ret = -1;
+	/* will only call left path */
+	switch (cmd) {
+	/* TYPE1 no user cmd */
+	case PQ_TDSHP_SET_REG:
+		ret = disp_tdshp_cfg_set_reg(comp, handle, data, data_size);
+		break;
+	default:
+		break;
+	}
+	return ret;
+}
+
+static int disp_tdshp_ioctl_transact(struct mtk_ddp_comp *comp,
+		unsigned int cmd, void *data, unsigned int data_size)
+{
+	int ret = -1;
+
+	switch (cmd) {
+	case PQ_TDSHP_GET_SIZE:
+		ret = disp_tdshp_act_get_size(comp, data);
+		break;
+	default:
+		break;
+	}
+	return ret;
+}
+
+static int disp_tdshp_set_partial_update(struct mtk_ddp_comp *comp,
+		struct cmdq_pkt *handle, struct mtk_rect partial_roi, unsigned int enable)
+{
+	struct mtk_disp_tdshp *tdshp_data = comp_to_tdshp(comp);
+	unsigned int full_height = mtk_crtc_get_height_by_comp(__func__,
+						&comp->mtk_crtc->base, comp, true);
+	unsigned int top_overhead_v, bot_overhead_v;
+	unsigned int top_comp_overhead_v, bot_comp_overhead_v;
+
+	DDPDBG("%s, %s set partial update, height:%d, enable:%d\n",
+			__func__, mtk_dump_comp_str(comp), partial_roi.height, enable);
+
+	tdshp_data->set_partial_update = enable;
+	tdshp_data->roi_height = partial_roi.height;
+	top_overhead_v = (!comp->mtk_crtc->tile_overhead_v.top_overhead_v)
+				? 0 : tdshp_data->tile_overhead_v.top_overhead_v;
+	bot_overhead_v = (!comp->mtk_crtc->tile_overhead_v.bot_overhead_v)
+				? 0 : tdshp_data->tile_overhead_v.bot_overhead_v;
+	top_comp_overhead_v = (!top_overhead_v)
+				? 0 : tdshp_data->tile_overhead_v.comp_overhead_v;
+	bot_comp_overhead_v = (!bot_overhead_v)
+				? 0 : tdshp_data->tile_overhead_v.comp_overhead_v;
+
+	DDPINFO("%s, %s overhead_v T:%d B:%d, comp_overhead_v T:%d B:%d\n",
+			__func__, mtk_dump_comp_str(comp), top_overhead_v,
+			bot_overhead_v, top_comp_overhead_v, bot_comp_overhead_v);
+
+	if (tdshp_data->set_partial_update == MTK_PARTIAL_UPDATE_SISO) {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_INPUT_SIZE,
+			tdshp_data->roi_height + top_overhead_v + bot_overhead_v, 0xffff);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_OUTPUT_SIZE,
+			tdshp_data->roi_height + (top_overhead_v - top_comp_overhead_v) +
+			(bot_overhead_v - bot_comp_overhead_v), 0xffff);
+
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_OUTPUT_OFFSET, top_comp_overhead_v, 0xff);
+	} else {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_INPUT_SIZE,
+			full_height, 0xffff);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_OUTPUT_SIZE, full_height, 0xffff);
+
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_TDSHP_OUTPUT_OFFSET, 0, 0xff);
+	}
+
+	return 0;
+
 }
 
 static const struct mtk_ddp_comp_funcs mtk_disp_tdshp_funcs = {
-	.config = mtk_disp_tdshp_config,
-	.first_cfg = mtk_disp_tdshp_first_cfg,
-	.start = mtk_disp_tdshp_start,
-	.stop = mtk_disp_tdshp_stop,
-	.bypass = mtk_disp_tdshp_bypass,
-	.user_cmd = mtk_disp_tdshp_user_cmd,
-	.prepare = mtk_disp_tdshp_prepare,
-	.unprepare = mtk_disp_tdshp_unprepare,
+	.config = disp_tdshp_config,
+	.first_cfg = disp_tdshp_first_cfg,
+	.start = disp_tdshp_start,
+	.stop = disp_tdshp_stop,
+	.bypass = disp_tdshp_bypass,
+	.user_cmd = disp_tdshp_user_cmd,
+	.prepare = disp_tdshp_prepare,
+	.unprepare = disp_tdshp_unprepare,
+	.config_overhead = disp_tdshp_config_overhead,
+	.config_overhead_v = disp_tdshp_config_overhead_v,
+	.io_cmd = disp_tdshp_io_cmd,
+	.pq_frame_config = disp_tdshp_frame_config,
+	.pq_ioctl_transact = disp_tdshp_ioctl_transact,
+	.partial_update = disp_tdshp_set_partial_update,
 };
 
-static int mtk_disp_tdshp_bind(struct device *dev, struct device *master,
+static int disp_tdshp_bind(struct device *dev, struct device *master,
 			void *data)
 {
 	struct mtk_disp_tdshp *priv = dev_get_drvdata(dev);
@@ -594,7 +1325,7 @@ static int mtk_disp_tdshp_bind(struct device *dev, struct device *master,
 	return 0;
 }
 
-static void mtk_disp_tdshp_unbind(struct device *dev, struct device *master,
+static void disp_tdshp_unbind(struct device *dev, struct device *master,
 				  void *data)
 {
 	struct mtk_disp_tdshp *priv = dev_get_drvdata(dev);
@@ -606,15 +1337,20 @@ static void mtk_disp_tdshp_unbind(struct device *dev, struct device *master,
 }
 
 static const struct component_ops mtk_disp_tdshp_component_ops = {
-	.bind = mtk_disp_tdshp_bind,
-	.unbind = mtk_disp_tdshp_unbind,
+	.bind = disp_tdshp_bind,
+	.unbind = disp_tdshp_unbind,
 };
 
-void mtk_disp_tdshp_dump(struct mtk_ddp_comp *comp)
+void disp_tdshp_dump(struct mtk_ddp_comp *comp)
 {
 	void __iomem *baddr = comp->regs;
 
-	DDPDUMP("== %s REGS:0x%x ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return;
+	}
+
+	DDPDUMP("== %s REGS:0x%pa ==\n", mtk_dump_comp_str(comp), &comp->regs_pa);
 	mtk_cust_dump_reg(baddr, 0x0, 0x4, 0x8, 0xC);
 	mtk_cust_dump_reg(baddr, 0x14, 0x18, 0x1C, 0x20);
 	mtk_cust_dump_reg(baddr, 0x24, 0x40, 0x44, 0x48);
@@ -632,38 +1368,81 @@ void mtk_disp_tdshp_dump(struct mtk_ddp_comp *comp)
 	mtk_cust_dump_reg(baddr, 0x37C, 0x384, 0x388, 0x480);
 	mtk_cust_dump_reg(baddr, 0x484, 0x488, 0x48C, 0x490);
 	mtk_cust_dump_reg(baddr, 0x67C, -1, -1, -1);
+	mtk_cust_dump_reg(baddr, 0x644, 0x648, 0x64C, 0x650);
+	mtk_cust_dump_reg(baddr, 0x654, 0x658, 0x65C, 0x660);
+	mtk_cust_dump_reg(baddr, 0x664, 0x668, 0x66C, 0x670);
 }
 
-static int mtk_disp_tdshp_probe(struct platform_device *pdev)
+void disp_tdshp_regdump(struct mtk_ddp_comp *comp)
+{
+	struct mtk_disp_tdshp *tdshp = comp_to_tdshp(comp);
+	void __iomem *baddr = comp->regs;
+	int k;
+
+	DDPDUMP("== %s REGS:0x%pa ==\n", mtk_dump_comp_str(comp),
+			&comp->regs_pa);
+	DDPDUMP("== %s RELAY_STATE: 0x%x ==\n", mtk_dump_comp_str(comp),
+			tdshp->primary_data->relay_state);
+	DDPDUMP("[%s REGS Start Dump]\n", mtk_dump_comp_str(comp));
+	for (k = 0; k <= 0x720; k += 16) {
+		DDPDUMP("0x%04x: 0x%08x 0x%08x 0x%08x 0x%08x\n", k,
+			readl(baddr + k), readl(baddr + k + 0x4),
+			readl(baddr + k + 0x8), readl(baddr + k + 0xc));
+	}
+	DDPDUMP("[%s REGS End Dump]\n", mtk_dump_comp_str(comp));
+	if (comp->mtk_crtc->is_dual_pipe && tdshp->companion) {
+		baddr = tdshp->companion->regs;
+		DDPDUMP("== %s REGS:0x%pa ==\n", mtk_dump_comp_str(tdshp->companion),
+				&tdshp->companion->regs_pa);
+		DDPDUMP("[%s REGS Start Dump]\n", mtk_dump_comp_str(tdshp->companion));
+		for (k = 0; k <= 0x720; k += 16) {
+			DDPDUMP("0x%04x: 0x%08x 0x%08x 0x%08x 0x%08x\n", k,
+				readl(baddr + k), readl(baddr + k + 0x4),
+				readl(baddr + k + 0x8), readl(baddr + k + 0xc));
+		}
+		DDPDUMP("[%s REGS End Dump]\n", mtk_dump_comp_str(tdshp->companion));
+	}
+}
+
+static int disp_tdshp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_disp_tdshp *priv;
 	enum mtk_ddp_comp_id comp_id;
-	int ret;
+	int ret = -1;
 
 	pr_notice("%s+\n", __func__);
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (priv == NULL)
-		return -ENOMEM;
+		goto error_dev_init;
+
+	priv->primary_data = kzalloc(sizeof(*priv->primary_data), GFP_KERNEL);
+	if (priv->primary_data == NULL) {
+		ret = -ENOMEM;
+		PQ_ERR("Failed to alloc primary_data %d\n", ret);
+		goto error_dev_init;
+	}
 
 	comp_id = mtk_ddp_comp_get_id(dev->of_node, MTK_DISP_TDSHP);
 	if ((int)comp_id < 0) {
-		DDPPR_ERR("Failed to identify by alias: %d\n", comp_id);
-		return comp_id;
+		PQ_ERR("Failed to identify by alias: %d\n", comp_id);
+		goto error_primary;
+	}
+
+	// for Display Clarity
+	if (!of_property_read_u32(dev->of_node, "mtk-tdshp-clarity-support",
+			&priv->primary_data->tdshp_clarity_support)) {
+		DDPMSG("%s comp_id: %d, mtk_tdshp_clarity_support = %d\n",
+				__func__, comp_id, priv->primary_data->tdshp_clarity_support);
 	}
 
 	ret = mtk_ddp_comp_init(dev, dev->of_node, &priv->ddp_comp, comp_id,
 				&mtk_disp_tdshp_funcs);
 	if (ret != 0) {
-		DDPPR_ERR("Failed to initialize component: %d\n", ret);
-		return ret;
+		PQ_ERR("Failed to initialize component: %d\n", ret);
+		goto error_primary;
 	}
-
-	if (!default_comp && comp_id == DDP_COMPONENT_TDSHP0)
-		default_comp = &priv->ddp_comp;
-	if (!tdshp1_default_comp && comp_id == DDP_COMPONENT_TDSHP1)
-		tdshp1_default_comp = &priv->ddp_comp;
 
 	priv->data = of_device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
@@ -677,10 +1456,17 @@ static int mtk_disp_tdshp_probe(struct platform_device *pdev)
 	}
 	pr_notice("%s-\n", __func__);
 
+error_primary:
+	if (ret < 0)
+		kfree(priv->primary_data);
+error_dev_init:
+	if (ret < 0)
+		devm_kfree(dev, priv);
+
 	return ret;
 }
 
-static int mtk_disp_tdshp_remove(struct platform_device *pdev)
+static void disp_tdshp_remove(struct platform_device *pdev)
 {
 	struct mtk_disp_tdshp *priv = dev_get_drvdata(&pdev->dev);
 
@@ -689,10 +1475,14 @@ static int mtk_disp_tdshp_remove(struct platform_device *pdev)
 
 	mtk_ddp_comp_pm_disable(&priv->ddp_comp);
 	pr_notice("%s-\n", __func__);
-	return 0;
 }
 
 static const struct mtk_disp_tdshp_data mt6983_tdshp_driver_data = {
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_tdshp_data mt6855_tdshp_driver_data = {
 	.support_shadow = false,
 	.need_bypass_shadow = true,
 };
@@ -707,7 +1497,32 @@ static const struct mtk_disp_tdshp_data mt6879_tdshp_driver_data = {
 	.need_bypass_shadow = true,
 };
 
-static const struct mtk_disp_tdshp_data mt6855_tdshp_driver_data = {
+static const struct mtk_disp_tdshp_data mt6985_tdshp_driver_data = {
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_tdshp_data mt6897_tdshp_driver_data = {
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_tdshp_data mt6989_tdshp_driver_data = {
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_tdshp_data mt6878_tdshp_driver_data = {
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_tdshp_data mt6991_tdshp_driver_data = {
+	.support_shadow = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_tdshp_data mt6993_tdshp_driver_data = {
 	.support_shadow = false,
 	.need_bypass_shadow = true,
 };
@@ -715,20 +1530,32 @@ static const struct mtk_disp_tdshp_data mt6855_tdshp_driver_data = {
 static const struct of_device_id mtk_disp_tdshp_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt6983-disp-tdshp",
 	  .data = &mt6983_tdshp_driver_data},
+	{ .compatible = "mediatek,mt6855-disp-tdshp",
+	  .data = &mt6855_tdshp_driver_data},
 	{ .compatible = "mediatek,mt6895-disp-tdshp",
 	  .data = &mt6895_tdshp_driver_data},
 	{ .compatible = "mediatek,mt6879-disp-tdshp",
 	  .data = &mt6879_tdshp_driver_data},
-	{ .compatible = "mediatek,mt6855-disp-tdshp",
-	  .data = &mt6855_tdshp_driver_data},
+	{ .compatible = "mediatek,mt6985-disp-tdshp",
+	  .data = &mt6985_tdshp_driver_data},
+	{ .compatible = "mediatek,mt6897-disp-tdshp",
+	  .data = &mt6897_tdshp_driver_data},
+	{ .compatible = "mediatek,mt6989-disp-tdshp",
+	  .data = &mt6989_tdshp_driver_data},
+	{ .compatible = "mediatek,mt6878-disp-tdshp",
+	  .data = &mt6878_tdshp_driver_data},
+	{ .compatible = "mediatek,mt6991-disp-tdshp",
+	  .data = &mt6991_tdshp_driver_data},
+	{ .compatible = "mediatek,mt6993-disp-tdshp",
+	  .data = &mt6993_tdshp_driver_data},
 	{},
 };
 
 MODULE_DEVICE_TABLE(of, mtk_disp_tdshp_driver_dt_match);
 
 struct platform_driver mtk_disp_tdshp_driver = {
-	.probe = mtk_disp_tdshp_probe,
-	.remove = mtk_disp_tdshp_remove,
+	.probe = disp_tdshp_probe,
+	.remove = disp_tdshp_remove,
 	.driver = {
 			.name = "mediatek-disp-tdshp",
 			.owner = THIS_MODULE,
@@ -736,11 +1563,17 @@ struct platform_driver mtk_disp_tdshp_driver = {
 		},
 };
 
-void disp_tdshp_set_bypass(struct drm_crtc *crtc, int bypass)
+unsigned int disp_tdshp_bypass_info(struct mtk_drm_crtc *mtk_crtc)
 {
-	int ret;
+	struct mtk_ddp_comp *comp;
+	struct mtk_disp_tdshp *tdshp_data;
 
-	ret = mtk_crtc_user_cmd(crtc, default_comp, BYPASS_TDSHP, &bypass);
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(mtk_crtc, MTK_DISP_TDSHP, 0);
+	if (!comp) {
+		PQ_ERR("%s, comp is null!\n", __func__);
+		return 1;
+	}
+	tdshp_data = comp_to_tdshp(comp);
 
-	DDPINFO("%s : ret = %d", __func__, ret);
+	return tdshp_data->primary_data->relay_state != 0 ? 1 : 0;
 }

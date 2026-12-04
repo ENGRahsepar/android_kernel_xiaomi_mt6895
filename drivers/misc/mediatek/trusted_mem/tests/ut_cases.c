@@ -31,9 +31,9 @@
 #include "private/tmem_entry.h"
 #include "private/tmem_priv.h"
 #include "private/ut_cmd.h"
-#ifdef TCORE_MEMORY_LEAK_DETECTION_SUPPORT
+#if IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY)
 #include "private/mld_helper.h"
-#endif
+#endif /* IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY) */
 #include "tests/ut_api.h"
 #include "tests/ut_common.h"
 #include "tee_impl/tee_invoke.h"
@@ -95,16 +95,28 @@ static enum UT_RET_STATE tmem_alloc_simple_test(struct ut_params *params,
 	return UT_STATE_PASS;
 }
 
+static enum UT_RET_STATE tmem_memory_order_free_test(struct ut_params *params,
+						char *test_desc)
+{
+	mem_order_free_test();
+
+	return UT_STATE_PASS;
+}
+
+static enum UT_RET_STATE tmem_memory_fragmentation_test(struct ut_params *params,
+						char *test_desc)
+{
+	mem_fragmentation_test();
+
+	return UT_STATE_PASS;
+}
+
 static enum UT_RET_STATE tmem_alloc_page_test(struct ut_params *params,
 						char *test_desc)
 {
 	enum TRUSTED_MEM_TYPE mem_type = params->param1;
 	int reg_final_state = params->param2;
 	int un_order_size_cfg = params->param3;
-
-	pr_info("%s:%d\n", __func__, __LINE__);
-	if (ut_is_halt())
-		return UT_STATE_FAIL;
 
 	ASSERT_EQ(0, mem_alloc_page_test(mem_type, NULL, reg_final_state,
 					   un_order_size_cfg),
@@ -310,7 +322,7 @@ static enum UT_RET_STATE tmem_regmgr_run_all(struct ut_params *params,
 	return UT_STATE_PASS;
 }
 
-#ifdef TCORE_MEMORY_LEAK_DETECTION_SUPPORT
+#if IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY)
 static enum UT_RET_STATE mld_check_test(struct ut_params *params,
 					char *test_desc)
 {
@@ -346,7 +358,7 @@ static enum UT_RET_STATE mld_check_test(struct ut_params *params,
 
 	return UT_STATE_PASS;
 }
-#endif
+#endif /* IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY) */
 
 #ifdef TCORE_PROFILING_SUPPORT
 static enum UT_RET_STATE profile_dump_all(struct ut_params *params,
@@ -539,7 +551,7 @@ static struct test_case test_cases[] = {
 
 #if IS_ENABLED(CONFIG_MTK_SECURE_MEM_SUPPORT)
 	CASE(SECMEM_UT_PROC_PAGE_SIMPLE_ALLOC, "SVP-page-based Alloc Simple",
-	     TRUSTED_MEM_SVP_PAGE, REGMGR_REGION_FINAL_STATE_OFF,
+	     TRUSTED_MEM_SVP_REGION, REGMGR_REGION_FINAL_STATE_OFF,
 	     MEM_UNORDER_SIZE_TEST_CFG_DISABLE, tmem_alloc_page_test),
 #endif
 
@@ -609,6 +621,41 @@ static struct test_case test_cases[] = {
 	CASE(WFD_SMEM_UT_PROC_ALL, "WFD Run ALL", TRUSTED_MEM_WFD_REGION,
 	     REGMGR_REGION_FINAL_STATE_OFF, 0, tmem_regmgr_run_all),
 #endif
+
+	CASE(AP_MD_SHM_SMEM_UT_PROC_BASIC, "AP_MD_SHM Basic",
+	     TRUSTED_MEM_AP_MD_SHM, REGMGR_REGION_FINAL_STATE_OFF, 0,
+	     tmem_basic_test),
+	CASE(AP_MD_SHM_SMEM_UT_PROC_SIMPLE_ALLOC, "AP_MD_SHM Alloc Simple",
+	     TRUSTED_MEM_AP_MD_SHM, REGMGR_REGION_FINAL_STATE_OFF,
+	     MEM_UNORDER_SIZE_TEST_CFG_DISABLE, tmem_alloc_simple_test),
+
+	CASE(AP_SCP_SHM_SMEM_UT_PROC_BASIC, "AP_SCP_SHM Basic",
+	     TRUSTED_MEM_AP_SCP_SHM, REGMGR_REGION_FINAL_STATE_OFF, 0,
+	     tmem_basic_test),
+	CASE(AP_SCP_SHM_SMEM_UT_PROC_SIMPLE_ALLOC, "AP_SCP_SHM Alloc Simple",
+	     TRUSTED_MEM_AP_SCP_SHM, REGMGR_REGION_FINAL_STATE_OFF,
+	     MEM_UNORDER_SIZE_TEST_CFG_DISABLE, tmem_alloc_simple_test),
+
+	CASE(AP_TUI_UT_PROC_BASIC, "TUI Basic",
+	     TRUSTED_MEM_TUI_REGION, REGMGR_REGION_FINAL_STATE_OFF, 0,
+	     tmem_basic_test),
+	CASE(AP_TUI_UT_PROC_SIMPLE_ALLOC, "TUI Alloc Simple",
+	     TRUSTED_MEM_TUI_REGION, REGMGR_REGION_FINAL_STATE_OFF,
+	     MEM_UNORDER_SIZE_TEST_CFG_DISABLE, tmem_alloc_simple_test),
+
+	CASE(AP_SAPU_DATA_SHM_UT_PROC_BASIC, "SAPU_DATA_SHM Basic",
+	     TRUSTED_MEM_SAPU_DATA_SHM, REGMGR_REGION_FINAL_STATE_OFF, 0,
+	     tmem_basic_test),
+	CASE(AP_SAPU_DATA_SHM_UT_PROC_SIMPLE_ALLOC, "SAPU_DATA_SHM Alloc Simple",
+	     TRUSTED_MEM_SAPU_DATA_SHM, REGMGR_REGION_FINAL_STATE_OFF,
+	     MEM_UNORDER_SIZE_TEST_CFG_DISABLE, tmem_alloc_simple_test),
+
+	CASE(AP_SAPU_ENGINE_SHM_UT_PROC_BASIC, "SAPU_ENGINE_SHM Basic",
+	     TRUSTED_MEM_SAPU_ENGINE_SHM, REGMGR_REGION_FINAL_STATE_OFF, 0,
+	     tmem_basic_test),
+	CASE(AP_SAPU_ENGINE_SHM_UT_PROC_SIMPLE_ALLOC, "SAPU_ENGINE_SHM Alloc Simple",
+	     TRUSTED_MEM_SAPU_ENGINE_SHM, REGMGR_REGION_FINAL_STATE_OFF,
+	     MEM_UNORDER_SIZE_TEST_CFG_DISABLE, tmem_alloc_simple_test),
 
 #if IS_ENABLED(CONFIG_MTK_HAPP_MEM_SUPPORT)
 	CASE(HAPP_UT_PROC_BASIC, "HAPP Basic", TRUSTED_MEM_HAPP,
@@ -774,15 +821,19 @@ static struct test_case test_cases[] = {
 	     0, config_tee_prot_region_test),
 #endif
 
-#ifdef TCORE_MEMORY_LEAK_DETECTION_SUPPORT
+#if IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY)
 	CASE(TMEM_MEMORY_LEAK_DETECTION_CHECK, "Memory Leak Detection Test", 0,
 	     0, 0, mld_check_test),
-#endif
+#endif /* IS_ENABLED(CONFIG_TEST_MTK_TRUSTED_MEMORY) */
 
 #ifdef TCORE_PROFILING_SUPPORT
 	CASE(TMEM_PROFILE_DUMP, "Profiling Dump Test", 0, 0, 0,
 	     profile_dump_all),
 #endif
+	CASE(TMEM_MEMORY_FRAGMENTATION, "Memory Fragmentation Test", 0, 0, 0,
+	     tmem_memory_fragmentation_test),
+	CASE(TMEM_MEMORY_ORDER_FREE, "Memory All Order Free Test", 0, 0, 0,
+	     tmem_memory_order_free_test),
 };
 
 #define TEST_CASE_COUNT ARRAY_SIZE(test_cases)

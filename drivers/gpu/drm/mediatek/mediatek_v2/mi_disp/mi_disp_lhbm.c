@@ -4,7 +4,8 @@
  * Copyright (C) 2020 XiaoMi, Inc.
  */
 
-#define pr_fmt(fmt)	"mi-disp-lhbm:[%s:%d] " fmt, __func__, __LINE__
+//#define pr_fmt(fmt)	"mi-disp-lhbm:[%s:%d] " fmt, __func__, __LINE__
+#define pr_fmt(fmt) "[mi-disp-lhbm]" fmt
 
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -17,27 +18,7 @@
 #include "mi_dsi_display.h"
 
 static struct disp_lhbm_fod *g_lhbm_fod[MI_DISP_MAX];
-
 static int mi_disp_lhbm_fod_thread_fn(void *arg);
-
-struct mtk_dsi * mi_get_primary_dsi_display(void)
-{
-	struct disp_feature *df = mi_get_disp_feature();
-	struct disp_display *dd_ptr = NULL;
-	struct mtk_dsi *dsi = NULL;
-
-	if (df) {
-		dd_ptr = &df->d_display[MI_DISP_PRIMARY];
-		if (dd_ptr->display && dd_ptr->intf_type == MI_INTF_DSI) {
-			dsi = (struct mtk_dsi *)dd_ptr->display;
-			return dsi;
-		} else {
-			return NULL;
-		}
-	} else {
-		return NULL;
-	}
-}
 
 bool is_local_hbm(int disp_id)
 {
@@ -102,12 +83,12 @@ int mi_disp_lhbm_fod_thread_create(struct disp_feature *df, int disp_id)
 		return -EINVAL;
 	}
 
-	if(panel_ext && panel_ext->funcs &&
+	if(panel_ext && panel_ext->funcs && 
 		panel_ext->funcs->panel_fod_lhbm_init) {
 		if(panel_ext->funcs->panel_fod_lhbm_init(dsi))
 			pr_err("panel_fod_lhbm_init failed\n");
 	}
-
+  
 	if (!mi_disp_lhbm_fod_enabled(dsi)) {
 		DISP_INFO("%s panel is not local hbm\n", get_disp_id_name(disp_id));
 		return 0;
@@ -129,7 +110,6 @@ int mi_disp_lhbm_fod_thread_create(struct disp_feature *df, int disp_id)
 
 	atomic_set(&lhbm_fod->allow_tx_lhbm, 1);
 	atomic_set(&lhbm_fod->target_brightness, LHBM_TARGET_BRIGHTNESS_OFF_FINGER_UP);
-
 
 	init_waitqueue_head(&lhbm_fod->fod_pending_wq);
 
@@ -197,7 +177,7 @@ int mi_disp_lhbm_fod_allow_tx_lhbm(struct mtk_dsi *dsi,
 	}
 
 	if (!mi_disp_lhbm_fod_enabled(dsi)) {
-		DISP_DEBUG("%s panel is not local hbm\n", mi_get_disp_id("primary"));
+		DISP_DEBUG("%d panel is not local hbm\n", mi_get_disp_id("primary"));
 		return 0;
 	}
 
@@ -210,13 +190,13 @@ int mi_disp_lhbm_fod_allow_tx_lhbm(struct mtk_dsi *dsi,
 	if (lhbm_fod->dsi == dsi &&
 		atomic_read(&lhbm_fod->allow_tx_lhbm) != enable) {
 		atomic_set(&lhbm_fod->allow_tx_lhbm, enable);
-		DISP_INFO("%s display allow_tx_lhbm = %d\n",
+		DISP_INFO("%d display allow_tx_lhbm = %d\n",
 			mi_get_disp_id("primary"), enable);
 		if (enable) {
 			wake_up_interruptible(&lhbm_fod->fod_pending_wq);
 			DISP_INFO("primary display wake up local disp_fod kthread\n");
 		} else {
-			//atomic_set(&lhbm_fod->target_brightness, LHBM_TARGET_BRIGHTNESS_OFF_FINGER_UP);
+			atomic_set(&lhbm_fod->target_brightness, LHBM_TARGET_BRIGHTNESS_OFF_FINGER_UP);
 		}
 	}
 	return 0;
@@ -233,7 +213,7 @@ int mi_disp_lhbm_fod_update_layer_state(struct mtk_dsi *dsi,
 	}
 
 	if (!mi_disp_lhbm_fod_enabled(dsi)) {
-		DISP_DEBUG("%s panel is not local hbm\n", mi_get_disp_id("primary"));
+		DISP_DEBUG("%d panel is not local hbm\n", mi_get_disp_id("primary"));
 		return 0;
 	}
 
@@ -292,9 +272,8 @@ static int mi_disp_lhbm_fod_event_notify(struct disp_lhbm_fod *lhbm_fod, int fod
 		fod_ui_ready = LOCAL_HBM_UI_NONE;
 	}
 
-#if !IS_ENABLED(CONFIG_DRM_PANEL_M9_42_02_0A_DSC_CMD)
 	if (atomic_read(&lhbm_fod->allow_tx_lhbm)) {
-		mi_disp_feature_event_notify_by_type(mi_get_disp_id("primary"), MI_DISP_EVENT_FOD,
+		mi_disp_feature_event_notify_by_type(mi_get_disp_id("primary"), MI_DISP_EVENT_FOD, 
 			sizeof(fod_ui_ready), fod_ui_ready);
 		DISP_INFO("%s display fod_ui_ready notify=%d\n",
 			dsi->display_type, fod_ui_ready);
@@ -302,19 +281,12 @@ static int mi_disp_lhbm_fod_event_notify(struct disp_lhbm_fod *lhbm_fod, int fod
 		DISP_INFO("lhbm_fod->allow_tx_lhbm read false, dsi disabled");
 		return -1;
 	}
-#else
-		mi_disp_feature_event_notify_by_type(mi_get_disp_id("primary"), MI_DISP_EVENT_FOD,
-			sizeof(fod_ui_ready), fod_ui_ready);
-		DISP_INFO("%s display fod_ui_ready notify=%d\n",
-			dsi->display_type, fod_ui_ready);
-#endif
+
 	DISP_INFO("%s display fod_ui_ready notify=%d\n",
 		dsi->display_type, fod_ui_ready);
 
 	return 0;
 }
-
-
 
 static int mi_disp_lhbm_fod_set_disp_param(struct disp_lhbm_fod *lhbm_fod, u32 lhbm_value)
 {
@@ -359,7 +331,8 @@ static int mi_disp_lhbm_fod_set_disp_param(struct disp_lhbm_fod *lhbm_fod, u32 l
 			else
 				ctl.feature_val = LOCAL_HBM_NORMAL_WHITE_110NIT;
 		} else {
-			DISP_ERROR("invalid target_brightness = %d\n", lhbm_fod->target_brightness);
+			int target_brightness = atomic_read(&lhbm_fod->target_brightness);
+			DISP_ERROR("invalid target_brightness = %d\n", target_brightness);
 		}
 		break;
 	case LHBM_TARGET_BRIGHTNESS_OFF_AUTH_STOP:
@@ -384,12 +357,11 @@ static int mi_disp_lhbm_fod_set_disp_param(struct disp_lhbm_fod *lhbm_fod, u32 l
 	atomic_set(&lhbm_fod->target_brightness, lhbm_value);
 	//mutex_unlock(&panel->panel_lock);
 
+	//SDE_ATRACE_BEGIN("local_hbm_fod");
 	rc = mi_dsi_display_set_disp_param(lhbm_fod->dsi, &ctl);
-
+	//SDE_ATRACE_BEGIN("local_hbm_fod");
 
 	return rc;
-
-
 }
 
 void mi_disp_lhbm_animal_status_update(struct mtk_dsi *dsi,
@@ -488,6 +460,10 @@ int mi_disp_set_local_hbm(int disp_id, int lhbm_value)
 	unsigned long flags;
 	int rc = 0;
 
+#ifdef CONFIG_FACTORY_BUILD
+	return 0;
+#endif
+
 	if (!is_local_hbm(disp_id)) {
 		DISP_DEBUG("%s panel is not local hbm\n", get_disp_id_name(disp_id));
 		return 0;
@@ -522,71 +498,3 @@ exit:
 	return rc;
 }
 
-int mi_disp_set_fod_queue_work(u32 fod_status, bool from_touch)
-{
-	/* FodEngine will control lhbm via mi_disp_ioctl_set_local_hbm.
-	 * This function will not work.
-	 */
-	DISP_INFO("FodEngine change to mi_disp_ioctl_set_local_hbm\n");
-	return 0;
-
-#if 0
-	struct disp_lhbm_fod *lhbm_fod = mi_get_disp_lhbm_fod(MI_DISP_PRIMARY);
-	struct mtk_dsi *dsi = mi_get_primary_dsi_display();
-	struct lhbm_fod_event *fod_event = NULL, *entry = NULL;
-	unsigned long flags;
-	int rc = 0;
-
-	if (from_touch) {
-		if (fod_status == atomic_read(&mi_disp_fod_status)) {
-			DISP_INFO("%s Don't report after the first time anymore \n", __func__);
-			return 0;
-		}
-		atomic_set(&mi_disp_fod_status, fod_status);
-	}
-
-	if (!dsi) {
-		DISP_ERROR("invalid dsi ptr\n");
-		return -EINVAL;
-	}
-
-	if (!mi_disp_lhbm_fod_enabled(dsi)) {
-		DISP_DEBUG("%s panel is not local hbm\n", dsi->display_type);
-		return 0;
-	}
-
-	if (!lhbm_fod || lhbm_fod->dsi != dsi) {
-		DISP_ERROR("invalid lhbm_fod ptr\n");
-		return -EINVAL;
-	}
-
-	DISP_INFO("start: from_touch(%d), fod_status(%d)\n", from_touch, fod_status);
-
-	spin_lock_irqsave(&lhbm_fod->spinlock, flags);
-	fod_event = kzalloc(sizeof(struct lhbm_fod_event), GFP_ATOMIC);
-	if (!fod_event) {
-		DISP_ERROR("failed to allocate memory for fod_event\n");
-		rc = ENOMEM;
-		goto exit;
-	}
-
-	fod_event->from_touch = from_touch;
-	fod_event->fod_status = fod_status;
-	INIT_LIST_HEAD(&fod_event->link);
-	list_add_tail(&fod_event->link, &lhbm_fod->event_list);
-
-	list_for_each_entry(entry, &lhbm_fod->event_list, link) {
-		DISP_DEBUG("in list, from_touch(%d), fod_status(%d)\n",
-			entry->from_touch, entry->fod_status);
-	}
-
-	DISP_UTC_INFO("from_touch(%d), fod_status(%d)\n", from_touch, fod_status);
-	wake_up_interruptible(&lhbm_fod->fod_pending_wq);
-
-exit:
-	spin_unlock_irqrestore(&lhbm_fod->spinlock, flags);
-	return rc;
-#endif
-}
-
-EXPORT_SYMBOL_GPL(mi_disp_set_fod_queue_work);

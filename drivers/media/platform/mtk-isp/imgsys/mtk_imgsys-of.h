@@ -34,3 +34,4 @@ struct cust_data {
 void init_imgsys_pipeline(const struct cust_data *data);
 
 #endif /* _MTK_IMGSYS_OF_H_ */
+

@@ -29,7 +29,7 @@ typedef bool(*CmdqShouldEnablePrefetch) (
 typedef int (*CmdqDispThread) (enum CMDQ_SCENARIO_ENUM scenario);
 
 /* get thread index from scenario and secure */
-typedef int (*CmdqGetThreadID) (enum CMDQ_SCENARIO_ENUM scenario,
+typedef int (*CmdqGetThreadID) (u64 engine_flag, enum CMDQ_SCENARIO_ENUM scenario,
 	const bool secure);
 
 /* priority from scenario */
@@ -46,7 +46,7 @@ typedef bool(*cmdq_is_disp_loop) (enum CMDQ_SCENARIO_ENUM scenario);
 typedef const char *(*CmdqParseModule) (u32 reg_addr);
 
 /* print status clock */
-typedef ssize_t(*CmdqPrintStatusClock) (char *buf);
+typedef ssize_t(*CmdqPrintStatusClock) (char *buf, size_t size);
 
 /* print seq status clock */
 typedef void (*CmdqPrintStatusSeqClock) (struct seq_file *m);

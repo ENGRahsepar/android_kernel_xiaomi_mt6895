@@ -10,17 +10,35 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 
-#include "mcupm_driver.h"
-#include "mcupm_plt.h"
 #include "mcupm_ipi_id.h"
-#include "mcupm_ipi_table.h"
-#include "mcupm_timesync.h"
+#include "mcupm_driver.h"
+#include "include/mcupm_internal_driver.h"
+#include "include/mcupm_plt.h"
+#include "include/mcupm_ipi_table.h"
+#include "include/mcupm_timesync.h"
 
-#ifdef CONFIG_OF_RESERVED_MEM
+#if IS_ENABLED(CONFIG_OF_RESERVED_MEM)
 #include <linux/of_reserved_mem.h>
 #define MCUPM_MEM_RESERVED_KEY "mediatek,reserve-memory-mcupm_share"
 bool has_reserved_memory;
 bool skip_logger;
+#if IS_ENABLED(CONFIG_MTK_EMI_LEGACY)
+#include <soc/mediatek/emi.h>
+
+#define MUCPM_MPU_REGION_ID	19
+#define MUCPM_MPU_DOMAIN_ID	14
+static unsigned long long mcupm_start;
+static unsigned long long mcupm_end;
+#endif
+#endif
+
+#if IS_ENABLED(CONFIG_MTK_CPUQOS_V3)
+#define	CPUQOS_IPI	0
+#if CPUQOS_IPI
+static int cpuqos_ipi_cb(unsigned int, void *, void *, unsigned int);
+#endif
+#else
+#define CPUQOS_IPI	0
 #endif
 
 /* Todo implement mcupm driver pdata*/
@@ -28,61 +46,113 @@ struct platform_device *mcupm_pdev;
 spinlock_t mcupm_mbox_lock[MCUPM_MBOX_TOTAL];
 
 int mcupm_plt_ackdata;
-
 static int mtk_ipi_init(struct platform_device *pdev)
 {
-	int i = 0;
 	int ret;
+	u32 val, i;
 	struct device *dev = &pdev->dev;
-	void __iomem *base;
-	struct resource *res;
 	char name[32];
+	bool legacy_mbox_dt;
+	unsigned int mbox_total_number;
 
-	mcupm_mbox_table[i].mbdev = &mcupm_mboxdev;
-	ret = mtk_mbox_probe(pdev, mcupm_mbox_table[i].mbdev, i);
-	if (ret) {
-		pr_debug("[MCUPM] mbox(0) probe fail on mbox-0, ret %d\n", ret);
-		return ret;
+	struct mtk_mbox_device *mbox_dev = &mcupm_mboxdev;
+
+	if (!of_property_read_u32(dev->of_node, "mbox-extend", &val)) {
+		mbox_total_number = val;
+		legacy_mbox_dt = false;
+	} else {
+		mbox_total_number = 8;
+		legacy_mbox_dt = true;
 	}
 
-	for (i = 1; i < MCUPM_MBOX_TOTAL; i++) {
-		mcupm_mbox_table[i].mbdev = &mcupm_mboxdev;
-		snprintf(name, sizeof(name), "mbox%d_base", i);
-		res = platform_get_resource_byname(pdev,
+	if (mbox_total_number > MCUPM_MBOX_TOTAL) {
+		pr_info("[MCUPM] mbox number out-range %d\n", mbox_total_number);
+		return -EOVERFLOW;
+	}
+
+	mbox_dev->count = mbox_total_number;
+	mbox_dev->recv_count = mbox_total_number;
+	mbox_dev->send_count = mbox_total_number;
+	ret = mtk_mbox_probe(pdev, mbox_dev, 0);
+	if (ret) {
+		pr_info("[MCUPM] mbox(0) probe fail on mbox-0, ret %d\n", ret);
+		return -EINVAL;
+	}
+
+	for (i = 1; i < mbox_total_number; i++) {
+		struct resource *res;
+		resource_size_t offset, res_size;
+		void __iomem *base = NULL;
+		struct mtk_mbox_info *minfo_table = mbox_dev->info_table;
+
+		if (legacy_mbox_dt == false) {
+			res = platform_get_resource_byname(pdev,
+					IORESOURCE_MEM, "mbox0_base");
+			if (!res) {
+				pr_info("[MCUPM] could not get resource for mbox0_base\n");
+				return -ENODEV;
+			}
+
+			res_size = resource_size(res);
+			offset = res->start + (i * res_size);
+			base = devm_ioremap(dev, offset, res_size);
+		} else { //leagcy mbox
+			snprintf(name, sizeof(name), "mbox%d_base", i);
+			res = platform_get_resource_byname(pdev,
 					IORESOURCE_MEM, name);
-		base = devm_ioremap_resource(dev, res);
+			if (!res) {
+				pr_info("[MCUPM] could not get resource for %s\n", name);
+				return -ENODEV;
+			}
+
+			base = devm_ioremap_resource(dev, res);
+		}
 		if (IS_ERR((void const *) base)) {
 			ret = PTR_ERR(base);
-			pr_debug("mbox-%d can't remap base\n", i);
-			return ret;
+			pr_info("mbox-%d can't remap(%llu) size=%llu ret=%d\n", i,
+				offset,
+				res_size,
+				ret);
+			return -EINVAL;
 		}
-		ret = mtk_smem_init(pdev, mcupm_mbox_table[i].mbdev, i, base,
-		mcupm_mbox_table[0].mbdev->info_table[0].set_irq_reg,
-		mcupm_mbox_table[0].mbdev->info_table[0].clr_irq_reg,
-		mcupm_mbox_table[0].mbdev->info_table[0].send_status_reg,
-		mcupm_mbox_table[0].mbdev->info_table[0].recv_status_reg);
+		ret = mtk_smem_init(pdev, mbox_dev, i,
+							base,
+							minfo_table->set_irq_reg,
+							minfo_table->clr_irq_reg,
+							minfo_table->send_status_reg,
+							minfo_table->recv_status_reg);
 		if (ret) {
-			pr_debug("[MCUPM] mbox probe fail on mbox-%d, ret %d\n",
+			pr_info("[MCUPM] mbox smem init fail on mbox-%d, ret %d\n",
 				i, ret);
-			return ret;
+			return -EINVAL;
 		}
 	}
 
 	pr_debug("[MCUPM] ipi register\n");
-	ret = mtk_ipi_device_register(&mcupm_ipidev, pdev, &mcupm_mboxdev,
-				      MCUPM_IPI_COUNT);
+	ret = mtk_ipi_device_register(&mcupm_ipidev, pdev, mbox_dev,
+				      mbox_total_number);
 	if (ret) {
-		pr_debug("[MCUPM] ipi_dev_register fail, ret %d\n", ret);
-		return ret;
+		pr_info("[MCUPM] ipi_dev_register fail, ret %d\n", ret);
+		return -EINVAL;
 	}
 
     /* Initialize mcupm ipi driver. Move to struct mtk_mcupm */
+#if CPUQOS_IPI
+	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_PLATFORM, cpuqos_ipi_cb, NULL,
+			       (void *) &mcupm_plt_ackdata);
+#else
 	ret = mtk_ipi_register(&mcupm_ipidev, CH_S_PLATFORM, NULL, NULL,
 			       (void *) &mcupm_plt_ackdata);
+#endif
 	if (ret) {
-		pr_debug("[MCUPM] ipi_register fail, ret %d\n", ret);
-		return ret;
+		pr_info("[MCUPM] ipi_register fail on ipi %d, ret %d\n", CH_S_PLATFORM, ret);
+		return -EINVAL;
 	}
+
+	/* Initialize spin_lock for MCUPM HELPER for internal use. */
+	for (i = 0; i < mbox_total_number; i++)
+		spin_lock_init(&mcupm_mbox_lock[i]);
+
 	return 0;
 }
 /* MCUPM RESERVED MEM */
@@ -90,7 +160,7 @@ static phys_addr_t mcupm_mem_base_phys;
 static phys_addr_t mcupm_mem_base_virt;
 static phys_addr_t mcupm_mem_size;
 
-#ifdef CONFIG_OF_RESERVED_MEM
+#if IS_ENABLED(CONFIG_OF_RESERVED_MEM)
 static struct mcupm_reserve_mblock mcupm_reserve_mblock[NUMS_MCUPM_MEM_ID] = {
 	{
 		.num = MCUPM_MEM_ID,
@@ -395,7 +465,13 @@ void *get_mcupm_ipidev(void)
 }
 EXPORT_SYMBOL_GPL(get_mcupm_ipidev);
 
-static struct task_struct *mcupm_task;
+u32 get_mcupms_ipidev_number(void)
+{
+	return 1;
+}
+EXPORT_SYMBOL_GPL(get_mcupms_ipidev_number);
+
+#if CPUQOS_IPI
 #define UBUS_BASE   0x0C800000
 #define CLUSTER_MPAM_BASE   0X10000
 #define MPAMCFG_PART_SEL_OFS    0x100
@@ -403,13 +479,44 @@ static struct task_struct *mcupm_task;
 #define MPAMCFG_PART_SEL    (UBUS_BASE+CLUSTER_MPAM_BASE+MPAMCFG_PART_SEL_OFS)
 #define MPAMCFG_CPBM    (UBUS_BASE+CLUSTER_MPAM_BASE+MPAMCFG_CPBM_NS_OFS)
 #define UBUS_MPAM_SIZE  0x1100
-static phys_addr_t mpam_base_virt;
+static void __iomem *mpam_base;
 
-int mcupm_thread(void *data)
+static int cpuqos_ipi_cb(unsigned int ipi_id,
+		void *prdata, void *data, unsigned int len)
 {
-	int ipi_recv_d = 0, ret = 0, i;
-	struct mcupm_ipi_data_s ipi_data;
 	unsigned int cmd, partid, cache_por;
+	int ipi_recv_d = 0, ret = 0, i;
+
+	if (ipi_id != CH_S_PLATFORM)
+		return 0;
+
+	if (!mpam_base)
+		return 0;
+
+	ipi_recv_d = *((int *)data);
+
+	cmd = (ipi_recv_d >> 28) & 0xF;
+	partid = (ipi_recv_d >> 16) & 0xFFF;
+	cache_por = ipi_recv_d & 0xFFFF;
+
+	if (cmd != 0)
+		return 0;
+
+	//part sel
+	iowrite32(partid, (void __iomem *)(mpam_base+MPAMCFG_PART_SEL_OFS));
+	//set cpbm
+	ret = 0;
+	for (i = 0; i < cache_por; i++)
+		ret = (ret << 1) + 1;
+	iowrite32(ret, (void __iomem *)(mpam_base+MPAMCFG_CPBM_NS_OFS));
+
+	return 0;
+}
+
+int mcupm_plat_init(void)
+{
+	int ret = 0;
+	struct mcupm_ipi_data_s ipi_data;
 
 	ipi_data.cmd = MCUPM_PLT_SERV_READY;
 	mcupm_plt_ackdata = 0;
@@ -430,49 +537,63 @@ int mcupm_thread(void *data)
 	}
 
 	//mmap utility bus
-	mpam_base_virt =
-		(phys_addr_t)(uintptr_t)ioremap(UBUS_BASE+CLUSTER_MPAM_BASE, UBUS_MPAM_SIZE);
+	mpam_base = ioremap(UBUS_BASE+CLUSTER_MPAM_BASE, UBUS_MPAM_SIZE);
 
-	if (!mpam_base_virt)
+	if (!mpam_base)
 		return -ENOMEM;
-
-	do {
-		mtk_ipi_recv(&mcupm_ipidev, CH_S_PLATFORM);
-		ipi_recv_d = mcupm_plt_ackdata;
-
-		cmd = (ipi_recv_d >> 28) & 0xF;
-		partid = (ipi_recv_d >> 16) & 0xFFF;
-		cache_por = ipi_recv_d & 0xFFFF;
-
-		if (cmd != 0)
-			continue;
-		//part sel
-		iowrite32(partid, (void __iomem *)(mpam_base_virt+MPAMCFG_PART_SEL_OFS));
-		//set cpbm
-		ret = 0;
-		for (i = 0; i < cache_por; i++)
-			ret = (ret << 1) + 1;
-		iowrite32(ret, (void __iomem *)(mpam_base_virt+MPAMCFG_CPBM_NS_OFS));
-	} while (!kthread_should_stop());
 
 	return 0;
 }
+#endif
+
+#if IS_ENABLED(CONFIG_MTK_EMI_LEGACY)
+static void mcupm_set_emi_mpu(phys_addr_t base, phys_addr_t size)
+{
+	mcupm_start = base;
+	mcupm_end = base + size - 1;
+}
+
+static void mcupm_lock_emi_mpu(void)
+{
+	if (mcupm_mem_size > 0)
+		mcupm_set_emi_mpu(mcupm_mem_base_phys, mcupm_mem_size);
+}
+
+static int post_mcupm_set_emi_mpu(void)
+{
+	struct emimpu_region_t rg_info;
+
+	mtk_emimpu_init_region(&rg_info, MUCPM_MPU_REGION_ID);
+
+	mtk_emimpu_set_addr(&rg_info, mcupm_start, mcupm_end);
+
+	mtk_emimpu_set_apc(&rg_info, 0, MTK_EMIMPU_NO_PROTECTION);
+
+	mtk_emimpu_set_apc(&rg_info, MUCPM_MPU_DOMAIN_ID,
+						MTK_EMIMPU_NO_PROTECTION);
+
+	mtk_emimpu_set_protection(&rg_info);
+
+	mtk_emimpu_free_region(&rg_info);
+
+	return 0;
+}
+#endif
 
 static int mcupm_device_probe(struct platform_device *pdev)
 {
-	int i, ret;
+	int ret;
 	struct device *dev = &pdev->dev;
 
 	mcupm_pdev = pdev;
 
-	pr_debug("[MCUPM] mbox probe\n");
 
 	if (of_property_read_bool(dev->of_node, "skip-logger"))
 		skip_logger = true;
 	else
 		skip_logger = false;
 
-#ifdef CONFIG_OF_RESERVED_MEM
+#if IS_ENABLED(CONFIG_OF_RESERVED_MEM)
 #if defined(MODULE)
 	if (mcupm_map_memory_region()) {
 		pr_info("[MCUPM] Reserved Memory Failed\n");
@@ -484,17 +605,19 @@ static int mcupm_device_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 #endif
+#if IS_ENABLED(CONFIG_MTK_EMI_LEGACY)
+	if (has_reserved_memory) {
+		mcupm_lock_emi_mpu();
+		post_mcupm_set_emi_mpu();
+	}
+#endif
 #endif
 
 	ret = mtk_ipi_init(pdev);
 	if (ret) {
-		pr_debug("[MCUPM] ipi interface init fail, ret %d\n", ret);
+		pr_info("[MCUPM] ipi interface init fail, ret %d\n", ret);
 		return ret;
 	}
-
-	/* Initialize spin_lock for MCUPM HELPER for internal use. */
-	for (i = 0; i < MCUPM_MBOX_TOTAL; i++)
-		spin_lock_init(&mcupm_mbox_lock[i]);
 
 	pr_info("MCUPM is ready to service IPI\n");
 
@@ -509,16 +632,16 @@ static int mcupm_device_probe(struct platform_device *pdev)
 		pr_info("MCUPM timesync init fail\n");
 		return ret;
 	}
-
-	mcupm_task = kthread_run(mcupm_thread, NULL, "mcupm_task");
+#if CPUQOS_IPI
+	mcupm_plat_init();
+#endif
 
 	return 0;
 }
-static int mcupm_device_remove(struct platform_device *pdev)
+static void mcupm_device_remove(struct platform_device *pdev)
 {
 	//Todo implement remove ipi interface and memory
 	mcupm_plt_module_exit();
-	return 0;
 }
 
 #if IS_ENABLED(CONFIG_PM)

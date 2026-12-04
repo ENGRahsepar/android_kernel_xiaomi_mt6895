@@ -8,6 +8,14 @@
 
 #include "ged_dvfs.h"
 
+#define GED_DEFAULT_SLIDE_STRIDE_SIZE 2
+#define GED_DEFAULT_SLIDE_WINDOW_SIZE 8
+#define GED_DEFAULT_FRAME_TARGET_MODE 2
+#define GED_DEFAULT_FRAME_TARGET_TIME 10
+#define GED_DEFAULT_FALLBACK_MODE 0
+#define GED_DEFAULT_FALLBACK_TIME 1
+#define GED_DEFAULT_FALLBACK_WINDOW_SIZE 1
+
 extern GED_LOG_BUF_HANDLE ghLogBuf_DVFS;
 extern void (*mtk_set_bottom_gpu_freq_fp)(unsigned int idx);
 extern unsigned int (*mtk_get_bottom_gpu_freq_fp)(void);
@@ -15,6 +23,7 @@ extern unsigned int (*mtk_custom_get_gpu_freq_level_count_fp)(void);
 extern void (*mtk_custom_boost_gpu_freq_fp)(unsigned int ui32FreqLevel);
 extern void (*mtk_custom_upbound_gpu_freq_fp)(unsigned int ui32FreqLevel);
 extern unsigned int (*mtk_get_gpu_loading_fp)(void);
+extern unsigned int (*mtk_get_gpu_loading_avg_fp)(void);
 extern unsigned int (*mtk_get_gpu_block_fp)(void);
 extern unsigned int (*mtk_get_gpu_idle_fp)(void);
 
@@ -24,8 +33,6 @@ extern void ged_monitor_3D_fence_set_enable(GED_BOOL bEnable);
 
 extern unsigned int g_ui32EventStatus;
 extern unsigned int g_ui32EventDebugStatus;
-extern int g_target_fps_default;
-extern int g_target_time_default;
 
 extern void (*ged_dvfs_cal_gpu_utilization_ex_fp)(
 		unsigned int *pui32Loading,
@@ -35,8 +42,8 @@ extern void (*ged_dvfs_cal_gpu_utilization_ex_fp)(
 
 extern void (*ged_dvfs_gpu_freq_commit_fp)(unsigned long ui32NewFreqID,
 	GED_DVFS_COMMIT_TYPE eCommitType, int *pbCommited);
-extern bool ged_gpu_power_on_notified;
-extern bool ged_gpu_power_off_notified;
+extern void (*ged_dvfs_gpu_freq_dual_commit_fp)(unsigned long gpuNewFreqID,
+	unsigned long stackNewFreqID, int *pbCommited);
 
 extern bool mtk_get_bottom_gpu_freq(unsigned int *pui32FreqLevel);
 extern GED_LOG_BUF_HANDLE ghLogBuf_GED;
@@ -48,11 +55,45 @@ extern unsigned long g_ulCalResetTS_us;
 extern unsigned long g_ulPreCalResetTS_us;
 // last frame half, t0
 extern unsigned long g_ulWorkingPeriod_us;
-
-extern unsigned int g_fastdvfs_mode;
+extern unsigned long g_desire_freq;
+extern unsigned long g_desire_freq_stack;
+extern unsigned long g_desire_freq_top;
 extern unsigned int g_ged_gpueb_support;
 extern unsigned int g_ged_fdvfs_support;
+extern unsigned int g_ged_gpu_freq_notify_support;
+extern unsigned int g_ged_reduce_mips_flag;
+extern unsigned int g_ged_segment_id;
+extern unsigned int g_ged_efuse_id;
 extern unsigned int g_fastdvfs_margin;
+extern unsigned int g_loading_stride_size;
+extern unsigned int g_loading_slide_window_size;
+extern unsigned int g_loading_target_mode;
+extern unsigned int g_fallback_mode;
+extern unsigned int g_fallback_time;
+extern unsigned int g_fallback_window_size;
+extern unsigned int g_fallback_frequency_adjust;
+extern unsigned int g_frame_target_mode;
+extern unsigned int g_frame_target_time;
+#if IS_ENABLED(CONFIG_MTK_GPU_POWER_ON_OFF_TEST)
+extern unsigned int g_ged_power_stress_test_support;
+#endif /* MTK_GPU_POWER_ON_OFF_TEST */
+#if IS_ENABLED(CONFIG_MTK_GPU_APO_SUPPORT)
+extern unsigned int g_ged_apo_support;
+extern unsigned int g_ged_apo_api_sync_support;
+#endif /* CONFIG_MTK_GPU_APO_SUPPORT */
+extern unsigned int g_ged_frame_base_optimize;
+extern unsigned int g_ged_pre_fence_chk;
+extern unsigned int g_default_log_level;
+extern int prom_enable;
+extern int soc_timer_unit;
+extern int g_target_fps_vsync;
+
+extern u64 fb_timeout;
+extern u64 lb_timeout;
+
+extern bool g_force_disable_dcs;
+
+extern struct mutex gsPolicyLock;
 extern unsigned int ged_is_fdvfs_support(void);
 extern void mtk_gpueb_dvfs_commit(unsigned long ui32NewFreqID,
 	GED_DVFS_COMMIT_TYPE eCommitType, int *pbCommited);
@@ -61,4 +102,5 @@ extern int mtk_gpueb_sysram_batch_read(int max_read_count,
 
 /* set core_mask to DDK */
 extern int (*ged_dvfs_set_gpu_core_mask_fp)(u64 core_mask);
+unsigned int ged_driver_done(void);
 #endif

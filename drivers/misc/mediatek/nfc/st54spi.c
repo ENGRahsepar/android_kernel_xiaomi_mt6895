@@ -204,7 +204,7 @@ static ssize_t st54spi_read(struct file *filp, char __user *buf, size_t count,
 	st54spi = filp->private_data;
 
 	if (debug_enabled)
-		dev_info(DEV, "st54spi Read: %d bytes\n", count);
+		dev_info(DEV, "st54spi Read: %zd bytes\n", count);
 
 	mutex_lock(&st54spi->buf_lock);
 	status = st54spi_sync_read(st54spi, count);
@@ -220,7 +220,7 @@ static ssize_t st54spi_read(struct file *filp, char __user *buf, size_t count,
 	mutex_unlock(&st54spi->buf_lock);
 
 	if (debug_enabled)
-		dev_info(DEV, "st54spi Read: status: %d\n", status);
+		dev_info(DEV, "st54spi Read: status: %zd\n", status);
 
 	return status;
 }
@@ -240,7 +240,7 @@ static ssize_t st54spi_write(struct file *filp, const char __user *buf,
 	st54spi = filp->private_data;
 
 	if (debug_enabled)
-		dev_info(DEV, "st54spi Write: %d bytes\n", count);
+		dev_info(DEV, "st54spi Write: %zu bytes\n", count);
 
 	mutex_lock(&st54spi->buf_lock);
 	missing = copy_from_user(st54spi->tx_buffer, buf, count);
@@ -251,7 +251,7 @@ static ssize_t st54spi_write(struct file *filp, const char __user *buf,
 	mutex_unlock(&st54spi->buf_lock);
 
 	if (debug_enabled)
-		dev_info(DEV, "st54spi Write: status: %d\n", status);
+		dev_info(DEV, "st54spi Write: status: %zd\n", status);
 
 	return status;
 }
@@ -331,17 +331,17 @@ static int st54spi_message(struct st54spi_data *st54spi,
 		k_tmp->tx_nbits = u_tmp->tx_nbits;
 		k_tmp->rx_nbits = u_tmp->rx_nbits;
 		k_tmp->bits_per_word = u_tmp->bits_per_word;
-		k_tmp->delay_usecs = u_tmp->delay_usecs;
+		//k_tmp->delay_usecs = u_tmp->delay_usecs;
 		k_tmp->speed_hz = u_tmp->speed_hz;
 		if (!k_tmp->speed_hz)
 			k_tmp->speed_hz = st54spi->speed_hz;
 #ifdef VERBOSE
-		dev_dbg(DEV, "  xfer len %u %s%s%s%dbits %u usec %uHz\n",
+		dev_dbg(DEV, "  xfer len %u %s%s%sbits %u usec %uHz\n",
 			u_tmp->len, u_tmp->rx_buf ? "rx " : "",
 			u_tmp->tx_buf ? "tx " : "",
 			u_tmp->cs_change ? "cs " : "",
 			u_tmp->bits_per_word ?: st54spi->spi->bits_per_word,
-			u_tmp->delay_usecs,
+			//u_tmp->delay_usecs,
 			u_tmp->speed_hz ?: st54spi->spi->max_speed_hz);
 #endif
 		spi_message_add_tail(k_tmp, &msg);
@@ -408,10 +408,6 @@ static void st54spi_power_off(struct st54spi_data *st54spi)
 #ifdef ST54H_SUPPORTED
 	int ret;
 #endif // ST54H_SUPPORTED
-
-	if (debug_enabled)
-		dev_info(DEV, "%s\n", __func__);
-
 	if (st54spi->se_is_poweron == 0) {
 		dev_info(DEV, "%s - nothing to do\n", __func__);
 		return;
@@ -462,9 +458,6 @@ static void st54spi_power_off(struct st54spi_data *st54spi)
 
 static void st54spi_power_off_for_comm(struct st54spi_data *st54spi)
 {
-	if (debug_enabled)
-		dev_info(DEV, "%s\n", __func__);
-
 	if (st54spi->se_is_poweron_for_comm == 0) {
 		dev_info(DEV, "%s - nothing to do\n", __func__);
 		return;
@@ -500,9 +493,6 @@ static void st54spi_power_on(struct st54spi_data *st54spi)
 #ifdef ST54H_SUPPORTED
 	int ret;
 #endif // ST54H_SUPPORTED
-
-	if (debug_enabled)
-		dev_info(DEV, "%s\n", __func__);
 
 	// set SE_PWR_REQ / SE_nRESET to high and wait for CLF + eSE reaction
 	if (st54spi->power_or_nreset_gpio) {
@@ -560,9 +550,6 @@ static void st54spi_power_on(struct st54spi_data *st54spi)
 
 static void st54spi_power_on_for_comm(struct st54spi_data *st54spi)
 {
-	if (debug_enabled)
-		dev_info(DEV, "%s\n", __func__);
-
 	if (st54spi->power_or_nreset_gpio_mode == POWER_MODE_ST54H) {
 		// re-allow SPI xfers
 		if (st54spi->spi_reset) {
@@ -891,7 +878,7 @@ static int st54spi_open(struct inode *inode, struct file *filp)
 
 	// Authorize only 1 process to open the device.
 	if (st54spi->users > 0) {
-		dev_info(DEV, "%d: already open\n");
+		dev_info(DEV, "already open\n");
 		mutex_unlock(&device_list_lock);
 		return -EBUSY;
 	}
@@ -976,7 +963,6 @@ static const struct file_operations st54spi_fops = {
 	.compat_ioctl = st54spi_compat_ioctl,
 	.open = st54spi_open,
 	.release = st54spi_release,
-	.llseek = no_llseek,
 };
 
 /*-------------------------------------------------------------------------*/
@@ -1094,7 +1080,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 #ifdef ST54H_SUPPORTED
 		pdata->pctrl = devm_pinctrl_get(dev);
 		if (IS_ERR(pdata->pctrl)) {
-			dev_info(dev, "%s: Unable to allocate pinctrl: %d\n",
+			dev_info(dev, "%s: Unable to allocate pinctrl: %ld\n",
 				__FILE__, PTR_ERR(pdata->pctrl));
 			return -EINVAL;
 		}
@@ -1104,7 +1090,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_csb)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_csb: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_csb: %ld\n",
 				__FILE__, PTR_ERR(pdata->pctrl_mode_spi_csb));
 			return -EINVAL;
 		}
@@ -1114,7 +1100,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_clk)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_clk: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_clk: %ld\n",
 				__FILE__, PTR_ERR(pdata->pctrl_mode_spi_clk));
 			return -EINVAL;
 		}
@@ -1124,7 +1110,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_mi)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_mi: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_mi: %ld\n",
 				__FILE__, PTR_ERR(pdata->pctrl_mode_spi_mi));
 			return -EINVAL;
 		}
@@ -1134,7 +1120,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_mo)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_mo: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_mo: %ld\n",
 				__FILE__, PTR_ERR(pdata->pctrl_mode_spi_mo));
 			return -EINVAL;
 		}
@@ -1145,7 +1131,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_csb_idle)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_csb_idle: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_csb_idle: %ld\n",
 				__FILE__,
 				PTR_ERR(pdata->pctrl_mode_spi_csb_idle));
 			return -EINVAL;
@@ -1156,7 +1142,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_clk_idle)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_clk_idle: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_clk_idle: %ld\n",
 				__FILE__,
 				PTR_ERR(pdata->pctrl_mode_spi_clk_idle));
 			return -EINVAL;
@@ -1167,7 +1153,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_mi_idle)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_mi_idle: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_mi_idle: %ld\n",
 				__FILE__,
 				PTR_ERR(pdata->pctrl_mode_spi_mi_idle));
 			return -EINVAL;
@@ -1178,7 +1164,7 @@ static int st54spi_parse_dt(struct device *dev, struct st54spi_data *pdata)
 
 		if (IS_ERR(pdata->pctrl_mode_spi_mo_idle)) {
 			dev_info(dev,
-				"%s: Unable to find pinctrl_nfc_spi_mo_idle: %d\n",
+				"%s: Unable to find pinctrl_nfc_spi_mo_idle: %ld\n",
 				__FILE__,
 				PTR_ERR(pdata->pctrl_mode_spi_mo_idle));
 			return -EINVAL;
@@ -1389,7 +1375,7 @@ static int st54spi_probe(struct spi_device *spi)
 	return status;
 }
 
-static int st54spi_remove(struct spi_device *spi)
+static void st54spi_remove(struct spi_device *spi)
 {
 	struct st54spi_data *st54spi = spi_get_drvdata(spi);
 
@@ -1416,7 +1402,6 @@ static int st54spi_remove(struct spi_device *spi)
 
 	mutex_unlock(&device_list_lock);
 
-	return 0;
 }
 
 static struct spi_driver st54spi_spi_driver = {
@@ -1452,7 +1437,7 @@ static int __init st54spi_init(void)
 		__register_chrdev(0, 0, N_SPI_MINORS, "spi", &st54spi_fops);
 	pr_info("Loading st54spi driver, major: %d\n", spidev_major);
 
-	st54spi_class = class_create(THIS_MODULE, "st54spi");
+	st54spi_class = class_create("st54spi");
 	if (IS_ERR(st54spi_class)) {
 		unregister_chrdev(spidev_major, st54spi_spi_driver.driver.name);
 		return PTR_ERR(st54spi_class);

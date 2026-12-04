@@ -16,7 +16,7 @@
 #define RG_XO_BBCK5_EN_M_SFT 2
 
 /* MT6368 */
-#define MT6368_HWCID0                      0x8
+#define MT6368_HWCID0                        0x8
 #define MT6368_SMT_CON1                      0x22
 #define MT6368_SMT_CON2                      0x23
 #define MT6368_SMT_CON3                      0x24
@@ -5593,6 +5593,7 @@ enum {
 	SUPPLY_SEQ_HP_PULL_DOWN,
 	SUPPLY_SEQ_CLKSQ,
 	SUPPLY_SEQ_ADC_CLKGEN,
+	SUPPLY_SEQ_DEC_CLK,
 	SUPPLY_SEQ_TOP_CK,
 	SUPPLY_SEQ_TOP_CK_LAST,
 	SUPPLY_SEQ_DCC_CLK,
@@ -5614,22 +5615,23 @@ enum {
 	SUPPLY_SEQ_DL_NV,
 	SUPPLY_SEQ_HP_ANA_TRIM,
 	SUPPLY_SEQ_DL_IBIST,
+	/* vow */
+	SUPPLY_SEQ_AUD_GLB_VOW,
+	SUPPLY_SEQ_VOW_AUD_LPW,
+	SUPPLY_SEQ_AUD_VOW,
+	SUPPLY_SEQ_VOW_PLL,
+	SUPPLY_SEQ_VOW_CLK,
+	SUPPLY_SEQ_VOW_PERIODIC_CFG,
+	SUPPLY_SEQ_VOW_SOURCE_CLK,
+	SUPPLY_SEQ_VOW_LDO,
 	/* capture */
 	SUPPLY_SEQ_UL_PGA,
 	SUPPLY_SEQ_UL_ADC,
 	SUPPLY_SEQ_UL_MTKAIF,
 	SUPPLY_SEQ_UL_SRC_DMIC,
 	SUPPLY_SEQ_UL_SRC,
-	/* vow */
-	SUPPLY_SEQ_VOW_AUD_LPW,
-	SUPPLY_SEQ_AUD_VOW,
-	SUPPLY_SEQ_VOW_PLL,
-	SUPPLY_SEQ_VOW_CLK,
-	SUPPLY_SEQ_VOW_SOURCE_CLK,
-	SUPPLY_SEQ_VOW_LDO,
-	SUPPLY_SEQ_AUD_GLB_VOW,
+	/* vow digital*/
 	SUPPLY_SEQ_VOW_DIG_CFG,
-	SUPPLY_SEQ_VOW_PERIODIC_CFG,
 };
 
 enum {
@@ -5820,6 +5822,11 @@ enum {
 	AUXADC_AVG_256,
 };
 
+enum {
+	VOW_SCP_FIFO = 0,
+	VOW_STANDALONE_CODEC = 1
+};
+
 struct dc_trim_data {
 	bool calibrated;
 	int mic_vinp_mv;
@@ -5901,6 +5908,10 @@ struct mt6368_priv {
 	/* vow dmic low power mode, 1: enable, 0: disable */
 	int vow_dmic_lp;
 	int vow_single_mic_select;
+
+	/* regulator */
+	struct regulator *reg_vaud18;
+
 };
 
 #define MT_SOC_ENUM_EXT_ID(xname, xenum, xhandler_get, xhandler_put, id) \

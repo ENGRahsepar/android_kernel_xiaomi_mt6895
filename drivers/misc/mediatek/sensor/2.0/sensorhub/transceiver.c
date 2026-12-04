@@ -26,10 +26,11 @@
 #include "timesync.h"
 #include "debug.h"
 #include "custom_cmd.h"
+#include "sensor_freq.h"
 
 struct transceiver_config {
 	uint8_t length;
-	uint8_t data[0] __aligned(4);
+	uint8_t data[] __aligned(4);
 };
 
 struct transceiver_state {
@@ -73,13 +74,16 @@ DECLARE_COMPLETION(transceiver_done);
 DEFINE_KFIFO(transceiver_fifo, uint32_t, 32);
 DEFINE_KFIFO(transceiver_super_fifo, uint32_t, 32);
 
+static struct share_buffer_comm transceiver_sbc;
+struct share_buffer_comm *common_sbc = &transceiver_sbc;
+
 static void transceiver_notify_func(struct sensor_comm_notify *n,
 		void *private_data)
 {
 	uint32_t wp = 0;
 	struct transceiver_device *dev = private_data;
 	struct data_notify *dnotify = (struct data_notify *)n->value;
-	uint64_t start_time = 0, end_time = 0, timeout_ns = 1000000;
+	uint64_t start_time = 0, end_time = 0, timeout_ns = 5000000;
 	uint64_t wait_spin_lock_end_time = 0, timesync_end_time = 0;
 	uint64_t kfifo_end_time = 0, complete_end_time = 0;
 
@@ -147,9 +151,6 @@ static bool transceiver_wakeup_check(uint8_t action, uint8_t sensor_type)
 			sensor_type == SENSOR_TYPE_PICK_UP_GESTURE ||
 			sensor_type == SENSOR_TYPE_STATIONARY_DETECT ||
 			sensor_type == SENSOR_TYPE_MOTION_DETECT ||
-			sensor_type == SENSOR_TYPE_IN_POCKET ||
-			sensor_type == SENSOR_TYPE_ANSWER_CALL ||
-			sensor_type == SENSOR_TYPE_FLAT ||
 			sensor_type == SENSOR_TYPE_FOD ||
 			sensor_type == SENSOR_TYPE_AOD ||
 			sensor_type == SENSOR_TYPE_NONUI))
@@ -205,6 +206,9 @@ static void transceiver_update_config(struct transceiver_device *dev,
 	case SENSOR_TYPE_GYROSCOPE:
 		transceiver_copy_config(dst, src, 12, 12, 24);
 		break;
+	case SENSOR_TYPE_ACCELERMETER_HIGH:
+		transceiver_copy_config(dst, src, 12, 12, 0);
+		break;
 	default:
 		/*
 		 * NOTE: default branch only handle CALI_ACTION.
@@ -256,11 +260,6 @@ static void transceiver_report(struct transceiver_device *dev,
 			/*
 			 * NOTE: only for flush ret = 0 we decrease
 			 * ret must reset to 0 for each loop
-			 * sequence:
-			 *  report thread flush fail ret < 0 then retry
-			 *   disable thread report flush success
-			 *    report thread try flush = 0 no need send
-			 *     report thread while loop because ret < 0
 			 */
 			ret = 0;
 			mutex_lock(&dev->flush_lock);
@@ -299,6 +298,7 @@ static int transceiver_translate(struct transceiver_device *dev,
 		case SENSOR_TYPE_ACCELEROMETER:
 		case SENSOR_TYPE_MAGNETIC_FIELD:
 		case SENSOR_TYPE_GYROSCOPE:
+		case SENSOR_TYPE_ACCELERMETER_HIGH:
 			dst->word[0] = src->value[0];
 			dst->word[1] = src->value[1];
 			dst->word[2] = src->value[2];
@@ -521,14 +521,16 @@ static int transceiver_comm_with(int sensor_type, int cmd,
 {
 	int ret = 0;
 	struct sensor_comm_ctrl *ctrl = NULL;
+	uint32_t ctrl_size = 0;
 
-	ctrl = kzalloc(sizeof(*ctrl) + length, GFP_KERNEL);
+	ctrl_size = ipi_comm_size(sizeof(*ctrl) + length);
+	ctrl = kzalloc(ctrl_size, GFP_KERNEL);
 	ctrl->sensor_type = sensor_type;
 	ctrl->command = cmd;
 	ctrl->length = length;
 	if (length)
 		memcpy(ctrl->data, data, length);
-	ret = sensor_comm_ctrl_send(ctrl, sizeof(*ctrl) + ctrl->length);
+	ret = sensor_comm_ctrl_send(ctrl, ctrl_size);
 	kfree(ctrl);
 	return ret;
 }
@@ -543,21 +545,26 @@ static int transceiver_enable(struct hf_device *hf_dev,
 	state = &dev->state[sensor_type];
 	mutex_lock(&dev->enable_lock);
 	if (en) {
-		scp_register_sensor(SENS_FEATURE_ID, sensor_type);
+		sensor_register_freq(sensor_type);
 		ret = transceiver_comm_with(sensor_type,
 			SENS_COMM_CTRL_ENABLE_CMD,
 			&state->batch, sizeof(state->batch));
 		if (ret >= 0)
 			state->enable = true;
 		else
-			scp_deregister_sensor(SENS_FEATURE_ID, sensor_type);
+			sensor_deregister_freq(sensor_type);
 	} else {
 		ret = transceiver_comm_with(sensor_type,
 			SENS_COMM_CTRL_DISABLE_CMD, NULL, 0);
 		state->batch.delay = S64_MAX;
 		state->batch.latency = S64_MAX;
 		state->enable = false;
-		scp_deregister_sensor(SENS_FEATURE_ID, sensor_type);
+		sensor_deregister_freq(sensor_type);
+		/*
+		 * NOTE: different from nanohub architecture(change: 2464846),
+		 * disable no need send flush, due to sensorhub architecture
+		 * can send flush when sensor disabled.
+		 */
 	}
 	mutex_unlock(&dev->enable_lock);
 	return ret;
@@ -669,7 +676,7 @@ static int transceiver_rawdata(struct hf_device *hf_dev,
 }
 
 static int transceiver_debug(struct hf_device *hfdev, int sensor_type,
-		uint8_t *buffer, unsigned int len)
+		void *buffer, uint32_t len)
 {
 	return debug_get_debug(sensor_type, buffer, len);
 }
@@ -678,6 +685,16 @@ static int transceiver_custom_cmd(struct hf_device *hfdev, int sensor_type,
 		struct custom_cmd *cust_cmd)
 {
 	return custom_cmd_comm_with(sensor_type, cust_cmd);
+}
+
+static int transceiver_custom_data(struct hf_device *hfdev,
+		int sensor_type, uint8_t command,
+		void *tx_buf, uint32_t tx_len,
+		void *rx_buf, uint32_t rx_len)
+{
+	return share_buffer_comm_with(&transceiver_sbc, sensor_type,
+		SHARE_BUFFER_CUSTOM_DATA_CMD, command,
+		tx_buf, tx_len, rx_buf, rx_len);
 }
 
 static void transceiver_restore_sensor(struct transceiver_device *dev)
@@ -726,8 +743,8 @@ static void transceiver_restore_sensor(struct transceiver_device *dev)
 			ret = transceiver_comm_with(sensor_type,
 				SENS_COMM_CTRL_FLUSH_CMD, NULL, 0);
 			if (ret < 0)
-				pr_err("restore flush %u fail %d\n",
-				       sensor_type, ret);
+				pr_err("restore flush %u remain %u fail %d\n",
+				       sensor_type, flush, ret);
 		}
 	}
 	mutex_unlock(&dev->flush_lock);
@@ -799,8 +816,13 @@ static void transceiver_sensor_bootup(struct transceiver_device *dev)
 static int transceiver_ready_notifier_call(struct notifier_block *this,
 		unsigned long event, void *ptr)
 {
+	struct transceiver_device *dev = &transceiver_dev;
+
 	if (event)
-		transceiver_sensor_bootup(&transceiver_dev);
+		transceiver_sensor_bootup(dev);
+
+	if (!atomic_read(&dev->first_bootup) && dev->hf_dev.manager)
+		dev->hf_dev.manager->state_report(dev->hf_dev.manager, event);
 
 	return NOTIFY_DONE;
 }
@@ -817,10 +839,13 @@ static int transceiver_pm_notifier_call(struct notifier_block *notifier,
 	case PM_POST_SUSPEND:
 		transceiver_comm_with(SENSOR_TYPE_INVALID,
 			SENS_COMM_CTRL_UNMASK_NOTIFY_CMD, NULL, 0);
-		//Added to send flush command to light sensor.
+		//Added to send flush command to light sensor
 		transceiver_comm_with(SENSOR_TYPE_LIGHT,
 			SENS_COMM_CTRL_FLUSH_CMD, NULL, 0);
 		transceiver_comm_with(SENSOR_TYPE_LUX_B,
+			SENS_COMM_CTRL_FLUSH_CMD, NULL, 0);
+		//Added to send flush command to pocket sensor
+		transceiver_comm_with(SENSOR_TYPE_POCKET,
 			SENS_COMM_CTRL_FLUSH_CMD, NULL, 0);
 		timesync_resume();
 		return NOTIFY_DONE;
@@ -875,7 +900,11 @@ static int __init transceiver_init(void)
 {
 	int ret = 0;
 	struct transceiver_device *dev = &transceiver_dev;
-	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
+	struct sched_param param = { .sched_priority = MAX_RT_PRIO / 2 };
+	phys_addr_t tx_addr, rx_addr;
+	uint32_t tx_size, rx_size;
+
+	pr_info("%s\n", __func__);
 
 	mutex_init(&dev->enable_lock);
 	mutex_init(&dev->flush_lock);
@@ -905,6 +934,7 @@ static int __init transceiver_init(void)
 	dev->hf_dev.rawdata = transceiver_rawdata;
 	dev->hf_dev.debug = transceiver_debug;
 	dev->hf_dev.custom_cmd = transceiver_custom_cmd;
+	dev->hf_dev.custom_data = transceiver_custom_data;
 	dev->hf_dev.private_data = dev;
 	ret = hf_device_register(&dev->hf_dev);
 	if (ret < 0) {
@@ -936,6 +966,25 @@ static int __init transceiver_init(void)
 		goto out_debug;
 	}
 
+	ret = share_buffer_comm_plat_init();
+	if (ret < 0 && ret != -EOPNOTSUPP) {
+		pr_err("share buffer comm plat init fail %d\n", ret);
+		goto out_cust_cmd;
+	}
+
+	tx_addr = scp_get_reserve_mem_virt(SENS_SHARE_BUFFER_W_MEM_ID);
+	tx_size = scp_get_reserve_mem_size(SENS_SHARE_BUFFER_W_MEM_ID);
+	rx_addr = scp_get_reserve_mem_virt(SENS_SHARE_BUFFER_R_MEM_ID);
+	rx_size = scp_get_reserve_mem_size(SENS_SHARE_BUFFER_R_MEM_ID);
+	transceiver_sbc.channel = SHARE_BUFFER_COMMON_CHN;
+	transceiver_sbc.max_cmd = MAX_SHARE_BUFFER_COMMON_CMD;
+	transceiver_sbc.tx_addr = tx_addr;
+	transceiver_sbc.tx_size = tx_size;
+	transceiver_sbc.rx_addr = rx_addr;
+	transceiver_sbc.rx_size = rx_size;
+	share_buffer_comm_init(&transceiver_sbc);
+	common_sbc = &transceiver_sbc;
+
 	dev->filter.max_diff = 10000000000LL;
 	dev->filter.min_diff = 10000000LL;
 	dev->filter.bufsize = 16;
@@ -943,7 +992,7 @@ static int __init transceiver_init(void)
 	ret = timesync_filter_init(&dev->filter);
 	if (ret < 0) {
 		pr_err("timesync filter init fail %d\n", ret);
-		goto out_cust_cmd;
+		goto out_share_buffer_comm;
 	}
 
 	ret = timesync_init();
@@ -964,7 +1013,7 @@ static int __init transceiver_init(void)
 		pr_err("create thread fail %d\n", ret);
 		goto out_pm_notify;
 	}
-	sched_setscheduler(dev->task, SCHED_FIFO, &param);
+	sched_setscheduler_nocheck(dev->task, SCHED_FIFO, &param);
 
 	/*
 	 * NOTE: handler resgiter must before host ready to avoid lost
@@ -1011,6 +1060,8 @@ out_timesync:
 	timesync_exit();
 out_timesync_filter:
 	timesync_filter_exit(&dev->filter);
+out_share_buffer_comm:
+	share_buffer_comm_plat_exit();
 out_cust_cmd:
 	custom_cmd_exit();
 out_debug:
@@ -1029,6 +1080,8 @@ static void __exit transceiver_exit(void)
 {
 	struct transceiver_device *dev = &transceiver_dev;
 
+	pr_info("%s\n", __func__);
+
 	share_mem_config_handler_unregister(SHARE_MEM_SUPER_DATA_PAYLOAD_TYPE);
 	share_mem_config_handler_unregister(SHARE_MEM_DATA_PAYLOAD_TYPE);
 	sensor_comm_notify_handler_unregister(SENS_COMM_NOTIFY_SUPER_FULL_CMD);
@@ -1040,14 +1093,15 @@ static void __exit transceiver_exit(void)
 	unregister_pm_notifier(&transceiver_pm_notifier);
 	timesync_exit();
 	custom_cmd_exit();
+	share_buffer_comm_plat_exit();
 	debug_exit();
 	sensor_list_exit();
 	sensor_ready_notifier_chain_unregister(&transceiver_ready_notifier);
 	host_ready_exit();
 	sensor_comm_exit();
+	transceiver_destroy_manager(dev);
 	hf_device_unregister(&dev->hf_dev);
 	wakeup_source_unregister(dev->wakeup_src);
-	transceiver_destroy_manager(dev);
 }
 
 module_init(transceiver_init);

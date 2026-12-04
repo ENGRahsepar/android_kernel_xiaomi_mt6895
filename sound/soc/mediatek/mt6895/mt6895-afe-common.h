@@ -13,9 +13,11 @@
 #include <linux/regmap.h>
 #include <mt-plat/aee.h>
 #include "mt6895-reg.h"
-#include "../common/mtk-base-afe.h"
+#include "../common/mtk-base-afe-mtk.h"
 
 /* #define SKIP_SB */
+//#define SKIP_SB_VOW
+#define SKIP_SB_USB_OFFLOAD
 
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 #define AUDIO_AEE(message) \
@@ -156,6 +158,13 @@ enum {
 struct snd_pcm_substream;
 struct mtk_base_irq_data;
 struct clk;
+
+struct mt6895_compress_info {
+	int card;
+	int device;
+	int dir;
+	char id[64];
+};
 
 struct mt6895_afe_private {
 	struct clk **clk;

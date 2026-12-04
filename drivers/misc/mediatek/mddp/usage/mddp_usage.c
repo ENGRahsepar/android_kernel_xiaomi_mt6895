@@ -56,37 +56,39 @@ void mddp_u_get_data_stats(void *buf, uint32_t *buf_len)
 	struct mddp_u_data_stats_t             *usage;
 	uint32_t                                sm_len = 0;
 
-	md_stats = get_smem_start_addr(MD_SYS1, SMEM_USER_RAW_NETD, &sm_len);
-	md_stats += wan_id;
+	*buf_len = 0;
+	md_stats = get_smem_start_addr(SMEM_USER_RAW_NETD, &sm_len);
+	if (md_stats) {
+		md_stats += wan_id;
 
-	if (sm_len >= sizeof(struct mddp_u_data_stats_t)) {
-		usage = (struct mddp_u_data_stats_t *)buf;
-		*buf_len = sizeof(struct mddp_u_data_stats_t);
-		#define DIFF_FROM_SMEM(x) (usage->x = \
-		(md_stats->x > cur_stats.x) ? (md_stats->x - cur_stats.x) : 0)
-		DIFF_FROM_SMEM(total_tx_pkts);
-		DIFF_FROM_SMEM(total_tx_bytes);
-		DIFF_FROM_SMEM(tx_tcp_bytes);
-		DIFF_FROM_SMEM(tx_tcp_pkts);
-		DIFF_FROM_SMEM(tx_udp_bytes);
-		DIFF_FROM_SMEM(tx_udp_pkts);
-		DIFF_FROM_SMEM(tx_others_bytes);
-		DIFF_FROM_SMEM(tx_others_pkts);
-		DIFF_FROM_SMEM(total_rx_pkts);
-		DIFF_FROM_SMEM(total_rx_bytes);
-		DIFF_FROM_SMEM(rx_tcp_bytes);
-		DIFF_FROM_SMEM(rx_tcp_pkts);
-		DIFF_FROM_SMEM(rx_udp_bytes);
-		DIFF_FROM_SMEM(rx_udp_pkts);
-		DIFF_FROM_SMEM(rx_others_bytes);
-		DIFF_FROM_SMEM(rx_others_pkts);
+		if (sm_len >= sizeof(struct mddp_u_data_stats_t)) {
+			usage = (struct mddp_u_data_stats_t *)buf;
+			*buf_len = sizeof(struct mddp_u_data_stats_t);
+			#define DIFF_FROM_SMEM(x) (usage->x = \
+			(md_stats->x > cur_stats.x) ? (md_stats->x - cur_stats.x) : 0)
+			DIFF_FROM_SMEM(total_tx_pkts);
+			DIFF_FROM_SMEM(total_tx_bytes);
+			DIFF_FROM_SMEM(tx_tcp_bytes);
+			DIFF_FROM_SMEM(tx_tcp_pkts);
+			DIFF_FROM_SMEM(tx_udp_bytes);
+			DIFF_FROM_SMEM(tx_udp_pkts);
+			DIFF_FROM_SMEM(tx_others_bytes);
+			DIFF_FROM_SMEM(tx_others_pkts);
+			DIFF_FROM_SMEM(total_rx_pkts);
+			DIFF_FROM_SMEM(total_rx_bytes);
+			DIFF_FROM_SMEM(rx_tcp_bytes);
+			DIFF_FROM_SMEM(rx_tcp_pkts);
+			DIFF_FROM_SMEM(rx_udp_bytes);
+			DIFF_FROM_SMEM(rx_udp_pkts);
+			DIFF_FROM_SMEM(rx_others_bytes);
+			DIFF_FROM_SMEM(rx_others_pkts);
 
-		memcpy(&cur_stats, md_stats, *buf_len);
-	} else {
-		MDDP_U_LOG(MDDP_LL_ERR,
-				"%s: Failed to copy data stats, sm_len(%d), buf_len(%d)!\n",
-				__func__, sm_len, *buf_len);
-		*buf_len = 0;
+			memcpy(&cur_stats, md_stats, *buf_len);
+		} else {
+			MDDP_U_LOG(MDDP_LL_ERR,
+					"%s: Failed to copy data stats, sm_len(%d), buf_len(%d)!\n",
+					__func__, sm_len, *buf_len);
+		}
 	}
 }
 
@@ -106,7 +108,7 @@ int32_t mddp_u_set_data_limit(uint8_t *buf, uint32_t buf_len)
 		return -EINVAL;
 	}
 
-	md_status = exec_ccci_kern_func_by_md_id(0, ID_GET_MD_STATE, NULL, 0);
+	md_status = exec_ccci_kern_func(ID_GET_MD_STATE, NULL, 0);
 
 	if (md_status != MD_STATE_READY) {
 		MDDP_U_LOG(MDDP_LL_NOTICE,
@@ -115,7 +117,7 @@ int32_t mddp_u_set_data_limit(uint8_t *buf, uint32_t buf_len)
 		return -ENODEV;
 	}
 
-	md_msg = kzalloc(sizeof(struct mddp_md_msg_t) + sizeof(limit),
+	md_msg = kzalloc(sizeof(struct mddp_md_msg_t),
 			GFP_ATOMIC);
 	if (unlikely(!md_msg)) {
 		return -EAGAIN;
@@ -143,7 +145,7 @@ int32_t mddp_u_set_data_limit(uint8_t *buf, uint32_t buf_len)
 
 	md_msg->msg_id = IPC_MSG_ID_DPFM_DATA_USAGE_CMD;
 	md_msg->data_len = sizeof(limit);
-	memcpy(md_msg->data, &limit, sizeof(limit));
+	memcpy(&md_msg->data, &limit, sizeof(limit));
 	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
 	mddp_ipc_send_md(app, md_msg, MDFPM_USER_ID_DPFM);
 
@@ -166,7 +168,7 @@ int32_t mddp_u_set_warning_and_data_limit(uint8_t *buf, uint32_t buf_len)
 		return -EINVAL;
 	}
 
-	md_status = exec_ccci_kern_func_by_md_id(0, ID_GET_MD_STATE, NULL, 0);
+	md_status = exec_ccci_kern_func(ID_GET_MD_STATE, NULL, 0);
 
 	if (md_status != MD_STATE_READY) {
 		MDDP_U_LOG(MDDP_LL_NOTICE,
@@ -175,11 +177,10 @@ int32_t mddp_u_set_warning_and_data_limit(uint8_t *buf, uint32_t buf_len)
 		return -ENODEV;
 	}
 
-	md_msg = kzalloc(sizeof(struct mddp_md_msg_t) + sizeof(limit),
+	md_msg = kzalloc(sizeof(struct mddp_md_msg_t),
 			GFP_ATOMIC);
-	if (unlikely(!md_msg)) {
+	if (unlikely(!md_msg))
 		return -EAGAIN;
-	}
 
 	in_req = (struct mddp_dev_req_set_warning_and_data_limit_t *)buf;
 	id = mddp_f_data_usage_wan_dev_name_to_id(in_req->ul_dev_name);
@@ -204,7 +205,7 @@ int32_t mddp_u_set_warning_and_data_limit(uint8_t *buf, uint32_t buf_len)
 
 	md_msg->msg_id = IPC_MSG_ID_DPFM_DATA_USAGE_CMD;
 	md_msg->data_len = sizeof(limit);
-	memcpy(md_msg->data, &limit, sizeof(limit));
+	memcpy(&md_msg->data, &limit, sizeof(limit));
 	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
 	mddp_ipc_send_md(app, md_msg, MDFPM_USER_ID_DPFM);
 

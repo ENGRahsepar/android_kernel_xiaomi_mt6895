@@ -10,6 +10,19 @@
 
 #include <media/videobuf2-core.h>
 #include <media/videobuf2-v4l2.h>
+#include "mtk_vcodec_util.h"
+
+#define MTK_VDEC_GROUP_CNT		6
+#define MTK_VDEC_WAIT_GROUP_MS		180
+#define MTK_VDEC_OPEN_CGRP_MS		200
+
+extern int mtk_vdec_work_debug_level;
+extern int mtk_vdec_work_infos_level;
+extern int mtk_vdec_lpw_limit;
+extern int mtk_vdec_lpw_timeout;
+extern int mtk_vdec_lpw_start;
+extern int mtk_vdec_lpw_start_limit;
+extern bool mtk_vdec_enable_dynll;
 
 /**
  * struct vdec_fb  - decoder frame buffer
@@ -20,28 +33,20 @@
  * @index       : frame buffer index in vb2 queue
  */
 struct vdec_fb {
-	struct mtk_vcodec_mem   fb_base[VIDEO_MAX_PLANES];
+	struct mtk_vcodec_mem fb_base[VIDEO_MAX_PLANES];
 	unsigned int    status;
 	unsigned int    num_planes;
-	long long timestamp;
+	long long       timestamp;
 	unsigned int    index;
+	enum v4l2_field field;
+	enum mtk_frame_type frame_type;
 	int             general_buf_fd;
-	struct  dma_buf *dma_general_buf;
-	struct dma_buf_attachment *buf_att;
-	struct sg_table *sgt;
+	struct dma_buf *dma_general_buf;
 	dma_addr_t dma_general_addr;
-};
-
-/**
- * enum eos_types  - decoder different eos types
- * @NON_EOS     : no eos, normal frame
- * @EOS_WITH_DATA      : early eos , mean this frame need to decode
- * @EOS : byteused of the last frame is zero
- */
-enum eos_types {
-	NON_EOS = 0,
-	EOS_WITH_DATA,
-	EOS
+	int             meta_buf_fd;
+	struct dma_buf *dma_meta_buf;
+	dma_addr_t dma_meta_addr;
+	int slice_done_count;
 };
 
 /**
@@ -74,6 +79,14 @@ struct mtk_video_dec_buf {
 	struct vdec_fb  frame_buffer;
 	int     flags;
 	int     general_user_fd;
+	void    *general_dma_va;
+	int     meta_user_fd;
+	int     vpeek;
+	struct hdr10plus_info hdr10plus_buf;
+
+	// for acp debug
+	struct dma_buf_attachment *non_acp_attach;
+	struct sg_table *non_acp_sgt;
 };
 
 extern const struct v4l2_ioctl_ops mtk_vdec_ioctl_ops;
@@ -87,14 +100,25 @@ extern const struct v4l2_m2m_ops mtk_vdec_m2m_ops;
  * to ctx instance that get lock
  */
 void mtk_vdec_queue_error_event(struct mtk_vcodec_ctx *ctx);
+void mtk_vdec_queue_error_code_event(struct mtk_vcodec_ctx *ctx, unsigned int info, unsigned int hw_id);
+void mtk_vdec_queue_videogo_info_event(struct mtk_vcodec_ctx *ctx, unsigned int info);
+void mtk_vdec_error_handle(struct mtk_vcodec_ctx *ctx, char *debug_str);
 void mtk_vdec_unlock(struct mtk_vcodec_ctx *ctx, u32 hw_id);
 int mtk_vdec_lock(struct mtk_vcodec_ctx *ctx, u32 hw_id);
 int mtk_vcodec_dec_queue_init(void *priv, struct vb2_queue *src_vq,
 	struct vb2_queue *dst_vq);
+void vdec_worker_probe(struct mtk_vcodec_dev *dev);
+void vdec_worker_remove(struct mtk_vcodec_dev *dev);
 void mtk_vcodec_dec_set_default_params(struct mtk_vcodec_ctx *ctx);
 void mtk_vcodec_dec_empty_queues(struct file *file, struct mtk_vcodec_ctx *ctx);
 void mtk_vcodec_dec_release(struct mtk_vcodec_ctx *ctx);
 int mtk_vcodec_dec_ctrls_setup(struct mtk_vcodec_ctx *ctx);
+void mtk_vdec_check_alive_work(struct work_struct *work);
+
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_SUPPORT)
+int vdec_vcp_probe(struct mtk_vcodec_dev *dev);
+void vdec_vcp_remove(struct mtk_vcodec_dev *dev);
+#endif
 
 extern void mtk_vdec_do_gettimeofday(struct timespec64 *tv);
 

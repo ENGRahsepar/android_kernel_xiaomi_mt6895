@@ -42,11 +42,13 @@ struct hdcp2_info_tx rhdcp_tx;
 struct hdcp2_info_rx rhdcp_rx;
 
 UINT8 g_u8LC128_real[16] = {
-	// need add LC128(16Bytes)
+#ifdef HDCP_SETKEY_FROM_KERNEL
+#endif
 };
 
 UINT8 t_kpubdcp_real[385] = {
-	//add DCP LLC Public Key (HDCP22 SPEC p73)
+#ifdef HDCP_SETKEY_FROM_KERNEL
+#endif
 };
 
 UINT8 t_rtx[HDCP2_RTX_SIZE] = {
@@ -113,11 +115,11 @@ void HDCPTx_Hdcp2SetState(BYTE u8MainState, BYTE u8SubState)
 void HDCPTx_Hdcp2xSetAuthPass(struct mtk_dp *mtk_dp, bool bEnable)
 {
 	if (bEnable) {
-		msWriteByteMask(mtk_dp, REG_3400_DP_TRANS_P0 + 1, BIT3, BIT3);
-		msWriteByteMask(mtk_dp, REG_34A4_DP_TRANS_P0, BIT4, BIT4);
+		msWriteByteMask(mtk_dp, REG_3400_DP_TRANS_P0 + 1, BIT(3), BIT(3));
+		msWriteByteMask(mtk_dp, REG_34A4_DP_TRANS_P0, BIT(4), BIT(4));
 	} else {
-		msWriteByteMask(mtk_dp, REG_3400_DP_TRANS_P0 + 1, 0, BIT3);
-		msWriteByteMask(mtk_dp, REG_34A4_DP_TRANS_P0, 0, BIT4);
+		msWriteByteMask(mtk_dp, REG_3400_DP_TRANS_P0 + 1, 0, BIT(3));
+		msWriteByteMask(mtk_dp, REG_34A4_DP_TRANS_P0, 0, BIT(4));
 	}
 }
 
@@ -128,9 +130,9 @@ void HDCPTx_Hdcp2EnableAuth(struct mtk_dp *mtk_dp, bool bEnable)
 	if (bEnable) {
 		uint32_t version = HDCP_V2_3;
 
-		if (rhdcp_rx.rxInfo[1] & BIT0)
+		if (rhdcp_rx.rxInfo[1] & BIT(0))
 			version = HDCP_V1;
-		else if (rhdcp_rx.rxInfo[1] & BIT1)
+		else if (rhdcp_rx.rxInfo[1] & BIT(1))
 			version = HDCP_V2;
 
 		tee_hdcp_enableEncrypt(bEnable, version);
@@ -178,10 +180,10 @@ void mhal_DPTx_HDCP2_FillStreamType(struct mtk_dp *mtk_dp, BYTE ucType)
 bool HDCPTx_Hdcp2xIncSeqNumM(void)
 {
 	BYTE i = 0;
-	DWORD u32TempValue = 0;
+	uint32_t u32TempValue = 0;
 
 	for (i = 0; i < HDCP2_SEQ_NUM_M_SIZE; i++)
-		u32TempValue |= rhdcp_tx.seq_num_M[i] << (i*8);
+		u32TempValue |= ((uint32_t) (rhdcp_tx.seq_num_M[i])) << (i * 8);
 
 	if (u32TempValue == 0xFFFFFF)
 		return false;
@@ -280,6 +282,10 @@ bool HDCPTx_Hdcp2CheckSeqNumV(struct mtk_dp *mtk_dp)
 		return false;
 	}
 
+	// HDCP 2.x 1b-09
+	g_stHdcpHandler.u32SeqNumVCnt = (rhdcp_rx.u8SeqNumV[2] << 16) +
+		(rhdcp_rx.u8SeqNumV[1] << 8) + (rhdcp_rx.u8SeqNumV[0]);
+
 	if ((rhdcp_rx.u8SeqNumV[0]
 		!= (BYTE)((g_stHdcpHandler.u32SeqNumVCnt & 0xFF0000) >> 16))
 			|| (rhdcp_rx.u8SeqNumV[1]
@@ -338,6 +344,8 @@ bool HDCPTx_ReadMsg(struct mtk_dp *mtk_dp, BYTE u8CmdID)
 			HDCP2_RRX_SIZE);
 		drm_dp_dpcd_read(&mtk_dp->aux, DPCD_6921D, rhdcp_rx.rxCaps,
 			HDCP2_RXCAPS_SIZE);
+		mtk_dp->info.hdcp2_info.bRepeater = HDCP_2_2_RX_REPEATER(rhdcp_rx.rxCaps[2]);
+		DPTXMSG("bRepeater %d\n", mtk_dp->info.hdcp2_info.bRepeater);
 
 		mtk_dp->info.hdcp2_info.bReadcertrx = false;
 		g_stHdcpHandler.bRecvMsg = true;
@@ -381,7 +389,7 @@ bool HDCPTx_ReadMsg(struct mtk_dp *mtk_dp, BYTE u8CmdID)
 			HDCP2_RXINFO_SIZE);
 		mtk_dp->info.hdcp2_info.uDeviceCount
 			= ((rhdcp_rx.rxInfo[1] & MASKBIT(7:4)) >> 4)
-				| ((rhdcp_rx.rxInfo[0] & BIT0) << 4);
+				| ((rhdcp_rx.rxInfo[0] & BIT(0)) << 4);
 
 		drm_dp_dpcd_read(&mtk_dp->aux,
 			DPCD_69332,
@@ -867,6 +875,7 @@ int HDCPTx_Hdcp2FSM(struct mtk_dp *mtk_dp)
 			break;
 		case HDCP2_MSG_AUTH_DONE:
 			DPTXMSG("HDCP2.x Authentication done.\n");
+			mdelay(200);
 			mtk_dp->info.bAuthStatus = AUTH_PASS;
 			mtk_dp->info.hdcp2_info.uRetryCount = 0;
 			HDCPTx_Hdcp2SetState(HDCP2_MS_A5F5, HDCP2_MSG_ZERO);
@@ -912,7 +921,7 @@ int HDCPTx_Hdcp2FSM(struct mtk_dp *mtk_dp)
 	case HDCP2_MS_A7F7:
 		switch (g_stHdcpHandler.u8SubState) {
 		case HDCP2_MSG_REPAUTH_VERIFY_RECVID_LIST:
-			if ((rhdcp_rx.rxInfo[1] & (BIT2 | BIT3)) != 0) {
+			if ((rhdcp_rx.rxInfo[1] & (BIT(2) | BIT(3))) != 0) {
 				DPTXERR("DEVS_EXCEEDED or CASCADE_EXCEDDED!\n");
 				enErrCode = HDCP_ERR_PROCESS_FAIL;
 				HDCPTx_ERRHandle(enErrCode, __LINE__);
@@ -1019,9 +1028,10 @@ int HDCPTx_Hdcp2FSM(struct mtk_dp *mtk_dp)
 				break;
 			}
 
+			// HDCP 2.x 1b-10
 			if (!HDCPTx_Hdcp2RecvRepAuthStreamReady(mtk_dp)) {
-				enErrCode = HDCP_ERR_PROCESS_FAIL;
-				HDCPTx_ERRHandle(enErrCode, __LINE__);
+				g_stHdcpHandler.u8RetryCnt++;
+				HDCPTx_Hdcp2SetState(HDCP2_MS_A9F9, HDCP2_MSG_REPAUTH_STREAM_MANAGE);
 				break;
 			}
 
@@ -1061,7 +1071,7 @@ void mdrv_DPTx_HDCP2_SetStartAuth(struct mtk_dp *mtk_dp, bool bEnable)
 
 bool mdrv_DPTx_HDCP2_Support(struct mtk_dp *mtk_dp)
 {
-	uint8_t bTempBuffer[3];
+	uint8_t bTempBuffer[3] = {0};
 
 	if (mtk_dp->info.bForceHDCP1x) {
 		DPTXMSG("Force HDCP1x, not support HDCP2x");
@@ -1070,13 +1080,13 @@ bool mdrv_DPTx_HDCP2_Support(struct mtk_dp *mtk_dp)
 
 	drm_dp_dpcd_read(&mtk_dp->aux, DPCD_6921D, bTempBuffer, 0x3);
 
-	if ((bTempBuffer[2] & BIT1) && (bTempBuffer[0] == 0x02)) {
+	if ((bTempBuffer[2] & BIT(1)) && (bTempBuffer[0] == 0x02)) {
 		mtk_dp->info.hdcp2_info.bEnable = true;
-		mtk_dp->info.hdcp2_info.bRepeater = bTempBuffer[2] & BIT0;
+		mtk_dp->info.hdcp2_info.bRepeater = bTempBuffer[2] & BIT(0);
 	} else
 		mtk_dp->info.hdcp2_info.bEnable = false;
 
-	DPTXMSG("HDCP.2x CAPABLE: %d, Reapeater: %d\n",
+	DPTXMSG("HDCP.2x CAPABLE: %d, Reapeater~~: %d\n",
 		mtk_dp->info.hdcp2_info.bEnable,
 		mtk_dp->info.hdcp2_info.bRepeater);
 
@@ -1091,31 +1101,140 @@ bool mdrv_DPTx_HDCP2_Support(struct mtk_dp *mtk_dp)
 	return mtk_dp->info.hdcp2_info.bEnable;
 }
 
+int dp_tx_hdcp2x_authenticate_repeater(struct mtk_dp *mtk_dp)
+{
+	int ret = -1;
+
+	mtk_dp->info.bAuthStatus = AUTH_INIT;
+	HDCPTx_Hdcp2SetState(HDCP2_MS_A6F6, HDCP2_MSG_REPAUTH_SEND_RECVID_LIST);
+
+	do {
+		if (!mtk_dp->training_info.bCablePlugIn || !mtk_dp->dp_ready)
+			return ret;
+
+		HDCPTx_Hdcp2FSM(mtk_dp);
+	} while((mtk_dp->info.bAuthStatus != AUTH_FAIL) && (mtk_dp->info.bAuthStatus != AUTH_PASS));
+
+	if (mtk_dp->info.bAuthStatus == AUTH_PASS)
+		ret = 0;
+
+	return ret;
+}
+extern void mdrv_DPTx_CheckHDCPVersion(struct mtk_dp *mtk_dp, bool only_hdcp1x);
+
+int dp_tx_hdcp2x_enable(struct mtk_dp *mtk_dp)
+{
+	int ret = -1;
+
+	mdrv_DPTx_CheckHDCPVersion(mtk_dp, false);
+	mdrv_DPTx_HDCP2_SetStartAuth(mtk_dp, true);
+
+	do {
+		if (!mtk_dp->training_info.bCablePlugIn || !mtk_dp->dp_ready)
+			return ret;
+
+		HDCPTx_Hdcp2FSM(mtk_dp);
+
+	} while((mtk_dp->info.bAuthStatus != AUTH_FAIL) && (mtk_dp->info.bAuthStatus != AUTH_PASS));
+
+	if (mtk_dp->info.bAuthStatus == AUTH_PASS)
+		ret = 0;
+
+	return ret;
+}
+
+int dp_tx_hdcp2x_disable(struct mtk_dp *mtk_dp)
+{
+	mdrv_DPTx_HDCP2_SetStartAuth(mtk_dp, false);
+
+	mtk_dp->info.bAuthStatus = AUTH_ZERO;
+	mtk_dp->info.hdcp2_info.bEnable = false;
+
+	return 0;
+}
+
+int dp_tx_hdcp2x_check_link(struct mtk_dp *mtk_dp, struct DPTX_INFO *info)
+{
+	u8 rx_status;
+	int ret = -EINVAL;
+	int tmp = 0;
+
+	mutex_lock(&mtk_dp->hdcp_mutex);
+
+	if (!mtk_dp->training_info.bCablePlugIn || !mtk_dp->dp_ready) {
+		DPTXFUNC("plugout or lose lock");
+		goto disable;
+	}
+
+	ret = drm_dp_dpcd_read(&mtk_dp->aux, DPCD_69493, &rx_status,
+			       HDCP_2_2_DP_RXSTATUS_LEN);
+	if (ret != HDCP_2_2_DP_RXSTATUS_LEN) {
+		DPTXFUNC("[HDCP2.X] Read bstatus failed, reauth\n");
+		goto disable;
+	}
+
+	if (HDCP_2_2_DP_RXSTATUS_REAUTH_REQ(rx_status))
+		tmp = REAUTH_REQUEST;
+	else if (HDCP_2_2_DP_RXSTATUS_LINK_FAILED(rx_status))
+		tmp = LINK_INTEGRITY_FAILURE;
+	else if (HDCP_2_2_DP_RXSTATUS_READY(rx_status))
+		tmp = TOPOLOGY_CHANGE;
+
+	if (tmp == LINK_PROTECTED) {
+		ret = 0;
+		goto end;
+	}
+
+	if (tmp == TOPOLOGY_CHANGE) {
+		ret = dp_tx_hdcp2x_authenticate_repeater(mtk_dp);
+		if (ret != 0) {
+			DPTXFUNC("[HDCP2.X] repeater authentication failed\n");
+			goto end;
+		}
+	} else {
+		DPTXFUNC("[HDCP2.X] link failed with:0x%x, retrying auth\n", tmp);
+	}
+
+disable:
+	ret = dp_tx_hdcp2x_disable(mtk_dp);
+	if (ret || !mtk_dp->training_info.bCablePlugIn || !mtk_dp->dp_ready) {
+		DPTXFUNC("plugout or lose lock");
+		goto end;
+	}
+
+	ret = dp_tx_hdcp2x_enable(mtk_dp);
+
+end:
+	mutex_unlock(&mtk_dp->hdcp_mutex);
+
+	return ret;
+}
+
 bool mdrv_DPTx_HDCP2_irq(struct mtk_dp *mtk_dp)
 {
 	BYTE RxStatus = 0;
-	BYTE ClearCpirq = BIT2;
+	BYTE ClearCpirq = BIT(2);
 
 	drm_dp_dpcd_read(&mtk_dp->aux, DPCD_69493, &RxStatus,
 		HDCP2_RXSTATUS_SIZE);
 
 	DPTXMSG("HDCP2x RxStatus = 0x%x\n", RxStatus);
-	if (RxStatus & BIT0) {
+	if (RxStatus & BIT(0)) {
 		DPTXMSG("READY_BIT0 Ready!\n");
 		mtk_dp->info.hdcp2_info.bReadVprime = true;
 	}
 
-	if (RxStatus & BIT1) {
+	if (RxStatus & BIT(1)) {
 		DPTXMSG("H'_AVAILABLE Ready!\n");
 		mtk_dp->info.hdcp2_info.bReadHprime = true;
 	}
 
-	if (RxStatus & BIT2) {
+	if (RxStatus & BIT(2)) {
 		DPTXMSG("PAIRING_AVAILABLE Ready!\n");
 		mtk_dp->info.hdcp2_info.bReadPairing = true;
 	}
 
-	if (RxStatus & BIT4 || RxStatus & BIT3) {
+	if (RxStatus & BIT(4) || RxStatus & BIT(3)) {
 		DPTXMSG("Re-Auth HDCP2X!\n");
 		mdrv_DPTx_HDCP2_SetStartAuth(mtk_dp, true);
 		mdrv_DPTx_reAuthentication(mtk_dp);
@@ -1127,3 +1246,4 @@ bool mdrv_DPTx_HDCP2_irq(struct mtk_dp *mtk_dp)
 }
 
 #endif
+

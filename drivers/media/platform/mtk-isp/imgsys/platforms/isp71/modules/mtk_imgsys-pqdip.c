@@ -11,7 +11,6 @@
 // kernel header file
 #include <linux/device.h>
 #include <linux/of_address.h>
-#include <linux/dma-iommu.h>
 #include <linux/pm_runtime.h>
 #include <linux/remoteproc.h>
 
@@ -124,7 +123,6 @@ void imgsys_pqdip_set_initial_value(struct mtk_imgsys_dev *imgsys_dev)
 
 	dev_dbg(imgsys_dev->dev, "%s: -\n", __func__);
 }
-EXPORT_SYMBOL(imgsys_pqdip_set_initial_value);
 
 void imgsys_pqdip_set_hw_initial_value(struct mtk_imgsys_dev *imgsys_dev)
 {
@@ -144,7 +142,6 @@ void imgsys_pqdip_set_hw_initial_value(struct mtk_imgsys_dev *imgsys_dev)
 
 	dev_dbg(imgsys_dev->dev, "%s: -\n", __func__);
 }
-EXPORT_SYMBOL(imgsys_pqdip_set_hw_initial_value);
 
 void imgsys_pqdip_debug_dump(struct mtk_imgsys_dev *imgsys_dev,
 							unsigned int engine)
@@ -535,7 +532,6 @@ void imgsys_pqdip_debug_dump(struct mtk_imgsys_dev *imgsys_dev,
 	}
 	dev_info(imgsys_dev->dev, "%s: -\n", __func__);
 }
-EXPORT_SYMBOL(imgsys_pqdip_debug_dump);
 
 void imgsys_pqdip_uninit(struct mtk_imgsys_dev *imgsys_dev)
 {
@@ -548,4 +544,4 @@ void imgsys_pqdip_uninit(struct mtk_imgsys_dev *imgsys_dev)
 	}
 	pr_debug("%s: -\n", __func__);
 }
-EXPORT_SYMBOL(imgsys_pqdip_uninit);
+

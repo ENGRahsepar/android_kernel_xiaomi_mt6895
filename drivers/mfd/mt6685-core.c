@@ -2,7 +2,7 @@
 /*
  * Copyright (C) 2021 MediaTek Inc.
  *
- * Author: Hank Liao <hank.liao@mediatek.com>
+ * Author: KY Liu <ky.liu@mediatek.com>
  */
 
 #include <linux/kernel.h>
@@ -12,28 +12,25 @@
 #include <linux/regmap.h>
 #include <linux/spmi.h>
 
-#define MT6685_DCXO_BASE 0x780
-#define MT6685_DCXO_SIZE 0x75
-
-static const struct resource mt6685_dcxo_resources[] = {
-	DEFINE_RES_MEM(MT6685_DCXO_BASE, MT6685_DCXO_SIZE),
-};
-
 static const struct mfd_cell mt6685_devs[] = {
 	{
+		.name = "mt6685-clkbuf",
+		.of_compatible = "mediatek,mt6685-clkbuf",
+	}, {
+		.name = "mt6685-tb-clkbuf",
+		.of_compatible = "mediatek,mt6685-tb-clkbuf",
+	}, {
 		.name = "mt6685-rtc",
 		.of_compatible = "mediatek,mt6685-rtc",
+	}, {
+		.name = "mt6685-audclk",
+		.of_compatible = "mediatek,mt6685-audclk",
 	}, {
 		.name = "mt6685-consys",
 		.of_compatible = "mediatek,mt6685-consys",
 	}, {
-		.name = "mt6685-clock_buffer",
-		.num_resources = ARRAY_SIZE(mt6685_dcxo_resources),
-		.resources = mt6685_dcxo_resources,
-		.of_compatible = "mediatek,clock_buffer",
-	}, {
-		.name = "mt6685-audclk",
-		.of_compatible = "mediatek,mt6685-audclk",
+		.name = "mt6685-gps",
+		.of_compatible = "mediatek,mt6685-gps",
 	}
 };
 
@@ -52,8 +49,10 @@ static int mt6685_spmi_probe(struct spmi_device *sdev)
 	struct regmap *regmap;
 
 	regmap = devm_regmap_init_spmi_ext(sdev, &spmi_regmap_config);
-	if (IS_ERR(regmap))
+	if (IS_ERR(regmap)) {
+		pr_info("Failed to init mt6685 regmap: %ld\n", PTR_ERR(regmap));
 		return PTR_ERR(regmap);
+	}
 
 	ret = devm_mfd_add_devices(&sdev->dev, -1, mt6685_devs,
 				   ARRAY_SIZE(mt6685_devs), NULL, 0, NULL);
@@ -81,5 +80,5 @@ static struct spmi_driver mt6685_spmi_driver = {
 module_spmi_driver(mt6685_spmi_driver);
 
 MODULE_DESCRIPTION("Mediatek SPMI MT6685 Clock IC driver");
-MODULE_AUTHOR("Hank Liao <hank.liao@mediatek.com>");
+MODULE_AUTHOR("KY Liu <ky.liu@mediatek.com>");
 MODULE_LICENSE("GPL v2");

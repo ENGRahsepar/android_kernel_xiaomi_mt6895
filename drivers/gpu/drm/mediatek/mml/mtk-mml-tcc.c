@@ -49,7 +49,7 @@ static s32 tcc_prepare(struct mml_comp *comp, struct mml_task *task,
 	/* cache out index for easy use */
 	tcc_frm->out_idx = ccfg->node->out_idx;
 
-	return 0;
+	return (s32)sizeof(*tcc_frm);
 }
 
 static s32 tcc_tile_prepare(struct mml_comp *comp, struct mml_task *task,
@@ -207,19 +207,19 @@ static int probe(struct platform_device *pdev)
 	priv->comp.config_ops = &tcc_cfg_ops;
 	priv->comp.debug_ops = &tcc_debug_ops;
 
+	if (unlikely(dbg_probed_count < 0))
+		return -EFAULT;
+
 	dbg_probed_components[dbg_probed_count++] = priv;
 
-	ret = component_add(dev, &mml_comp_ops);
-	if (ret)
-		dev_err(dev, "Failed to add component: %d\n", ret);
+	ret = mml_comp_add(priv->comp.id, dev, &mml_comp_ops);
 
 	return ret;
 }
 
-static int remove(struct platform_device *pdev)
+static void remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &mml_comp_ops);
-	return 0;
 }
 
 const struct of_device_id mml_tcc_driver_dt_match[] = {
@@ -248,7 +248,7 @@ static s32 ut_set(const char *val, const struct kernel_param *kp)
 {
 	s32 result;
 
-	result = sscanf(val, "%d", &ut_case);
+	result = kstrtou32(val, 16, &ut_case);
 	if (result != 1) {
 		mml_err("invalid input: %s, result(%d)", val, result);
 		return -EINVAL;
@@ -285,6 +285,7 @@ static s32 ut_get(char *buf, const struct kernel_param *kp)
 				"  -      mml_bound: %d\n",
 				dbg_probed_components[i]->comp.bound);
 		}
+		break;
 	default:
 		mml_err("not support read for case_id: %d", ut_case);
 		break;

@@ -24,12 +24,29 @@
 #define MTK_SCPD_L2TCM_SRAM		BIT(9)
 #define MTK_SCPD_BYPASS_CLK		BIT(10)
 #define MTK_SCPD_HWV_OPS		BIT(11)
+#define MTK_SCPD_NON_CPU_RTFF		BIT(12)
+#define MTK_SCPD_PEXTP_PHY_RTFF		BIT(13)
+#define MTK_SCPD_UFS_RTFF		BIT(14)
+#define MTK_SCPD_BYPASS_OFF		BIT(15)
+#define MTK_SCPD_RTFF_DELAY		BIT(16)
+#define MTK_SCPD_REMOVE_MD_RSTB		BIT(17)
+#define MTK_SCPD_MMINFRA_HWV_OPS	BIT(18)
+#define MTK_SCPD_IRQ_SAVE		BIT(19)
+#define MTK_SCPD_PROFILE		BIT(20)
+#define MTK_SCPD_WAIT_VCP		BIT(21)
+#define MTK_SCPD_PBUS_OPS		BIT(22)
+#define MTK_SCPD_HWV_CHK_MUX_OPT	BIT(23)
+#define MTK_SCPD_INFRA_REQ_OPT		BIT(24)
+#define MTK_SCPD_DUMMY_OPS		BIT(25)
+#define MTK_SCPD_DISABLE_INIT_ON	BIT(26)
 
-#define MAX_CLKS	3
-#define MAX_SUBSYS_CLKS 10
-#define MAX_STEPS		10
+#define MAX_CLKS	5
+#define MAX_SUBSYS_CLKS 20
+#define MAX_STEPS		14
 #define MAX_SRAM_STEPS	4
 #define MAX_CHILDREN	2
+
+#define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data->caps & (_x))
 
 #define _SRAM_CTRL(_offs, _msk, _ack_msk, _wait_ack) {	\
 		.offs = _offs,			\
@@ -46,6 +63,11 @@ struct sram_ctl {
 	u32 msk;
 	u32 ack_msk;
 	bool wait_ack;
+};
+
+struct pre_chk_data {
+	u32 hwv_debug_mux_ofs_opt;
+	u32 hwv_debug_mux_shift_opt;
 };
 
 /**
@@ -66,29 +88,36 @@ struct sram_ctl {
  */
 struct scp_domain_data {
 	const char *name;
+	const char *hwv_comp;
 	u32 sta_mask;
+	u32 vcp_mask;
 	int ctl_offs;
 	u32 hwv_done_ofs;
+	u32 hwv_ofs;
 	u32 hwv_set_ofs;
 	u32 hwv_clr_ofs;
 	u32 hwv_en_ofs;
 	u32 hwv_set_sta_ofs;
 	u32 hwv_clr_sta_ofs;
 	u8 hwv_shift;
+	u8 ipi_shift;
 	u32 sram_pdn_bits;
 	u32 sram_pdn_ack_bits;
 	u32 sram_slp_bits;
 	u32 sram_slp_ack_bits;
 	int extb_iso_offs;
 	u32 extb_iso_bits;
+	u32 hwv_debug_history_ofs;
 	const char *basic_clk_name[MAX_CLKS];
 	const char *basic_lp_clk_name[MAX_CLKS];
 	const char *subsys_clk_prefix;
 	const char *subsys_lp_clk_prefix;
-	u16 caps;
+	u32 caps;
 	struct bus_prot bp_table[MAX_STEPS];
 	struct sram_ctl sram_table[MAX_SRAM_STEPS];
+	struct pre_chk_data chk_data;
 	u32 child[MAX_CHILDREN];
+	spinlock_t *lock;
 };
 
 struct scp;
@@ -102,6 +131,10 @@ struct scp_domain {
 	struct clk *subsys_lp_clk[MAX_SUBSYS_CLKS];
 	const struct scp_domain_data *data;
 	struct regulator *supply;
+	struct regmap *hwv_regmap;
+	struct regmap *cksys2_regmap;
+	bool rtff_flag;
+	bool is_on;
 };
 
 struct scp_ctrl_reg {
@@ -114,14 +147,10 @@ struct scp {
 	struct genpd_onecell_data pd_data;
 	struct device *dev;
 	void __iomem *base;
-	struct regmap *infracfg;
-	struct regmap *smi_common;
-	struct regmap *vlpcfg;
-	struct regmap *mfgrpc;
-	struct regmap *nemi;
-	struct regmap *semi;
+	struct regmap **bus_regmap;
 	struct regmap *hwv_regmap;
 	struct scp_ctrl_reg ctrl_reg;
+	int num_bus_type;
 };
 
 struct scp_subdomain {
@@ -147,21 +176,47 @@ enum scp_event_type {
 	MTK_SCPSYS_PSTATE,
 };
 
+enum infra_onoff_enum {
+	INFRA_OFF = 0,
+	INFRA_ON,
+};
+
+enum hwccf_cmd_type {
+	INFRA_TURN_OFF = 0,
+	INFRA_TURN_ON,
+	MTK_HWCCF_KERNEL_OP_AP_VOTER,
+	MTK_HWCCF_KERNEL_OP_AP_IRQ_VOTER,
+	MTK_HWCCF_KERNEL_OP_MM_VOTER,
+	MTK_HWCCF_KERNEL_OP_MM_IRQ_VOTER,
+	MTK_HWCCF_KERNEL_OP_MM_IRQ_VOTER_NO_WAIT,
+};
+
 struct apu_callbacks {
 	int (*apu_power_on)(void);
 	int (*apu_power_off)(void);
 };
 
+struct scpsys_plat_ops {
+	bool (*is_bus_busy)(struct scp_domain *scpd);
+	bool (*is_vcp_ready)(struct scp_domain *scpd);
+};
+
 /* register new apu_callbacks and return previous apu_callbacks. */
 extern void register_apu_callback(struct apu_callbacks *apucb);
 
+void set_scpsys_ops(const struct scpsys_plat_ops *ops);
 int register_scpsys_notifier(struct notifier_block *nb);
 int unregister_scpsys_notifier(struct notifier_block *nb);
 
 struct scp *init_scp(struct platform_device *pdev,
 			const struct scp_domain_data *scp_domain_data, int num,
-			const struct scp_ctrl_reg *scp_ctrl_reg);
+			const struct scp_ctrl_reg *scp_ctrl_reg,
+			const char *bus_list[],
+			unsigned int type_num);
 
 int mtk_register_power_domains(struct platform_device *pdev,
 				struct scp *scp, int num);
+
+int __mminfra_hwv_power_ctrl(struct scp_domain *scpd, struct regmap *regmap,
+			 struct device *dev, const char *name, bool onoff);
 #endif /* __MTK_SCPSYS_H__ */

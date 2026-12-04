@@ -57,7 +57,7 @@ static ssize_t gpueb_hw_voter_dbg_proc_write(
 	desc[len] = '\0';
 	pr_notice("%s: %s\n", __func__, desc);
 
-	n = sscanf(desc, "%d %d %d %d %d",
+	n = sscanf(desc, "%c %c %c %hu %hu",
 			&ipi_data.type,
 			&ipi_data.op,
 			&ipi_data.clk_category,
@@ -71,8 +71,12 @@ static ssize_t gpueb_hw_voter_dbg_proc_write(
 	ipi_data.cmd = HW_VOTER_DBG_CMD_TEST;
 
 	channel_id = gpueb_get_send_PIN_ID_by_name("IPI_ID_CCF");
-	ret = mtk_ipi_send_compl(
-			&gpueb_ipidev,
+	if (channel_id < 0) {
+		pr_notice("invalid ipi id %d\n", channel_id);
+		return count;
+	}
+
+	ret = mtk_ipi_send_compl_to_gpueb(
 			channel_id,
 			IPI_SEND_WAIT,
 			&ipi_data,
@@ -92,7 +96,7 @@ static int gpueb_ ## name ## _proc_open(\
 { \
 	return single_open(file, \
 					gpueb_ ## name ## _proc_show, \
-					PDE_DATA(inode)); \
+					pde_data(inode)); \
 } \
 static const struct proc_ops \
 	gpueb_ ## name ## _proc_fops = {\
@@ -110,7 +114,7 @@ static int gpueb_ ## name ## _proc_open(\
 {\
 	return single_open(file, \
 					gpueb_ ## name ## _proc_show, \
-					PDE_DATA(inode)); \
+					pde_data(inode)); \
 } \
 static const struct proc_ops \
 	gpueb_ ## name ## _proc_fops = {\
@@ -127,7 +131,7 @@ static int gpueb_ ## name ## _proc_open(\
 { \
 	return single_open(file, \
 					gpueb_ ## name ## _proc_show, \
-					PDE_DATA(inode)); \
+					pde_data(inode)); \
 } \
 static const struct proc_ops \
 	gpueb_ ## name ## _proc_fops = {\
@@ -163,7 +167,7 @@ int gpueb_hw_voter_create_procfs(void)
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
 		if (!proc_create(entries[i].name,
-						0664,
+						0660,
 						dir,
 						entries[i].fops)) {
 			pr_notice("%s: create /proc/gpueb_hw_voter/%s failed\n",
@@ -183,6 +187,11 @@ int gpueb_hw_voter_dbg_init(void)
 	int channel_id = 0;
 
 	channel_id = gpueb_get_send_PIN_ID_by_name("IPI_ID_CCF");
+	if (channel_id < 0) {
+		pr_notice("invalid ipi id %d\n", channel_id);
+		return 0;
+	}
+
 	ret = mtk_ipi_register(
 			&gpueb_ipidev,
 			channel_id,

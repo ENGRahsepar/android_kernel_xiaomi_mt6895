@@ -192,10 +192,54 @@ struct connsys_state_info {
 	unsigned int chip_info;
 	phys_addr_t emi_phy_addr;
 };
+enum conn_event_type {
+	conn_pwr_off = 0,
+	conn_pwr_on = 1,
+	conn_wifi_on = 2,
+	conn_wifi_off = 3,
+	conn_bt_on = 4,
+	conn_bt_off = 5,
+};
 void connectivity_export_conap_scp_init(unsigned int chip_info, phys_addr_t emi_phy_addr);
 void connectivity_export_conap_scp_deinit(void);
+
 void connectivity_register_state_notifier(struct notifier_block *nb);
 void connectivity_unregister_state_notifier(struct notifier_block *nb);
+void connectivity_export_conap_scp_state_change(enum conn_event_type type);
+
+/* HIF debug */
+void connectivity_register_cmd_handler(int (*cmd_hdlr)(uint8_t drv_type, uint32_t cmd, uint32_t param));
+void connectivity_unregister_cmd_handler(void);
+
+enum conn_hif_dbg_drv_type {
+	CONN_HIF_DBG_WF = 0,
+	CONN_HIF_DBG_BT = 1,
+};
+enum conn_hif_dbg_cmd {
+	CONN_HIF_DBG_CMD_PCLOG = 0,
+	CONN_HIF_DBG_CMD_PCIE = 1,
+	CONN_HIF_DBG_CMD_UART = 2,
+};
+void connectivity_export_conap_scp_trigger_cmd(enum conn_hif_dbg_drv_type drv_type,
+						enum conn_hif_dbg_cmd cmd, int param);
+
+/* ++ DFD support ++ */
+struct conap_dfd_handler {
+	int (*cmd_hdlr) (uint8_t drv_type, uint32_t cmd, uint32_t param);
+	int (*clr_buf_hdlr) (void);
+	int (*get_dfd_value_info) (phys_addr_t *addr, uint32_t *size);
+};
+void connectivity_register_dfd_handler(struct conap_dfd_handler *hdlr);
+void connectivity_unregister_dfd_handler(void);
+#define CONAP_SCP_DFD_DRV_WF	0x1
+#define CONAP_SCP_DFD_DRV_BT	0x2
+
+int connectivity_export_conap_scp_trigger_dfd_cmd(uint8_t drv_type,
+					uint32_t reserved_param0, uint32_t reserved_param1);
+
+int connectivity_export_conap_scp_clr_dfd_buffer(void);
+int connectivity_export_conap_get_dfd_value_info(phys_addr_t *addr, uint32_t *size);
+/* -- DFD support -- */
 
 #ifdef CPU_BOOST
 void connectivity_export_mt_ppm_sysboost_freq(enum ppm_sysboost_user user,

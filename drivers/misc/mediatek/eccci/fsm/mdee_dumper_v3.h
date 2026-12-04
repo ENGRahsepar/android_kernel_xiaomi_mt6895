@@ -7,6 +7,7 @@
 #define __MDEE_DUMPER_V3_H__
 #include "ccci_fsm_internal.h"
 
+#define MD_L2SRAM_SIZE (0x1000)
 #define MD_HS1_FAIL_DUMP_SIZE  (2048)/*(512)*/
 
 #define EE_BUF_LEN_UMOLY		(0x700)
@@ -48,7 +49,7 @@ struct ex_fatal_v3 {
 	u32	error_lr;
 	u32	error_address;
 	u32	error_cause;
-	char	filename[0];
+	char	filename[];
 } __packed;
 
 union ex_main_content {

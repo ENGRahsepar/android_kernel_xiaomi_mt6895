@@ -9,7 +9,7 @@
 #include <linux/mutex.h>
 #include <linux/io.h>
 #include <linux/slab.h>
-#include "adsp_platform.h"
+#include "adsp_platform_interface.h"
 #include "adsp_platform_driver.h"
 #include "adsp_feature_define.h"
 #include "adsp_core.h"
@@ -23,13 +23,26 @@
 
 unsigned int adsp_log_poll(struct log_ctrl_s *ctrl)
 {
-	struct log_info_s *log_info = (struct log_info_s *)ctrl->priv;
+	struct log_info_s *log_info;
 	struct buffer_info_s *buf_info;
+	int info_ofs = ALIGN(sizeof(struct log_info_s), 128);
 
 	if (!ctrl || !ctrl->inited)
 		return 0;
 
-	buf_info = (struct buffer_info_s *)(ctrl->priv + log_info->info_ofs);
+	log_info = (struct log_info_s *)ctrl->priv;
+
+	if (!log_info)
+		return POLLERR;
+
+	if (log_info->base != PLT_LOG_ENABLE)
+		return POLLERR;
+
+	buf_info = (struct buffer_info_s *)(ctrl->priv + info_ofs);
+
+	if (buf_info->r_pos >= log_info->buff_size ||
+	    buf_info->w_pos >= log_info->buff_size)
+		return POLLERR;
 
 	if (buf_info->r_pos != buf_info->w_pos)
 		return POLLIN | POLLRDNORM;
@@ -41,13 +54,24 @@ ssize_t adsp_log_read(struct log_ctrl_s *ctrl, char __user *userbuf, size_t len)
 {
 	unsigned int w_pos, r_pos, datalen = 0;
 	unsigned int data_len[2];
-	void *addr = ctrl->priv;
+	void *addr;
 	void *tmp_area;
-	struct log_info_s *log_info = (struct log_info_s *)ctrl->priv;
+	struct log_info_s *log_info;
 	struct buffer_info_s *buf_info;
 
 	if (!ctrl || !ctrl->inited)
 		return 0;
+
+	addr = ctrl->priv;
+	log_info = (struct log_info_s *)ctrl->priv;
+
+	if (!log_info)
+		return 0;
+
+	if (log_info->base != PLT_LOG_ENABLE) {
+		pr_info("%s, logger magic error\n", __func__);
+		return 0;
+	}
 
 	buf_info = (struct buffer_info_s *)(ctrl->priv + log_info->info_ofs);
 
@@ -262,4 +286,3 @@ ssize_t adsp_dump_log_state(struct log_ctrl_s *ctrl, char *buf, int size)
 			r_pos, w_pos);
 	return n;
 }
-

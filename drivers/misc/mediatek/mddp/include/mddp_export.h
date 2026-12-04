@@ -9,6 +9,7 @@
 #define __MDDP_EXPORT_H
 
 #include <linux/if.h>
+#include <linux/in6.h>
 
 #include "mddp_wifi_def.h"
 //------------------------------------------------------------------------------
@@ -67,6 +68,7 @@ int32_t mddp_drv_attach(
 	struct mddp_drv_conf_t *conf, struct mddp_drv_handle_t *handle);
 void mddp_drv_detach(
 	struct mddp_drv_conf_t *conf, struct mddp_drv_handle_t *handle);
+bool mddp_check_subfeature(int type, int feat);
 
 //------------------------------------------------------------------------------
 // Public function definition - For HIDL
@@ -103,7 +105,10 @@ enum mddp_ctrl_msg_e {
 	MDDP_CMCMD_SET_DATA_LIMIT_REQ,
 	MDDP_CMCMD_SET_CT_VALUE_REQ,
 	MDDP_CMCMD_SET_WARNING_AND_DATA_LIMIT_REQ,
-
+	MDDP_CMCMD_IPV4_NEW_CONNTRACK,
+	MDDP_CMCMD_IPV4_DST_CONNTRACK,
+	MDDP_CMCMD_IPV6_NEW_CONNTRACK,
+	MDDP_CMCMD_IPV6_DST_CONNTRACK,
 	/* CMCMD Response */
 	MDDP_CMCMD_RSP_BEGIN = 0x100,
 	MDDP_CMCMD_ENABLE_RSP = MDDP_CMCMD_RSP_BEGIN,
@@ -132,7 +137,7 @@ struct mddp_dev_req_common_t {
 	enum mddp_app_type_e    app_type;
 	enum mddp_ctrl_msg_e    msg;
 	uint32_t                data_len;
-	uint8_t                 data[0];
+	uint8_t                 data[];
 };
 
 struct mddp_dev_req_enable_t {
@@ -168,6 +173,30 @@ struct mddp_dev_req_set_ct_value_t {
 	uint32_t                tcp_ct_timeout;
 };
 
+struct mddp_dev_ipv4_conntrack_event_t {
+	uint32_t src_ip;
+	uint32_t dst_ip;
+	uint32_t pub_ip;
+	uint16_t sport;
+	uint16_t dport;
+	uint16_t pub_port;
+	uint8_t proto_num;
+	uint8_t mac[6];
+	int wan_netif_id;
+	uint32_t ct_timeout;
+};
+
+struct mddp_dev_ipv6_conntrack_event_t {
+	struct in6_addr src_ip;
+	struct in6_addr dst_ip;
+	uint16_t sport;
+	uint16_t dport;
+	uint8_t proto_num;
+	uint8_t mac[6];
+	int wan_netif_id;
+	uint32_t ct_timeout;
+};
+
 /*
  * MDDP control response structure.
  */
@@ -177,7 +206,7 @@ struct mddp_dev_rsp_common_t {
 	enum mddp_app_type_e    app_type;
 	enum mddp_ctrl_msg_e    msg;
 	uint32_t                data_len;
-	uint8_t                 data[0];
+	uint8_t                 data[];
 };
 
 struct mddp_dev_rsp_enable_t {
@@ -262,7 +291,7 @@ struct mddp_f_tag_packet_t {
 struct mddp_f_e_tag_common_t {
 	u_int8_t    type;
 	u_int8_t    len;
-	u_int8_t    value[0];
+	u_int8_t    value[];
 } __packed;
 
 /*

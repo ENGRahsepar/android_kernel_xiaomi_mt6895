@@ -29,6 +29,8 @@
 #include "../mediatek/mediatek_v2/mtk_drm_graphics_base.h"
 #endif
 
+#include "../mediatek/mediatek_v2/mtk_corner_pattern/mtk_data_hw_roundedpattern.h"
+
 #include "../../../misc/mediatek/gate_ic/gate_i2c.h"
 
 /* enable this to check panel self -bist pattern */
@@ -40,14 +42,81 @@
 
 static char bl_tb0[] = { 0x51, 0xff };
 
+/*LCM_DEGREE default value*/
+#define PROBE_FROM_DTS 0
+
 //TO DO: You have to do that remove macro BYPASSI2C and solve build error
 //otherwise voltage will be unstable
 #define BYPASSI2C
+
+#define FHD_FRAME_WIDTH    (1080)
+#define FHD_HFP            (72)
+#define FHD_HSA            (16)
+#define FHD_HBP            (80)
+#define FHD_HTOTAL         (FHD_FRAME_WIDTH + FHD_HFP + FHD_HSA + FHD_HBP)
+#define FHD_FRAME_HEIGHT   (2400)
+#define FHD_VFP_120        (94)
+#define FHD_VFP_90         (927)
+#define FHD_VFP_60         (2620)
+#define FHD_VSA            (10)
+#define FHD_VBP            (10)
+#define FHD_VTOTAL_120     (FHD_FRAME_HEIGHT + FHD_VFP_120 + FHD_VSA + FHD_VBP)
+#define FHD_VTOTAL_90      (FHD_FRAME_HEIGHT + FHD_VFP_90 + FHD_VSA + FHD_VBP)
+#define FHD_VTOTAL_60      (FHD_FRAME_HEIGHT + FHD_VFP_60 + FHD_VSA + FHD_VBP)
+#define FHD_FRAME_TOTAL_120 (FHD_VTOTAL_120 * FHD_HTOTAL)
+#define FHD_FRAME_TOTAL_90  (FHD_VTOTAL_90 * FHD_HTOTAL)
+#define FHD_FRAME_TOTAL_60  (FHD_VTOTAL_60 * FHD_HTOTAL)
+#define FHD_VREFRESH_120   (120)
+#define FHD_VREFRESH_90    (90)
+#define FHD_VREFRESH_60    (60)
+#define FHD_CLK_120_X10    ((FHD_FRAME_TOTAL_120 * FHD_VREFRESH_120) / 100)
+#define FHD_CLK_90_X10     ((FHD_FRAME_TOTAL_90 * FHD_VREFRESH_90) / 100)
+#define FHD_CLK_60_X10     ((FHD_FRAME_TOTAL_60 * FHD_VREFRESH_60) / 100)
+#define FHD_CLK_120		   (((FHD_CLK_120_X10 % 10) != 0) ?             \
+			(FHD_CLK_120_X10 / 10 + 1) : (FHD_CLK_120_X10 / 10))
+#define FHD_CLK_90		   (((FHD_CLK_90_X10 % 10) != 0) ?             \
+				(FHD_CLK_90_X10 / 10 + 1) : (FHD_CLK_90_X10 / 10))
+#define FHD_CLK_60		   (((FHD_CLK_60_X10 % 10) != 0) ?             \
+				(FHD_CLK_60_X10 / 10 + 1) : (FHD_CLK_60_X10 / 10))
+
+#define HD_FRAME_WIDTH    (720)
+#define HD_HFP            (76)
+#define HD_HSA            (12)
+#define HD_HBP            (80)
+#define HD_HTOTAL         (HD_FRAME_WIDTH + HD_HFP + HD_HSA + HD_HBP)
+#define HD_FRAME_HEIGHT   (1600)
+#define HD_VFP_120        (94)
+#define HD_VFP_90         (927)
+#define HD_VFP_60         (2620)
+#define HD_VSA            (10)
+#define HD_VBP            (10)
+#define HD_VTOTAL_120     (HD_FRAME_HEIGHT + HD_VFP_120 + HD_VSA + HD_VBP)
+#define HD_VTOTAL_90      (HD_FRAME_HEIGHT + HD_VFP_90 + HD_VSA + HD_VBP)
+#define HD_VTOTAL_60      (HD_FRAME_HEIGHT + HD_VFP_60 + HD_VSA + HD_VBP)
+#define HD_FRAME_TOTAL_120 (HD_VTOTAL_120 * HD_HTOTAL)
+#define HD_FRAME_TOTAL_90  (HD_VTOTAL_90 * HD_HTOTAL)
+#define HD_FRAME_TOTAL_60  (HD_VTOTAL_60 * HD_HTOTAL)
+#define HD_VREFRESH_120   (120)
+#define HD_VREFRESH_90    (90)
+#define HD_VREFRESH_60    (60)
+#define HD_CLK_120_X10    ((HD_FRAME_TOTAL_120 * HD_VREFRESH_120) / 100)
+#define HD_CLK_90_X10     ((HD_FRAME_TOTAL_90 * HD_VREFRESH_90) / 100)
+#define HD_CLK_60_X10     ((HD_FRAME_TOTAL_60 * HD_VREFRESH_60) / 100)
+#define HD_CLK_120		   (((HD_CLK_120_X10 % 10) != 0) ?             \
+			(HD_CLK_120_X10 / 10 + 1) : (HD_CLK_120_X10 / 10))
+#define HD_CLK_90		   (((HD_CLK_90_X10 % 10) != 0) ?             \
+				(HD_CLK_90_X10 / 10 + 1) : (HD_CLK_90_X10 / 10))
+#define HD_CLK_60		   (((HD_CLK_60_X10 % 10) != 0) ?             \
+				(HD_CLK_60_X10 / 10 + 1) : (HD_CLK_60_X10 / 10))
+
+static enum RES_SWITCH_TYPE res_switch_type = RES_SWITCH_NO_USE;
+static int current_fps = 120;
 
 #ifndef BYPASSI2C
 /* i2c control start */
 #define LCM_I2C_ID_NAME "I2C_LCD_BIAS"
 static struct i2c_client *_lcm_i2c_client;
+
 
 /*****************************************************************************
  * Function Prototype
@@ -154,6 +223,8 @@ module_exit(_lcm_i2c_exit);
 /***********************************/
 #endif
 
+static int fake_mode;
+
 struct jdi {
 	struct device *dev;
 	struct drm_panel panel;
@@ -165,6 +236,7 @@ struct jdi {
 	bool enabled;
 
 	unsigned int gate_ic;
+	unsigned int lcm_degree;
 
 	int error;
 };
@@ -242,6 +314,499 @@ static void jdi_dcs_write(struct jdi *ctx, const void *data, size_t len)
 		ctx->error = ret;
 	}
 }
+
+struct LCD_setting_table {
+	unsigned char count;
+	unsigned char para_list[200];
+};
+
+static struct LCD_setting_table lcm_deinit_setting_vfp[] = {
+	{ 0x01, {MIPI_DCS_SET_DISPLAY_OFF} },
+	{ 0x00, {50} },
+	{ 0x01, {MIPI_DCS_ENTER_SLEEP_MODE} },
+	{ 0x00, {150} },
+};
+
+static struct LCD_setting_table lcm_init_setting[] = {
+	{ 0x02, {0XFF, 0X10} },
+	//REGR 0XFE,0X10
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0XB0, 0X00} },
+	//DSC ON && set PPS
+	{ 0x02, {0XC0, 0X03} },//JDI VESA
+	{ 0x11, {0XC1, 0X89, 0X28, 0X00, 0X08, 0X00, 0XAA,
+				0X02, 0X0E, 0X00, 0X2B, 0X00, 0X07, 0X0D, 0XB7, 0X0C, 0XB7} },
+	{ 0x03, {0XC2, 0X1B, 0XA0} },
+	{ 0x02, {0XE9, 0X01} },
+	{ 0x02, {0XFF, 0X20} },
+	//REGR 0XFE,0X20
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X01, 0X66} },
+	{ 0x02, {0X06, 0X40} },
+	{ 0x02, {0X07, 0X38} },
+	{ 0x02, {0X18, 0X66} },
+	{ 0x02, {0X1B, 0X01} },
+	{ 0x02, {0X2F, 0X83} },
+	{ 0x02, {0X69, 0X91} },
+	{ 0x02, {0X95, 0XD1} },
+	{ 0x02, {0X96, 0XD1} },
+	{ 0x02, {0XF2, 0X65} },
+	{ 0x02, {0XF3, 0X64} },
+	{ 0x02, {0XF4, 0X65} },
+	{ 0x02, {0XF5, 0X64} },
+	{ 0x02, {0XF6, 0X65} },
+	{ 0x02, {0XF7, 0X64} },
+	{ 0x02, {0XF8, 0X65} },
+	{ 0x02, {0XF9, 0X64} },
+
+	{ 0x02, {0x89, 0x15} },//VCOM
+	{ 0x02, {0x8A, 0x15} },//VCOM
+	{ 0x02, {0x8D, 0x15} },//VCOM
+	{ 0x02, {0x8E, 0x15} },//VCOM
+	{ 0x02, {0x8F, 0x15} },//VCOM
+	{ 0x02, {0x91, 0x15} },//VCOM
+
+	{ 0x02, {0XFF, 0X23} },
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X00, 0X80} },
+	{ 0x02, {0x04, 0x05} },
+	{ 0x02, {0x05, 0x2d} },
+	{ 0x02, {0x06, 0x01} },
+	{ 0x02, {0x07, 0x00} },
+	{ 0x02, {0x08, 0x01} },
+	{ 0x02, {0x09, 0x00} },
+	{ 0x02, {0x11, 0x01} },
+	{ 0x02, {0x12, 0x95} },
+	{ 0x02, {0x15, 0x68} },
+	{ 0x02, {0x16, 0x0B} },
+	{ 0x02, {0xA0, 0x00} },
+	{ 0x02, {0x30, 0xFF} },
+	{ 0x02, {0x31, 0xF0} },
+	{ 0x02, {0x32, 0xEB} },
+	{ 0x02, {0x33, 0xE5} },
+	{ 0x02, {0x34, 0xDD} },
+	{ 0x02, {0x35, 0xDA} },
+	{ 0x02, {0x36, 0xD5} },
+	{ 0x02, {0x37, 0xD0} },
+	{ 0x02, {0x38, 0xCE} },
+	{ 0x02, {0x39, 0xCD} },
+	{ 0x02, {0x3A, 0xCD} },
+	{ 0x02, {0x3B, 0xCD} },
+	{ 0x02, {0x3D, 0xCB} },
+	{ 0x02, {0x3F, 0xCB} },
+	{ 0x02, {0x40, 0xC6} },
+	{ 0x02, {0x41, 0xBF} },
+	{ 0x02, {0x45, 0xFF} },
+	{ 0x02, {0x46, 0xF0} },
+	{ 0x02, {0x47, 0xE8} },
+	{ 0x02, {0x48, 0xCE} },
+	{ 0x02, {0x49, 0xBC} },
+	{ 0x02, {0x4A, 0xB8} },
+	{ 0x02, {0x4B, 0xB5} },
+	{ 0x02, {0x4C, 0xB0} },
+	{ 0x02, {0x4D, 0xA8} },
+	{ 0x02, {0x4E, 0xA0} },
+	{ 0x02, {0x4F, 0x9B} },
+	{ 0x02, {0x50, 0x98} },
+	{ 0x02, {0x51, 0x98} },
+	{ 0x02, {0x52, 0x88} },
+	{ 0x02, {0x53, 0x80} },
+	{ 0x02, {0x54, 0x7F} },
+	{ 0x02, {0x58, 0xFF} },
+	{ 0x02, {0x59, 0xF6} },
+	{ 0x02, {0x5A, 0xED} },
+	{ 0x02, {0x5B, 0xE6} },
+	{ 0x02, {0x5C, 0xDF} },
+	{ 0x02, {0x5D, 0xD8} },
+	{ 0x02, {0x5E, 0xD3} },
+	{ 0x02, {0x5F, 0xCE} },
+	{ 0x02, {0x60, 0xC9} },
+	{ 0x02, {0x61, 0xC4} },
+	{ 0x02, {0x62, 0xC1} },
+	{ 0x02, {0x63, 0xBE} },
+	{ 0x02, {0x64, 0xBB} },
+	{ 0x02, {0x65, 0xB8} },
+	{ 0x02, {0x66, 0xB6} },
+	{ 0x02, {0x67, 0xB5} },
+	{ 0x02, {0XFF, 0X24} },
+	//REGR 0XFE,0X24
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X01, 0X0F} },
+	{ 0x02, {0X03, 0X0C} },
+	{ 0x02, {0X05, 0X1D} },
+	{ 0x02, {0X08, 0X2F} },
+	{ 0x02, {0X09, 0X2E} },
+	{ 0x02, {0X0A, 0X2D} },
+	{ 0x02, {0X0B, 0X2C} },
+	{ 0x02, {0X11, 0X17} },
+	{ 0x02, {0X12, 0X13} },
+	{ 0x02, {0X13, 0X15} },
+	{ 0x02, {0X15, 0X14} },
+	{ 0x02, {0X16, 0X16} },
+	{ 0x02, {0X17, 0X18} },
+	{ 0x02, {0X1B, 0X01} },
+	{ 0x02, {0X1D, 0X1D} },
+	{ 0x02, {0X20, 0X2F} },
+	{ 0x02, {0X21, 0X2E} },
+	{ 0x02, {0X22, 0X2D} },
+	{ 0x02, {0X23, 0X2C} },
+	{ 0x02, {0X29, 0X17} },
+	{ 0x02, {0X2A, 0X13} },
+	{ 0x02, {0X2B, 0X15} },
+	{ 0x02, {0X2F, 0X14} },
+	{ 0x02, {0X30, 0X16} },
+	{ 0x02, {0X31, 0X18} },
+	{ 0x02, {0X32, 0X04} },
+	{ 0x02, {0X34, 0X10} },
+	{ 0x02, {0X35, 0X1F} },
+	{ 0x02, {0X36, 0X1F} },
+	{ 0x02, {0X37, 0X20} },
+	{ 0x02, {0X4D, 0X19} },
+	{ 0x02, {0X4E, 0X45} },
+	{ 0x02, {0X4F, 0X45} },
+	{ 0x02, {0X53, 0X45} },
+	{ 0x02, {0X71, 0X30} },
+	{ 0x02, {0X79, 0X11} },
+	{ 0x02, {0X7A, 0X82} },
+	{ 0x02, {0X7B, 0X94} },
+	{ 0x02, {0X7D, 0X04} },
+	{ 0x02, {0X80, 0X04} },
+	{ 0x02, {0X81, 0X04} },
+	{ 0x02, {0X82, 0X13} },
+	{ 0x02, {0X84, 0X31} },
+	{ 0x02, {0X85, 0X00} },
+	{ 0x02, {0X86, 0X00} },
+	{ 0x02, {0X87, 0X00} },
+	{ 0x02, {0X90, 0X13} },
+	{ 0x02, {0X92, 0X31} },
+	{ 0x02, {0X93, 0X00} },
+	{ 0x02, {0X94, 0X00} },
+	{ 0x02, {0X95, 0X00} },
+	{ 0x02, {0X9C, 0XF4} },
+	{ 0x02, {0X9D, 0X01} },
+	{ 0x02, {0XA0, 0X14} },
+	{ 0x02, {0XA2, 0X14} },
+	{ 0x02, {0XA3, 0X02} },
+	{ 0x02, {0XA4, 0X04} },
+	{ 0x02, {0XA5, 0X04} },
+	{ 0x02, {0XC6, 0XC0} },
+	{ 0x02, {0XC9, 0X00} },
+	{ 0x02, {0XD9, 0X80} },
+	{ 0x02, {0XE9, 0X02} },
+
+	{ 0x02, {0XFF, 0X25} },
+	//REGR 0XFE,0X25
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X18, 0X22} },
+	{ 0x02, {0X19, 0XE4} },
+	{ 0x02, {0X21, 0X40} },
+	{ 0x02, {0X66, 0XD8} },
+	{ 0x02, {0X68, 0X50} },
+	{ 0x02, {0X69, 0X10} },
+	{ 0x02, {0X6B, 0X00} },
+	{ 0x02, {0X6D, 0X0D} },
+	{ 0x02, {0X6E, 0X48} },
+	{ 0x02, {0X72, 0X41} },
+	{ 0x02, {0X73, 0X4A} },
+	{ 0x02, {0X74, 0XD0} },
+	{ 0x02, {0X77, 0X62} },
+	{ 0x02, {0X79, 0X7F} },
+	{ 0x02, {0X7D, 0X40} },
+	{ 0x02, {0X7E, 0X1D} },
+	{ 0x02, {0X7F, 0X00} },
+	{ 0x02, {0X80, 0X04} },
+	{ 0x02, {0X84, 0X0D} },
+	{ 0x02, {0XCF, 0X80} },
+	{ 0x02, {0XD6, 0X80} },
+	{ 0x02, {0XD7, 0X80} },
+	{ 0x02, {0XEF, 0X20} },
+	{ 0x02, {0XF0, 0X84} },
+
+	{ 0x02, {0XFF, 0X26} },
+	//REGR 0XFE,0X26
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X15, 0X04} },
+	{ 0x02, {0X81, 0X16} },
+	{ 0x02, {0X83, 0X02} },
+	{ 0x02, {0X84, 0X03} },
+	{ 0x02, {0X85, 0X01} },
+	{ 0x02, {0X86, 0X03} },
+	{ 0x02, {0X87, 0X01} },
+	{ 0x02, {0X88, 0X00} },
+	{ 0x02, {0X8A, 0X1A} },
+	{ 0x02, {0X8B, 0X11} },
+	{ 0x02, {0X8C, 0X24} },
+	{ 0x02, {0X8E, 0X42} },
+	{ 0x02, {0X8F, 0X11} },
+	{ 0x02, {0X90, 0X11} },
+	{ 0x02, {0X91, 0X11} },
+	{ 0x02, {0X9A, 0X81} },
+	{ 0x02, {0X9B, 0X03} },
+	{ 0x02, {0X9C, 0X00} },
+	{ 0x02, {0X9D, 0X00} },
+	{ 0x02, {0X9E, 0X00} },
+
+	{ 0x02, {0XFF, 0X27} },
+	//REGR 0XFE,0X27
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X01, 0X60} },
+	{ 0x02, {0X20, 0X81} },
+	{ 0x02, {0X21, 0XE7} },
+	{ 0x02, {0X25, 0X82} },
+	{ 0x02, {0X26, 0X1F} },
+	{ 0x02, {0X6E, 0X00} },
+	{ 0x02, {0X6F, 0X00} },
+	{ 0x02, {0X70, 0X00} },
+	{ 0x02, {0X71, 0X00} },
+	{ 0x02, {0X72, 0X00} },
+	{ 0x02, {0X75, 0X00} },
+	{ 0x02, {0X76, 0X00} },
+	{ 0x02, {0X77, 0X00} },
+	{ 0x02, {0X7D, 0X09} },
+	{ 0x02, {0X7E, 0X5F} },
+	{ 0x02, {0X80, 0X23} },
+	{ 0x02, {0X82, 0X09} },
+	{ 0x02, {0X83, 0X5F} },
+	{ 0x02, {0X88, 0X01} },
+	{ 0x02, {0X89, 0X10} },
+	{ 0x02, {0XA5, 0X10} },
+	{ 0x02, {0XA6, 0X23} },
+	{ 0x02, {0XA7, 0X01} },
+	{ 0x02, {0XB6, 0X40} },
+	{ 0x02, {0XE3, 0X02} },
+	{ 0x02, {0XE4, 0XDA} },
+	{ 0x02, {0XE5, 0X01} },
+	{ 0x02, {0XE6, 0X6D} },
+	{ 0x02, {0XE9, 0X03} },
+	{ 0x02, {0XEA, 0X2F} },
+	{ 0x02, {0XEB, 0X01} },
+	{ 0x02, {0XEC, 0X98} },
+
+	{ 0x02, {0XFF, 0X2A} },
+	//REGR 0XFE,0X2A
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X00, 0X91} },
+	{ 0x02, {0X03, 0X20} },
+	{ 0x02, {0X07, 0X52} },
+	{ 0x02, {0X0A, 0X70} },
+	{ 0x02, {0X0D, 0X40} },
+	{ 0x02, {0X0E, 0X02} },
+	{ 0x02, {0X11, 0XF0} },
+	{ 0x02, {0X15, 0X0E} },
+	{ 0x02, {0X16, 0XB6} },
+	{ 0x02, {0X19, 0X0E} },
+	{ 0x02, {0X1A, 0X8A} },
+	{ 0x02, {0X1B, 0X14} },
+	{ 0x02, {0X1D, 0X36} },
+	{ 0x02, {0X1E, 0X4F} },
+	{ 0x02, {0X1F, 0X4F} },
+	{ 0x02, {0X20, 0X4F} },
+	{ 0x02, {0X28, 0XEC} },
+	{ 0x02, {0X29, 0X0C} },
+	{ 0x02, {0X2A, 0X05} },
+	{ 0x02, {0X2D, 0X06} },
+	{ 0x02, {0X2F, 0X02} },
+	{ 0x02, {0X30, 0X4A} },
+	{ 0x02, {0X33, 0X0E} },
+	{ 0x02, {0X34, 0XEE} },
+	{ 0x02, {0X35, 0X30} },
+	{ 0x02, {0X36, 0X06} },
+	{ 0x02, {0X37, 0XE9} },
+	{ 0x02, {0X38, 0X34} },
+	{ 0x02, {0X39, 0X02} },
+	{ 0x02, {0X3A, 0X4A} },
+	{ 0x02, {0X46, 0X40} },
+	{ 0x02, {0X47, 0X02} },
+	{ 0x02, {0X4A, 0XF0} },
+	{ 0x02, {0X4E, 0X0E} },
+	{ 0x02, {0X4F, 0X9B} },
+	{ 0x02, {0X52, 0X0E} },
+	{ 0x02, {0X53, 0X6F} },
+	{ 0x02, {0X54, 0X14} },
+	{ 0x02, {0X56, 0X36} },
+	{ 0x02, {0X57, 0X7E} },
+	{ 0x02, {0X58, 0X7E} },
+	{ 0x02, {0X59, 0X7E} },
+	{ 0x02, {0X60, 0X80} },
+	{ 0x02, {0X61, 0XC7} },
+	{ 0x02, {0X62, 0X03} },
+	{ 0x02, {0X63, 0XF3} },
+	{ 0x02, {0X64, 0X03} },
+	{ 0x02, {0X65, 0X05} },
+	{ 0x02, {0X66, 0X01} },
+	{ 0x02, {0X67, 0X04} },
+	{ 0x02, {0X68, 0X8A} },
+	{ 0x02, {0X6A, 0X0F} },
+	{ 0x02, {0X6B, 0XC9} },
+	{ 0x02, {0X6C, 0X20} },
+	{ 0x02, {0X6D, 0XE3} },
+	{ 0x02, {0X6E, 0XC6} },
+	{ 0x02, {0X6F, 0X22} },
+	{ 0x02, {0X70, 0XE1} },
+	{ 0x02, {0X71, 0X04} },
+	{ 0x02, {0X7A, 0X07} },
+	{ 0x02, {0X7B, 0X40} },
+	{ 0x02, {0X7D, 0X01} },
+	{ 0x02, {0X7F, 0X2C} },
+	{ 0x02, {0X83, 0X0F} },
+	{ 0x02, {0X84, 0X12} },
+	{ 0x02, {0X87, 0X0E} },
+	{ 0x02, {0X88, 0XE6} },
+	{ 0x02, {0X89, 0X14} },
+	{ 0x02, {0X8B, 0X36} },
+	{ 0x02, {0X8C, 0X3A} },
+	{ 0x02, {0X8D, 0X3C} },
+	{ 0x02, {0X8E, 0X3A} },
+	{ 0x02, {0X95, 0X80} },
+	{ 0x02, {0X96, 0XFD} },
+	{ 0x02, {0X97, 0X14} },
+	{ 0x02, {0X98, 0X32} },
+	{ 0x02, {0X99, 0X01} },
+	{ 0x02, {0X9A, 0X08} },
+	{ 0x02, {0X9B, 0X02} },
+	{ 0x02, {0X9C, 0X4C} },
+	{ 0x02, {0X9D, 0XB1} },
+	{ 0x02, {0X9F, 0X75} },
+	{ 0x02, {0XA0, 0XFF} },
+	{ 0x02, {0XA2, 0X42} },
+	{ 0x02, {0XA3, 0X6F} },
+	{ 0x02, {0XA4, 0XF9} },
+	{ 0x02, {0XA5, 0X47} },
+	{ 0x02, {0XA6, 0X6A} },
+	{ 0x02, {0XA7, 0X4C} },
+
+	{ 0x02, {0XFF, 0X2C} },
+	//REGR 0XFE,0X2C
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X00, 0X02} },
+	{ 0x02, {0X01, 0X02} },
+	{ 0x02, {0X02, 0X02} },
+	{ 0x02, {0X03, 0X16} },
+	{ 0x02, {0X04, 0X16} },
+	{ 0x02, {0X05, 0X16} },
+	{ 0x02, {0X0D, 0X1F} },
+	{ 0x02, {0X0E, 0X1F} },
+	{ 0x02, {0X16, 0X1B} },
+	{ 0x02, {0X17, 0X4B} },
+	{ 0x02, {0X18, 0X4B} },
+	{ 0x02, {0X19, 0X4B} },
+	{ 0x02, {0X2A, 0X03} },
+	{ 0x02, {0X4D, 0X16} },
+	{ 0x02, {0X4E, 0X03} },
+	{ 0x02, {0X4F, 0X2E} },
+	{ 0x02, {0X53, 0X02} },
+	{ 0x02, {0X54, 0X02} },
+	{ 0x02, {0X55, 0X02} },
+	{ 0x02, {0X56, 0X0E} },
+	{ 0x02, {0X58, 0X0E} },
+	{ 0x02, {0X59, 0X0E} },
+	{ 0x02, {0X61, 0X1F} },
+	{ 0x02, {0X62, 0X1F} },
+	{ 0x02, {0X6A, 0X14} },
+	{ 0x02, {0X6B, 0X34} },
+	{ 0x02, {0X6C, 0X34} },
+	{ 0x02, {0X6D, 0X34} },
+	{ 0x02, {0X7E, 0X03} },
+	{ 0x02, {0X9D, 0X0F} },
+	{ 0x02, {0X9E, 0X03} },
+	{ 0x02, {0X9F, 0X00} },
+
+	{ 0x02, {0XFF, 0X20} },
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x11, {0XB0, 0x00, 0x00, 0x00, 0x1F, 0x00, 0x49, 0x00, 0x6B, 0x00,
+		0x85, 0x00, 0x9C, 0x00, 0xB1, 0x00, 0xC4} },
+	{ 0x11, {0XB1, 0x00, 0xD1, 0x01, 0x07, 0x01, 0x30, 0x01, 0x6E, 0x01,
+		0x9E, 0x01, 0xE5, 0x02, 0x1E, 0x02, 0x1F} },
+	{ 0x11, {0XB2, 0x02, 0x56, 0x02, 0x96, 0x02, 0xBF, 0x02, 0xF4, 0x03,
+		0x16, 0x03, 0x41, 0x03, 0x51, 0x03, 0x5F} },
+	{ 0xF, {0XB3, 0x03, 0x6E, 0x03, 0x82, 0x03, 0x98, 0x03, 0xAC, 0x03,
+		0xCC, 0x03, 0xD8, 0x00, 0x00} },
+	{ 0x11, {0XB4, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x49, 0x00, 0x69, 0x00,
+		0x84, 0x00, 0x9B, 0x00, 0xAF, 0x00, 0xC1} },
+	{ 0x11, {0XB5, 0x00, 0xD2, 0x01, 0x07, 0x01, 0x30, 0x01, 0x6E, 0x01,
+		0x9D, 0x01, 0xE5, 0x02, 0x1F, 0x02, 0x20} },
+	{ 0x11, {0XB6, 0x02, 0x57, 0x02, 0x96, 0x02, 0xBF, 0x02, 0xF3, 0x03,
+		0x16, 0x03, 0x3F, 0x03, 0x4F, 0x03, 0x5D} },
+	{ 0xF, {0XB7, 0x03, 0x6D, 0x03, 0x81, 0x03, 0x98, 0x03, 0xAC, 0x03,
+		0xCC, 0x03, 0xD8, 0x00, 0x00} },
+	{ 0x11, {0XB8, 0x00, 0x00, 0x00, 0x20, 0x00, 0x48, 0x00, 0x6A, 0x00,
+		0x86, 0x00, 0x9F, 0x00, 0xB5, 0x00, 0xC6} },
+	{ 0x11, {0XB9, 0x00, 0xD8, 0x01, 0x0D, 0x01, 0x36, 0x01, 0x73, 0x01,
+		0xA1, 0x01, 0xE8, 0x02, 0x21, 0x02, 0x22} },
+	{ 0x11, {0XBA, 0x02, 0x58, 0x02, 0x98, 0x02, 0xC1, 0x02, 0xF7, 0x03,
+		0x1B, 0x03, 0x41, 0x03, 0x54, 0x03, 0x66} },
+	{ 0xF, {0XBB, 0x03, 0x6E, 0x03, 0x82, 0x03, 0x98, 0x03, 0xAC, 0x03,
+		0xD0, 0x03, 0xD8, 0x00, 0x00} },
+
+	{ 0x02, {0XFF, 0X21} },
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x11, {0XB0, 0x00, 0x00, 0x00, 0x1F, 0x00, 0x49, 0x00, 0x6B, 0x00,
+		0x85, 0x00, 0x9C, 0x00, 0xB1, 0x00, 0xC4} },
+	{ 0x11, {0XB1, 0x00, 0xD1, 0x01, 0x07, 0x01, 0x30, 0x01, 0x6E, 0x01,
+		0x9E, 0x01, 0xE5, 0x02, 0x1E, 0x02, 0x1F} },
+	{ 0x11, {0XB2, 0x02, 0x56, 0x02, 0x96, 0x02, 0xBF, 0x02, 0xF4, 0x03,
+		0x16, 0x03, 0x41, 0x03, 0x51, 0x03, 0x5F} },
+	{ 0xF, {0XB3, 0x03, 0x6E, 0x03, 0x82, 0x03, 0x98, 0x03, 0xAC, 0x03,
+		0xCC, 0x03, 0xD8, 0x00, 0x00} },
+	{ 0x11, {0XB4, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x49, 0x00, 0x69, 0x00,
+		0x84, 0x00, 0x9B, 0x00, 0xAF, 0x00, 0xC1} },
+	{ 0x11, {0XB5, 0x00, 0xD2, 0x01, 0x07, 0x01, 0x30, 0x01, 0x6E, 0x01,
+		0x9D, 0x01, 0xE5, 0x02, 0x1F, 0x02, 0x20} },
+	{ 0x11, {0XB6, 0x02, 0x57, 0x02, 0x96, 0x02, 0xBF, 0x02, 0xF3, 0x03,
+		0x16, 0x03, 0x3F, 0x03, 0x4F, 0x03, 0x5D} },
+	{ 0xF, {0XB7, 0x03, 0x6D, 0x03, 0x81, 0x03, 0x98, 0x03, 0xAC, 0x03,
+		0xCC, 0x03, 0xD8, 0x00, 0x00} },
+	{ 0x11, {0XB8, 0x00, 0x00, 0x00, 0x20, 0x00, 0x48, 0x00, 0x6A, 0x00,
+		0x86, 0x00, 0x9F, 0x00, 0xB5, 0x00, 0xC6} },
+	{ 0x11, {0XB9, 0x00, 0xD8, 0x01, 0x0D, 0x01, 0x36, 0x01, 0x73, 0x01,
+		0xA1, 0x01, 0xE8, 0x02, 0x21, 0x02, 0x22} },
+	{ 0x11, {0XBA, 0x02, 0x58, 0x02, 0x98, 0x02, 0xC1, 0x02, 0xF7, 0x03,
+		0x1B, 0x03, 0x41, 0x03, 0x54, 0x03, 0x66} },
+	{ 0xF, {0XBB, 0x03, 0x6E, 0x03, 0x82, 0x03, 0x98, 0x03, 0xAC, 0x03,
+		0xD0, 0x03, 0xD8, 0x00, 0x00} },
+	{ 0x02, {0XFF, 0X2B} },
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0XB7, 0X06} },
+	{ 0x02, {0XB8, 0X03} },
+	{ 0x02, {0XC0, 0X03} },
+
+	{ 0x02, {0XFF, 0XE0} },
+	//REGR 0XFE,0XE0
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X35, 0X82} },
+
+	{ 0x02, {0XFF, 0XF0} },
+	//REGR 0XFE,0XF0
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X5A, 0X00} },
+	{ 0x02, {0X1C, 0X01} },
+	{ 0x02, {0X33, 0X01} },
+
+	{ 0x02, {0XFF, 0XD0} },
+	//REGR 0XFE,0XD0
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X53, 0X22} },
+	{ 0x02, {0X54, 0X02} },
+
+	{ 0x02, {0XFF, 0XC0} },
+	//CCMON
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X9C, 0X11} },
+	{ 0x02, {0X9D, 0X11} },
+	//CCMOFF
+	//CCMRUN
+	{ 0x02, {0XFF, 0X10} },
+	{ 0x02, {0XFB, 0X01} },
+	{ 0x02, {0X35, 0X01} },//TE Enable
+	{ 0x02, {0X51, 0XFF} },//Write_Display_Brightness
+	{ 0x02, {0X53, 0X0C} },//Write_CTRL_Display
+	{ 0x02, {0X55, 0X00} },//Write CABC
+
+	{ 0x01, {0x11} },
+	{ 0x01, {0x29} },
+
+	//jdi_dcs_write_seq(ctx, bl_tb0[0], bl_tb0[1]} }, no_need? hc1
+};
 
 static void jdi_panel_init(struct jdi *ctx)
 {
@@ -760,16 +1325,10 @@ static int jdi_unprepare(struct drm_panel *panel)
 	if (!ctx->prepared)
 		return 0;
 
-	jdi_dcs_write_seq_static(ctx, MIPI_DCS_SET_DISPLAY_OFF);
-	msleep(50);
-	jdi_dcs_write_seq_static(ctx, MIPI_DCS_ENTER_SLEEP_MODE);
-	msleep(150);
+	ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
+	gpiod_set_value(ctx->reset_gpio, 0);
+	devm_gpiod_put(ctx->dev, ctx->reset_gpio);
 
-	/*
-	 * ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
-	 * gpiod_set_value(ctx->reset_gpio, 0);
-	 * devm_gpiod_put(ctx->dev, ctx->reset_gpio);
-	 */
 	if (ctx->gate_ic == 0) {
 		ctx->bias_neg =
 			devm_gpiod_get_index(ctx->dev, "bias", 1, GPIOD_OUT_HIGH);
@@ -782,10 +1341,13 @@ static int jdi_unprepare(struct drm_panel *panel)
 			devm_gpiod_get_index(ctx->dev, "bias", 0, GPIOD_OUT_HIGH);
 		gpiod_set_value(ctx->bias_pos, 0);
 		devm_gpiod_put(ctx->dev, ctx->bias_pos);
-	} else if (ctx->gate_ic == 4831) {
+	}
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	else if (ctx->gate_ic == 4831) {
 		_gate_ic_i2c_panel_bias_enable(0);
 		_gate_ic_Power_off();
 	}
+#endif
 	ctx->error = 0;
 	ctx->prepared = false;
 
@@ -821,21 +1383,26 @@ static int jdi_prepare(struct drm_panel *panel)
 			devm_gpiod_get_index(ctx->dev, "bias", 1, GPIOD_OUT_HIGH);
 		gpiod_set_value(ctx->bias_neg, 1);
 		devm_gpiod_put(ctx->dev, ctx->bias_neg);
-	} else if (ctx->gate_ic == 4831) {
+	}
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	else if (ctx->gate_ic == 4831) {
 		_gate_ic_Power_on();
 		_gate_ic_i2c_panel_bias_enable(1);
 	}
+#endif
 #ifndef BYPASSI2C
 	_lcm_i2c_write_bytes(0x0, 0xf);
 	_lcm_i2c_write_bytes(0x1, 0xf);
 #endif
-	jdi_panel_init(ctx);
+
+	//jdi_panel_init(ctx);
 
 	ret = ctx->error;
 	if (ret < 0)
 		jdi_unprepare(panel);
 
-	ctx->prepared = true;
+	//ctx->prepared = true;
+
 #ifdef PANEL_SUPPORT_READBACK
 	jdi_panel_get_data(ctx);
 #endif
@@ -902,12 +1469,85 @@ static const struct drm_display_mode performance_mode_120hz = {
 	.vtotal = 2400 + 60 + 10 + 10,//VBP
 };
 
+static const struct drm_display_mode hd_mode_60 = {
+	.clock = HD_CLK_60,
+	.hdisplay = HD_FRAME_WIDTH,
+	.hsync_start = HD_FRAME_WIDTH + HD_HFP,
+	.hsync_end = HD_FRAME_WIDTH + HD_HFP + HD_HSA,
+	.htotal = HD_FRAME_WIDTH + HD_HFP + HD_HSA + HD_HBP,
+	.vdisplay = HD_FRAME_HEIGHT,
+	.vsync_start = HD_FRAME_HEIGHT + HD_VFP_60,
+	.vsync_end = HD_FRAME_HEIGHT + HD_VFP_60 + HD_VSA,
+	.vtotal = HD_FRAME_HEIGHT + HD_VFP_60 + HD_VSA + HD_VBP,
+};
+
+static const struct drm_display_mode hd_mode_90 = {
+	.clock = HD_CLK_90,
+	.hdisplay = HD_FRAME_WIDTH,
+	.hsync_start = HD_FRAME_WIDTH + HD_HFP,
+	.hsync_end = HD_FRAME_WIDTH + HD_HFP + HD_HSA,
+	.htotal = HD_FRAME_WIDTH + HD_HFP + HD_HSA + HD_HBP,
+	.vdisplay = HD_FRAME_HEIGHT,
+	.vsync_start = HD_FRAME_HEIGHT + HD_VFP_90,
+	.vsync_end = HD_FRAME_HEIGHT + HD_VFP_90 + HD_VSA,
+	.vtotal = HD_FRAME_HEIGHT + HD_VFP_90 + HD_VSA + HD_VBP,
+};
+
+static const struct drm_display_mode hd_mode_120 = {
+	.clock = HD_CLK_120,
+	.hdisplay = HD_FRAME_WIDTH,
+	.hsync_start = HD_FRAME_WIDTH + HD_HFP,
+	.hsync_end = HD_FRAME_WIDTH + HD_HFP + HD_HSA,
+	.htotal = HD_FRAME_WIDTH + HD_HFP + HD_HSA + HD_HBP,
+	.vdisplay = HD_FRAME_HEIGHT,
+	.vsync_start = HD_FRAME_HEIGHT + HD_VFP_120,
+	.vsync_end = HD_FRAME_HEIGHT + HD_VFP_120 + HD_VSA,
+	.vtotal = HD_FRAME_HEIGHT + HD_VFP_120 + HD_VSA + HD_VBP,
+};
+
+static const struct drm_display_mode performance_mode_30hz = {
+	.clock = 185253,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 76,//HFP
+	.hsync_end = 1080 + 76 + 12,//HSA
+	.htotal = 1080 + 76 + 12 + 80,//HBP
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 2528,//VFP
+	.vsync_end = 2400 + 2528 + 10,//VSA
+	.vtotal = 2400 + 2528 + 10 + 10,//VBP
+};
+
+static const struct drm_display_mode performance_mode_24hz = {
+	.clock = 74101,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 76,//HFP
+	.hsync_end = 1080 + 76 + 12,//HSA
+	.htotal = 1080 + 76 + 12 + 80,//HBP
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 60,//VFP
+	.vsync_end = 2400 + 60 + 10,//VSA
+	.vtotal = 2400 + 60 + 10 + 10,//VBP
+};
+
+static const struct drm_display_mode performance_mode_10hz = {
+	.clock = 61751,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 76,//HFP
+	.hsync_end = 1080 + 76 + 12,//HSA
+	.htotal = 1080 + 76 + 12 + 80,//HBP
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 2528,//VFP
+	.vsync_end = 2400 + 2528 + 10,//VSA
+	.vtotal = 2400 + 2528 + 10 + 10,//VBP
+};
+
 #if defined(CONFIG_MTK_PANEL_EXT)
 static struct mtk_panel_params ext_params = {
 	.pll_clk = 551,
 	.vfp_low_power = 4180,
 	.cust_esd_check = 1,
 	.esd_check_enable = 1,
+	.lcm_degree = PROBE_FROM_DTS,
 	.lcm_esd_check_table[0] = {
 		.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
 	},
@@ -926,6 +1566,7 @@ static struct mtk_panel_params ext_params = {
 	.lane_swap[1][MIPITX_PHY_LANE_CK] = MIPITX_PHY_LANE_CK,
 	.lane_swap[1][MIPITX_PHY_LANE_RX] = MIPITX_PHY_LANE_0,
 	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
+	.dsc_param_load_mode = 0, //0: default flow; 1: key param only; 2: full control
 	.dsc_params = {
 		.enable = 1,
 		.ver = 17,
@@ -962,10 +1603,10 @@ static struct mtk_panel_params ext_params = {
 		.rc_tgt_offset_lo = 3,
 		},
 	.data_rate = 1102,
-	.lfr_enable = 0,
+	.lfr_enable = 1,
 	.lfr_minimum_fps = 60,
 	.dyn_fps = {
-		.switch_en = 1,
+		.switch_en = 0,
 		.vact_timing_fps = 120,
 		.dfps_cmd_table[0] = {0, 2, {0xFF, 0x25} },
 		.dfps_cmd_table[1] = {0, 2, {0xFB, 0x01} },
@@ -982,6 +1623,9 @@ static struct mtk_panel_params ext_params = {
 		.hfp = 76,
 		.vfp = 2575,
 	},
+	.corner_pattern_height = ROUND_CORNER_H_TOP,
+	.corner_pattern_tp_size = sizeof(top_rc_pattern),
+	.corner_pattern_lt_addr = (void *)top_rc_pattern,
 };
 
 static struct mtk_panel_params ext_params_90hz = {
@@ -989,6 +1633,7 @@ static struct mtk_panel_params ext_params_90hz = {
 	.vfp_low_power = 2528,
 	.cust_esd_check = 1,
 	.esd_check_enable = 1,
+	.lcm_degree = PROBE_FROM_DTS,
 	.lcm_esd_check_table[0] = {
 		.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
 	},
@@ -1007,6 +1652,7 @@ static struct mtk_panel_params ext_params_90hz = {
 	.lane_swap[1][MIPITX_PHY_LANE_CK] = MIPITX_PHY_LANE_CK,
 	.lane_swap[1][MIPITX_PHY_LANE_RX] = MIPITX_PHY_LANE_0,
 	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
+	.dsc_param_load_mode = 0, //0: default flow; 1: key param only; 2: full control
 	.dsc_params = {
 		.enable = 1,
 		.ver = 17,
@@ -1043,10 +1689,10 @@ static struct mtk_panel_params ext_params_90hz = {
 		.rc_tgt_offset_lo = 3,
 		},
 	.data_rate = 1102,
-	.lfr_enable = 0,
+	.lfr_enable = 1,
 	.lfr_minimum_fps = 60,
 	.dyn_fps = {
-		.switch_en = 1,
+		.switch_en = 0,
 		.vact_timing_fps = 120,
 		.dfps_cmd_table[0] = {0, 2, {0xFF, 0x25} },
 		.dfps_cmd_table[1] = {0, 2, {0xFB, 0x01} },
@@ -1063,6 +1709,9 @@ static struct mtk_panel_params ext_params_90hz = {
 		.hfp = 76,
 		.vfp = 905,
 	},
+	.corner_pattern_height = ROUND_CORNER_H_TOP,
+	.corner_pattern_tp_size = sizeof(top_rc_pattern),
+	.corner_pattern_lt_addr = (void *)top_rc_pattern,
 };
 
 static struct mtk_panel_params ext_params_120hz = {
@@ -1070,6 +1719,7 @@ static struct mtk_panel_params ext_params_120hz = {
 	.vfp_low_power = 2528,
 	.cust_esd_check = 1,
 	.esd_check_enable = 1,
+	.lcm_degree = PROBE_FROM_DTS,
 	.lcm_esd_check_table[0] = {
 		.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
 	},
@@ -1088,6 +1738,7 @@ static struct mtk_panel_params ext_params_120hz = {
 	.lane_swap[1][MIPITX_PHY_LANE_CK] = MIPITX_PHY_LANE_CK,
 	.lane_swap[1][MIPITX_PHY_LANE_RX] = MIPITX_PHY_LANE_0,
 	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
+	.dsc_param_load_mode = 0, //0: default flow; 1: key param only; 2: full control
 	.dsc_params = {
 		.enable = 1,
 		.ver = 17,
@@ -1124,10 +1775,10 @@ static struct mtk_panel_params ext_params_120hz = {
 		.rc_tgt_offset_lo = 3,
 		},
 	.data_rate = 1102,
-	.lfr_enable = 0,
+	.lfr_enable = 1,
 	.lfr_minimum_fps = 60,
 	.dyn_fps = {
-		.switch_en = 1,
+		.switch_en = 0,
 		.vact_timing_fps = 120,
 		.dfps_cmd_table[0] = {0, 2, {0xFF, 0x25} },
 		.dfps_cmd_table[1] = {0, 2, {0xFB, 0x01} },
@@ -1144,6 +1795,9 @@ static struct mtk_panel_params ext_params_120hz = {
 		.hfp = 76,
 		.vfp = 82,
 	},
+	.corner_pattern_height = ROUND_CORNER_H_TOP,
+	.corner_pattern_tp_size = sizeof(top_rc_pattern),
+	.corner_pattern_lt_addr = (void *)top_rc_pattern,
 };
 
 static int panel_ata_check(struct drm_panel *panel)
@@ -1168,7 +1822,7 @@ static int jdi_setbacklight_cmdq(void *dsi, dcs_write_gce cb, void *handle,
 	return 0;
 }
 
-struct drm_display_mode *get_mode_by_id_hfp(struct drm_connector *connector,
+struct drm_display_mode *get_mode_by_id(struct drm_connector *connector,
 	unsigned int mode)
 {
 	struct drm_display_mode *m;
@@ -1181,23 +1835,84 @@ struct drm_display_mode *get_mode_by_id_hfp(struct drm_connector *connector,
 	}
 	return NULL;
 }
+
 static int mtk_panel_ext_param_set(struct drm_panel *panel,
 			struct drm_connector *connector, unsigned int mode)
 {
 	struct mtk_panel_ext *ext = find_panel_ext(panel);
 	int ret = 0;
-	struct drm_display_mode *m = get_mode_by_id_hfp(connector, mode);
+	int dst_fps = 0;
+	struct drm_display_mode *m = get_mode_by_id(connector, mode);
 
-	if (drm_mode_vrefresh(m) == 60)
+	dst_fps = m ? drm_mode_vrefresh(m) : -EINVAL;
+
+	if (dst_fps == 60) {
+		ext_params.skip_vblank = 0;
 		ext->params = &ext_params;
-	else if (drm_mode_vrefresh(m) == 90)
+	} else if (dst_fps == 90)
 		ext->params = &ext_params_90hz;
-	else if (drm_mode_vrefresh(m) == 120)
+	else if (dst_fps == 120) {
+		ext_params_120hz.skip_vblank = 0;
 		ext->params = &ext_params_120hz;
+	} else if (dst_fps == 30) {
+		ext_params.skip_vblank = 2;
+		ext->params = &ext_params;
+	} else if (dst_fps == 24) {
+		ext_params_120hz.skip_vblank = 5;
+		ext->params = &ext_params_120hz;
+	} else if (dst_fps == 10) {
+		ext_params.skip_vblank = 6;
+		ext->params = &ext_params;
+	} else {
+		pr_err("%s, dst_fps %d\n", __func__, dst_fps);
+		ret = -EINVAL;
+	}
+
+	if (!ret)
+		current_fps = drm_mode_vrefresh(m);
+
+	return ret;
+}
+
+static int mtk_panel_ext_param_get(struct drm_panel *panel,
+	struct drm_connector *connector,
+	struct mtk_panel_params **ext_param,
+	unsigned int mode)
+{
+	int ret = 0;
+	struct drm_display_mode *m = get_mode_by_id(connector, mode);
+
+	if (drm_mode_vrefresh(m) == 120)
+		*ext_param = &ext_params_120hz;
+	else if (drm_mode_vrefresh(m) == 90)
+		*ext_param = &ext_params_90hz;
+	else if (drm_mode_vrefresh(m) == 60)
+		*ext_param = &ext_params;
+	else if (drm_mode_vrefresh(m) == 30)
+		*ext_param = &ext_params;
+	else if (drm_mode_vrefresh(m) == 24)
+		*ext_param = &ext_params;
+	else if (drm_mode_vrefresh(m) == 10)
+		*ext_param = &ext_params;
 	else
 		ret = 1;
 
+	if (!ret)
+		current_fps = drm_mode_vrefresh(m);
+
 	return ret;
+}
+
+enum RES_SWITCH_TYPE mtk_get_res_switch_type(void)
+{
+	pr_info("res_switch_type: %d\n", res_switch_type);
+	return res_switch_type;
+}
+
+#define REAL_MODE_NUM           (3)
+int mtk_scaling_mode_mapping(int mode_idx)
+{
+	return (mode_idx % REAL_MODE_NUM);
 }
 
 static void mode_switch_to_120(struct drm_panel *panel)
@@ -1247,18 +1962,23 @@ static int mode_switch(struct drm_panel *panel,
 		unsigned int dst_mode, enum MTK_PANEL_MODE_SWITCH_STAGE stage)
 {
 	int ret = 0;
-	struct drm_display_mode *m = get_mode_by_id_hfp(connector, dst_mode);
+	int dst_fps = 0;
+	struct drm_display_mode *m = get_mode_by_id(connector, dst_mode);
 
 	pr_info("%s cur_mode = %d dst_mode %d\n", __func__, cur_mode, dst_mode);
 
-	if (drm_mode_vrefresh(m) == 60) { /* 60 switch to 120 */
+	dst_fps = m ? drm_mode_vrefresh(m) : -EINVAL;
+
+	if (dst_fps == 60) { /* 60 switch to 120 */
 		mode_switch_to_60(panel);
-	} else if (drm_mode_vrefresh(m) == 90) { /* 1200 switch to 60 */
+	} else if (dst_fps == 90) { /* 1200 switch to 60 */
 		mode_switch_to_90(panel);
-	} else if (drm_mode_vrefresh(m) == 120) { /* 1200 switch to 60 */
+	} else if (dst_fps == 120) { /* 1200 switch to 60 */
 		mode_switch_to_120(panel);
-	} else
-		ret = 1;
+	} else {
+		pr_err("%s, dst_fps %d\n", __func__, dst_fps);
+		ret = -EINVAL;
+	}
 
 	return ret;
 }
@@ -1275,13 +1995,182 @@ static int panel_ext_reset(struct drm_panel *panel, int on)
 	return 0;
 }
 
+static int mtk_set_value(int value)
+{
+	if (value == 1)
+		fake_mode = 1;
+	else
+		fake_mode = 0;
+
+	return 0;
+}
+
+static int lcm_panel_init_v2(void *dsi_drv, struct drm_panel *panel, void *handle, mtk_dsi_ddic_cmd cb,
+			struct mtk_dsi_cmd_option *cmd_opt)
+{
+	int ret = 0;
+	struct jdi *ctx = panel_to_jdi(panel);
+	static struct mipi_dsi_msg init_cmd[ARRAY_SIZE(lcm_init_setting)] = { 0 };
+	static int flag;
+	int i;
+
+	pr_info("%s ++, fps = %d\n", __func__, current_fps);
+
+	if (!panel) {
+		pr_err("%s, error, panel is NULL\n", __func__);
+		return -1;
+	}
+
+	if (ctx->prepared) {
+		pr_info("%s skip\n", __func__);
+		return 0;
+	}
+
+	if (!flag) {
+		flag = 1;
+		for (i = 0; i < ARRAY_SIZE(lcm_init_setting); i++) {
+			init_cmd[i].tx_len= lcm_init_setting[i].count;
+			init_cmd[i].tx_buf = lcm_init_setting[i].para_list;
+		}
+	}
+	struct mtk_dsi_cmd_msg fhd_cmd = {
+		.is_rd = 0, /* 0:write 1:read */
+		.is_package = 0,
+		.rd_to_slot = 0,
+		.cmd_num = ARRAY_SIZE(lcm_init_setting),
+		.transfer_mode = PACKET_LP_MODE,
+		.cmd_msg = init_cmd,
+	};
+
+	ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
+	usleep_range(10 * 1000, 15 * 1000);
+	gpiod_set_value(ctx->reset_gpio, 0);
+	usleep_range(10 * 1000, 15 * 1000);
+	gpiod_set_value(ctx->reset_gpio, 1);
+	usleep_range(10 * 1000, 15 * 1000);
+	devm_gpiod_put(ctx->dev, ctx->reset_gpio);
+
+	ret = cb(dsi_drv, handle, cmd_opt, &fhd_cmd);
+	if (ret < 0) {
+		pr_info("%s error\n", __func__);
+		goto end;
+	}
+
+	ctx->prepared = true;
+	pr_info("%s --\n", __func__);
+
+end:
+	return ret;
+}
+
+static int lcm_panel_init(struct drm_panel *panel)
+{
+	int ret;
+	struct jdi *ctx = panel_to_jdi(panel);
+
+	pr_info("%s ++\n", __func__);
+
+	if (ctx->prepared) {
+		pr_info("%s skip\n", __func__);
+		return 0;
+	}
+
+	jdi_panel_init(ctx);
+	ret = ctx->error;
+	if (ret < 0) {
+		pr_err("%s error\n", __func__);
+		jdi_unprepare(panel);
+		return -1;
+	}
+
+	ctx->prepared = true;
+	pr_info("%s --\n", __func__);
+
+	return 0;
+}
+
+static int lcm_panel_deinit(struct drm_panel *panel)
+{
+	struct jdi *ctx = panel_to_jdi(panel);
+
+	pr_info("%s ++\n", __func__);
+
+	if (!ctx->prepared) {
+		pr_info("%s skip\n", __func__);
+		return 0;
+	}
+
+	jdi_dcs_write_seq_static(ctx, MIPI_DCS_SET_DISPLAY_OFF);
+	msleep(50);
+	jdi_dcs_write_seq_static(ctx, MIPI_DCS_ENTER_SLEEP_MODE);
+	msleep(150);
+
+	pr_info("%s --\n", __func__);
+
+	return 0;
+}
+
+static int lcm_panel_deinit_v2(void *dsi_drv, struct drm_panel *panel, void *handle, mtk_dsi_ddic_cmd cb,
+			struct mtk_dsi_cmd_option *cmd_opt)
+{
+	int i, ret = 0;
+	static int flag;
+	struct jdi *ctx = panel_to_jdi(panel);
+	static struct mipi_dsi_msg deinit_code[ARRAY_SIZE(lcm_deinit_setting_vfp)] = { 0 };
+
+	pr_info("%s ++, fps = %d\n", __func__, current_fps);
+
+	if (!ctx->prepared) {
+		pr_info("%s skip\n", __func__);
+		return 0;
+	}
+
+	if (!flag) {
+		flag = 1;
+		for (i = 0; i < ARRAY_SIZE(lcm_deinit_setting_vfp); i++) {
+			deinit_code[i].tx_len= lcm_deinit_setting_vfp[i].count;
+			deinit_code[i].tx_buf = lcm_deinit_setting_vfp[i].para_list;
+		}
+	}
+
+	struct mtk_dsi_cmd_msg deinit_cmd = {
+		.is_rd = 0, /* 0:write 1:read */
+		.is_package = 0,
+		.rd_to_slot = 0,
+		.cmd_num = ARRAY_SIZE(lcm_deinit_setting_vfp),
+		.transfer_mode = PACKET_LP_MODE,
+		.cmd_msg = deinit_code,
+	};
+
+	ret = cb(dsi_drv, handle, cmd_opt, &deinit_cmd);
+	if (ret < 0) {
+		pr_info("%s error\n", __func__);
+		goto end;
+	}
+
+	pr_info("%s --\n", __func__);
+
+end:
+	return ret;
+}
+
 static struct mtk_panel_funcs ext_funcs = {
 	.reset = panel_ext_reset,
 	.set_backlight_cmdq = jdi_setbacklight_cmdq,
 	.ext_param_set = mtk_panel_ext_param_set,
+	.ext_param_get = mtk_panel_ext_param_get,
 	.mode_switch = mode_switch,
 	.ata_check = panel_ata_check,
+	.set_value = mtk_set_value,
+	.get_res_switch_type = mtk_get_res_switch_type,
+	.scaling_mode_mapping = mtk_scaling_mode_mapping,
+
+	.panel_init = lcm_panel_init,
+	.panel_deinit = lcm_panel_deinit,
+	.panel_init_v2 = lcm_panel_init_v2,
+	.panel_deinit_v2 = lcm_panel_deinit_v2,
 };
+
 #endif
 
 struct panel_desc {
@@ -1320,12 +2209,18 @@ static int jdi_get_modes(struct drm_panel *panel,
 	struct drm_display_mode *mode;
 	struct drm_display_mode *mode2;
 	struct drm_display_mode *mode3;
+	struct drm_display_mode *mode4;
+	struct drm_display_mode *mode5;
+	struct drm_display_mode *mode6;
+	struct drm_display_mode *mode7;
+	struct drm_display_mode *mode8;
+	struct drm_display_mode *mode9;
 
-	mode = drm_mode_duplicate(connector->dev, &default_mode);
+	mode = drm_mode_duplicate(connector->dev, &performance_mode_120hz);
 	if (!mode) {
 		dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
-			 default_mode.hdisplay, default_mode.vdisplay,
-			 drm_mode_vrefresh(&default_mode));
+			 performance_mode_120hz.hdisplay, performance_mode_120hz.vdisplay,
+			 drm_mode_vrefresh(&performance_mode_120hz));
 		return -ENOMEM;
 	}
 
@@ -1345,17 +2240,93 @@ static int jdi_get_modes(struct drm_panel *panel,
 	mode2->type = DRM_MODE_TYPE_DRIVER;
 	drm_mode_probed_add(connector, mode2);
 
-	mode3 = drm_mode_duplicate(connector->dev, &performance_mode_120hz);
+	mode3 = drm_mode_duplicate(connector->dev, &default_mode);
 	if (!mode3) {
 		dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
-			 performance_mode_120hz.hdisplay, performance_mode_120hz.vdisplay,
-			 drm_mode_vrefresh(&performance_mode_120hz));
+			 default_mode.hdisplay, default_mode.vdisplay,
+			 drm_mode_vrefresh(&default_mode));
 		return -ENOMEM;
 	}
 
 	drm_mode_set_name(mode3);
 	mode3->type = DRM_MODE_TYPE_DRIVER;
 	drm_mode_probed_add(connector, mode3);
+
+	if (fake_mode == 1) {
+		mode4 = drm_mode_duplicate(connector->dev, &performance_mode_30hz);
+		if (!mode4) {
+			dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
+				 performance_mode_30hz.hdisplay, performance_mode_30hz.vdisplay,
+				 drm_mode_vrefresh(&performance_mode_30hz));
+			return -ENOMEM;
+		}
+
+		drm_mode_set_name(mode4);
+		mode4->type = DRM_MODE_TYPE_DRIVER;
+		drm_mode_probed_add(connector, mode4);
+
+		mode5 = drm_mode_duplicate(connector->dev, &performance_mode_24hz);
+		if (!mode5) {
+			dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
+				 performance_mode_24hz.hdisplay, performance_mode_24hz.vdisplay,
+				 drm_mode_vrefresh(&performance_mode_24hz));
+			return -ENOMEM;
+		}
+
+		drm_mode_set_name(mode5);
+		mode5->type = DRM_MODE_TYPE_DRIVER;
+		drm_mode_probed_add(connector, mode5);
+
+		mode6 = drm_mode_duplicate(connector->dev, &performance_mode_10hz);
+		if (!mode6) {
+			dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
+				 performance_mode_10hz.hdisplay, performance_mode_10hz.vdisplay,
+				 drm_mode_vrefresh(&performance_mode_10hz));
+			return -ENOMEM;
+		}
+
+		drm_mode_set_name(mode6);
+		mode6->type = DRM_MODE_TYPE_DRIVER;
+		drm_mode_probed_add(connector, mode6);
+	}
+
+	if (res_switch_type == RES_SWITCH_ON_AP) {
+		mode7 = drm_mode_duplicate(connector->dev, &hd_mode_60);
+		if (!mode7) {
+			dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
+				hd_mode_60.hdisplay, hd_mode_60.vdisplay,
+				drm_mode_vrefresh(&hd_mode_60));
+			return -ENOMEM;
+		}
+
+		drm_mode_set_name(mode7);
+		mode7->type = DRM_MODE_TYPE_DRIVER;
+		drm_mode_probed_add(connector, mode7);
+
+		mode8 = drm_mode_duplicate(connector->dev, &hd_mode_90);
+		if (!mode8) {
+			dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
+				hd_mode_90.hdisplay, hd_mode_90.vdisplay,
+				drm_mode_vrefresh(&hd_mode_90));
+			return -ENOMEM;
+		}
+
+		drm_mode_set_name(mode8);
+		mode8->type = DRM_MODE_TYPE_DRIVER;
+		drm_mode_probed_add(connector, mode8);
+
+		mode9 = drm_mode_duplicate(connector->dev, &hd_mode_120);
+		if (!mode9) {
+			dev_info(connector->dev->dev, "failed to add mode %ux%ux@%u\n",
+				hd_mode_120.hdisplay, hd_mode_120.vdisplay,
+				drm_mode_vrefresh(&hd_mode_120));
+			return -ENOMEM;
+		}
+
+		drm_mode_set_name(mode9);
+		mode9->type = DRM_MODE_TYPE_DRIVER;
+		drm_mode_probed_add(connector, mode9);
+	}
 
 	connector->display_info.width_mm = 70;
 	connector->display_info.height_mm = 152;
@@ -1377,9 +2348,12 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	struct device_node *dsi_node, *remote_node = NULL, *endpoint = NULL;
 	struct jdi *ctx;
 	struct device_node *backlight;
+	unsigned int res_switch;
 	unsigned int value;
+	unsigned int lcm_degree;
 	int ret;
-
+	int probe_ret;
+	struct mtk_panel_params *cur_ext_param = NULL;
 	pr_info("%s+ jdi,nt36672e,vdo,120hz\n", __func__);
 
 	dsi_node = of_get_parent(dev->of_node);
@@ -1409,14 +2383,30 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
-			MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET |
+			MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET |
 			MIPI_DSI_CLOCK_NON_CONTINUOUS;
+
+	ret = of_property_read_u32(dev->of_node, "res-switch", &res_switch);
+	if (ret < 0)
+		res_switch = 0;
+	else
+		res_switch_type = (enum RES_SWITCH_TYPE)res_switch;
 
 	ret = of_property_read_u32(dev->of_node, "gate-ic", &value);
 	if (ret < 0)
 		value = 0;
 	else
 		ctx->gate_ic = value;
+
+	value = 0;
+	ret = of_property_read_u32(dev->of_node, "rc-enable", &value);
+	if (ret < 0)
+		value = 0;
+	else {
+		ext_params.round_corner_en = value;
+		ext_params_90hz.round_corner_en = value;
+		ext_params_120hz.round_corner_en = value;
+	}
 
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
 	if (backlight) {
@@ -1453,6 +2443,13 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	}
 	ctx->prepared = true;
 	ctx->enabled = true;
+
+	if (of_property_read_bool(dsi_node, "init-panel-off")) {
+		ctx->prepared = false;
+		ctx->enabled = false;
+		pr_info("nt36672e,120hz dsi_node:%s set prepared = enabled = false\n",
+					dsi_node->full_name);
+	}
 	drm_panel_init(&ctx->panel, dev, &jdi_drm_funcs, DRM_MODE_CONNECTOR_DSI);
 
 	drm_panel_add(&ctx->panel);
@@ -1463,18 +2460,31 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 
 #if defined(CONFIG_MTK_PANEL_EXT)
 	mtk_panel_tch_handle_reg(&ctx->panel);
-	ret = mtk_panel_ext_create(dev, &ext_params, &ext_funcs, &ctx->panel);
+
+	if (current_fps == 120)
+		cur_ext_param = &ext_params_120hz;
+	else if (current_fps == 90)
+		cur_ext_param = &ext_params_90hz;
+	else
+		cur_ext_param = &ext_params;
+
+
+	ret = mtk_panel_ext_create(dev, cur_ext_param, &ext_funcs, &ctx->panel);
 	if (ret < 0)
 		return ret;
-
+	probe_ret = of_property_read_u32(dev->of_node, "lcm-degree", &lcm_degree);
+	if (probe_ret < 0)
+		lcm_degree = 0;
+	else
+		cur_ext_param->lcm_degree = lcm_degree;
+	pr_info("lcm_degree: %d\n", cur_ext_param->lcm_degree);
 #endif
-
 	pr_info("%s- jdi,nt36672e,vdo,120hz\n", __func__);
 
 	return ret;
 }
 
-static int jdi_remove(struct mipi_dsi_device *dsi)
+static void jdi_remove(struct mipi_dsi_device *dsi)
 {
 	struct jdi *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -1488,7 +2498,6 @@ static int jdi_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id jdi_of_match[] = {

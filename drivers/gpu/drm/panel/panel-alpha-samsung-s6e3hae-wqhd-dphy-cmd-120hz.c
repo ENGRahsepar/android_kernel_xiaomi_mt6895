@@ -176,7 +176,7 @@ module_exit(_lcm_i2c_exit);
 #define HACT_FHDP		1080
 #define VACT_FHDP		2400
 
-static char bl_tb0[] = {0x51, 0x3, 0xff};
+static atomic_t current_backlight;
 
 #define SUPPORT_RES_SWITCH 1
 #define PANEL_2K 1
@@ -365,6 +365,9 @@ static struct LCM_setting_table mode_wqhd_setting[] = {
 	{0xF7, 01, {0x0F}},
 	{0xF0, 02, {0xA5, 0xA5}},
 
+	/* set TE event @ line 0x3E8(1000) */
+	{0x44, 02, {0x03, 0xE8}},
+
 	/* FFC setting */
 	{0xFC, 02, {0x5A, 0x5A}},
 	{0xB0, 03, {0x00, 0x2A, 0xC5}},
@@ -486,10 +489,7 @@ static void push_table(struct lcm *ctx, struct LCM_setting_table *table, unsigne
 		memset(temp, 0, sizeof(temp));
 		switch (cmd) {
 		case REGFLAG_DELAY:
-			if (table[i].count <= 10)
-				msleep(table[i].count);
-			else
-				msleep(table[i].count);
+			msleep(table[i].count);
 			break;
 		case REGFLAG_END_OF_TABLE:
 			break;
@@ -505,6 +505,9 @@ static void push_table(struct lcm *ctx, struct LCM_setting_table *table, unsigne
 
 static void lcm_panel_init(struct lcm *ctx)
 {
+	char bl_tb[] = {0x51, 0x07, 0xff};
+	unsigned int level = 0;
+
 	ctx->reset_gpio =
 		devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio)) {
@@ -512,6 +515,7 @@ static void lcm_panel_init(struct lcm *ctx)
 			__func__, PTR_ERR(ctx->reset_gpio));
 		return;
 	}
+
 	gpiod_set_value(ctx->reset_gpio, 0);
 	udelay(15 * 1000);
 	gpiod_set_value(ctx->reset_gpio, 1);
@@ -529,6 +533,11 @@ static void lcm_panel_init(struct lcm *ctx)
 		push_table(ctx, mode_fhdp_setting,
 			sizeof(mode_fhdp_setting) / sizeof(struct LCM_setting_table));
 
+	level = atomic_read(&current_backlight);
+	bl_tb[1] = (level >> 8) & 0x7;
+	bl_tb[2] = level & 0xFF;
+	lcm_dcs_write(ctx, bl_tb, ARRAY_SIZE(bl_tb));
+
 	if (ctx->dynamic_fps == 60) {
 		push_table(ctx, mode_60hz_setting,
 			sizeof(mode_60hz_setting) / sizeof(struct LCM_setting_table));
@@ -537,8 +546,8 @@ static void lcm_panel_init(struct lcm *ctx)
 			sizeof(mode_120hz_setting) / sizeof(struct LCM_setting_table));
 	}
 
-
-	pr_info("%s-\n", __func__);
+	pr_info("%s- wqhd:%d,mode:%u,bl:%u\n",
+		__func__, ctx->wqhd_en, ctx->dynamic_fps, level);
 }
 
 static int lcm_disable(struct drm_panel *panel)
@@ -602,7 +611,6 @@ static int lcm_prepare(struct drm_panel *panel)
 	struct lcm *ctx = panel_to_lcm(panel);
 	int ret;
 
-	pr_info("%s\n", __func__);
 	if (ctx->prepared)
 		return 0;
 
@@ -972,6 +980,11 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 	int ret = 0;
 	struct drm_display_mode *m = get_mode_by_id(connector, mode);
 
+	if (!m) {
+		pr_info("[E]%s:%d invalid display_mode\n", __func__, __LINE__);
+		return ret;
+	}
+
 	pr_info("%s thh drm_mode_vrefresh = %d, m->hdisplay = %d\n",
 		__func__, drm_mode_vrefresh(m), m->hdisplay);
 
@@ -988,6 +1001,40 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 		ret = 1;
 #else
 	ext->params = &ext_params_fhdp;
+#endif
+
+	return ret;
+}
+
+static int mtk_panel_ext_param_get(struct drm_panel *panel,
+	struct drm_connector *connector,
+	struct mtk_panel_params **ext_param,
+	unsigned int mode)
+{
+	int ret = 0;
+	struct drm_display_mode *m = get_mode_by_id(connector, mode);
+
+	if (!m) {
+		pr_info("[E]%s:%d invalid display_mode\n", __func__, __LINE__);
+		return ret;
+	}
+
+	pr_info("%s the drm_mode_vrefresh = %d, m->hdisplay = %d\n",
+		__func__, drm_mode_vrefresh(m), m->hdisplay);
+
+#if (SUPPORT_RES_SWITCH)
+	if (drm_mode_vrefresh(m) == MODE0_FPS && m->hdisplay == HACT_WQHD)
+		*ext_param = &ext_params;
+	else if (drm_mode_vrefresh(m) == MODE1_FPS && m->hdisplay == HACT_WQHD)
+		*ext_param = &ext_params_120hz;
+	else if (drm_mode_vrefresh(m) == MODE2_FPS && m->hdisplay == HACT_FHDP)
+		*ext_param = &ext_params_fhdp;
+	else if (drm_mode_vrefresh(m) == MODE3_FPS && m->hdisplay == HACT_FHDP)
+		*ext_param = &ext_params_120hz_fhdp;
+	else
+		ret = 1;
+#else
+	*ext_param = &ext_params_fhdp;
 #endif
 
 	return ret;
@@ -1015,16 +1062,15 @@ static int lcm_setbacklight_cmdq(void *dsi, dcs_write_gce cb,
 {
 	char bl_tb[] = {0x51, 0x07, 0xff};
 
-	if (level) {
-		bl_tb0[1] = (level >> 8) & 0xFF;
-		bl_tb0[2] = level & 0xFF;
-	}
-	bl_tb[1] = (level >> 8) & 0xFF;
+	bl_tb[1] = (level >> 8) & 0x7;
 	bl_tb[2] = level & 0xFF;
 	if (!cb)
 		return -1;
-	pr_info("%s %d %d %d\n", __func__, level, bl_tb[1], bl_tb[2]);
 	cb(dsi, handle, bl_tb, ARRAY_SIZE(bl_tb));
+
+	atomic_set(&current_backlight, level);
+
+	pr_info("%s %d %d %d\n", __func__, level, bl_tb[1], bl_tb[2]);
 	return 0;
 }
 
@@ -1089,10 +1135,16 @@ static int mode_switch(struct drm_panel *panel,
 	bool isResChange = false;
 	struct drm_display_mode *m_dst = get_mode_by_id(connector, dst_mode);
 	struct drm_display_mode *m_cur = get_mode_by_id(connector, cur_mode);
+	char bl_tb[] = {0x51, 0x07, 0xff};
+	unsigned int level = 0;
+	struct lcm *ctx = panel_to_lcm(panel);
 
 	if (cur_mode == dst_mode)
 		return ret;
-
+	if (!m_dst || !m_cur) {
+		pr_info("%s m_dst or m_cur is NULL\n", __func__);
+		return ret;
+	}
 	isFpsChange = drm_mode_vrefresh(m_dst) == drm_mode_vrefresh(m_cur) ? false : true;
 	isResChange = m_dst->vdisplay == m_cur->vdisplay ? false : true;
 
@@ -1123,6 +1175,14 @@ static int mode_switch(struct drm_panel *panel,
 		else
 			ret |= 1;
 	}
+
+	if(isResChange) {
+		level = atomic_read(&current_backlight);
+		bl_tb[1] = (level >> 8) & 0x7;
+		bl_tb[2] = level & 0xFF;
+		lcm_dcs_write(ctx, bl_tb, ARRAY_SIZE(bl_tb));
+	}
+
 	return ret;
 }
 
@@ -1153,6 +1213,7 @@ static int panel_ata_check(struct drm_panel *panel)
 static struct mtk_panel_funcs ext_funcs = {
 	.reset = panel_ext_reset,
 	.ext_param_set = mtk_panel_ext_param_set,
+	.ext_param_get = mtk_panel_ext_param_get,
 	.set_backlight_cmdq = lcm_setbacklight_cmdq,
 	.mode_switch = mode_switch,
 	.ata_check = panel_ata_check,
@@ -1290,7 +1351,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	ctx->dev = dev;
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 			 | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ret = of_property_read_u32(dev->of_node, "gate-ic", &value);
@@ -1332,6 +1393,8 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 		}
 		devm_gpiod_put(dev, ctx->bias_neg);
 	}
+
+	atomic_set(&current_backlight, 4095);
 	ctx->prepared = true;
 	ctx->enabled = true;
 	ctx->dynamic_fps = 120;
@@ -1361,7 +1424,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -1375,8 +1438,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_detach(ext_ctx);
 	mtk_panel_remove(ext_ctx);
 #endif
-
-	return 0;
 }
 
 static const struct of_device_id lcm_of_match[] = {
@@ -1400,4 +1461,4 @@ module_mipi_dsi_driver(lcm_driver);
 
 MODULE_AUTHOR("Cui Zhang <cui.zhang@mediatek.com>");
 MODULE_DESCRIPTION("samsung, s6e3hae wqhd dphy oled panel driver");
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");

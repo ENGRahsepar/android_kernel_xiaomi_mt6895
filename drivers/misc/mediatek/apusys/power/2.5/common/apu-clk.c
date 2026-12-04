@@ -315,7 +315,7 @@ static int _clk_apu_no_fhctl_set_rate(struct apu_clk_gp *aclk, unsigned long rat
 	if (apupw_dbg_get_loglvl() >= VERBOSE_LVL)
 		clk_apu_show_clk_info(aclk->top_mux, true);
 
-	aclk_info(aclk->dev, "[%s] final rate %dMhz\n", __func__, TOMHZ(rate));
+	aclk_info(aclk->dev, "[%s] final rate %luMhz\n", __func__, TOMHZ(rate));
 
 out:
 	return ret;
@@ -327,7 +327,7 @@ void clk_apu_show_clk_info(struct apu_clk *dst, bool only_active)
 	struct clk_hw *parent, *cur_parent, *mux_hw;
 
 	for (i = 0; i < dst->clk_num; i++) {
-		aclk_info(dst->dev, "[%d] clk \"%s\" rate %uMhz\n",
+		aclk_info(dst->dev, "[%d] clk \"%s\" rate %luMhz\n",
 			  i, dst->clks[i].id,
 			  TOMHZ(clk_get_rate(dst->clks[i].clk)));
 		mux_hw = __clk_get_hw(dst->clks[i].clk);
@@ -341,14 +341,14 @@ void clk_apu_show_clk_info(struct apu_clk *dst, bool only_active)
 				continue;
 			if (cur_parent == parent) {
 				aclk_info(dst->dev,
-					  "\t parent %d [%s] rate %dMhz (*)\n",
+					  "\t parent %d [%s] rate %luMhz (*)\n",
 					  j, clk_hw_get_name(parent),
 					  TOMHZ(clk_hw_get_rate(parent)));
 			} else {
 				if (only_active)
 					continue;
 				aclk_info(dst->dev,
-					  "\t parent %d [%s] rate %dMhz\n",
+					  "\t parent %d [%s] rate %luMhz\n",
 					  j, clk_hw_get_name(parent),
 					  TOMHZ(clk_hw_get_rate(parent)));
 			}
@@ -877,6 +877,8 @@ static struct apu_clk_gp mt688x_mdla1_clk_gp = {
 	.ops = &mt68xx_clk_ops,
 };
 
+#include "clk_def/atf_acc_clk.c"
+
 static const struct apu_clk_array apu_clk_gps[] = {
 	{ .name = "mt68x3_core", .aclk_gp = &mt68x3_core_clk_gp },
 	{ .name = "mt68x3_conn", .aclk_gp = &mt68x3_conn_clk_gp },
@@ -892,6 +894,14 @@ static const struct apu_clk_array apu_clk_gps[] = {
 	{ .name = "mt688x_vpu0", .aclk_gp = &mt688x_vpu0_clk_gp },
 	{ .name = "mt688x_vpu1", .aclk_gp = &mt688x_vpu1_clk_gp },
 	{ .name = "mt688x_vpu2", .aclk_gp = &mt688x_vpu2_clk_gp },
+	{ .name = "mt6877_core", .aclk_gp = &mt6877_core_clk_gp },
+	{ .name = "mt6877_conn", .aclk_gp = &mt6877_conn_clk_gp },
+	{ .name = "mt6877_iommu", .aclk_gp = &mt6877_iommu_clk_gp },
+	{ .name = "mt6877_vpu", .aclk_gp = &mt6877_vpu_clk_gp },
+	{ .name = "mt6877_vpu0", .aclk_gp = &mt6877_vpu0_clk_gp },
+	{ .name = "mt6877_vpu1", .aclk_gp = &mt6877_vpu1_clk_gp },
+	{ .name = "mt6877_mdla", .aclk_gp = &mt6877_mdla_clk_gp },
+	{ .name = "mt6877_mdla0", .aclk_gp = &mt6877_mdla0_clk_gp },
 };
 
 struct apu_clk_gp *clk_apu_get_clkgp(struct apu_dev *ad, const char *name)
@@ -906,7 +916,9 @@ struct apu_clk_gp *clk_apu_get_clkgp(struct apu_dev *ad, const char *name)
 			return apu_clk_gps[i].aclk_gp;
 	}
 
-	aprobe_err(ad->dev, "[%s] cannot find \"%s\" clock\n", __func__, name);
+	if (ad != NULL)
+		aprobe_warn(ad->dev, "[%s] cannot find \"%s\" clock\n",
+					__func__, name);
 out:
 	return ERR_PTR(-ENOENT);
 }

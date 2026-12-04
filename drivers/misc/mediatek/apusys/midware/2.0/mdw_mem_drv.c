@@ -15,7 +15,7 @@
 #include "mdw_cmn.h"
 #include "mdw_mem.h"
 
-struct apusys_core_info *g_apusys_core;
+extern struct apusys_core_info *g_apusys_core;
 
 static int apumem_probe(struct platform_device *pdev)
 {
@@ -52,29 +52,25 @@ static int apumem_probe(struct platform_device *pdev)
 		pdev->dev.dma_parms =
 			devm_kzalloc(dev, sizeof(*pdev->dev.dma_parms), GFP_KERNEL);
 	}
-	if (pdev->dev.dma_parms) {
-		ret = dma_set_max_seg_size(dev, mask);
-		if (ret)
-			dev_info(dev, "Failed to set DMA segment size\n");
-	}
+	if (pdev->dev.dma_parms)
+		dma_set_max_seg_size(dev, mask);
 
 	mdw_mem_rsc_register(&pdev->dev, type);
 
-	pr_info("%s done\n", __func__);
+	pr_info("%s +\n", __func__);
 
 
 	return ret;
 }
 
-static int apumem_remove(struct platform_device *pdev)
+static void apumem_remove(struct platform_device *pdev)
 {
 	int type = 0;
 
 	of_property_read_u32(pdev->dev.of_node, "type", &type);
 	mdw_mem_rsc_unregister(type);
 
-	pr_info("%s done\n", __func__);
-	return 0;
+	pr_info("%s +\n", __func__);
 }
 
 static const struct of_device_id mem_of_match[] = {

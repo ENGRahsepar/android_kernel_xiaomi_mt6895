@@ -18,6 +18,8 @@
 #include <linux/thermal.h>
 #include <linux/reset.h>
 #include <linux/types.h>
+#include <linux/math64.h>
+#include "thermal_hwmon.h"
 
 /* AUXADC Registers */
 #define AUXADC_CON1_SET_V	0x008
@@ -363,8 +365,9 @@ static int raw_to_mcelsius(struct soc_thermal *mt, int sensno, s32 raw)
 	raw &= 0xfff;
 
 	tmp = 203450520 << 3;
-	tmp /= 165 + mt->o_slope;
-	tmp /= 10000 + mt->adc_ge;
+
+	tmp = div_u64(tmp, 165 + mt->o_slope);
+	tmp = div_u64(tmp, 10000 + mt->adc_ge);
 	tmp *= raw - mt->vts[sensno] - 3350;
 	tmp >>= 3;
 
@@ -461,7 +464,7 @@ static int soc_thermal_read_temp(void *data, int *temperature)
 	return 0;
 }
 
-static const struct thermal_zone_of_device_ops soc_thermal_ops = {
+static const struct thermal_zone_device_ops soc_thermal_ops = {
 	.get_temp = soc_thermal_read_temp,
 };
 
@@ -725,7 +728,7 @@ static int soc_thermal_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	ret = device_reset(&pdev->dev);
+	ret = device_reset_optional(&pdev->dev);
 	if (ret)
 		return ret;
 
@@ -747,12 +750,16 @@ static int soc_thermal_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, mt);
 
-	tzdev = devm_thermal_zone_of_sensor_register(&pdev->dev, 0, mt,
+	tzdev = devm_thermal_of_zone_register(&pdev->dev, 0, mt,
 						     &soc_thermal_ops);
 	if (IS_ERR(tzdev)) {
 		ret = PTR_ERR(tzdev);
 		goto err_disable_clk_peri_therm;
 	}
+
+	ret = devm_thermal_add_hwmon_sysfs(tzdev);
+	if (ret)
+		dev_warn(&pdev->dev, "error in thermal_add_hwmon_sysfs");
 
 	return 0;
 
@@ -764,14 +771,12 @@ err_disable_clk_auxadc:
 	return ret;
 }
 
-static int soc_thermal_remove(struct platform_device *pdev)
+static void soc_thermal_remove(struct platform_device *pdev)
 {
 	struct soc_thermal *mt = platform_get_drvdata(pdev);
 
 	clk_disable_unprepare(mt->clk_peri_therm);
 	clk_disable_unprepare(mt->clk_auxadc);
-
-	return 0;
 }
 
 static struct platform_driver soc_thermal_driver = {

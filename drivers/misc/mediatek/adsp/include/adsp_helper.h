@@ -8,11 +8,15 @@
 
 #include <linux/notifier.h>
 
+/* Should be undefined when running at real chip */
+// #define CFG_FPGA
+// #define BRINGUP_ADSP
+
 /* reset recovery feature kernel option*/
 #define CFG_RECOVERY_SUPPORT
 
 /* ipi share buffer size: it will remove later */
-#define SHARE_BUF_SIZE  256
+#define SHARE_BUF_SIZE  240
 
 /* adsp feature PRI list */
 /* The higher number, higher priority */
@@ -26,7 +30,7 @@ enum adsp_feature_pri {
 	OFFLOAD_FEATURE_PRI,
 	PRIMARY_FEATURE_PRI,
 	VOIP_FEATURE_PRI,
-	CAPTURE_UL1_FEATURE_PRI,
+	CAPTURE_FEATURE_PRI,
 	AUDIO_DATAPROVIDER_FEATURE_PRI,
 	AUDIO_PLAYBACK_FEATURE_PRI,
 	VOICE_CALL_FEATURE_PRI,
@@ -46,9 +50,9 @@ enum adsp_feature_id {
 	OFFLOAD_FEATURE_ID		= 7,
 	AUDIO_PLAYBACK_FEATURE_ID	= 8,
 	AUDIO_MUSIC_FEATURE_ID		= 9,
-	RESERVED0_FEATURE_ID		= 10,
-	RESERVED1_FEATURE_ID		= 11,
-	CAPTURE_UL1_FEATURE_ID		= 12,
+	USB_DL_FEATURE_ID		= 10,
+	USB_UL_FEATURE_ID		= 11,
+	CAPTURE_FEATURE_ID		= 12,
 	AUDIO_DATAPROVIDER_FEATURE_ID	= 13,
 	VOICE_CALL_FEATURE_ID		= 14,
 	VOIP_FEATURE_ID			= 15,
@@ -65,7 +69,40 @@ enum adsp_feature_id {
 	BLEENC_FEATURE_ID               = 26,
 	BLE_CALL_DL_FEATURE_ID          = 27,
 	BLE_CALL_UL_FEATURE_ID          = 28,
-	SPATIALIZER_FEATURE_ID          = 29,
+	BTDL_FEATURE_ID                 = 29,
+	BTUL_FEATURE_ID                 = 30,
+	SPATIALIZER_FEATURE_ID          = 31,
+	DYNAMIC_FEATURE_ID	        = 32,
+	PCIE_FEATURE_ID                 = 33,
+	HFCALL_DL_FEATURE_ID            = 34,
+	HFCALL_UL_FEATURE_ID            = 35,
+	HFCALL_MUSIC_FEATURE_ID         = 36,
+	UL_PROCESS2_FEATURE_ID          = 37,
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	ANC_FEATURE_ID,
+	EXTSTREAM1_FEATURE_ID,
+	EXTSTREAM2_FEATURE_ID,
+	SUB_PLAYBACK_FEATURE_ID,
+	PLAYBACK0_FEATURE_ID,
+	PLAYBACK1_FEATURE_ID,
+	PLAYBACK2_FEATURE_ID,
+	PLAYBACK3_FEATURE_ID,
+	PLAYBACK4_FEATURE_ID,
+	PLAYBACK5_FEATURE_ID,
+	PLAYBACK6_FEATURE_ID,
+	PLAYBACK7_FEATURE_ID,
+	PLAYBACK8_FEATURE_ID,
+	PLAYBACK9_FEATURE_ID,
+	PLAYBACK10_FEATURE_ID,
+	PLAYBACK11_FEATURE_ID,
+	PLAYBACK12_FEATURE_ID,
+	PLAYBACK13_FEATURE_ID,
+	PLAYBACK14_FEATURE_ID,
+	PLAYBACK15_FEATURE_ID,
+	CAPTURE_MCH_FEATURE_ID,
+	HFP_CLIENT_TX_FEATURE_ID,
+	HFP_CLIENT_RX_FEATURE_ID,
+#endif
 	ADSP_NUM_FEATURE_ID,
 };
 
@@ -96,26 +133,37 @@ enum adsp_ipi_id {
 	ADSP_IPI_DVFS_WAKE,
 	ADSP_IPI_DVFS_SET_FREQ,
 	ADSP_IPI_SLB_INIT = 26,
-	ADSP_IPI_ADSP_PLL_CTRL = 27,
+	ADSP_IPI_ADSP_PLL_CTRL,
+	ADSP_IPI_DPSW_ACK_TIMEOUT,
 	ADSP_IPI_MET_ADSP = 30,
 	ADSP_IPI_ADSP_TIMER = 31,
+	ADSP_IPI_PCIE = 32,
+	ADSP_IPI_MBRAIN_ENABLE,
+	ADSP_IPI_MBRAIN_DONE,
+	ADSP_IPI_DPSW_SWICH_800M,
+	ADSP_IPI_DPSW_SWICH_400M,
 	ADSP_NR_IPI,
 };
 
 /* adsp reserve memory ID definition*/
 enum adsp_reserve_mem_id_t {
-	ADSP_A_IPI_DMA_MEM_ID = 0,
 	ADSP_A_LOGGER_MEM_ID,
 	ADSP_A_DEBUG_DUMP_MEM_ID,
+	ADSP_A_IPI_DMA_MEM_ID,
 	ADSP_A_CORE_DUMP_MEM_ID,
+	ADSP_A_MBRAIN_MEM_ID,
+	ADSP_B_LOGGER_MEM_ID,
 	ADSP_B_DEBUG_DUMP_MEM_ID,
 	ADSP_B_IPI_DMA_MEM_ID,
-	ADSP_B_LOGGER_MEM_ID,
 	ADSP_B_CORE_DUMP_MEM_ID,
+	ADSP_B_MBRAIN_MEM_ID,
 	ADSP_C2C_MEM_ID,
-#ifndef CONFIG_FPGA_EARLY_PORTING
-	ADSP_AUDIO_COMMON_MEM_ID,
+	ADSP_PCIE_MEM_ID,
+	ADSP_L2SRAM_CTRL_MEM_ID,
+#if IS_ENABLED(CONFIG_MTK_USB_OFFLOAD)
+	ADSP_XHCI_MEM_ID,
 #endif
+	ADSP_AUDIO_COMMON_MEM_ID,
 	ADSP_NUMS_MEM_ID,
 };
 
@@ -136,6 +184,16 @@ enum adsp_irq_id {
 	ADSP_IRQ_WDT_ID,
 	ADSP_IRQ_AUDIO_ID,
 	ADSP_IRQ_NUM,
+};
+
+enum adsp_type {
+	ADSP_TYPE_UNKNOWN = -1,
+	ADSP_TYPE_NONE = 0,
+	ADSP_TYPE_STANDALONE = 1,
+	ADSP_TYPE_IN_SCP = 2,
+	ADSP_TYPE_NUM,
+	ADSP_TYPE_HIFI3 = ADSP_TYPE_STANDALONE,
+	ADSP_TYPE_RV55 = ADSP_TYPE_IN_SCP,
 };
 
 enum adsp_core_id {
@@ -159,13 +217,20 @@ enum semaphore_id {
 	SEMA_AUDIOREG = 5,
 };
 
+enum adsp_qos_scene {
+	ADSP_QOS_SCENE_PHONECALL = 0,
+	ADSP_QOS_SCENE_NUM,
+};
+
 /* adsp system/feature status */
 extern int is_adsp_ready(u32 cid);
+extern int get_adsp_type(void);
 extern u32 get_adsp_core_total(void);
 extern bool is_adsp_feature_in_active(void);
 extern int adsp_feature_in_which_core(enum adsp_feature_id fid);
 extern int adsp_register_feature(enum adsp_feature_id fid);
 extern int adsp_deregister_feature(enum adsp_feature_id fid);
+extern int get_feature_register(u32 fid);
 
 /* adsp reserved memory API */
 extern phys_addr_t adsp_get_reserve_mem_phys(enum adsp_reserve_mem_id_t id);
@@ -182,10 +247,18 @@ extern int adsp_threaded_irq_registration(u32 core_id, u32 irq_id,
 extern int get_adsp_semaphore(unsigned int flags);
 extern int release_adsp_semaphore(unsigned int flags);
 
+/* adsp emi bandwidth */
+extern void set_adsp_icc_bw(uint32_t bw_mbps);
+extern void clear_adsp_icc_bw(void);
+extern int adsp_icc_bw_req(uint16_t scene, uint16_t set);
+
 /* notify event when adsp crash/recovery */
 extern void adsp_register_notify(struct notifier_block *nb);
 extern void adsp_unregister_notify(struct notifier_block *nb);
 extern void reset_hal_feature_table(void);
+
+/* API for video playback sync signal */
+extern enum adsp_ipi_status adsp_send_vp_irq(unsigned int busy_wait);
 
 /* API for audio_ipi */
 extern enum adsp_ipi_status adsp_send_message(enum adsp_ipi_id id, void *buf,
@@ -215,5 +288,10 @@ extern void hook_ipi_queue_recv_msg_hanlder(
 		uint32_t len,
 		void (*ipi_handler)(int ipi_id, void *buf, unsigned int len)));
 extern void unhook_ipi_queue_recv_msg_hanlder(void);
+
+extern int init_adsp_feature_control(u32 cid, u64 feature_set, int delay_ms,
+			struct workqueue_struct *wq,
+			int (*_suspend)(void),
+			int (*_resume)(void));
 
 #endif

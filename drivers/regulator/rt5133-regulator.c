@@ -15,6 +15,13 @@
 #include <linux/regulator/driver.h>
 #include <linux/extdev_io_class.h>
 
+static bool dbg_log_en;
+module_param(dbg_log_en, bool, 0644);
+#define rt_dbg(dev, fmt, ...)	\
+	do { \
+		if (dbg_log_en) \
+			dev_info(dev, "%s " fmt, __func__, ##__VA_ARGS__); \
+	} while (0)
 #define RT5133_DRV_VERSION		"1.0.2_MTK"
 
 #define RT5133_REG_CHIP_INFO		0x00
@@ -53,7 +60,6 @@
 #define RT5133_LDO_REG_BASE(_id)	(0x20 + ((_id) - 1) * 4)
 
 #define RT5133_VENDOR_ID_MASK		GENMASK(7, 4)
-#define RT5133_VENDOR_ID		0x70
 #define RT5133_RESET_CODE		0xB1
 
 #define RT5133_FOFF_BASE_MASK		BIT(1)
@@ -105,6 +111,11 @@ enum {
 	RT5133_REGULATOR_MAX
 };
 
+struct chip_data {
+	const struct regulator_desc *regulators;
+	const u8 vendor_id;
+};
+
 struct rt5133_priv {
 	struct device *dev;
 	struct regmap *regmap;
@@ -113,6 +124,7 @@ struct rt5133_priv {
 	struct gpio_chip gc;
 	struct extdev_desc extdev_desc;
 	struct extdev_io_device *extdev;
+	const struct chip_data *cdata;
 	unsigned int gpio_output_flag;
 	u8 crc8_tbls[CRC8_TABLE_SIZE];
 };
@@ -127,6 +139,10 @@ static const unsigned int vout_type2_tables[] = {
 
 static const unsigned int vout_type3_tables[] = {
 	900000, 950000, 1000000, 1050000, 1100000, 1150000, 1200000, 1800000
+};
+
+static const unsigned int vout_type4_tables[] = {
+	855000, 900000, 950000, 1000000, 1040000, 1090000, 1140000, 1710000
 };
 
 static const struct regulator_ops rt5133_regulator_ops = {
@@ -160,14 +176,14 @@ static int rt5133_of_parse_cb(struct device_node *node,
 		unsigned int addr_offset;
 		unsigned int mask;
 	} base_props[] = {
-		{ "oc_shutdown_all", 0, 1, 0,
+		{ "oc-shutdown-all", 0, 1, 0,
 			RT5133_REG_LDO_SHDN, RT5133_OCSHDN_ALL_MASK },
-		{ "pgb_shutdown_all", 0, 1, 0,
+		{ "pgb-shutdown-all", 0, 1, 0,
 			RT5133_REG_LDO_SHDN, RT5133_PGBSHDN_ALL_MASK }
 	}, ldo_props[] = {
-		{ "oc_ptsel", 0, 1, 0, 0, RT5133_OCPTSEL_MASK },
-		{ "pgb_ptsel", 0, 1, 0, 0, RT5133_PGBPTSEL_MASK },
-		{ "soft_start_time_sel", 0, 3, 1, 0, RT5133_STBTDSEL_MASK }
+		{ "oc-ptsel", 0, 1, 0, 0, RT5133_OCPTSEL_MASK },
+		{ "pgb-ptsel", 0, 1, 0, 0, RT5133_PGBPTSEL_MASK },
+		{ "soft-start-time-sel", 0, 3, 1, 0, RT5133_STBTDSEL_MASK }
 	}, *props;
 	int i, props_size;
 
@@ -247,6 +263,36 @@ static const struct regulator_desc rt5133_regulators[] = {
 	RT5133_REGULATOR_DESC(LDO8, vout_type3_tables, "rt5133-ldo1"),
 };
 
+static const struct regulator_desc rt5133a_regulators[] = {
+	/* For digital part, base current control */
+	{
+		.name = "rt5133,base",
+		.id = RT5133_REGULATOR_BASE,
+		.of_match = of_match_ptr("BASE"),
+		.regulators_node = of_match_ptr("regulators"),
+		.of_parse_cb = rt5133_of_parse_cb,
+		.type = REGULATOR_VOLTAGE,
+		.owner = THIS_MODULE,
+		.ops = &rt5133_base_regulator_ops,
+		.enable_reg = RT5133_REG_BASE_CTRL,
+		.enable_mask = RT5133_FOFF_BASE_MASK,
+		.enable_is_inverted = true,
+	},
+	RT5133_REGULATOR_DESC(LDO1, vout_type1_tables, "rt5133,base"),
+	RT5133_REGULATOR_DESC(LDO2, vout_type1_tables, "rt5133,base"),
+	RT5133_REGULATOR_DESC(LDO3, vout_type2_tables, "rt5133,base"),
+	RT5133_REGULATOR_DESC(LDO4, vout_type2_tables, "rt5133,base"),
+	RT5133_REGULATOR_DESC(LDO5, vout_type2_tables, "rt5133,base"),
+	RT5133_REGULATOR_DESC(LDO6, vout_type2_tables, "rt5133,base"),
+	RT5133_REGULATOR_DESC(LDO7, vout_type3_tables, "rt5133-ldo1"),
+	RT5133_REGULATOR_DESC(LDO8, vout_type4_tables, "rt5133-ldo1"),
+};
+
+static const struct chip_data regulator_data[] = {
+	{ rt5133_regulators, 0x70},
+	{ rt5133a_regulators, 0x80},
+};
+
 static int rt5133_gpio_direction_output(struct gpio_chip *gpio,
 					unsigned int offset, int value)
 {
@@ -298,6 +344,8 @@ static irqreturn_t rt5133_intr_handler(int irq_number, void *data)
 			       RT5133_INTR_BYTE_NR);
 	if (ret)
 		goto out_intr_handler;
+
+	dev_info(priv->dev, "%s, intr_evts = %x\n", __func__, intr_evts);
 
 	handle_evts = intr_evts & RT5133_BASE_EVT_MASK;
 	/*
@@ -412,6 +460,7 @@ static int rt5133_regmap_hw_read(void *context, const void *reg_buf,
 	}
 
 	memcpy(val_buf, buf + RT5133_PREDATA_LEN, val_size);
+	rt_dbg(priv->dev, "reg = 0x%02x, data = 0x%02x\n", reg, *(u8 *)val_buf);
 
 out_read_err:
 	kfree(buf);
@@ -445,6 +494,8 @@ static int rt5133_regmap_hw_write(void *context, const void *data, size_t count)
 	ret = i2c_smbus_write_i2c_block_data(client, reg, write_len,
 					     buf + RT5133_PREDATA_LEN);
 
+	rt_dbg(priv->dev, "reg = 0x%02x, data = 0x%02x\n", reg,
+	       *(u8 *)(buf + RT5133_PREDATA_LEN));
 	kfree(buf);
 	return ret;
 }
@@ -481,14 +532,23 @@ static int rt5133_chip_reset(struct rt5133_priv *priv)
 static int rt5133_validate_vendor_info(struct rt5133_priv *priv)
 {
 	unsigned int val = 0;
-	int ret;
+	int i, ret;
 
 	ret = regmap_read(priv->regmap, RT5133_REG_CHIP_INFO, &val);
 	if (ret)
 		return ret;
 
-	if ((val & RT5133_VENDOR_ID_MASK) != RT5133_VENDOR_ID)
+	for (i = 0; i < ARRAY_SIZE(regulator_data); i++) {
+		if ((val & RT5133_VENDOR_ID_MASK) ==
+						regulator_data[i].vendor_id){
+			priv->cdata = &regulator_data[i];
+			break;
+		}
+	}
+	if (IS_ERR(priv->cdata)) {
+		dev_err(priv->dev, "Failed to find regualtor match version\n");
 		return -ENODEV;
+	}
 
 	return 0;
 }
@@ -533,7 +593,7 @@ static int rt5133_probe(struct i2c_client *i2c)
 	priv->extdev = devm_extdev_io_device_register(&i2c->dev,
 						      &priv->extdev_desc);
 	if (IS_ERR(priv->extdev)) {
-		dev_err(&i2c->dev, "failed to register extdev_io device\n",
+		dev_info(&i2c->dev, "%s: failed to register extdev_io device\n",
 			__func__);
 		return PTR_ERR(priv->extdev);
 	}
@@ -556,8 +616,8 @@ static int rt5133_probe(struct i2c_client *i2c)
 
 	for (i = 0; i < RT5133_REGULATOR_MAX; i++) {
 		priv->rdev[i] = devm_regulator_register(&i2c->dev,
-							rt5133_regulators + i,
-							&config);
+						priv->cdata->regulators + i,
+						&config);
 		if (IS_ERR(priv->rdev[i])) {
 			dev_err(&i2c->dev,
 				"Failed to register [%d] regulator\n", i);
@@ -585,16 +645,7 @@ static int rt5133_probe(struct i2c_client *i2c)
 
 	i2c_set_clientdata(i2c, priv);
 
-	dev_info(&i2c->dev, "%s done.\n", __func__);
 	return ret;
-}
-
-static int rt5133_remove(struct i2c_client *i2c)
-{
-	struct rt5133_priv *priv = i2c_get_clientdata(i2c);
-
-	extdev_io_device_unregister(priv->extdev);
-	return 0;
 }
 
 static const struct of_device_id __maybe_unused rt5133_ofid_tbls[] = {
@@ -609,8 +660,7 @@ static struct i2c_driver rt5133_driver = {
 		.owner = THIS_MODULE,
 		.of_match_table = of_match_ptr(rt5133_ofid_tbls),
 	},
-	.probe_new = rt5133_probe,
-	.remove = rt5133_remove,
+	.probe = rt5133_probe,
 };
 module_i2c_driver(rt5133_driver);
 

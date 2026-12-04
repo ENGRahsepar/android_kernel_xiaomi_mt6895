@@ -20,7 +20,7 @@ int fmt_dmabuf_get_iova(struct dma_buf *dbuf, u64 *iova,
 	if (!cache_sync)
 		(*attach)->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
 
-	*sgt = dma_buf_map_attachment(*attach, DMA_BIDIRECTIONAL);
+	*sgt = dma_buf_map_attachment_unlocked(*attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(*sgt)) {
 		fmt_debug(0, "map failed, detach and return\n");
 		dma_buf_detach(dbuf, *attach);
@@ -41,7 +41,7 @@ void fmt_dmabuf_free_iova(struct dma_buf *dbuf,
 		return;
 	}
 	fmt_debug(1, "dbuf %p attach %p sgt %p\n", dbuf, attach, sgt);
-	dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
+	dma_buf_unmap_attachment_unlocked(attach, sgt, DMA_BIDIRECTIONAL);
 	dma_buf_detach(dbuf, attach);
 }
 
@@ -92,7 +92,7 @@ u64 fmt_translate_fd(u64 fd, u32 offset, struct dmabufmap map[], struct device *
 	ret = fmt_dmabuf_get_iova(*dbuf, &iova, dev, attach, sgt, cache_sync);
 
 	if (ret != 0) {
-		fmt_debug(0, "fd: %d iova get failed", fd);
+		fmt_debug(0, "fd: %llu iova get failed", fd);
 		return 0;
 	}
 
@@ -111,3 +111,4 @@ u64 fmt_translate_fd(u64 fd, u32 offset, struct dmabufmap map[], struct device *
 	return iova;
 }
 
+MODULE_IMPORT_NS(DMA_BUF);

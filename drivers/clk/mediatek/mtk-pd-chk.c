@@ -4,6 +4,8 @@
 // Author: Owen Chen <owen.chen@mediatek.com>
 
 #include <linux/clk-provider.h>
+#include <linux/device.h>
+#include <linux/interrupt.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
@@ -14,24 +16,29 @@
 #include <linux/types.h>
 
 #include "mtk-pd-chk.h"
+#include "clk-mtk-mtk.h"
 #include "mt-plat/aee.h"
 
 #define TAG			"[pdchk] "
-#define MAX_PD_NUM		64
+#define MAX_PD_NUM		128
 #define MAX_BUF_LEN		512
 #define POWER_ON_STA		1
 #define POWER_OFF_STA		0
 #define ENABLE_PD_CHK_CG	0
-#define DEVN_LEN			20
+#define DEVN_LEN		20
+#define PD_SUSPEND_ALLOW	0
 
 static struct platform_device *pd_pdev[MAX_PD_NUM];
 static struct generic_pm_domain *pds[MAX_PD_NUM];
 static struct notifier_block mtk_pd_notifier[MAX_PD_NUM];
-static bool pd_sta[MAX_PD_NUM];
+static bool pd_evt[MAX_PD_NUM];
 
 static const struct pdchk_ops *pdchk_ops;
 static bool bug_on_stat;
 static atomic_t check_enabled;
+static int hwv_irq;
+static int hfrp_hwv_irq;
+static struct notifier_block mtk_pdchk_notifier;
 
 static bool is_in_pd_list(unsigned int id)
 {
@@ -49,20 +56,21 @@ static void pd_debug_dump(unsigned int id, unsigned int pwr_sta)
 	pdchk_ops->debug_dump(id, pwr_sta);
 }
 
+void pdchk_debug_dump(void)
+{
+	if (pdchk_ops == NULL || pdchk_ops->external_dump == NULL)
+		return;
+
+	pdchk_ops->external_dump();
+}
+EXPORT_SYMBOL_GPL(pdchk_debug_dump);
+
 static void pd_log_dump(unsigned int id, unsigned int pwr_sta)
 {
 	if (pdchk_ops == NULL || pdchk_ops->log_dump == NULL)
 		return;
 
 	pdchk_ops->log_dump(id, pwr_sta);
-}
-
-static void pdchk_trace_power_event(unsigned int id, unsigned int pwr_sta)
-{
-	if (pdchk_ops == NULL || pdchk_ops->trace_power_event == NULL)
-		return;
-
-	pdchk_ops->trace_power_event(id, pwr_sta);
 }
 
 static struct pd_check_swcg *get_subsys_cg(unsigned int id)
@@ -77,17 +85,22 @@ static struct pd_check_swcg *get_subsys_cg(unsigned int id)
  * pm_domain status check
  */
 
-static int pdchk_pd_is_on(int pd_id)
+int pdchk_pd_is_on(int pd_id)
 {
-	struct pd_sta *ps;
+	struct pd_msk *pm;
 
-	if (pdchk_ops == NULL || pdchk_ops->get_pd_pwr_msk == NULL)
-		return false;
+	if (pdchk_ops == NULL || pdchk_ops->get_pd_pwr_msk == NULL) {
+		if (pdchk_ops == NULL || pdchk_ops->get_pd_pwr_status == NULL)
+			return false;
+		else
+			return pdchk_ops->get_pd_pwr_status(pd_id);
+	}
 
-	ps = pdchk_ops->get_pd_pwr_msk(pd_id);
+	pm = pdchk_ops->get_pd_pwr_msk(pd_id);
 
-	return pwr_hw_is_on(ps->sta_type, ps->pwr_mask);
+	return pwr_hw_is_on(pm->sta_type, pm->pwr_val);
 }
+EXPORT_SYMBOL_GPL(pdchk_pd_is_on);
 
 static const char * const prm_status_name[] = {
 	"active",
@@ -123,14 +136,13 @@ static void pdchk_dump_enabled_power_domain(struct generic_pm_domain *pd)
 
 	list_for_each_entry(pdd, &pd->dev_list, list_node) {
 		struct device *d = pdd->dev;
-		struct platform_device *p = to_platform_device(d);
 
-		if (!p || !d)
+		if (!d)
 			continue;
 
 		pr_notice("\t%c (%-80s %3d %3d %3d %3d %3d:  %10s)\n",
 				pm_runtime_active(d) ? '+' : '-',
-				p->name,
+				dev_name(d),
 				atomic_read(&d->power.usage_count),
 				d->power.is_noirq_suspended,
 				d->power.syscore,
@@ -141,25 +153,92 @@ static void pdchk_dump_enabled_power_domain(struct generic_pm_domain *pd)
 				d->power.runtime_status < ARRAY_SIZE(prm_status_name) ?
 				prm_status_name[d->power.runtime_status] : "UFO");
 	}
-
-	return;
 }
 
-static bool __check_mtcmos_off(int *pd_id, bool dump_en)
+static bool pdchk_get_mtcmos_sw_state(struct generic_pm_domain *pd)
+{
+	if (pdchk_ops == NULL || pdchk_ops->get_mtcmos_sw_state == NULL)
+		return false;
+
+	return pdchk_ops->get_mtcmos_sw_state(pd);
+}
+
+static bool __is_hwccf_mtcmos_on(const char * const *name)
+{
+	struct clk *ck = NULL;
+	struct clk_hw *hw = NULL;
+	struct mtk_clk_gate *cg = NULL;
+	const char *c_n ="";
+	struct cb_params params;
+	int valid = 0;
+	int ret = 0;
+
+	for (; name != NULL && *name != NULL ; name++) {
+
+		ck = clk_chk_lookup(*name);
+
+		if(ck != NULL)
+			hw = __clk_get_hw(ck);
+
+		if(hw != NULL) {
+			cg = to_mtk_clk_gate(hw);
+			c_n = clk_hw_get_name(hw);
+		} else {
+			pr_pd_err("get %s hw fail\n", *name);
+			return false;
+		}
+
+		if(cg != NULL)
+			if ((cg->flags & TYPE_MTCMOS) == TYPE_MTCMOS) {
+
+				params.regmap = cg->hwv_regmap;
+
+				if (!params.regmap) {
+					pr_pd_dbg("regmap is NULL\n");
+					return false;
+				}
+
+				params.name = c_n;
+				params.setclr_ofs = cg->hwv_set_ofs;
+				params.done_ofs = cg->hwv_sta_ofs;
+				params.vote_bit = cg->bit;
+
+				if (!callback[CLK_REQUEST_RAW_HWCCF_IS_ENABLED_CB]) {
+					pr_pd_dbg("raw_hwccf_is_enabled is NULL\n");
+					return false;
+				}
+
+				ret = callback[CLK_REQUEST_RAW_HWCCF_IS_ENABLED_CB](&params);
+
+				if (ret) {
+					pr_pd_dbg("suspend warning: %s is on, ret=%d\n", *name, ret);
+					valid++;
+				}
+			}
+	}
+	if (valid)
+		return true;
+	else
+		return false;
+}
+
+static bool __is_mtcmos_on(int *pd_id, bool dump_en)
 {
 	int valid = 0;
 
 	for (; *pd_id != PD_NULL; pd_id++) {
-		if (!pdchk_pd_is_on(*pd_id))
-			continue;
-
 		if (dump_en) {
 			/* dump devicelist belongs to current power domain */
-			if (pdchk_suspend_is_in_usage(pds[*pd_id]) > 0) {
-				pr_notice("suspend warning[0m: %s is on\n", pds[*pd_id]->name);
+			if (pdchk_suspend_is_in_usage(pds[*pd_id]) > 0 || pdchk_get_mtcmos_sw_state(pds[*pd_id])) {
+				/* HW state is on */
+				if (pdchk_pd_is_on(*pd_id)) {
+					pr_notice("suspend warning[0m: %s is on\n", pds[*pd_id]->name);
+					valid++;
+				} else {
+					pr_notice("suspend warning: %s is SW enabled\n", pds[*pd_id]->name);
+				}
 
 				pdchk_dump_enabled_power_domain(pds[*pd_id]);
-				valid++;
 			}
 		}
 	}
@@ -170,7 +249,40 @@ static bool __check_mtcmos_off(int *pd_id, bool dump_en)
 	return false;
 }
 
-static bool check_mtcmos_off(void)
+bool is_hwccf_mtcmos_on(bool print_mm_hwv)
+{
+	const char * const *pd_name;
+	int ret = 0;
+
+	if (pdchk_ops == NULL || pdchk_ops->get_off_mtcmos_names == NULL)
+		goto OUT;
+
+	/* check hwccf ops */
+	pd_name = pdchk_ops->get_off_mtcmos_names();
+
+	ret = __is_hwccf_mtcmos_on(pd_name);
+
+	if (pdchk_ops == NULL || pdchk_ops->get_notice_mtcmos_names == NULL)
+		goto OUT;
+
+	/* only do print here during suspend */
+	pd_name = pdchk_ops->get_notice_mtcmos_names();
+	__is_hwccf_mtcmos_on(pd_name);
+
+	/* only for debug & dispatch */
+	if (print_mm_hwv) {
+		pd_name = pdchk_ops->get_mm_mtcmos_names();
+		__is_hwccf_mtcmos_on(pd_name);
+	}
+
+	if (ret)
+		return true;
+OUT:
+	return false;
+}
+EXPORT_SYMBOL(is_hwccf_mtcmos_on);
+
+static bool is_mtcmos_on(void)
 {
 	int *pd_id;
 	int ret = 0;
@@ -180,19 +292,27 @@ static bool check_mtcmos_off(void)
 
 	pd_id = pdchk_ops->get_off_mtcmos_id();
 
-	ret = __check_mtcmos_off(pd_id, true);
+	ret = __is_mtcmos_on(pd_id, true);
 
 	if (pdchk_ops == NULL || pdchk_ops->get_notice_mtcmos_id == NULL)
 		goto OUT;
 
 	pd_id = pdchk_ops->get_notice_mtcmos_id();
 
-	__check_mtcmos_off(pd_id, false);
+	__is_mtcmos_on(pd_id, false);
 
 	if (ret)
 		return true;
 OUT:
 	return false;
+}
+
+static bool pdchk_is_retry_bug_on(bool reset_cnt)
+{
+	if (pdchk_ops == NULL || pdchk_ops->is_suspend_retry_stop == NULL)
+		return true;
+
+	return pdchk_ops->is_suspend_retry_stop(reset_cnt);
 }
 
 static bool is_mtcmos_chk_bug_on(void)
@@ -214,18 +334,61 @@ bool pdchk_get_bug_on_stat(void)
 }
 EXPORT_SYMBOL(pdchk_get_bug_on_stat);
 
-static int pdchk_dev_pm_suspend(struct device *dev)
+void pdchk_dump_trace_evt(void)
+{
+	if (pdchk_ops == NULL || pdchk_ops->dump_power_event == NULL)
+		return;
+
+	pdchk_ops->dump_power_event();
+}
+EXPORT_SYMBOL(pdchk_dump_trace_evt);
+
+static int pdchk_dev_pm_suspend_no_irq(struct device *dev)
 {
 	atomic_inc(&check_enabled);
-	if (check_mtcmos_off()) {
+	if (is_hwccf_mtcmos_on(BYPASS_CHECK_MM_MTCMOS)) {
+		if (!pdchk_is_retry_bug_on(false))
+			return -1;
+
 		if (is_mtcmos_chk_bug_on())
 			pdchk_set_bug_on_stat(true);
 
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 		aee_kernel_warning_api(__FILE__, __LINE__,
-				DB_OPT_DEFAULT, "pd-chk",
+				DB_OPT_DEFAULT | DB_OPT_FTRACE, "pd-chk",
 				"fail to disable clk/pd in suspend\n");
 #endif
+	} else {
+		pdchk_is_retry_bug_on(true);
+	}
+
+	return 0;
+}
+
+static int pdchk_dev_pm_resume_no_irq(struct device *dev)
+{
+	atomic_dec(&check_enabled);
+
+	return 0;
+}
+
+static int pdchk_dev_pm_suspend(struct device *dev)
+{
+	atomic_inc(&check_enabled);
+	if (is_mtcmos_on()) {
+		if (!pdchk_is_retry_bug_on(false))
+			return -1;
+
+		if (is_mtcmos_chk_bug_on())
+			pdchk_set_bug_on_stat(true);
+
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
+		aee_kernel_warning_api(__FILE__, __LINE__,
+				DB_OPT_DEFAULT | DB_OPT_FTRACE, "pd-chk",
+				"fail to disable clk/pd in suspend\n");
+#endif
+	} else {
+		pdchk_is_retry_bug_on(true);
 	}
 
 	return 0;
@@ -237,6 +400,12 @@ static int pdchk_dev_pm_resume(struct device *dev)
 
 	return 0;
 }
+
+const struct dev_pm_ops pdchk_dev_pm_ops_no_irq = {
+	.suspend_noirq = pdchk_dev_pm_suspend_no_irq,
+	.resume_noirq = pdchk_dev_pm_resume_no_irq,
+};
+EXPORT_SYMBOL(pdchk_dev_pm_ops_no_irq);
 
 const struct dev_pm_ops pdchk_dev_pm_ops = {
 	.suspend = pdchk_dev_pm_suspend,
@@ -299,6 +468,14 @@ static void mtk_check_subsys_swcg(unsigned int id)
 }
 #endif
 
+static void pdchk_trace_power_event(unsigned int id, unsigned int pwr_sta)
+{
+	if (pdchk_ops == NULL || pdchk_ops->trace_power_event == NULL)
+		return;
+
+	pdchk_ops->trace_power_event(id, pwr_sta);
+}
+
 /*
  * pm_domain event receive
  */
@@ -308,7 +485,7 @@ static int mtk_pd_dbg_dump(struct notifier_block *nb,
 {
 	switch (flags) {
 	case GENPD_NOTIFY_PRE_ON:
-		pd_sta[nb->priority] = POWER_ON_STA;
+		pd_evt[nb->priority] = POWER_ON_STA;
 		if (atomic_read(&check_enabled)
 				&& pdchk_suspend_is_in_usage(pds[nb->priority])) {
 			dump_stack();
@@ -316,7 +493,7 @@ static int mtk_pd_dbg_dump(struct notifier_block *nb,
 		}
 		break;
 	case GENPD_NOTIFY_PRE_OFF:
-		pd_sta[nb->priority] = POWER_OFF_STA;
+		pd_evt[nb->priority] = POWER_OFF_STA;
 #if ENABLE_PD_CHK_CG
 		mtk_check_subsys_swcg(nb->priority);
 #endif
@@ -327,24 +504,24 @@ static int mtk_pd_dbg_dump(struct notifier_block *nb,
 		}
 		break;
 	case GENPD_NOTIFY_ON:
-		if (pd_sta[nb->priority] == POWER_OFF_STA) {
+		if (pd_evt[nb->priority] == POWER_OFF_STA) {
 			/* dump devicelist belongs to current power domain */
 			pdchk_dump_enabled_power_domain(pds[nb->priority]);
 			pd_debug_dump(nb->priority, PD_PWR_ON);
 		}
-		if (pd_sta[nb->priority] == POWER_ON_STA)
+		if (pd_evt[nb->priority] == POWER_ON_STA)
 			pd_log_dump(nb->priority, PD_PWR_ON);
 
 		pdchk_trace_power_event(nb->priority, POWER_ON_STA);
 
 		break;
 	case GENPD_NOTIFY_OFF:
-		if (pd_sta[nb->priority] == POWER_ON_STA) {
+		if (pd_evt[nb->priority] == POWER_ON_STA) {
 			/* dump devicelist belongs to current power domain */
 			pdchk_dump_enabled_power_domain(pds[nb->priority]);
 			pd_debug_dump(nb->priority, PD_PWR_OFF);
 		}
-		if (pd_sta[nb->priority] == POWER_OFF_STA)
+		if (pd_evt[nb->priority] == POWER_OFF_STA)
 			pd_log_dump(nb->priority, PD_PWR_OFF);
 
 		pdchk_trace_power_event(nb->priority, POWER_OFF_STA);
@@ -358,6 +535,7 @@ static int mtk_pd_dbg_dump(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
+#if PD_SUSPEND_ALLOW
 static bool pdchk_suspend_allow(unsigned int id)
 {
 	int *pd_id;
@@ -373,68 +551,100 @@ static bool pdchk_suspend_allow(unsigned int id)
 
 	return false;
 }
+#endif
+
+const char *pdchk_get_pd_name(int idx)
+{
+	if (pdchk_ops == NULL || pdchk_ops->get_pd_name == NULL)
+		return NULL;
+
+	return pdchk_ops->get_pd_name(idx);
+}
+EXPORT_SYMBOL_GPL(pdchk_get_pd_name);
 
 static int set_genpd_notify(void)
 {
-	struct device_node *node;
+	struct device_node *node = NULL;
+	unsigned int node_cnt = 0;
 	int r = 0;
-	int i;
+	int i = 0;
 
-	node = of_find_node_with_property(NULL, "#power-domain-cells");
+	do {
+		unsigned int pd_idx = 0;
 
-	if (node == NULL) {
-		pr_err("no power domain defined at dts node\n");
+		node = of_find_node_with_property(node, "#power-domain-cells");
+		if (!node)
+			break;
+		do {
+			struct of_phandle_args pa;
+			char pd_dev_name[DEVN_LEN];
+
+			if (!is_in_pd_list(i)) {
+				pd_idx++;
+				i++;
+				continue;
+			}
+
+			pa.np = node;
+			pa.args[0] = pd_idx;
+			pa.args_count = 1;
+
+			if (pdchk_get_pd_name(i) != NULL)
+				r = snprintf(pd_dev_name, DEVN_LEN, "%s", pdchk_get_pd_name(i));
+			else
+				r = snprintf(pd_dev_name, DEVN_LEN, "power-domain-chk-%d", i);
+			if (r < 0) {
+				pr_info("%s snprintf error(%d)\n", __func__, r);
+				return r;
+			}
+			pd_pdev[i] = platform_device_alloc(pd_dev_name, 0);
+
+			if (!pd_pdev[i]) {
+				pr_notice("create pd-%d device fail\n", i);
+				return -ENOMEM;
+			}
+
+			r = of_genpd_add_device(&pa, &pd_pdev[i]->dev);
+			if (r == -EINVAL) {
+				pr_notice("add pd device fail\n");
+				platform_device_put(pd_pdev[i]);
+				break;
+			} else if (r != 0)
+				pr_notice("%s(): of_genpd_add_device(%d)\n", __func__, r);
+
+			pds[i] = pd_to_genpd(pd_pdev[i]->dev.pm_domain);
+			if (IS_ERR(pds[i])) {
+				pr_notice("pd-%d is err\n", i);
+				platform_device_put(pd_pdev[i]);
+				break;
+			}
+
+			mtk_pd_notifier[i].notifier_call = mtk_pd_dbg_dump;
+			mtk_pd_notifier[i].priority = i;
+			r = dev_pm_genpd_add_notifier(&pd_pdev[i]->dev, &mtk_pd_notifier[i]);
+			if (r) {
+				pr_notice("pd-%s notifier err\n", pds[i]->name);
+				platform_device_put(pd_pdev[i]);
+				break;
+			}
+
+			pr_notice("pd-%s add to notifier\n", pds[i]->name);
+
+			dev_pm_syscore_device(&pd_pdev[i]->dev, true);
+
+			pm_runtime_enable(&pd_pdev[i]->dev);
+			pm_runtime_get_noresume(&pd_pdev[i]->dev);
+			pm_runtime_put_noidle(&pd_pdev[i]->dev);
+			pd_idx++;
+			i++;
+		} while (!r && i < MAX_PD_NUM);
+		node_cnt++;
+		pr_notice("%d\n", node_cnt);
+	} while (node && i < MAX_PD_NUM);
+
+	if (!node_cnt) {
+		pr_notice("no power domain defined at dts node\n");
 		return -ENODEV;
-	}
-
-	for (i = 0; i < MAX_PD_NUM; i++) {
-		struct of_phandle_args pa;
-		char pd_dev_name[DEVN_LEN];
-
-		if(!is_in_pd_list(i))
-			continue;
-
-		pa.np = node;
-		pa.args[0] = i;
-		pa.args_count = 1;
-
-		if (pdchk_suspend_allow(i)) {
-			snprintf(pd_dev_name, DEVN_LEN, "power-domain-chk-%d", i);
-			pd_pdev[i] = platform_device_register_simple(pd_dev_name, -1, NULL, 0);
-		} else
-			pd_pdev[i] = platform_device_alloc("power-domain-chk", 0);
-
-		if (!pd_pdev[i]) {
-			pr_err("create pd-%d device fail\n", i);
-			return -ENOMEM;
-		}
-
-		r = of_genpd_add_device(&pa, &pd_pdev[i]->dev);
-		if (r == -EINVAL) {
-			pr_err("add pd device fail\n");
-			continue;
-		} else if (r != 0)
-			pr_warn("%s(): of_genpd_add_device(%d)\n", __func__, r);
-
-		pds[i] = pd_to_genpd(pd_pdev[i]->dev.pm_domain);
-		if (IS_ERR(pds[i])) {
-			pr_err("pd-%d is err\n", i);
-			break;
-		}
-
-		mtk_pd_notifier[i].notifier_call = mtk_pd_dbg_dump;
-		mtk_pd_notifier[i].priority = i,
-		r = dev_pm_genpd_add_notifier(&pd_pdev[i]->dev, &mtk_pd_notifier[i]);
-		if (r) {
-			pr_err("pd-%s notifier err\n", pds[i]->name);
-			break;
-		}
-
-		pr_notice("pd-%s add to notifier\n", pds[i]->name);
-
-		pm_runtime_enable(&pd_pdev[i]->dev);
-		pm_runtime_get_noresume(&pd_pdev[i]->dev);
-		pm_runtime_put_noidle(&pd_pdev[i]->dev);
 	}
 
 	return r;
@@ -472,6 +682,138 @@ void pdchk_common_init(const struct pdchk_ops *ops)
 	}
 
 	atomic_set(&check_enabled, 0);
+
 	set_genpd_notify();
 }
 EXPORT_SYMBOL(pdchk_common_init);
+
+struct generic_pm_domain **pdchk_get_all_genpd(void)
+{
+	return pds;
+}
+EXPORT_SYMBOL(pdchk_get_all_genpd);
+
+static void pdchk_check_hwv_irq_sta(void)
+{
+	if (pdchk_ops == NULL || pdchk_ops->check_hwv_irq_sta == NULL)
+		return;
+
+	pdchk_ops->check_hwv_irq_sta();
+}
+
+static void pdchk_check_mm_hwv_irq_sta(void)
+{
+	if (pdchk_ops == NULL || pdchk_ops->check_mm_hwv_irq_sta == NULL)
+		return;
+
+	pdchk_ops->check_mm_hwv_irq_sta();
+}
+
+static irqreturn_t pdchk_hwv_irq_handler(int irq, void *dev_id)
+{
+	disable_irq_nosync(irq);
+
+	if (likely(irq == hwv_irq))
+		pdchk_check_hwv_irq_sta();
+	if (likely(irq == hfrp_hwv_irq))
+		pdchk_check_mm_hwv_irq_sta();
+
+	return IRQ_HANDLED;
+}
+
+void pdchk_hwv_irq_init(struct platform_device *pdev)
+{
+	int ret;
+
+	hwv_irq = platform_get_irq_byname(pdev, "hwv_irq");
+	if (hwv_irq < 0) {
+		pr_notice("[pdchk] get hwv irq is not support\n");
+	} else {
+		ret = request_irq(hwv_irq, pdchk_hwv_irq_handler,
+				IRQF_SHARED | IRQF_TRIGGER_NONE, "HWV IRQ", &pdev->dev);
+		if (ret < 0) {
+			pr_notice("[pdchk]hwv require irq fail %d %d\n",
+				hwv_irq, ret);
+		} else {
+			ret = enable_irq_wake(hwv_irq);
+			if (ret < 0)
+				pr_notice("[pdchk]hwv wake fail:%d,%d\n",
+					hwv_irq, ret);
+		}
+	}
+
+	hfrp_hwv_irq = platform_get_irq_byname(pdev, "hfrp_hwv_irq");
+	if (hfrp_hwv_irq < 0) {
+		pr_notice("[pdchk] get hfrp hwv irq is not support\n");
+	} else {
+		ret = request_irq(hfrp_hwv_irq, pdchk_hwv_irq_handler,
+				IRQF_SHARED | IRQF_TRIGGER_NONE, "HFRP HWV IRQ", &pdev->dev);
+		if (ret < 0) {
+			pr_notice("[pdchk]hfrp hwv require irq fail %d %d\n",
+				hfrp_hwv_irq, ret);
+		} else {
+			ret = enable_irq_wake(hfrp_hwv_irq);
+			if (ret < 0)
+				pr_notice("[pdchk]hfrp hwv wake fail:%d,%d\n",
+					hfrp_hwv_irq, ret);
+		}
+	}
+}
+EXPORT_SYMBOL(pdchk_hwv_irq_init);
+
+static void pdchk_verify_debug_flow(struct clk_event_data *clkd)
+{
+	if (pdchk_ops == NULL || pdchk_ops->verify_debug_flow == NULL)
+		return;
+
+	return pdchk_ops->verify_debug_flow(clkd);
+}
+
+static int pdchk_evt_handling(struct notifier_block *nb,
+			unsigned long flags, void *data)
+{
+	struct clk_event_data *clkd;
+
+	if (!data)
+		return NOTIFY_OK;
+
+	clkd = (struct clk_event_data *)data;
+
+	switch (clkd->event_type) {
+	case CLK_EVT_HWV_CG_TIMEOUT:
+	case CLK_EVT_HWV_CG_CHK_PWR:
+	case CLK_EVT_LONG_BUS_LATENCY:
+	case CLK_EVT_HWV_PLL_TIMEOUT:
+	case CLK_EVT_CLK_TRACE:
+	case CLK_EVT_TRIGGER_TRACE_DUMP:
+	case CLK_EVT_IPI_CG_TIMEOUT:
+	case CLK_EVT_SET_PARENT_TIMEOUT:
+	case CLK_EVT_BYPASS_PLL:
+	case CLK_EVT_SET_PARENT_ERR:
+	case CLK_EVT_MMINFRA_HWV_TIMEOUT:
+	case CLK_EVT_CHECK_APMIXED_STAT:
+		break;
+	case CLK_EVT_DEBUG_FLOW_VERIFY:
+		pdchk_verify_debug_flow(clkd);
+		break;
+	default:
+		pr_notice("cannot get flags identify\n");
+		break;
+	}
+
+	return NOTIFY_OK;
+}
+
+int set_pdchk_notify(void)
+{
+	int r = 0;
+
+	mtk_pdchk_notifier.notifier_call = pdchk_evt_handling;
+	r = register_mtk_clk_notifier(&mtk_pdchk_notifier);
+	if (r)
+		pr_err("pd-chk notifier register err(%d)\n", r);
+
+	return r;
+}
+EXPORT_SYMBOL(set_pdchk_notify);
+

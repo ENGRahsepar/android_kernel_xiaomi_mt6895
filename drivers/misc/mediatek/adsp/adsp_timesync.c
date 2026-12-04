@@ -14,7 +14,7 @@
 #include <asm/arch_timer.h>
 #include <asm/timex.h>
 #include "adsp_core.h"
-#include "adsp_platform.h"
+#include "adsp_platform_interface.h"
 #include "adsp_timesync.h"
 
 struct timesync_info_s {
@@ -36,9 +36,26 @@ struct timesync_control_s {
 
 static struct timesync_control_s timesync_ctrl;
 
+static int arch_counter_get_width(void)
+{
+	u64 min_cycles = (40ULL * 365 * 24 * 3600) * arch_timer_get_cntfrq();
+
+	/* guarantee the returned width is within the valid range */
+	return clamp_val(ilog2(min_cycles - 1) + 1, 56, 64);
+}
+
 static u64 adsp_ts_tick_read(const struct cyclecounter *cc)
 {
 	return arch_timer_read_counter();
+}
+
+static bool can_update_timesync(void)
+{
+	if (get_adsp_core_total() > 1)
+		return (get_adsp_state(get_adsp_core_by_id(ADSP_A_ID)) == ADSP_RUNNING &&
+			get_adsp_state(get_adsp_core_by_id(ADSP_B_ID)) != ADSP_RESET);
+	else
+		return (get_adsp_state(get_adsp_core_by_id(ADSP_A_ID)) == ADSP_RUNNING);
 }
 
 static void adsp_timesync_update(u32 fz)
@@ -57,10 +74,12 @@ static void adsp_timesync_update(u32 fz)
 	infos->freeze = fz;
 	infos->version++;
 
-	if (is_adsp_system_running()) {
+	if (can_update_timesync()) {
 		ret = adsp_copy_to_sharedmem(get_adsp_core_by_id(ADSP_A_ID),
 					ADSP_SHAREDMEM_TIMESYNC,
 					infos, sizeof(*infos));
+		if (ret == 0)
+			pr_info("%s(), copy error", __func__);
 	}
 }
 
@@ -83,7 +102,7 @@ int adsp_timesync_init(void)
 			       NSEC_PER_SEC, 3600);
 
 	timesync_ctrl.cc.read = adsp_ts_tick_read;
-	timesync_ctrl.cc.mask = CLOCKSOURCE_MASK(56);
+	timesync_ctrl.cc.mask = CLOCKSOURCE_MASK(arch_counter_get_width());
 	timesync_ctrl.cc.mult = multiplier;
 	timesync_ctrl.cc.shift = shifter;
 
@@ -98,7 +117,8 @@ int adsp_timesync_init(void)
 	timesync_ctrl.timer.function = adsp_timesync_refresh;
 	timesync_ctrl.period_ms = TIMESYNC_WRAP_TIME_MS;
 
-	pr_info("%s(), done", __func__);
+	pr_info("%s(), done, arch_timer_freq: %u MHz",
+			__func__, arch_timer_get_cntfrq() / 1000000);
 
 	return 0;
 }
@@ -123,4 +143,3 @@ void adsp_timesync_resume(void)
 	/* kick start the timer immediately */
 	hrtimer_start(&timesync_ctrl.timer, 0, HRTIMER_MODE_REL);
 }
-

@@ -8,18 +8,30 @@
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/mailbox_controller.h>
+#include <linux/mm.h>
+#include <linux/vmalloc.h>
+#include <linux/slab.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/pm_runtime.h>
 #include <linux/pm_domain.h>
 #include <linux/sched/clock.h>
 #include <linux/timer.h>
+#include <linux/of_device.h>
+#include <linux/of_platform.h>
 
 #include "cmdq-sec.h"
 #include "cmdq-sec-mailbox.h"
 #include "cmdq-sec-tl-api.h"
 #include "cmdq-util.h"
+#include <mtk-mminfra-util.h>
 
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
 #include "cmdq_sec_mtee.h"
+#endif
+#include "cmdq_sec_pkvm.h"
+
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
+#include <mt-plat/aee.h>
 #endif
 
 #ifdef CMDQ_GP_SUPPORT
@@ -27,8 +39,10 @@
 static atomic_t m4u_init = ATOMIC_INIT(0);
 #endif
 
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 #include <mmprofile.h>
+#endif
 #endif
 
 #define CMDQ_SEC_DRV_NAME	"cmdq_sec_mbox"
@@ -65,6 +79,10 @@ struct cmdq_sec_context {
 	void *mtee_iwc_ex2;
 	struct cmdq_sec_mtee_context mtee;
 #endif
+	void *pkvm_iwc_msg;
+	void *pkvm_iwc_ex1;
+	void *pkvm_iwc_ex2;
+	struct cmdq_sec_pkvm_context pkvm;
 #endif
 };
 
@@ -97,6 +115,7 @@ struct cmdq_sec_thread {
 	u32			idx;
 	bool			occupied;
 	bool			dirty;
+	atomic_t		usage;
 
 	/* following part only secure ctrl */
 	u32			wait_cookie;
@@ -112,9 +131,11 @@ struct cmdq_sec_thread {
 struct cmdq_sec_shared_mem {
 	void		*va;
 	dma_addr_t	pa;
+	dma_addr_t	mva;
 	u32		size;
 };
 
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 struct cmdq_mmp_event {
 	mmp_event cmdq_root;
@@ -129,7 +150,7 @@ struct cmdq_mmp_event {
 	mmp_event wait;
 	mmp_event wait_done;
 };
-
+#endif
 #endif
 
 struct cmdq_sec {
@@ -137,7 +158,12 @@ struct cmdq_sec {
 	struct mbox_controller	mbox;
 	void __iomem		*base;
 	phys_addr_t		base_pa;
+	int	gce_shift_bit;
+	unsigned long long	gce_mminfra;
 	u8			hwid;
+	bool	append_by_event;
+	bool		spr3_timer;
+	bool		poll_sleep_bit32;
 	// u32			irq;
 	struct cmdq_base	*clt_base;
 	struct cmdq_client	*clt;
@@ -148,7 +174,6 @@ struct cmdq_sec {
 	u64			sec_done;
 
 	struct mutex		exec_lock;
-	struct mutex		mbox_mutex;
 	struct cmdq_sec_thread	thread[CMDQ_THR_MAX_COUNT];
 	struct clk		*clock;
 	bool			suspended;
@@ -161,21 +186,25 @@ struct cmdq_sec {
 	struct cmdq_sec_shared_mem	*shared_mem;
 	struct cmdq_sec_context		*context;
 	struct iwcCmdqCancelTask_t	cancel;
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 	struct cmdq_mmp_event		mmp;
-	bool			unprepare_in_idle;
+#endif
+	struct mutex mbox_mutex;
+	bool		pwr_control_by_mminfra;
+	u32			mminfra_all_on_pwr_idx;
 };
 static atomic_t cmdq_path_res = ATOMIC_INIT(0);
 static atomic_t cmdq_path_res_mtee = ATOMIC_INIT(0);
 
-static u32 g_cmdq_cnt;
-static struct cmdq_sec *g_cmdq[2];
+u32 g_cmdq_cnt;
+static struct cmdq_sec *g_cmdq[4];
 
 static const s32 cmdq_max_task_in_secure_thread[
 	CMDQ_MAX_SECURE_THREAD_COUNT] = {10, 10, 4, 10, 10};
 static const s32 cmdq_tz_cmd_block_size[CMDQ_MAX_SECURE_THREAD_COUNT] = {
 	4 << 12, 4 << 12, 20 << 12, 4 << 12, 4 << 12};
 
-struct cmdq_sec_helper_fp helper_fp = {
+struct cmdq_sec_helper_fp sec_helper_fp = {
 	.sec_insert_backup_cookie_fp = cmdq_sec_insert_backup_cookie,
 	.sec_pkt_wait_complete_fp = cmdq_sec_pkt_wait_complete,
 	.sec_pkt_free_data_fp = cmdq_sec_pkt_free_data,
@@ -186,6 +215,8 @@ static s32
 cmdq_sec_task_submit(struct cmdq_sec *cmdq, struct cmdq_sec_task *task,
 	const u32 iwc_cmd, const u32 thrd_idx, void *data, bool mtee);
 
+static void cmdq_sec_trigger_late_init(void);
+
 /* operator API */
 static inline void
 cmdq_sec_setup_tee_context_base(struct cmdq_sec_context *context)
@@ -195,7 +226,8 @@ cmdq_sec_setup_tee_context_base(struct cmdq_sec_context *context)
 #endif
 
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
-	cmdq_sec_mtee_setup_context(&context->mtee);
+	if (!is_protected_kvm_enabled())
+		cmdq_sec_mtee_setup_context(&context->mtee);
 #endif
 }
 
@@ -211,14 +243,19 @@ cmdq_sec_init_context_base(struct cmdq_sec_context *context)
 #endif
 
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
-	status = cmdq_sec_mtee_open_session(
-		&context->mtee, context->mtee_iwc_msg);
+	if (!is_protected_kvm_enabled())
+		status = cmdq_sec_mtee_open_session(
+			&context->mtee, context->mtee_iwc_msg);
 #endif
+	else
+		status = cmdq_sec_pkvm_open_session();
+
 	return status;
 }
 
 static inline void cmdq_mmp_init(struct cmdq_sec *cmdq)
 {
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	char name[32];
 	int len;
@@ -231,7 +268,7 @@ static inline void cmdq_mmp_init(struct cmdq_sec *cmdq)
 
 	len = snprintf(name, sizeof(name), "cmdq_sec_%hhu", cmdq->hwid);
 	if (len >= sizeof(name))
-		cmdq_log("len:%d over name size:%d", len, sizeof(name));
+		cmdq_log("len:%d over name size:%lu", len, sizeof(name));
 
 	cmdq->mmp.cmdq_root = mmprofile_register_event(MMP_ROOT_EVENT, "CMDQ");
 	cmdq->mmp.cmdq = mmprofile_register_event(cmdq->mmp.cmdq_root, name);
@@ -250,65 +287,67 @@ static inline void cmdq_mmp_init(struct cmdq_sec *cmdq)
 	mmprofile_enable_event_recursive(cmdq->mmp.cmdq, 1);
 	mmprofile_start(1);
 #endif
-}
-
-static s32 cmdq_sec_clk_enable(struct cmdq_sec *cmdq)
-{
-	s32 usage = atomic_read(&cmdq->usage), err = clk_enable(cmdq->clock);
-
-	if (err) {
-		cmdq_err("clk_enable failed:%d usage:%d", err, usage);
-		return err;
-	}
-
-	usage = atomic_inc_return(&cmdq->usage);
-	if (usage == 1)
-		cmdq_log("%s: cmdq startup gce:%pa",
-			__func__, &cmdq->base_pa);
-	return err;
-}
-
-static void cmdq_sec_clk_disable(struct cmdq_sec *cmdq)
-{
-	s32 usage = atomic_read(&cmdq->usage);
-
-	if (!usage) {
-		cmdq_err("usage:%d count error", usage);
-		dump_stack();
-		return;
-	}
-	clk_disable(cmdq->clock);
-
-	usage = atomic_dec_return(&cmdq->usage);
-	if (!usage)
-		cmdq_log("%s: cmdq shutdown gce:%pa",
-			__func__, &cmdq->base_pa);
+#endif
 }
 
 void cmdq_sec_mbox_enable(void *chan)
 {
 	struct cmdq_sec *cmdq = container_of(((struct mbox_chan *)chan)->mbox,
 		typeof(*cmdq), mbox);
-	s32 mbox_usage;
+	s32 usage, i, ret;
 
-	WARN_ON(cmdq->suspended);
+	mutex_lock(&cmdq->mbox_mutex);
+
+	usage = atomic_read(&cmdq->usage);
 	if (cmdq->suspended) {
-		cmdq_err("cmdq:%pa id:%u suspend:%d cannot enable usage:%d",
-			&cmdq->base_pa, cmdq->hwid, cmdq->suspended,
-			atomic_read(&cmdq->usage));
+		cmdq_err("hwid:%u usage:%d suspended:%d not enable",
+			cmdq->hwid, usage, cmdq->suspended);
+		WARN_ON(1);
+		mutex_unlock(&cmdq->mbox_mutex);
 		return;
 	}
 
-	pm_runtime_get_sync(cmdq->mbox.dev);
+	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++)
+		if (cmdq->thread[i].chan == chan)
+			break;
 
-	mutex_lock(&cmdq->mbox_mutex);
-	mbox_usage = atomic_inc_return(&cmdq->mbox_usage);
-	if (cmdq->unprepare_in_idle) {
-		if (mbox_usage == 1)
-			WARN_ON(clk_prepare(cmdq->clock) < 0);
+	if (i == ARRAY_SIZE(cmdq->thread)) {
+		cmdq_err("hwid:%u usage:%d idx:%d wrong chan:%p",
+			cmdq->hwid, usage, i, chan);
+		WARN_ON(1);
+		mutex_unlock(&cmdq->mbox_mutex);
+		return;
 	}
+
+	usage = atomic_inc_return(&cmdq->usage);
+	atomic_inc(&cmdq->thread[i].usage);
+	if (usage == 1) {
+		cmdq_log("%s: hwid:%hu usage:%d idx:%d usage:%d",
+			__func__, cmdq->hwid, usage, i,
+			atomic_read(&cmdq->thread[i].usage));
+
+		// power
+		ret = cmdq->pwr_control_by_mminfra ?
+			mtk_mminfra_on_off(true, cmdq->mminfra_all_on_pwr_idx, MM_TYPE_CMDQ) :
+			pm_runtime_get_sync(cmdq->mbox.dev);
+
+		if (ret < 0)
+			cmdq_err("%s vote mminfra on err:%d", __func__, ret);
+		if (mminfra_power_cb && !mminfra_power_cb())
+			cmdq_err("hwid:%hu usage:%d mminfra power not enable",
+				cmdq->hwid, usage);
+		// clock
+		ret = clk_prepare_enable(cmdq->clock);
+		if (ret)
+			cmdq_err("hwid:%hu usage:%d clock cannot enable:%d",
+				cmdq->hwid, usage, ret);
+
+		if (mminfra_gce_cg && !mminfra_gce_cg(cmdq->hwid))
+			cmdq_err("hwid:%hu usage:%d gce clock not enable",
+				cmdq->hwid, usage);
+	}
+
 	mutex_unlock(&cmdq->mbox_mutex);
-	cmdq_sec_clk_enable(cmdq);
 }
 EXPORT_SYMBOL(cmdq_sec_mbox_enable);
 
@@ -316,34 +355,70 @@ void cmdq_sec_mbox_disable(void *chan)
 {
 	struct cmdq_sec *cmdq = container_of(((struct mbox_chan *)chan)->mbox,
 		typeof(*cmdq), mbox);
-	s32 mbox_usage;
+	s32 usage, i, ret;
 
-	WARN_ON(cmdq->suspended);
+	mutex_lock(&cmdq->mbox_mutex);
+
+	usage = atomic_read(&cmdq->usage);
 	if (cmdq->suspended) {
-		cmdq_err("cmdq:%pa id:%u suspend:%d cannot enable usage:%d",
-			&cmdq->base_pa, cmdq->hwid, cmdq->suspended,
-			atomic_read(&cmdq->usage));
+		cmdq_err("hwid:%u usage:%d suspended:%d not enable",
+			cmdq->hwid, usage, cmdq->suspended);
+		WARN_ON(1);
+		mutex_unlock(&cmdq->mbox_mutex);
 		return;
 	}
 
-	cmdq_sec_clk_disable(cmdq);
-	mutex_lock(&cmdq->mbox_mutex);
-	mbox_usage = atomic_dec_return(&cmdq->mbox_usage);
-	if (cmdq->unprepare_in_idle) {
-		if (mbox_usage == 0)
-			clk_unprepare(cmdq->clock);
-		else if (mbox_usage < 0) {
-			cmdq_err("mbox_usage:%d", mbox_usage);
-			dump_stack();
-		}
+	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++)
+		if (cmdq->thread[i].chan == chan)
+			break;
+
+	if (i == ARRAY_SIZE(cmdq->thread)) {
+		cmdq_err("hwid:%u usage:%d idx:%d wrong chan:%p",
+			cmdq->hwid, usage, i, chan);
+		WARN_ON(1);
+		mutex_unlock(&cmdq->mbox_mutex);
+		return;
+	}
+
+	usage = atomic_dec_return(&cmdq->thread[i].usage);
+	if (usage < 0) {
+		cmdq_err("hwid:%u idx:%d usage:%d cannot below zero",
+			cmdq->hwid, i, usage);
+		WARN_ON(1);
+	} else if (!usage && !list_empty(&cmdq->thread[i].task_list))
+		cmdq_err("hwid:%hu idx:%d usage:%d still has tasks",
+			cmdq->hwid, i, usage);
+
+	usage = atomic_dec_return(&cmdq->usage);
+	if (usage < 0) {
+		cmdq_err("hwid:%u usage:%d cannot below zero",
+			cmdq->hwid, usage);
+		WARN_ON(1);
+	} else if (!usage) {
+		cmdq_log("%s: hwid:%hu usage:%d idx:%d usage:%d",
+			__func__, cmdq->hwid, usage, i,
+			atomic_read(&cmdq->thread[i].usage));
+
+		for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++)
+			if (!list_empty(&cmdq->thread[i].task_list))
+				cmdq_err(
+					"hwid:%hu usage:%d idx:%d still has tasks",
+					cmdq->hwid, usage, i);
+
+		// clock : no need to check
+		clk_disable_unprepare(cmdq->clock);
+
+		// power
+		if (mminfra_power_cb && !mminfra_power_cb())
+			cmdq_err("hwid:%hu usage:%d mminfra power not enable",
+				cmdq->hwid, usage);
+		ret = cmdq->pwr_control_by_mminfra ?
+			mtk_mminfra_on_off(false, cmdq->mminfra_all_on_pwr_idx, MM_TYPE_CMDQ) :
+			pm_runtime_put_sync(cmdq->mbox.dev);
+		if (ret != 0)
+			cmdq_err("%s vote mminfra off err:%d", __func__, ret);
 	}
 	mutex_unlock(&cmdq->mbox_mutex);
-
-	pm_runtime_put_sync(cmdq->mbox.dev);
-	if ((mbox_usage == 0) && (atomic_read(&cmdq->usage) > 0))
-		cmdq_err(
-			"sec_mbox_disable when task running,cmdq:%pa id:%u usage:%d",
-			&cmdq->base_pa, cmdq->hwid, atomic_read(&cmdq->usage));
 }
 EXPORT_SYMBOL(cmdq_sec_mbox_disable);
 
@@ -366,7 +441,9 @@ s32 cmdq_sec_insert_backup_cookie(struct cmdq_pkt *pkt)
 	struct cmdq_sec *cmdq =
 		container_of(thread->chan->mbox, struct cmdq_sec, mbox);
 	struct cmdq_operand left, right;
+	u32 xpr;
 	s32 err;
+	unsigned long long gce_mminfra;
 
 	if (!thread->occupied || !cmdq->shared_mem) {
 		cmdq_err("shared_mem is NULL pkt:%p thrd-idx:%u cmdq:%p",
@@ -383,16 +460,26 @@ s32 cmdq_sec_insert_backup_cookie(struct cmdq_pkt *pkt)
 	if (err)
 		return err;
 
+	if (!cpr_not_support_cookie)
+		xpr = CMDQ_CPR_THREAD_COOKIE(thread->idx);
+	else
+		xpr = CMDQ_THR_SPR_IDX1;
+
 	left.reg = true;
-	left.idx = CMDQ_THR_SPR_IDX1;
+	left.idx = xpr;
 	right.reg = false;
 	right.value = 1;
-	cmdq_pkt_logic_command(
-		pkt, CMDQ_LOGIC_ADD, CMDQ_THR_SPR_IDX1, &left, &right);
+	cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, xpr, &left, &right);
 
-	err = cmdq_pkt_write_indriect(pkt, NULL,
-		cmdq->shared_mem->pa + CMDQ_SEC_SHARED_THR_CNT_OFFSET +
-		thread->idx * sizeof(u32), CMDQ_THR_SPR_IDX1, ~0);
+	gce_mminfra = cmdq_get_hw_flags(cl->chan, GCE_MMINFRA);
+	if (!cpr_not_support_cookie)
+		err = cmdq_pkt_write_indriect(pkt, NULL,
+			cmdq->shared_mem->mva + CMDQ_SEC_SHARED_THR_CNT_OFFSET +
+			thread->idx * sizeof(u32) + gce_mminfra, xpr, ~0);
+	else
+		err = cmdq_pkt_write_indriect(pkt, NULL,
+			cmdq->shared_mem->pa + CMDQ_SEC_SHARED_THR_CNT_OFFSET +
+			thread->idx * sizeof(u32) + gce_mminfra, xpr, ~0);
 	if (err)
 		return err;
 	return cmdq_pkt_set_event(pkt, CMDQ_TOKEN_SECURE_THR_EOF);
@@ -463,7 +550,7 @@ static void cmdq_sec_task_done(struct cmdq_sec_task *task, s32 err)
 #if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
 		task->pkt->rec_irq = sched_clock();
 #endif
-
+	task->pkt->done = true;
 	if (task->pkt->cb.cb) {
 		struct cmdq_cb_data cb_data;
 
@@ -508,10 +595,11 @@ static bool cmdq_sec_irq_handler(
 	list_for_each_entry_safe(task, temp, &thread->task_list, list_entry) {
 		if (!done)
 			break;
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 		mmprofile_log_ex(cmdq->mmp.irq, MMPROFILE_FLAG_PULSE,
 			thread->idx, (unsigned long)task->pkt);
+#endif
 #endif
 
 		cmdq_sec_task_done(task, 0);
@@ -529,10 +617,11 @@ static bool cmdq_sec_irq_handler(
 
 	if (err && cur_task) {
 		struct cmdq_cb_data cb_data;
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 		mmprofile_log_ex(cmdq->mmp.irq, MMPROFILE_FLAG_PULSE,
 			thread->idx, (unsigned long)cur_task->pkt);
+#endif
 #endif
 
 		spin_unlock_irqrestore(&thread->chan->lock, flags);
@@ -581,7 +670,6 @@ static bool cmdq_sec_irq_handler(
 			thread->idx * sizeof(s32));
 		spin_unlock_irqrestore(&thread->chan->lock, flags);
 		del_timer(&thread->timeout);
-		cmdq_sec_clk_disable(cmdq);
 		return true;
 	}
 
@@ -592,8 +680,6 @@ static bool cmdq_sec_irq_handler(
 
 	return false;
 }
-
-void cmdq_dump_summary(struct cmdq_client *client, struct cmdq_pkt *pkt);
 
 void cmdq_sec_dump_notify_loop(void *chan)
 {
@@ -624,10 +710,11 @@ static void cmdq_sec_irq_notify_work(struct work_struct *work_item)
 	bool stop = false, empty = true;
 
 	mutex_lock(&cmdq->exec_lock);
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	mmprofile_log_ex(cmdq->mmp.notify, MMPROFILE_FLAG_START,
 		cmdq->hwid, cmdq->notify_run);
+#endif
 #endif
 
 	for (i = 0; i < CMDQ_MAX_SECURE_THREAD_COUNT; i++) {
@@ -643,7 +730,7 @@ static void cmdq_sec_irq_notify_work(struct work_struct *work_item)
 
 		if (thread->stop) {
 			stop |= cmdq_sec_irq_handler(
-				thread, thread->wait_cookie, 0);
+				thread, thread->next_cookie, 0);
 
 			cmdq_msg(
 				"%s gce:%pa thread:%u cookie:%u wait cookie:%u task count:%u stop:%d",
@@ -661,31 +748,26 @@ static void cmdq_sec_irq_notify_work(struct work_struct *work_item)
 		stop |= cmdq_sec_irq_handler(thread, cookie, 0);
 	}
 
+	cmdq_log("%s: stop:%d empty:%d hwid:%hu notify_run:%d",
+		__func__, stop, empty, cmdq->hwid, cmdq->notify_run);
+
 	/* check if able to stop */
-	if (stop) {
-		for (i = 0; i < CMDQ_MAX_SECURE_THREAD_COUNT; i++)
-			if (cmdq->thread[
-				CMDQ_MIN_SECURE_THREAD_ID + i].task_cnt) {
-				empty = false;
-				break;
-			}
-
-		if (empty && cmdq->clt) {
-			if (!cmdq->notify_run)
-				cmdq_err("notify not enable gce:%#lx",
-					(unsigned long)cmdq->base_pa);
-			cmdq_mbox_stop(cmdq->clt);
-			cmdq->notify_run = false;
-			cmdq_mbox_disable(cmdq->clt->chan);
+	for (i = 0; i < CMDQ_MAX_SECURE_THREAD_COUNT; i++)
+		if (cmdq->thread[CMDQ_MIN_SECURE_THREAD_ID + i].task_cnt) {
+			empty = false;
+			break;
 		}
-		cmdq_log("%s stop empty:%s gce:%#lx",
-			__func__, empty ? "true" : "false",
-			(unsigned long)cmdq->base_pa);
-	}
 
+	if (empty && cmdq->notify_run && cmdq->clt) {
+		cmdq->notify_run = false;
+		cmdq_mbox_stop(cmdq->clt);
+		cmdq_mbox_disable(cmdq->clt->chan);
+	}
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	mmprofile_log_ex(cmdq->mmp.notify, MMPROFILE_FLAG_END,
 		cmdq->hwid, cmdq->notify_run);
+#endif
 #endif
 
 	mutex_unlock(&cmdq->exec_lock);
@@ -697,18 +779,20 @@ static void cmdq_sec_irq_notify_callback(struct cmdq_cb_data cb_data)
 
 	if (!work_pending(&cmdq->irq_notify_work)) {
 		queue_work(cmdq->notify_wq, &cmdq->irq_notify_work);
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 		mmprofile_log_ex(cmdq->mmp.queue_notify, MMPROFILE_FLAG_PULSE,
 			cmdq->hwid, 1);
 #endif
+#endif
 
 	} else {
 		cmdq_msg("last notify callback working");
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 		mmprofile_log_ex(cmdq->mmp.queue_notify, MMPROFILE_FLAG_PULSE,
 			cmdq->hwid, 0);
+#endif
 #endif
 
 	}
@@ -752,8 +836,7 @@ static s32 cmdq_sec_irq_notify_start(struct cmdq_sec *cmdq)
 		cmdq_mbox_disable(cmdq->clt->chan);
 	} else {
 		cmdq->notify_run = true;
-		cmdq_log("%s gce:%#lx",
-			__func__, (unsigned long)cmdq->base_pa);
+		cmdq_log("%s gce:%#lx", __func__, (unsigned long)cmdq->base_pa);
 	}
 
 	return err;
@@ -767,13 +850,13 @@ static s32 cmdq_sec_session_init(struct cmdq_sec_context *context)
 		cmdq_log("session opened:%u", context->state);
 		return err;
 	}
-
 	switch (context->state) {
 	case IWC_INIT:
 		err = cmdq_sec_init_context_base(context);
 		if (err)
 			break;
 		context->state = IWC_CONTEXT_INITED;
+		fallthrough;
 	case IWC_CONTEXT_INITED:
 #ifdef CMDQ_GP_SUPPORT
 		if (!context->iwc_msg) {
@@ -800,9 +883,8 @@ static s32 cmdq_sec_session_init(struct cmdq_sec_context *context)
 #endif
 
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
-		if (!context->mtee_iwc_msg ||
-			!context->mtee_iwc_ex1 || !context->mtee_iwc_ex2) {
-			err = cmdq_sec_mtee_allocate_wsm(&context->mtee,
+		if (!is_protected_kvm_enabled()) {
+			err = cmdq_sec_mtee_register_wsm(&context->mtee,
 				&context->mtee_iwc_msg,
 				sizeof(struct iwcCmdqMessage_t),
 				&context->mtee_iwc_ex1,
@@ -813,8 +895,28 @@ static s32 cmdq_sec_session_init(struct cmdq_sec_context *context)
 				break;
 		}
 #endif
+		else {
+			if (!context->pkvm_iwc_msg ||
+				!context->pkvm_iwc_ex1 || !context->pkvm_iwc_ex2) {
+				err = cmdq_sec_pkvm_allocate_wsm(&context->pkvm,
+					&context->pkvm_iwc_msg,
+					PAGE_ALIGN(sizeof(struct iwcCmdqMessage_t)),
+					&context->pkvm_iwc_ex1,
+					PAGE_ALIGN(sizeof(struct iwcCmdqMessageEx_t)),
+					&context->pkvm_iwc_ex2,
+					PAGE_ALIGN(sizeof(struct iwcCmdqMessageEx2_t)));
+				if (err)
+					break;
+				cmdq_sec_pkvm_execute_session_iwc(&context->pkvm,
+					CMD_CMDQ_TL_SHARE_MEM_TO_EL2,
+					context->pkvm_iwc_msg, PAGE_ALIGN(sizeof(struct iwcCmdqMessage_t)),
+					context->pkvm_iwc_ex1, PAGE_ALIGN(sizeof(struct iwcCmdqMessageEx_t)),
+					context->pkvm_iwc_ex2, PAGE_ALIGN(sizeof(struct iwcCmdqMessageEx2_t)));
+			}
+		}
 
 		context->state = IWC_WSM_ALLOCATED;
+		break;
 	case IWC_WSM_ALLOCATED:
 #ifdef CMDQ_GP_SUPPORT
 		err = cmdq_sec_open_session(&context->tee, context->iwc_msg);
@@ -822,6 +924,7 @@ static s32 cmdq_sec_session_init(struct cmdq_sec_context *context)
 			break;
 #endif
 		context->state = IWC_SES_OPENED;
+		break;
 	default:
 		break;
 	}
@@ -837,8 +940,12 @@ static s32 cmdq_sec_fill_iwc_msg(struct cmdq_sec_context *context,
 	struct cmdq_sec_data *data =
 		(struct cmdq_sec_data *)task->pkt->sec_data;
 	struct cmdq_pkt_buffer *buf, *last;
-	u32 size = CMDQ_CMD_BUFFER_SIZE, max_size, offset = 0, *instr;
+	u32 size = CMDQ_CMD_BUFFER_SIZE, offset = 0, *instr;
 	u32 i;
+	int gce_shift_bit;
+	struct cmdq_client *cl = task->pkt->cl;
+	struct cmdq_sec *cmdq =
+		container_of(cl->chan->mbox, typeof(*cmdq), mbox);
 
 	if (!data->mtee) {
 		iwc_msg = (struct iwcCmdqMessage_t *)context->iwc_msg;
@@ -847,12 +954,21 @@ static s32 cmdq_sec_fill_iwc_msg(struct cmdq_sec_context *context,
 	}
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
 	else {
-		iwc_msg =
-			(struct iwcCmdqMessage_t *)context->mtee_iwc_msg;
-		iwc_msg_ex1 =
-			(struct iwcCmdqMessageEx_t *)context->mtee_iwc_ex1;
-		iwc_msg_ex2 =
-			(struct iwcCmdqMessageEx2_t *)context->mtee_iwc_ex2;
+		if (!is_protected_kvm_enabled()) {
+			iwc_msg =
+				(struct iwcCmdqMessage_t *)context->mtee_iwc_msg;
+			iwc_msg_ex1 =
+				(struct iwcCmdqMessageEx_t *)context->mtee_iwc_ex1;
+			iwc_msg_ex2 =
+				(struct iwcCmdqMessageEx2_t *)context->mtee_iwc_ex2;
+		} else {
+			iwc_msg =
+				(struct iwcCmdqMessage_t *)context->pkvm_iwc_msg;
+			iwc_msg_ex1 =
+				(struct iwcCmdqMessageEx_t *)context->pkvm_iwc_ex1;
+			iwc_msg_ex2 =
+				(struct iwcCmdqMessageEx2_t *)context->pkvm_iwc_ex2;
+		}
 	}
 #endif
 
@@ -866,14 +982,19 @@ static s32 cmdq_sec_fill_iwc_msg(struct cmdq_sec_context *context,
 		CMDQ_MIN_SECURE_THREAD_ID + CMDQ_MAX_SECURE_THREAD_COUNT)
 		return -EINVAL;
 
-	max_size = cmdq_tz_cmd_block_size[thrd_idx - CMDQ_MIN_SECURE_THREAD_ID];
-	if (max_size < task->pkt->cmd_buf_size + 4 * CMDQ_INST_SIZE) {
-		cmdq_err("task:%p size:%zu > %u",
-			task, task->pkt->cmd_buf_size, max_size);
-		return -EFAULT;
+	if (!is_protected_kvm_enabled()) {
+		u32 max_size;
+
+		max_size = cmdq_tz_cmd_block_size[thrd_idx - CMDQ_MIN_SECURE_THREAD_ID];
+		if (max_size < task->pkt->cmd_buf_size + 4 * CMDQ_INST_SIZE) {
+			cmdq_err("task:%p size:%zu > %u",
+				task, task->pkt->cmd_buf_size, max_size);
+			return -EFAULT;
+		}
 	}
 
 	iwc_msg->command.thread = thrd_idx;
+	iwc_msg->command.hwid = cmdq->hwid;
 	iwc_msg->command.scenario = task->scenario;
 	iwc_msg->command.priority = task->pkt->priority;
 	iwc_msg->command.engineFlag = task->engineFlag;
@@ -881,6 +1002,7 @@ static s32 cmdq_sec_fill_iwc_msg(struct cmdq_sec_context *context,
 	if (data->mtee)
 		iwc_msg->command.sec_id = data->sec_id;
 #endif
+	gce_shift_bit = (int)cmdq_get_hw_flags(cl->chan, GCE_SHIFT_BIT);
 	last = list_last_entry(&task->pkt->buf, typeof(*last), list_entry);
 	list_for_each_entry(buf, &task->pkt->buf, list_entry) {
 		if (buf == last)
@@ -891,14 +1013,18 @@ static s32 cmdq_sec_fill_iwc_msg(struct cmdq_sec_context *context,
 		if (buf != last) {
 			instr = iwc_msg->command.pVABase + offset;
 			instr[-1] = CMDQ_CODE_JUMP << 24;
-			instr[-2] = CMDQ_REG_SHIFT_ADDR(CMDQ_INST_SIZE);
+			instr[-2] = ((CMDQ_INST_SIZE) >> gce_shift_bit);
 		}
 	}
 	instr = &iwc_msg->command.pVABase[iwc_msg->command.commandSize / 4 - 4];
 	if (instr[0] == 0x1 && instr[1] == 0x40000000)
 		instr[0] = 0;
-	else
+	else if (instr[-2] == 0x1 && instr[-1] == 0x40000000)
+		instr[-2] = 0;
+	else {
 		cmdq_err("find EOC failed: %#x %#x", instr[1], instr[0]);
+		return -EFAULT;
+	}
 	iwc_msg->command.waitCookie = task->waitCookie;
 	iwc_msg->command.resetExecCnt = task->resetExecCnt;
 
@@ -958,18 +1084,38 @@ static s32 cmdq_sec_session_send(struct cmdq_sec_context *context,
 	bool mem_ex1, mem_ex2;
 	u64 cost;
 	struct iwcCmdqMessage_t *iwc_msg = NULL;
+	u32 scenario_aee = 0, hwid_thrd = 0;
+	struct cmdq_sec_data *data;
+
+	if (is_protected_kvm_enabled() && task && task->pkt)
+		data = (struct cmdq_sec_data *)task->pkt->sec_data;
 
 	if (!mtee)
 		iwc_msg = (struct iwcCmdqMessage_t *)context->iwc_msg;
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
-	else
-		iwc_msg = (struct iwcCmdqMessage_t *)context->mtee_iwc_msg;
+	else {
+		if (!is_protected_kvm_enabled())
+			iwc_msg = (struct iwcCmdqMessage_t *)context->mtee_iwc_msg;
 #endif
+		else
+			iwc_msg = (struct iwcCmdqMessage_t *)context->pkvm_iwc_msg;
+	}
+
+	if (iwc_msg == NULL) {
+		cmdq_err("Skip with mtee %d because iwc_msg is NULL.", mtee);
+		return -EFAULT;
+	}
+
+	if ((iwc_cmd != CMD_CMDQ_TL_PATH_RES_ALLOCATE)
+		&& (iwc_cmd != CMD_CMDQ_TL_PATH_RES_RELEASE) && !task) {
+		cmdq_err("task is null");
+		return -EFAULT;
+	}
 
 	memset(iwc_msg, 0, sizeof(*iwc_msg));
 	iwc_msg->cmd = iwc_cmd;
 	iwc_msg->command.thread = thrd_idx;
-	iwc_msg->cmdq_id = cmdq_util_get_hw_id(cmdq->base_pa);
+	iwc_msg->cmdq_id = cmdq->hwid;
 	iwc_msg->debug.logLevel =
 		cmdq_util_is_feature_en(CMDQ_LOG_FEAT_SECURE);
 
@@ -985,6 +1131,10 @@ static s32 cmdq_sec_session_send(struct cmdq_sec_context *context,
 		iwc_msg->cancelTask.waitCookie = task->waitCookie;
 		iwc_msg->cancelTask.thread = thrd_idx;
 		iwc_msg->cancelTask.throwAEE = cmdq->cancel.throwAEE;
+		if (is_protected_kvm_enabled() && data) {
+			data->pkvm_iwc = false;
+			cmdq_msg("cancel reset pkvm:%d", data->pkvm_iwc);
+		}
 		break;
 	case CMD_CMDQ_TL_PATH_RES_ALLOCATE:
 		if (!cmdq->shared_mem ||
@@ -1019,10 +1169,11 @@ static s32 cmdq_sec_session_send(struct cmdq_sec_context *context,
 
 	mem_ex1 = iwc_msg->iwcex_available & (1 << CMDQ_IWC_MSG1);
 	mem_ex2 = iwc_msg->iwcex_available & (1 << CMDQ_IWC_MSG2);
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	mmprofile_log_ex(cmdq->mmp.invoke, MMPROFILE_FLAG_START,
 		thrd_idx, task ? (unsigned long)task->pkt : 0);
+#endif
 #endif
 
 	cmdq->sec_invoke = sched_clock();
@@ -1038,11 +1189,29 @@ static s32 cmdq_sec_session_send(struct cmdq_sec_context *context,
 #endif
 	}
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
-	else
-		err = cmdq_sec_mtee_execute_session(
-			&context->mtee, iwc_cmd, 3000,
-			mem_ex1, mem_ex2);
+	else {
+		if (!is_protected_kvm_enabled())
+			err = cmdq_sec_mtee_execute_session(
+				&context->mtee, iwc_cmd, 3000,
+				mem_ex1, mem_ex2);
 #endif
+		else {
+			if (data && data->pkvm_iwc) {
+				cmdq_sec_pkvm_execute_session_iwc(&context->pkvm,
+					CMD_CMDQ_TL_SUBMIT_TASK_IWC,
+					context->pkvm_iwc_msg, PAGE_ALIGN(sizeof(struct iwcCmdqMessage_t)),
+					context->pkvm_iwc_ex1, PAGE_ALIGN(sizeof(struct iwcCmdqMessageEx_t)),
+					context->pkvm_iwc_ex2, PAGE_ALIGN(sizeof(struct iwcCmdqMessageEx2_t)));
+			} else {
+				scenario_aee = task ? task->scenario : 0;
+				scenario_aee = scenario_aee | (cmdq->cancel.throwAEE ? BIT(15) : 0);
+				hwid_thrd = (cmdq->hwid << 5) | (thrd_idx & 0x1F);
+				err = cmdq_sec_pkvm_execute_session(
+					&context->pkvm, iwc_cmd, 3000, hwid_thrd,
+					task ? task->waitCookie : 0, scenario_aee);
+			}
+		}
+	}
 
 	cmdq->sec_done = sched_clock();
 	cost = div_u64(cmdq->sec_done - cmdq->sec_invoke, 1000000);
@@ -1052,10 +1221,11 @@ static s32 cmdq_sec_session_send(struct cmdq_sec_context *context,
 	else
 		cmdq_log("%s execute done cmdq:%p task:%lx cost:%lluus",
 			__func__, cmdq, (unsigned long)task, cost);
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	mmprofile_log_ex(cmdq->mmp.invoke, MMPROFILE_FLAG_END,
 		thrd_idx, task ? (unsigned long)task->pkt : 0);
+#endif
 #endif
 
 	if (err)
@@ -1071,17 +1241,18 @@ static s32 cmdq_sec_session_reply(const u32 iwc_cmd,
 	struct iwcCmdqMessage_t *iwc_msg, void *data,
 	struct cmdq_sec_task *task)
 {
-	struct iwcCmdqCancelTask_t *cancel = data;
-	struct cmdq_sec_data *sec_data = task->pkt->sec_data;
-
 	if (iwc_cmd == CMD_CMDQ_TL_SUBMIT_TASK) {
 		if (iwc_msg->rsp < 0) {
+			struct cmdq_sec_data *sec_data = task->pkt->sec_data;
+
 			/* submit fail case copy status */
 			memcpy(&sec_data->sec_status, &iwc_msg->secStatus,
 				sizeof(sec_data->sec_status));
 			sec_data->response = iwc_msg->rsp;
 		}
-	} else if (iwc_cmd == CMD_CMDQ_TL_CANCEL_TASK && cancel) {
+	} else if (iwc_cmd == CMD_CMDQ_TL_CANCEL_TASK && data) {
+		struct iwcCmdqCancelTask_t *cancel = data;
+
 		/* cancel case only copy cancel result */
 		memcpy(cancel, &iwc_msg->cancelTask, sizeof(*cancel));
 	}
@@ -1174,12 +1345,13 @@ cmdq_sec_task_submit(struct cmdq_sec *cmdq, struct cmdq_sec_task *task,
 	bool dump_err = false;
 	struct cmdq_pkt *pkt = task ? task->pkt : NULL;
 
-	cmdq_log("task:%p iwc_cmd:%u cmdq:%p thrd-idx:%u tgid:%u",
-		task, iwc_cmd, cmdq, thrd_idx, current->tgid);
-
+	cmdq_log("%s task:%p iwc_cmd:%u cmdq:%p thrd-idx:%u tgid:%u",
+		__func__, task, iwc_cmd, cmdq, thrd_idx, current->tgid);
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	mmprofile_log_ex(cmdq->mmp.submit, MMPROFILE_FLAG_PULSE,
 		thrd_idx, (unsigned long)pkt);
+#endif
 #endif
 
 	cmdq_trace_begin("%s_%u", __func__, iwc_cmd);
@@ -1214,10 +1386,12 @@ cmdq_sec_task_submit(struct cmdq_sec *cmdq, struct cmdq_sec_task *task,
 		}
 #endif
 
-		err = cmdq_sec_irq_notify_start(cmdq);
-		if (err < 0) {
-			cmdq_err("start irq notify fail");
-			break;
+		if (iwc_cmd != CMD_CMDQ_TL_PATH_RES_ALLOCATE) {
+			err = cmdq_sec_irq_notify_start(cmdq);
+			if (err < 0) {
+				cmdq_err("start irq notify fail");
+				break;
+			}
 		}
 
 		if (iwc_cmd == CMD_CMDQ_TL_SUBMIT_TASK && pkt)
@@ -1227,7 +1401,7 @@ cmdq_sec_task_submit(struct cmdq_sec *cmdq, struct cmdq_sec_task *task,
 
 		if (err) {
 			cmdq_util_dump_lock();
-			cmdq_util_error_enable();
+			cmdq_util_error_enable(cmdq->hwid);
 			dump_err = true;
 		} else {
 			if (!mtee) {
@@ -1238,9 +1412,12 @@ cmdq_sec_task_submit(struct cmdq_sec *cmdq, struct cmdq_sec_task *task,
 			}
 #ifdef CMDQ_SECURE_MTEE_SUPPORT
 			else {
-				err = cmdq_sec_session_reply(iwc_cmd,
-					cmdq->context->mtee_iwc_msg,
-					data, task);
+				if (!is_protected_kvm_enabled())
+					err = cmdq_sec_session_reply(iwc_cmd,
+						cmdq->context->mtee_iwc_msg,
+						data, task);
+				else
+					err = cmdq_sec_pkvm_get_reply(&cmdq->context->pkvm);
 			}
 #endif
 		}
@@ -1248,12 +1425,12 @@ cmdq_sec_task_submit(struct cmdq_sec *cmdq, struct cmdq_sec_task *task,
 
 	if (err)
 		cmdq_util_err(
-			"sec invoke err:%d pkt:%p thread:%u dispatch:%s gce:%#lx",
+			"sec invoke err:%d pkt:%p thread:%d dispatch:%s gce:%#lx",
 			err, pkt, thrd_idx, dispatch,
 			(unsigned long)cmdq->base_pa);
 
 	if (dump_err) {
-		cmdq_util_error_disable();
+		cmdq_util_error_disable(cmdq->hwid);
 		cmdq_util_dump_unlock();
 	}
 
@@ -1265,22 +1442,62 @@ cmdq_sec_task_submit(struct cmdq_sec *cmdq, struct cmdq_sec_task *task,
 static int cmdq_sec_suspend(struct device *dev)
 {
 	struct cmdq_sec *cmdq = dev_get_drvdata(dev);
+	s32 usage, i;
 
-	cmdq_log("cmdq:%p", cmdq);
+	usage = atomic_read(&cmdq->usage);
+	if (cmdq->suspended)
+		cmdq_err("hwid:%hu usage:%d suspended:%d not enable",
+			cmdq->hwid, usage, cmdq->suspended);
+
+	if (usage)
+		cmdq_err("hwid:%hu usage:%d not equal zero", cmdq->hwid, usage);
+
+	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++) {
+		usage = atomic_read(&cmdq->thread[i].usage);
+		if (usage)
+			cmdq_err("hwid:%hu idx:%u usage:%d not equal zero",
+				cmdq->hwid, i, usage);
+	}
+
+	if (cmdq->notify_run && cmdq->clt) {
+		cmdq->notify_run = false;
+
+		cmdq_msg("hwid:%hu usage:%d notify_run:%d still enable clt:%p",
+			cmdq->hwid, usage, cmdq->notify_run, cmdq->clt);
+
+		cmdq_mbox_stop(cmdq->clt);
+		cmdq_mbox_disable(cmdq->clt->chan);
+	}
+
 	cmdq->suspended = true;
-	if (!cmdq->unprepare_in_idle)
-		clk_unprepare(cmdq->clock);
+	cmdq_log("%s: hwid:%hu usage:%d suspended:%d",
+		__func__, cmdq->hwid, usage, cmdq->suspended);
 	return 0;
 }
 
 static int cmdq_sec_resume(struct device *dev)
 {
 	struct cmdq_sec *cmdq = dev_get_drvdata(dev);
+	s32 usage, i;
 
-	cmdq_log("cmdq:%p", cmdq);
-	if (!cmdq->unprepare_in_idle)
-		WARN_ON(clk_prepare(cmdq->clock) < 0);
+	usage = atomic_read(&cmdq->usage);
+	if (!cmdq->suspended)
+		cmdq_err("hwid:%hu usage:%d suspended:%d not disable",
+			cmdq->hwid, usage, cmdq->suspended);
+
+	if (usage)
+		cmdq_err("hwid:%hu usage:%d not equal zero", cmdq->hwid, usage);
+
+	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++) {
+		usage = atomic_read(&cmdq->thread[i].usage);
+		if (usage)
+			cmdq_err("hwid:%hu idx:%u usage:%d not equal zero",
+				cmdq->hwid, i, usage);
+	}
+
 	cmdq->suspended = false;
+	cmdq_log("%s: hwid:%hu usage:%d suspended:%d",
+		__func__, cmdq->hwid, usage, cmdq->suspended);
 	return 0;
 }
 
@@ -1296,30 +1513,41 @@ static const struct of_device_id cmdq_sec_of_ids[] = {
 
 void cmdq_sec_mbox_switch_normal(struct cmdq_client *cl)
 {
-#ifdef CMDQ_GP_SUPPORT
+
 	struct cmdq_sec *cmdq =
 		container_of(cl->chan->mbox, typeof(*cmdq), mbox);
 	struct cmdq_sec_thread *thread =
 		(struct cmdq_sec_thread *)cl->chan->con_priv;
 
-	WARN_ON(clk_prepare(cmdq->clock) < 0);
-	cmdq_sec_clk_enable(cmdq);
+	cmdq_sec_mbox_enable(cl->chan);
 	cmdq_log("[ IN] %s: cl:%p cmdq:%p thrd:%p idx:%u\n",
 		__func__, cl, cmdq, thread, thread->idx);
 
 	mutex_lock(&cmdq->exec_lock);
 	/* TODO : use other CMD_CMDQ_TL for maintenance */
 	cmdq_sec_task_submit(cmdq, NULL, CMD_CMDQ_TL_PATH_RES_RELEASE,
-		thread->idx, NULL, false);
+		thread->idx, NULL, true);
 	mutex_unlock(&cmdq->exec_lock);
 
 	cmdq_log("[OUT] %s: cl:%p cmdq:%p thrd:%p idx:%u\n",
 		__func__, cl, cmdq, thread, thread->idx);
-	cmdq_sec_clk_disable(cmdq);
-	clk_unprepare(cmdq->clock);
-#endif
+	cmdq_sec_mbox_disable(cl->chan);
+
 }
 EXPORT_SYMBOL(cmdq_sec_mbox_switch_normal);
+
+void cmdq_sec_mbox_stop_throwAEE(struct cmdq_client *cl, bool throwAEE)
+{
+#ifdef CMDQ_SECURE_MTEE_SUPPORT
+	struct cmdq_sec *cmdq =
+		container_of(cl->chan->mbox, typeof(*cmdq), mbox);
+
+	memset(&cmdq->cancel, 0, sizeof(cmdq->cancel));
+	cmdq->cancel.throwAEE = throwAEE;
+	cmdq_sec_mbox_stop(cl);
+#endif
+}
+EXPORT_SYMBOL(cmdq_sec_mbox_stop_throwAEE);
 
 void cmdq_sec_mbox_stop(struct cmdq_client *cl)
 {
@@ -1330,26 +1558,30 @@ void cmdq_sec_mbox_stop(struct cmdq_client *cl)
 		(struct cmdq_sec_thread *)cl->chan->con_priv;
 	struct cmdq_sec_task *task;
 
+	mutex_lock(&cmdq->exec_lock);
 	task = list_first_entry_or_null(
 		&thread->task_list, struct cmdq_sec_task, list_entry);
 	if (task) {
 		cmdq_msg("[ IN] %s: cl:%p cmdq:%p thrd:%p idx:%u\n",
 			__func__, cl, cmdq, thread, thread->idx);
 
-		mutex_lock(&cmdq->exec_lock);
-		memset(&cmdq->cancel, 0, sizeof(cmdq->cancel));
-		cmdq->cancel.throwAEE = false;
+		if (!task->pkt) {
+			cmdq_err("pkt is null");
+			mutex_unlock(&cmdq->exec_lock);
+			return;
+		}
+
 		cmdq_sec_task_submit(cmdq, task, CMD_CMDQ_TL_CANCEL_TASK,
 			thread->idx, &cmdq->cancel,
 			((struct cmdq_sec_data *)task->pkt->sec_data)->mtee);
-		mutex_unlock(&cmdq->exec_lock);
 
 		thread->stop = true;
 		cmdq_msg("[OUT] %s: cl:%p cmdq:%p thrd:%p idx:%u\n",
 			__func__, cl, cmdq, thread, thread->idx);
 	}
 
-	if (!work_pending(&cmdq->irq_notify_work))
+	mutex_unlock(&cmdq->exec_lock);
+	if (!work_pending(&cmdq->irq_notify_work) && task)
 		queue_work(cmdq->notify_wq, &cmdq->irq_notify_work);
 #endif
 }
@@ -1362,52 +1594,61 @@ static void cmdq_sec_task_exec_work(struct work_struct *work_item)
 	struct cmdq_sec *cmdq =
 		container_of(task->thread->chan->mbox, struct cmdq_sec, mbox);
 	struct cmdq_sec_data *data;
-	struct cmdq_pkt_buffer *buf;
 	unsigned long flags;
-	s32 err, max_task;
+	s32 err;
 
 	cmdq_log("%s gce:%#lx task:%p pkt:%p thread:%u",
 		__func__, (unsigned long)cmdq->base_pa, task, task->pkt,
 		task->thread->idx);
 
-	buf = list_first_entry(
-		&task->pkt->buf, struct cmdq_pkt_buffer, list_entry);
 	data = (struct cmdq_sec_data *)task->pkt->sec_data;
 
 	WARN_ON(cmdq->suspended);
 	mutex_lock(&cmdq->exec_lock);
 	spin_lock_irqsave(&task->thread->chan->lock, flags);
 
-	max_task = cmdq_max_task_in_secure_thread[
-		task->thread->idx - CMDQ_MIN_SECURE_THREAD_ID];
-	if (task->thread->task_cnt >= max_task) {
-		struct cmdq_cb_data cb_data;
+	if (!is_protected_kvm_enabled()) {
+		s32 max_task;
 
-		cmdq_err("task_cnt:%u cannot more than %u task:%p thrd-idx:%u",
-			task->thread->task_cnt, max_task,
-			task, task->thread->idx);
-		spin_unlock_irqrestore(&task->thread->chan->lock, flags);
+		max_task = cmdq_max_task_in_secure_thread[
+			task->thread->idx - CMDQ_MIN_SECURE_THREAD_ID];
+		if (task->thread->task_cnt >= max_task) {
+			struct cmdq_cb_data cb_data;
 
-		cb_data.err = -EMSGSIZE;
-		cb_data.data = task->pkt->err_cb.data;
-		if (task->pkt->err_cb.cb)
-			task->pkt->err_cb.cb(cb_data);
+			cmdq_err("task_cnt:%u cannot more than %u task:%p thrd-idx:%u",
+				task->thread->task_cnt, max_task,
+				task, task->thread->idx);
+			spin_unlock_irqrestore(&task->thread->chan->lock, flags);
 
-		cb_data.data = task->pkt->cb.data;
-		if (task->pkt->cb.cb)
-			task->pkt->cb.cb(cb_data);
+			cb_data.err = -EMSGSIZE;
+			cb_data.data = task->pkt->err_cb.data;
+			if (task->pkt->err_cb.cb)
+				task->pkt->err_cb.cb(cb_data);
 
-		mutex_unlock(&cmdq->exec_lock);
-		return;
+			cb_data.data = task->pkt->cb.data;
+			if (task->pkt->cb.cb)
+				task->pkt->cb.cb(cb_data);
+
+			mutex_unlock(&cmdq->exec_lock);
+			return;
+		}
 	}
 
 	if (list_empty(&task->thread->task_list)) {
+		// power
+		if (mminfra_power_cb && !mminfra_power_cb())
+			cmdq_err("hwid:%hu idx:%u mminfra power not enable",
+				cmdq->hwid, task->thread->idx);
+		// clock
+		if (mminfra_gce_cg && !mminfra_gce_cg(cmdq->hwid))
+			cmdq_err("hwid:%hu idx:%u gce clock not enable",
+				cmdq->hwid, task->thread->idx);
+
 		mod_timer(&task->thread->timeout, jiffies +
 			msecs_to_jiffies(task->thread->timeout_ms));
 		task->thread->wait_cookie = 1;
 		task->thread->next_cookie = 1;
 		task->thread->task_cnt = 0;
-		WARN_ON(cmdq_sec_clk_enable(cmdq) < 0);
 		__raw_writel(0, cmdq->shared_mem->va +
 			CMDQ_SEC_SHARED_THR_CNT_OFFSET +
 			task->thread->idx * sizeof(s32));
@@ -1434,7 +1675,6 @@ static void cmdq_sec_task_exec_work(struct work_struct *work_item)
 			goto task_err_callback;
 		}
 	}
-
 	err = cmdq_sec_task_submit(
 		cmdq, task, CMD_CMDQ_TL_SUBMIT_TASK, task->thread->idx, NULL,
 		data->mtee);
@@ -1444,14 +1684,15 @@ static void cmdq_sec_task_exec_work(struct work_struct *work_item)
 			task->thread->idx);
 
 task_err_callback:
-	if (err) {
+	if (err || data->client_meta_type == CMDQ_METAEX_FD_NO_SUBMIT) {
 		struct cmdq_cb_data cb_data;
 
 		cb_data.err = err;
 		cb_data.data = task->pkt->err_cb.data;
-		if (task->pkt->err_cb.cb)
+		if (task->pkt->err_cb.cb && err)
 			task->pkt->err_cb.cb(cb_data);
 
+		task->pkt->done = true;
 		cb_data.data = task->pkt->cb.data;
 		if (task->pkt->cb.cb)
 			task->pkt->cb.cb(cb_data);
@@ -1474,15 +1715,14 @@ task_err_callback:
 			__raw_writel(0, cmdq->shared_mem->va +
 				CMDQ_SEC_SHARED_THR_CNT_OFFSET +
 				task->thread->idx * sizeof(s32));
-			cmdq_sec_clk_disable(cmdq);
 			del_timer(&task->thread->timeout);
 		}
 
-		cmdq_msg(
-			"gce:%#lx err:%d task:%p pkt:%p thread:%u task_cnt:%u wait_cookie:%u next_cookie:%u",
+		/*cmdq_util_aee("CMDQ",
+			"gce:%p err:%d task:%p pkt:%p thread:%u task_cnt:%u wait_cookie:%u next_cookie:%u",
 			(unsigned long)cmdq->base_pa, err, task, task->pkt,
 			task->thread->idx, task->thread->task_cnt,
-			task->thread->wait_cookie, task->thread->next_cookie);
+			task->thread->wait_cookie, task->thread->next_cookie);*/
 		spin_unlock_irqrestore(&task->thread->chan->lock, flags);
 		kfree(task);
 	}
@@ -1496,8 +1736,10 @@ static int cmdq_sec_mbox_send_data(struct mbox_chan *chan, void *data)
 		(struct cmdq_sec_data *)pkt->sec_data;
 	struct cmdq_sec_thread *thread =
 		(struct cmdq_sec_thread *)chan->con_priv;
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 	struct cmdq_sec *cmdq =
 		container_of(thread->chan->mbox, struct cmdq_sec, mbox);
+#endif
 	struct cmdq_sec_task *task;
 
 	if (!sec_data) {
@@ -1510,10 +1752,11 @@ static int cmdq_sec_mbox_send_data(struct mbox_chan *chan, void *data)
 	if (!task)
 		return -ENOMEM;
 	pkt->task_alloc = true;
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	mmprofile_log_ex(cmdq->mmp.queue, MMPROFILE_FLAG_PULSE,
 		thread->idx, (unsigned long)pkt);
+#endif
 #endif
 
 	task->pkt = pkt;
@@ -1591,7 +1834,7 @@ static int cmdq_sec_mbox_startup(struct mbox_chan *chan)
 	INIT_WORK(&thread->timeout_work, cmdq_sec_task_timeout_work);
 	len = snprintf(name, sizeof(name), "task_exec_wq_%u", thread->idx);
 	if (len >= sizeof(name))
-		cmdq_log("len:%d over name size:%d", len, sizeof(name));
+		cmdq_log("len:%d over name size:%lu", len, sizeof(name));
 
 	thread->task_exec_wq = create_singlethread_workqueue(name);
 	thread->occupied = true;
@@ -1604,11 +1847,8 @@ static void cmdq_sec_mbox_shutdown(struct mbox_chan *chan)
 		(struct cmdq_sec_thread *)chan->con_priv;
 
 	thread->occupied = false;
-#if 0
-	cmdq_thread_stop(thread);
-#endif
 }
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 void cmdq_sec_mmp_wait(struct mbox_chan *chan, void *pkt)
 {
@@ -1629,7 +1869,7 @@ void cmdq_sec_mmp_wait_done(struct mbox_chan *chan, void *pkt)
 		thread->idx, (unsigned long)pkt);
 }
 EXPORT_SYMBOL(cmdq_sec_mmp_wait_done);
-
+#endif
 #endif
 
 static bool cmdq_sec_mbox_last_tx_done(struct mbox_chan *chan)
@@ -1662,18 +1902,147 @@ static struct mbox_chan *cmdq_sec_mbox_of_xlate(
 	return &mbox->chans[idx];
 }
 
+static void cmdq_sec_reserved_mem_lookup(struct cmdq_sec_shared_mem *shared_mem)
+{
+	struct device_node node;
+	static struct reserved_mem *mem;
+	static void *va;
+	char buf[NAME_MAX] = {0};
+	u64 pa = 0;
+	s32 i, len;
+
+	for (i = 0; i < 32 && !mem; i++) {
+		memset(buf, 0, sizeof(buf));
+		len = snprintf(buf, NAME_MAX - 1, "mblock-%d-me_cmdq_reserved", i);
+		if (len < 0 || len >= sizeof(buf)) {
+			cmdq_err("mblock-%d-me_cmdq_reserved failed", i);
+			return;
+		}
+		node.full_name = buf;
+		mem = of_reserved_mem_lookup(&node);
+	}
+
+	if (!mem)
+		return;
+
+	if (cmdq_print_debug)
+		pa = mem->base + mem->size - PAGE_SIZE - CMDQ_RECORD_SIZE - CMDQ_STATUS_SIZE;
+	else
+		pa = mem->base + mem->size - PAGE_SIZE;
+	if (!va) {
+		if (is_protected_kvm_enabled()) {
+			unsigned long total_size = PAGE_SIZE;
+			unsigned long nr_pages = DIV_ROUND_UP(total_size, PAGE_SIZE);
+			struct page **pages;
+			int i;
+
+			cmdq_msg("%s start mapping pa:%pa size:%lu pages:%lu", __func__, &pa, total_size, nr_pages);
+
+			pages = kmalloc_array(nr_pages, sizeof(struct page *), GFP_KERNEL);
+			if (!pages)
+				return;
+
+			for (i = 0; i < nr_pages; i++)
+				pages[i] = phys_to_page(pa + (i * PAGE_SIZE));
+
+			va = vmap(pages, nr_pages, VM_MAP, PAGE_KERNEL);
+			kfree(pages);
+			if (!va)
+				return;
+
+			cmdq_msg("%s vmap mapping succeeded va:%p", __func__, va);
+		} else {
+			va = ioremap(pa, PAGE_SIZE);
+			if (!va) {
+				cmdq_err("%s ioremap failed, pa:%pa size:%lu", __func__, &pa, PAGE_SIZE);
+				return;
+			}
+		}
+	}
+	shared_mem->va = va;
+	if (!cpr_not_support_cookie) {
+		shared_mem->pa = pa;
+		shared_mem->mva = *(u64 *)va ? *(u64 *)va : pa; /* iova */
+
+		cmdq_msg("%s: buf:%s pa:%#llx size:%u va:%p pa:%pa iova:%pa", __func__,
+			buf, pa, shared_mem->size, shared_mem->va,
+			&shared_mem->pa, &shared_mem->mva);
+	} else {
+		shared_mem->pa = *(u64 *)va ? *(u64 *)va : pa; /* iova */
+
+		cmdq_msg("%s: buf:%s pa:%#llx size:%u va:%p iova:%pa", __func__,
+			buf, pa, shared_mem->size, shared_mem->va, &shared_mem->pa);
+	}
+}
+
+static void cmdq_sec_config_dma_mask(struct device *dev)
+{
+	u32 dma_mask_bit = 0;
+	s32 ret;
+
+	ret = of_property_read_u32(dev->of_node, "dma-mask-bit",
+		&dma_mask_bit);
+	/* if not assign from dts, give default 32bit for legacy chip */
+	if (ret != 0 || !dma_mask_bit)
+		dma_mask_bit = 32;
+	ret = dma_set_coherent_mask(dev, DMA_BIT_MASK(dma_mask_bit));
+	cmdq_msg("mbox set dma mask bit:%u result:%d\n",
+		dma_mask_bit, ret);
+}
+
 static int cmdq_sec_probe(struct platform_device *pdev)
 {
 	struct cmdq_sec *cmdq;
 	struct device *dev = &pdev->dev;
 	struct resource *res;
 	s32 i, err;
+	u32 hwid;
+#if defined(CMDQ_SECURE_MTEE_SUPPORT)
+	struct platform_device *gz_pdev;
+	struct device_node *gz_node;
+	struct device_link *link;
+	unsigned int dl_flags = DL_FLAG_PM_RUNTIME |
+		DL_FLAG_AUTOREMOVE_CONSUMER | DL_FLAG_AUTOREMOVE_SUPPLIER;
+	int genpd_num = 0;
+#endif /* defined(CMDQ_SECURE_MTEE_SUPPORT) */
+	bool kvm_enabled = is_protected_kvm_enabled();
 
-	cmdq_msg("%s", __func__);
+	cmdq_msg("%s pkvm:%d", __func__, kvm_enabled);
 
 	cmdq = devm_kzalloc(&pdev->dev, sizeof(*cmdq), GFP_KERNEL);
 	if (!cmdq)
 		return -ENOMEM;
+
+#if defined(CMDQ_SECURE_MTEE_SUPPORT)
+	if (!kvm_enabled) {
+		cmdq_util_pkvm_disable(kvm_enabled);
+
+		gz_node = of_find_compatible_node(NULL, NULL, "mediatek,trusty-mtee-v1");
+		if (!gz_node) {
+			cmdq_err("failed to get android,trusty-virtio-v1");
+			goto cmdq_sec_probe_mtee_end;
+		}
+
+		gz_pdev = of_find_device_by_node(gz_node);
+		if (!gz_pdev) {
+			cmdq_err("failed to find gz node");
+			goto cmdq_sec_probe_mtee_end;
+		}
+
+		link = device_link_add(dev, &gz_pdev->dev, dl_flags);
+		if (!link) {
+			cmdq_err("failed to create device link with trusty");
+			return -EINVAL;
+		}
+		if (link->status == DL_STATE_DORMANT) {
+			cmdq_err("link status %x", link->status);
+			return -EPROBE_DEFER;
+		}
+		cmdq_msg("Link consumer %s to supplier %s gz_node:%p flags:%#x",
+			dev_name(dev), dev_name(&gz_pdev->dev), gz_node, dl_flags);
+	}
+cmdq_sec_probe_mtee_end:
+#endif /* defined(CMDQ_SECURE_MTEE_SUPPORT) */
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	cmdq->base_pa = res->start;
@@ -1683,11 +2052,15 @@ static int cmdq_sec_probe(struct platform_device *pdev)
 		return PTR_ERR(cmdq->base);
 	}
 
+	cmdq_sec_config_dma_mask(dev);
+
 	cmdq->clock = devm_clk_get(&pdev->dev, "gce");
 	if (IS_ERR(cmdq->clock)) {
 		cmdq_err("gce devm_clk_get failed:%ld", PTR_ERR(cmdq->clock));
 		cmdq->clock = NULL;
 	}
+
+	mutex_init(&cmdq->mbox_mutex);
 
 	cmdq->mbox.chans = devm_kcalloc(&pdev->dev, CMDQ_THR_MAX_COUNT,
 		sizeof(*cmdq->mbox.chans), GFP_KERNEL);
@@ -1701,11 +2074,7 @@ static int cmdq_sec_probe(struct platform_device *pdev)
 	cmdq->mbox.txdone_poll = false;
 	cmdq->mbox.of_xlate = cmdq_sec_mbox_of_xlate;
 
-	cmdq->unprepare_in_idle =
-		of_property_read_bool(dev->of_node, "unprepare_in_idle");
-
 	mutex_init(&cmdq->exec_lock);
-	mutex_init(&cmdq->mbox_mutex);
 	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++) {
 		cmdq->thread[i].base =
 			cmdq->base + CMDQ_THR_BASE + CMDQ_THR_SIZE * i;
@@ -1731,34 +2100,55 @@ static int cmdq_sec_probe(struct platform_device *pdev)
 	cmdq->shared_mem->va = dma_alloc_coherent(&pdev->dev, PAGE_SIZE,
 		&cmdq->shared_mem->pa, GFP_KERNEL);
 	cmdq->shared_mem->size = PAGE_SIZE;
+	cmdq_sec_reserved_mem_lookup(cmdq->shared_mem);
 
 	platform_set_drvdata(pdev, cmdq);
-	pm_runtime_enable(dev);
-	if (!cmdq->unprepare_in_idle)
-		WARN_ON(clk_prepare(cmdq->clock) < 0);
 
-	cmdq->hwid = cmdq_util_track_ctrl(cmdq, cmdq->base_pa, true);
+	genpd_num = of_count_phandle_with_args(dev->of_node,
+						"power-domains",
+						"#power-domain-cells");
+	cmdq_msg("%s num:%d", __func__, genpd_num);
+
+	if (genpd_num == -ENOENT) {
+		cmdq->pwr_control_by_mminfra = true;
+		of_property_read_u32(dev->of_node,
+			"mminfra-all-on-pwr-idx", &cmdq->mminfra_all_on_pwr_idx);
+		cmdq_msg("%s pwr_control_by_mminfra enable", __func__);
+	} else
+		pm_runtime_enable(dev);
+
+	if (of_property_read_u32(dev->of_node, "gce-hwid", &hwid))
+		hwid = g_cmdq_cnt;
+	g_cmdq[hwid] = cmdq;
+	cmdq->hwid = (u8)hwid;
+	g_cmdq_cnt++;
+	cmdq_util_track_ctrl(cmdq, cmdq->base_pa, true, (u8)hwid);
+
+	cmdq->gce_mminfra = cmdq_get_hw_flags(NULL, GCE_MMINFRA);
+	cmdq->gce_shift_bit = (int)cmdq_get_hw_flags(NULL, GCE_SHIFT_BIT);
+	cmdq->append_by_event = (bool)cmdq_get_hw_flags(NULL, APPEND_BY_EVENT);
+	cmdq->spr3_timer = (bool)cmdq_get_hw_flags(NULL, SPR3_TIMER);
+	cmdq->poll_sleep_bit32 = (bool)cmdq_get_hw_flags(NULL, POLL_SLEEP_BIT32);
 
 	cmdq_mmp_init(cmdq);
 
 	cmdq_msg("cmdq:%p(%u) va:%p pa:%pa",
 		cmdq, cmdq->hwid, cmdq->base, &cmdq->base_pa);
 
-	g_cmdq[g_cmdq_cnt++] = cmdq;
 #ifdef CMDQ_SECURE_SUPPORT
-	cmdq_sec_helper_set_fp(&helper_fp);
+	cmdq_sec_helper_set_fp(&sec_helper_fp);
 #endif
+
+	cmdq_sec_trigger_late_init();
+
 	return 0;
 }
 
-static int cmdq_sec_remove(struct platform_device *pdev)
+static void cmdq_sec_remove(struct platform_device *pdev)
 {
 	struct cmdq_sec *cmdq = platform_get_drvdata(pdev);
 
 	mbox_controller_unregister(&cmdq->mbox);
-	if (!cmdq->unprepare_in_idle)
-		clk_unprepare(cmdq->clock);
-	return 0;
 }
 
 static struct platform_driver cmdq_sec_drv = {
@@ -1771,37 +2161,107 @@ static struct platform_driver cmdq_sec_drv = {
 	},
 };
 
-static int __init cmdq_sec_init(void)
+#if defined(CMDQ_GP_SUPPORT) || defined(CMDQ_SECURE_MTEE_SUPPORT)
+
+static struct cmdq_sec_context *g_context[CMDQ_HW_MAX];
+
+static s32 cmdq_sec_prealloc_mem(void)
 {
-	s32 err;
+	struct cmdq_sec_context *context = NULL;
+	static u32 i;
+	s32 err, retry_cnt = 0, total_retry_cnt = 5;
+	const char *mod = "CMDQ";
+	char node_name[] = CMDQ_CONFIG_NODE_NAME;
+	u32 gce_ena_sec[CMDQ_HW_MAX];
+	struct device_node *np;
+	int ret, gce_core_num;
 
-	err = platform_driver_register(&cmdq_sec_drv);
-	if (err)
-		cmdq_err("platform_driver_register failed:%d", err);
-	return err;
+	np = of_find_node_by_name(NULL, node_name);
+	if (!np) {
+		cmdq_err("failed to find %s node pre-alloc fail", node_name);
+		return -EINVAL;
+	}
+
+	ret = of_property_read_u32(np, "gce-core-num", &gce_core_num);
+	if (ret) {
+		cmdq_err("failed to read gce-core-num property, pre-alloc fail");
+		return -EINVAL;
+	}
+
+	ret = of_property_read_u32_array(np, "sec-cmdq-enable", gce_ena_sec, gce_core_num);
+	if (ret) {
+		cmdq_err("failed to read sec-cmdq-enable property, pre-alloc fail");
+		return -EINVAL;
+	}
+
+	of_node_put(np);
+
+
+	for (i = 0; i < gce_core_num; i++) {
+		cmdq_msg("%s i:%u alloc:%u", __func__, i, gce_ena_sec[i]);
+		if (!gce_ena_sec[i]) {
+			cmdq_msg("%s hwid:%d skip prealloc mem", __func__, i);
+			continue;
+		}
+		do {
+			context = kzalloc(sizeof(struct cmdq_sec_context), GFP_ATOMIC);
+			if (context)
+				break;
+			cmdq_err("cmdq->context kzalloc failed, retry cnt:%d", retry_cnt);
+		} while (++retry_cnt < total_retry_cnt);
+
+		if (!context) {
+			cmdq_err("cmdq->context kzalloc failed");
+			cmdq_util_aee_ex(CMDQ_AEE_EXCEPTION, mod,
+				"%s cmdq->context kzalloc failed", __func__);
+			return -ENOMEM;
+		}
+
+		err = cmdq_sec_mtee_allocate_wsm(
+			&context->mtee_iwc_msg, sizeof(struct iwcCmdqMessage_t),
+			&context->mtee_iwc_ex1, sizeof(struct iwcCmdqMessageEx_t),
+			&context->mtee_iwc_ex2, sizeof(struct iwcCmdqMessageEx2_t));
+		if (err) {
+			kfree(context);
+			cmdq_util_aee_ex(CMDQ_AEE_EXCEPTION, mod,
+				"%s allocate wsm failed", __func__);
+			return err;
+		}
+		g_context[i] = context;
+	}
+
+	return 0;
 }
+#endif
 
-#ifdef CMDQ_GP_SUPPORT
+#if defined(CMDQ_GP_SUPPORT) || defined(CMDQ_SECURE_MTEE_SUPPORT)
 static s32 cmdq_sec_late_init_wsm(void *data)
 {
 	struct cmdq_sec *cmdq;
 	struct cmdq_sec_context *context = NULL;
 	s32 i = 0, err = 0;
 
-	do {
+	if (!is_protected_kvm_enabled())
 		msleep(10000);
+
+	do {
+		if (!g_cmdq[i])
+			continue;
 		cmdq = g_cmdq[i];
-		if (!cmdq)
-			break;
 		cmdq_msg("g_cmdq_cnt:%u g_cmdq:%u pa:%pa",
 			g_cmdq_cnt, i, &cmdq->base_pa);
 
 		if (!cmdq->context) {
-			context = kzalloc(sizeof(*cmdq->context),
-				GFP_ATOMIC);
+			context = g_context[i];
 			if (!context) {
-				err = -CMDQ_ERR_NULL_SEC_CTX_HANDLE;
-				break;
+				context = kzalloc(sizeof(*cmdq->context),
+					GFP_ATOMIC);
+				if (!context) {
+					err = -CMDQ_ERR_NULL_SEC_CTX_HANDLE;
+					cmdq_err("cmdq->context kzalloc failed, err:%d", err);
+					break;
+				}
+				g_context[i] = context;
 			}
 			cmdq->context = context;
 			cmdq->context->state = IWC_INIT;
@@ -1820,10 +2280,20 @@ static s32 cmdq_sec_late_init_wsm(void *data)
 			continue;
 		}
 	} while (++i < g_cmdq_cnt);
+	if (is_protected_kvm_enabled())
+		if (!atomic_cmpxchg(&cmdq_path_res_mtee, 0, 1)) {
+			err = cmdq_sec_task_submit(cmdq, NULL,
+				CMD_CMDQ_TL_PATH_RES_ALLOCATE,
+				CMDQ_INVALID_THREAD,
+				NULL, true);
+			if (err)
+				atomic_set(&cmdq_path_res_mtee, 0);
+		}
+
 	return err;
 }
 
-static int __init cmdq_sec_late_init(void)
+static int cmdq_sec_late_init(void)
 {
 	struct task_struct *kthr =
 		kthread_run(cmdq_sec_late_init_wsm, g_cmdq, __func__);
@@ -1832,8 +2302,54 @@ static int __init cmdq_sec_late_init(void)
 		cmdq_err("kthread_run failed:%ld", PTR_ERR(kthr));
 	return PTR_ERR(kthr);
 }
-late_initcall(cmdq_sec_late_init);
 #endif
+
+static void cmdq_sec_trigger_late_init(void)
+{
+	char node_name[] = CMDQ_CONFIG_NODE_NAME;
+	static u32 gce_core_num;
+	struct device_node *np;
+	int ret;
+	static bool is_probe;
+
+	if (!is_probe) {
+		np = of_find_node_by_name(NULL, node_name);
+		if (!np) {
+			cmdq_err("failed to find %s node pre-alloc fail", node_name);
+			return;
+		}
+
+		ret = of_property_read_u32(np, "gce-core-num", &gce_core_num);
+		if (ret) {
+			cmdq_err("failed to read gce-core-num property, pre-alloc fail");
+			return;
+		}
+		of_node_put(np);
+	}
+
+	if (gce_core_num != g_cmdq_cnt)
+		return;
+
+#if defined(CMDQ_GP_SUPPORT) || defined(CMDQ_SECURE_MTEE_SUPPORT)
+	cmdq_sec_late_init();
+#endif
+}
+
+static int __init cmdq_sec_init(void)
+{
+	s32 err;
+#ifdef CMDQ_SECURE_MTEE_SUPPORT
+	err = cmdq_sec_prealloc_mem();
+	if (err)
+		cmdq_err("cmdq_sec_prealloc_mem failed:%d", err);
+#endif
+
+	err = platform_driver_register(&cmdq_sec_drv);
+	if (err)
+		cmdq_err("platform_driver_register failed:%d", err);
+
+	return err;
+}
 
 arch_initcall(cmdq_sec_init);
 MODULE_LICENSE("GPL v2");

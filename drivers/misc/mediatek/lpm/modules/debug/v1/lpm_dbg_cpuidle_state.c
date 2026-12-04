@@ -196,6 +196,9 @@ static void idle_proc_state_uasge_print(char **ToUserBuf, size_t *size,
 
 	num_present_cpus = num_present_cpus();
 
+	if (type > IDLE_PARAM_RES)
+		type = IDLE_PARAM_RES;
+
 	mtk_dbg_cpuidle_log("\n======== Command Usage ========\n");
 	mtk_dbg_cpuidle_log("%s > /proc/mtk_lpm/cpuidle/state/%s\n",
 			"echo [cpu_id] [state_index] [val(dec)]",
@@ -256,37 +259,39 @@ static ssize_t lpm_cpuidle_state_write(char *FromUserBuf,
 
 static int lpm_topology_init(void)
 {
-	unsigned int package_id_map = 0, package_num = 0;
-	int package_id = 0, cpu = 0;
+	unsigned int cluster_id_map = 0, cluster_num = 0;
+	int cluster_id = 0, cpu = 0;
 
 	for_each_present_cpu(cpu) {
-		package_id = cpu_topology[cpu].package_id;
-		package_id_map |= (1 << package_id);
+		if (cpu_topology[cpu].cluster_id < 0)
+			return -EINVAL;
+		cluster_id = cpu_topology[cpu].cluster_id;
+		cluster_id_map |= (1 << cluster_id);
 	}
 
-	package_num = hweight32(package_id_map);
+	cluster_num = hweight32(cluster_id_map);
 
 	topology = kzalloc(sizeof(struct lpm_cpu_topology *) *
-				(package_num + 1),
+				(cluster_num + 1),
 				GFP_KERNEL);
 	if (!topology)
 		return -ENOMEM;
 
-	for (package_id = 0; package_id <= package_num; package_id++) {
-		topology[package_id] = kzalloc(sizeof(struct lpm_cpu_topology),
+	for (cluster_id = 0; cluster_id <= cluster_num; cluster_id++) {
+		topology[cluster_id] = kzalloc(sizeof(struct lpm_cpu_topology),
 						GFP_KERNEL);
-		if (!topology[package_id]) {
+		if (!topology[cluster_id]) {
 			kfree(topology);
 			return -ENOMEM;
 		}
 	}
 
 	for_each_present_cpu(cpu) {
-		package_id = cpu_topology[cpu].package_id;
-		topology[package_id]->id = (package_id + 1) * 10;
-		topology[package_id]->cpu_mask |= (1 << cpu);
-		topology[package_num]->id |= ALL_CPU_ID;
-		topology[package_num]->cpu_mask |= (1 << cpu);
+		cluster_id = cpu_topology[cpu].cluster_id;
+		topology[cluster_id]->id = (cluster_id + 1) * 10;
+		topology[cluster_id]->cpu_mask |= (1 << cpu);
+		topology[cluster_num]->id |= ALL_CPU_ID;
+		topology[cluster_num]->cpu_mask |= (1 << cpu);
 	}
 
 	return 0;
@@ -306,7 +311,7 @@ void lpm_cpuidle_state_init(void)
 	mtk_cpuidle_sysfs_sub_entry_add("state", MTK_CPUIDLE_SYS_FS_MODE,
 				NULL, &lpm_entry_cpuidle_state);
 
-	LPM_CPUIDLE_STATE_NODE_INIT(state_enabled, "enabled",
+	LPM_CPUIDLE_STATE_NODE_INIT(state_enabled, node_name[IDLE_PARAM_EN],
 				    IDLE_PARAM_EN);
 	mtk_cpuidle_sysfs_sub_entry_node_add(state_enabled.name,
 					MTK_CPUIDLE_SYS_FS_MODE,
@@ -314,7 +319,7 @@ void lpm_cpuidle_state_init(void)
 					&lpm_entry_cpuidle_state,
 					&state_enabled.handle);
 
-	LPM_CPUIDLE_STATE_NODE_INIT(state_latency, "latency",
+	LPM_CPUIDLE_STATE_NODE_INIT(state_latency, node_name[IDLE_PARAM_LAT],
 				    IDLE_PARAM_LAT);
 	mtk_cpuidle_sysfs_sub_entry_node_add(state_latency.name,
 					MTK_CPUIDLE_SYS_FS_MODE,
@@ -322,7 +327,7 @@ void lpm_cpuidle_state_init(void)
 					&lpm_entry_cpuidle_state,
 					&state_latency.handle);
 
-	LPM_CPUIDLE_STATE_NODE_INIT(state_residency, "residency",
+	LPM_CPUIDLE_STATE_NODE_INIT(state_residency, node_name[IDLE_PARAM_RES],
 				    IDLE_PARAM_RES);
 	mtk_cpuidle_sysfs_sub_entry_node_add(state_residency.name,
 					MTK_CPUIDLE_SYS_FS_MODE,

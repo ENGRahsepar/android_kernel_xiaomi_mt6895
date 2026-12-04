@@ -42,85 +42,166 @@ struct dvfs_ref {
 	int task_affinity;
 	int rps;
 	int bat_affinity;
+	int skb_affinity;
 	int tx_done_affinity[4];
 };
 
 /* downlink */
 static const struct dvfs_ref s_dl_dvfs_tbl_v0[] = { /* default */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{100000000000LL, {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3D, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{100000000000LL, {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3D, 0xFF, 0xFF, {-1, -1, -1, -1}},
 	/* normal */
-	{0LL,            {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3D, 0xFF, {-1, -1, -1, -1}},
+	{0LL,            {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 static const struct dvfs_ref s_dl_dvfs_tbl_v1[] = { /* 6:2 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{4000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0xC0, 0xC0, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{4000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0xC0, 0xC0, 0xFF, 0xFF, {-1, -1, -1, -1}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 static const struct dvfs_ref s_dl_dvfs_tbl_v2[] = { /* 4:4 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{4000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0xF0, 0xF0, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{800000000LL, {-1, -1, -1, -1}, -1, 0x02, 0xF0, 0xF0, 0xFF, 0xFF, {-1, -1, -1, -1}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x0F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 static const struct dvfs_ref s_dl_dvfs_tbl_v3[] = { /* 4:3:1 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{1000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x30, 0x40, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{1000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x30, 0x40, 0xFF, 0xFF, {-1, -1, -1, -1}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x0F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
-static const struct dvfs_ref s_dl_dvfs_tbl_v4[] = { /* 4:3:1 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{2000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x10, 0x20, 0x40, {0x0D, 0x0D, 0x0D, 0x0D}},
-	{1000000000LL, {-1, -1, -1, -1}, -1, 0x40, 0x10, 0x20, 0x70, {0x70, 0x70, 0x70, 0x70}},
+static const struct dvfs_ref s_dl_dvfs_tbl_v4[] = { /* 4:3:1 for mt6983 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{3000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x10, 0x20, 0x40, 0xFF,
+		{0x0D, 0x0D, 0x0D, 0x0D}},
+	{1000000000LL, {-1, -1, -1, -1}, -1, 0x40, 0x10, 0x20, 0x70, 0xFF,
+		{0x70, 0x70, 0x70, 0x70}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0x02, 0xFF, 0x7F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0x02, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+static const struct dvfs_ref s_dl_dvfs_tbl_v5[] = { /* 4:3:1 for mt6895 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{2000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x10, 0x20, 0x40, 0xFF,
+		{0x0D, 0x0D, 0x0D, 0x0D}},
+	{1000000000LL, {-1, -1, -1, -1}, -1, 0x40, 0x10, 0x20, 0x70, 0xFF,
+		{0x70, 0x70, 0x70, 0x70}},
+	/* normal */
+	{0LL,          {-1, -1, -1, -1}, -1, 0x02, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+static const struct dvfs_ref s_dl_dvfs_tbl_v6[] = { /* 6:2 for mt6879 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{1000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x80, 0x40, 0x20, 0xFF,
+		{0x1D, 0x1D, 0x1D, 0x1D}},
+	/* normal */
+	{100000000LL,  {-1, -1, -1, -1}, -1, 0xC0, 0xC0, 0xC0, 0xC0, 0xFF,
+		{0xC0, 0xC0, 0xC0, 0xC0}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0x02, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+static const struct dvfs_ref s_dl_dvfs_tbl_v7[] = { /* 6:2 for mt6855 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {1200000, 1400000, -1, -1}, -1, 0x02, 0x80, 0x40, 0x20, 0xFF,
+		{0x1D, 0x1D, 0x1D, 0x1D}},
+	{230000000LL, {1100000, -1, -1, -1}, -1, 0x02, 0x80, 0x40, 0x20, 0xFF,
+		{0x1D, 0x1D, 0x1D, 0x1D}},
+	/* normal */
+	{0LL, {-1, -1, -1, -1}, -1, 0x02, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+static const struct dvfs_ref s_dl_dvfs_tbl_v8[] = { /* 4:3:1 for mt6985 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{3000000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x10, 0x20, 0x40, 0xFF,
+		{0x0D, 0x0D, 0x0D, 0x0D}},
+	{1400000000LL, {-1, -1, -1, -1}, -1, 0x40, 0x10, 0x20, 0x0E, 0xFF,
+		{0x70, 0x70, 0x70, 0x70}},
+	{ 500000000LL, {-1, -1, -1, -1}, -1, 0x02, 0x0D, 0x7D, 0x0D, 0x0D,
+		{0x0D, 0x0D, 0x0D, 0x0D}},
+	/* normal */
+	{0LL,          {-1, -1, -1, -1}, -1, 0x02, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 /* uplink */
 static const struct dvfs_ref s_ul_dvfs_tbl_v0[] = { /* default */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{100000000000LL, {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3D, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{100000000000LL, {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3D, 0xFF, 0xFF, {-1, -1, -1, -1}},
 	/* normal */
-	{0LL,            {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3D, 0xFF, {-1, -1, -1, -1}},
+	{0LL,            {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 static const struct dvfs_ref s_ul_dvfs_tbl_v1[] = { /* 6:2 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{450000000LL, {2000000, 2000000, -1, -1}, -1, 0x02, 0xC0, 0xC0, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {2000000, 2000000, -1, -1}, -1, 0x02, 0xC0, 0xC0, 0xFF, 0xFF,
+		{-1, -1, -1, -1}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x3F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 static const struct dvfs_ref s_ul_dvfs_tbl_v2[] = { /* 4:4 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{450000000LL, {2000000, 2000000, -1, -1}, -1, 0x02, 0xF0, 0xF0, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {2000000, 2000000, -1, -1}, -1, 0x02, 0xF0, 0xF0, 0xFF, 0xFF,
+		{-1, -1, -1, -1}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x0F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 static const struct dvfs_ref s_ul_dvfs_tbl_v3[] = { /* 4:3:1 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{450000000LL, {2000000, 2000000, -1, -1}, 1, 0x02, 0x70, 0x70, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {2000000, 2000000, -1, -1}, 1, 0x02, 0x70, 0x70, 0xFF, 0xFF,
+		{-1, -1, -1, -1}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x0F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
 static const struct dvfs_ref s_ul_dvfs_tbl_v4[] = { /* 4:3:1 */
-	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, tx_done*/
-	{450000000LL, {2000000, 2000000, -1, -1}, 1, 0x02, 0x10, 0x20, 0xFF, {-1, -1, -1, -1}},
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {2000000, 2000000, -1, -1}, 1, 0x02, 0x10, 0x20, 0xFF, 0xFF,
+		{-1, -1, -1, -1}},
 	/* normal */
-	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, 0x0F, 0xFF, {-1, -1, -1, -1}},
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
 };
 
-#define QOS_PREFER_CPU_BITMAP_V0_2_6	(0xC0)
-#define QOS_PREFER_CPU_BITMAP_V1_4_4	(0xF0)
-#define QOS_PREFER_CPU_BITMAP_V2_1_3_4	(0x70)
+static const struct dvfs_ref s_ul_dvfs_tbl_v5[] = { /* 4:3:1 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {900000, 900000, 900000, -1}, 1, 0x02, 0x10, 0x20, 0xFF, 0xFF,
+		{-1, -1, -1, -1}},
+	/* normal */
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+static const struct dvfs_ref s_ul_dvfs_tbl_v6[] = { /* 6:2 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {900000, 900000, -1, -1}, 1, 0x02, 0xBD, 0x40, 0xBD, 0xFF,
+		{-1, -1, -1, -1}},
+	/* normal */
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+static const struct dvfs_ref s_ul_dvfs_tbl_v7[] = { /* 6:2 for mt6855 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {900000, 900000, -1, -1}, 1, 0x02, 0xC0, 0x40, 0xBD, 0xFF,
+		{-1, -1, -1, -1}},
+	/* normal */
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+static const struct dvfs_ref s_ul_dvfs_tbl_v8[] = { /* 4:3:1 for mt6985 */
+	/*speed, cluster0, cluster1, cluster2, cluster3, dram, isr, push, rps, bat, skb, tx_done*/
+	{450000000LL, {2000000, 2000000, -1, -1}, 1, 0x02, 0x10, 0x20, 0xFF, 0xFF,
+		{-1, -1, -1, -1}},
+	/* normal */
+	{0LL,          {-1, -1, -1, -1}, -1, 0xFF, 0xFF, -1, 0xFF, 0xFF, {-1, -1, -1, -1}},
+};
+
+#define QOS_PREFER_CPU_BITMAP_V0_2_6	(0x3F)
+#define QOS_PREFER_CPU_BITMAP_V1_4_4	(0x0F)
+#define QOS_PREFER_CPU_BITMAP_V2_1_3_4	(0x0F)
 
 struct dvfs_ref_tbl {
 	const struct dvfs_ref *dl_tbl;
@@ -145,6 +226,18 @@ static const struct dvfs_ref_tbl table_entry[] = {
 
 	{s_dl_dvfs_tbl_v4, s_ul_dvfs_tbl_v4, (unsigned int)ARRAY_SIZE(s_dl_dvfs_tbl_v4),
 		(unsigned int)ARRAY_SIZE(s_ul_dvfs_tbl_v4), QOS_PREFER_CPU_BITMAP_V2_1_3_4},
+
+	{s_dl_dvfs_tbl_v5, s_ul_dvfs_tbl_v5, (unsigned int)ARRAY_SIZE(s_dl_dvfs_tbl_v5),
+		(unsigned int)ARRAY_SIZE(s_ul_dvfs_tbl_v5), QOS_PREFER_CPU_BITMAP_V2_1_3_4},
+
+	{s_dl_dvfs_tbl_v6, s_ul_dvfs_tbl_v6, (unsigned int)ARRAY_SIZE(s_dl_dvfs_tbl_v6),
+		(unsigned int)ARRAY_SIZE(s_ul_dvfs_tbl_v6), QOS_PREFER_CPU_BITMAP_V0_2_6},
+
+	{s_dl_dvfs_tbl_v7, s_ul_dvfs_tbl_v7, (unsigned int)ARRAY_SIZE(s_dl_dvfs_tbl_v7),
+		(unsigned int)ARRAY_SIZE(s_ul_dvfs_tbl_v7), QOS_PREFER_CPU_BITMAP_V0_2_6},
+
+	{s_dl_dvfs_tbl_v8, s_ul_dvfs_tbl_v8, (unsigned int)ARRAY_SIZE(s_dl_dvfs_tbl_v8),
+		(unsigned int)ARRAY_SIZE(s_ul_dvfs_tbl_v8), QOS_PREFER_CPU_BITMAP_V2_1_3_4},
 };
 
 static const struct dvfs_ref *s_dl_dvfs_tbl;
@@ -156,6 +249,7 @@ static unsigned int s_prefer_cpu_bitmap;
 static int s_tx_done_affinity[4] = {-1};
 static struct task_struct *s_rx_push_task;
 static struct task_struct *s_alloc_bat_task;
+static struct task_struct *s_alloc_skb_task;
 static unsigned int s_irq_id;
 
 static int s_curr_dl_idx, s_curr_ul_idx;
@@ -169,9 +263,9 @@ static void spd_qos_tbl_init(void)
 	node = of_find_compatible_node(NULL, NULL,
 			"mediatek,dpmaif");
 	if (node) {
-		ret = of_property_read_u32(node, "net_spd_ver", &ver);
+		ret = of_property_read_u32(node, "net-spd-ver", &ver);
 		if (ret < 0)
-			pr_info("ccci: spd: [%s] not found: net_spd_ver, ret=%d\n",
+			pr_info("ccci: spd: [%s] not found: net-spd-ver, ret=%d\n",
 				__func__, ret);
 	}
 
@@ -222,10 +316,11 @@ static inline int get_speed_hint(u64 speed, int curr_idx,
 	middle_speed = (ref[new_idx].speed + ref[new_idx - 1].speed);
 	middle_speed = middle_speed >> 1;
 
-	pr_info("ccci : spd: speed: %lld; middle_speed :%lld\n", speed, middle_speed);
-
 	if (speed >= middle_speed)
 		return -1;
+
+	pr_info("ccci : spd: speed: %lld; middle_speed :%lld\n",
+			speed, middle_speed);
 
 	return new_idx;
 }
@@ -237,7 +332,7 @@ unsigned int s_task_affinity, s_rps;
 
 static inline void apply_qos_cpu_freq(void)
 {
-	unsigned int i, need_update = 0;
+	unsigned int i;
 	const struct dvfs_ref *dl_ref, *ul_ref;
 
 	dl_ref = &s_dl_dvfs_tbl[s_curr_dl_idx];
@@ -248,20 +343,16 @@ static inline void apply_qos_cpu_freq(void)
 			s_final_cpu_freq[i] = dl_ref->cx_freq[i];
 		else
 			s_final_cpu_freq[i] = ul_ref->cx_freq[i];
-
-		if (s_final_cpu_freq[i] > -1)
-			need_update = 1;
 	}
 
-	if (need_update)
-		mtk_ccci_qos_cpu_cluster_freq_update(
-				s_final_cpu_freq, MAX_C_NUM);
+	mtk_ccci_qos_cpu_cluster_freq_update(
+		s_final_cpu_freq, MAX_C_NUM);
 }
 
 static inline void apply_qos_dram_freq(void)
 {
 	const struct dvfs_ref *dl_ref, *ul_ref;
-	int dram_lvl = -1;
+	int dram_lvl;
 
 	dl_ref = &s_dl_dvfs_tbl[s_curr_dl_idx];
 	ul_ref = &s_ul_dvfs_tbl[s_curr_ul_idx];
@@ -277,7 +368,6 @@ static inline void apply_qos_dram_freq(void)
 	}
 }
 
-#if IS_ENABLED(CONFIG_MTK_NET_RPS)
 static inline void apply_qos_rps(void)
 {
 	const struct dvfs_ref *dl_ref, *ul_ref;
@@ -288,22 +378,24 @@ static inline void apply_qos_rps(void)
 	dl_rps = dl_ref->rps;
 	ul_rps = ul_ref->rps;
 
-	if (dl_ref->rps & s_prefer_cpu_bitmap) {
-		s_rps = dl_ref->rps;
+	/*initial state, free run*/
+	if (dl_ref->rps == -1 && ul_ref->rps == -1) {
+		s_rps = s_prefer_cpu_bitmap;
 		case_type = 0;
-	} else if (ul_ref->rps & s_prefer_cpu_bitmap) {
+	} else if (dl_ref->rps == -1) {   /*UL tput is higher, DL tput cannot reach any threshold*/
 		s_rps = ul_ref->rps;
 		case_type = 1;
-	} else {
+	} else if (ul_ref->rps == -1) {   /*DL tput is higher, UL tput cannot reach any threshold*/
 		s_rps = dl_ref->rps;
 		case_type = 2;
+	} else {           /*DL& UL tput both have reached some threshold, DL has higher priority*/
+		s_rps = dl_ref->rps;
+		case_type = 3;
 	}
-
 	pr_info("ccci: spd: rps val:0x%x[dl:0x%x -- ul:0x%x]<%d>\n",
 			s_rps, dl_rps, ul_rps, case_type);
 	set_ccmni_rps(s_rps);
 }
-#endif
 
 static inline void apply_qos_isr(void)
 {
@@ -389,11 +481,9 @@ static inline void apply_qos_task_affinity(void)
 
 	dl_ref = &s_dl_dvfs_tbl[s_curr_dl_idx];
 
-	apply_task_affinity(dl_ref->task_affinity, 8,
-			s_rx_push_task);
-
-	apply_task_affinity(dl_ref->bat_affinity, 8,
-			s_alloc_bat_task);
+	apply_task_affinity(dl_ref->task_affinity, 8, s_rx_push_task);
+	apply_task_affinity(dl_ref->bat_affinity, 8, s_alloc_bat_task);
+	apply_task_affinity(dl_ref->skb_affinity, 8, s_alloc_skb_task);
 }
 
 static inline void spd_qos_method(u64 dl_speed[], u32 dl_num, u64 ul_speed[], u32 ul_num)
@@ -425,9 +515,7 @@ static inline void spd_qos_method(u64 dl_speed[], u32 dl_num, u64 ul_speed[], u3
 		apply_qos_cpu_freq();
 		apply_qos_dram_freq();
 		apply_qos_isr();
-#if IS_ENABLED(CONFIG_MTK_NET_RPS)
 		apply_qos_rps();
-#endif
 		update_tx_done_affinity();
 
 		if (dl_change)
@@ -446,10 +534,12 @@ int mtk_ccci_get_tx_done_aff(int txq)
 void mtk_ccci_spd_qos_set_task(
 	struct task_struct *rx_push_task,
 	struct task_struct *alloc_bat_task,
+	struct task_struct *alloc_skb_task,
 	unsigned int irq_id)
 {
 	s_rx_push_task = rx_push_task;
 	s_alloc_bat_task = alloc_bat_task;
+	s_alloc_skb_task = alloc_skb_task;
 	s_irq_id = irq_id;
 }
 
@@ -458,7 +548,9 @@ void mtk_ccci_spd_qos_method_init(void)
 	s_irq_id = 0;
 	s_rx_push_task = NULL;
 	s_alloc_bat_task = NULL;
+	s_alloc_skb_task = NULL;
 
 	spd_qos_tbl_init();
 	mtk_ccci_register_speed_callback(spd_qos_method, NULL);
+	ccmni_set_init_rps(s_prefer_cpu_bitmap);
 }

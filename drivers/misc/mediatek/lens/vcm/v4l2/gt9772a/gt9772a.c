@@ -138,7 +138,7 @@ static int gt9772a_power_off(struct gt9772a_device *gt9772a)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = gt9772a_release(gt9772a);
 	if (ret)
@@ -156,6 +156,8 @@ static int gt9772a_power_off(struct gt9772a_device *gt9772a)
 		ret = pinctrl_select_state(gt9772a->vcamaf_pinctrl,
 					gt9772a->vcamaf_off);
 
+	LOG_INF("-\n");
+
 	return ret;
 }
 
@@ -163,7 +165,7 @@ static int gt9772a_power_on(struct gt9772a_device *gt9772a)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = regulator_enable(gt9772a->vin);
 	if (ret < 0)
@@ -189,6 +191,8 @@ static int gt9772a_power_on(struct gt9772a_device *gt9772a)
 	ret = gt9772a_init(gt9772a);
 	if (ret < 0)
 		goto fail;
+
+	LOG_INF("-\n");
 
 	return 0;
 
@@ -229,8 +233,6 @@ static int gt9772a_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	int ret;
 	struct gt9772a_device *gt9772a = sd_to_gt9772a_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
-
 	ret = gt9772a_power_on(gt9772a);
 	if (ret < 0) {
 		LOG_INF("power on fail, ret = %d\n", ret);
@@ -243,8 +245,6 @@ static int gt9772a_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 static int gt9772a_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct gt9772a_device *gt9772a = sd_to_gt9772a_vcm(sd);
-
-	LOG_INF("%s\n", __func__);
 
 	gt9772a_power_off(gt9772a);
 
@@ -291,7 +291,7 @@ static int gt9772a_probe(struct i2c_client *client)
 	struct gt9772a_device *gt9772a;
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	gt9772a = devm_kzalloc(dev, sizeof(*gt9772a), GFP_KERNEL);
 	if (!gt9772a)
@@ -358,6 +358,8 @@ static int gt9772a_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto err_cleanup;
 
+	LOG_INF("-\n");
+
 	return 0;
 
 err_cleanup:
@@ -365,16 +367,16 @@ err_cleanup:
 	return ret;
 }
 
-static int gt9772a_remove(struct i2c_client *client)
+static void gt9772a_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct gt9772a_device *gt9772a = sd_to_gt9772a_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	gt9772a_subdev_cleanup(gt9772a);
 
-	return 0;
+	LOG_INF("-\n");
 }
 
 static const struct i2c_device_id gt9772a_id_table[] = {
@@ -394,7 +396,7 @@ static struct i2c_driver gt9772a_i2c_driver = {
 		.name = GT9772A_NAME,
 		.of_match_table = gt9772a_of_table,
 	},
-	.probe_new  = gt9772a_probe,
+	.probe  = gt9772a_probe,
 	.remove = gt9772a_remove,
 	.id_table = gt9772a_id_table,
 };

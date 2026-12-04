@@ -9,12 +9,7 @@
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
-#ifdef CONFIG_MI_DISP
-#include <uapi/drm/mi_disp.h>
-#include <linux/delay.h>
-#include <linux/time.h>
-#include <linux/sched.h>
-#endif
+
 #ifndef DRM_CMDQ_DISABLE
 #include <linux/soc/mediatek/mtk-cmdq-ext.h>
 #else
@@ -29,382 +24,163 @@
 #include "mtk_log.h"
 #include "mtk_dump.h"
 #include "mtk_drm_helper.h"
-#include "mi_disp/mi_disp_feature.h"
+#include "platform/mtk_drm_platform.h"
+#include "mtk_disp_pq_helper.h"
+
 #ifdef CONFIG_LEDS_MTK_MODULE
 #define CONFIG_LEDS_BRIGHTNESS_CHANGED
 #include <linux/leds-mtk.h>
 #else
-#define mtk_leds_brightness_set(x, y) do { } while (0)
+#define mtk_leds_brightness_set(x, y, m, n) do { } while (0)
 #endif
 
-#define DISP_REG_CCORR_EN (0x000)
-#define DISP_REG_CCORR_INTEN                     (0x008)
-#define DISP_REG_CCORR_INTSTA                    (0x00C)
-#define DISP_REG_CCORR_CFG (0x020)
-#define DISP_REG_CCORR_SIZE (0x030)
+#define DISP_REG_CCORR_EN		(0x000)
+#define DISP_REG_CCORR_INTEN		(0x008)
+#define DISP_REG_CCORR_INTSTA		(0x00C)
+#define DISP_REG_CCORR_CFG		(0x020)
+#define DISP_REG_CCORR_SIZE		(0x030)
+#define DISP_REG_CCORR_SHADOW		(0x0A0)
 #define DISP_REG_CCORR_COLOR_OFFSET_0	(0x100)
 #define DISP_REG_CCORR_COLOR_OFFSET_1	(0x104)
 #define DISP_REG_CCORR_COLOR_OFFSET_2	(0x108)
+
+#define CCORR_13BIT_MASK	(0x1FFF)
 #define CCORR_COLOR_OFFSET_MASK	(0x3FFFFFF)
 
-#define DISP_REG_CCORR_SHADOW (0x0A0)
-#define CCORR_READ_WORKING		BIT(0)
-#define CCORR_BYPASS_SHADOW		BIT(2)
-
-#define CCORR_12BIT_MASK				0x0fff
-#define CCORR_13BIT_MASK				0x1fff
+#define CCORR_CFG_RELAY_MODE REG_FLD_MSB_LSB(0, 0)
+#define CCORR_CFG_ENGINE_EN  REG_FLD_MSB_LSB(1, 1)
+#define CCORR_CFG_GAMMA_OFF  REG_FLD_MSB_LSB(2, 2)
 
 #define CCORR_INVERSE_GAMMA   (0)
-#define CCORR_BYASS_GAMMA      (1)
+#define CCORR_BYPASS_GAMMA     (1)
+
+#define CCORR_RELAY_MODE BIT(0)
 
 #define CCORR_REG(idx) (idx * 4 + 0x80)
 #define CCORR_CLIP(val, min, max) ((val >= max) ? \
 	max : ((val <= min) ? min : val))
 
-static unsigned int g_ccorr_8bit_switch[DISP_CCORR_TOTAL];
-static unsigned int g_ccorr_relay_value[DISP_CCORR_TOTAL];
-
-struct drm_mtk_ccorr_caps disp_ccorr_caps;
-static int ccorr_offset_base = 1024;
-static int ccorr_max_negative = -2048;
-static int ccorr_max_positive = 2047;
-static int ccorr_fullbit_mask = 0x0fff;
-static int ccorr_offset_mask = 14;
-unsigned int disp_ccorr_number;
-unsigned int disp_ccorr_linear;
-bool disp_aosp_ccorr;
-static bool g_prim_ccorr_force_linear;
-static bool g_prim_ccorr_pq_nonlinear;
-static bool g_zero_backlight = false;
-#define index_of_ccorr(module) ((module == DDP_COMPONENT_CCORR0) ? 0 : \
-		((module == DDP_COMPONENT_CCORR1) ? 1 : \
-		((module == DDP_COMPONENT_CCORR2) ? 2 : 3)))
-
-static bool bypass_color0, bypass_color1;
-
-static atomic_t g_ccorr_is_clock_on[DISP_CCORR_TOTAL] = {
-	ATOMIC_INIT(0), ATOMIC_INIT(0), ATOMIC_INIT(0), ATOMIC_INIT(0) };
-
-static atomic_t g_irq_backlight_change = ATOMIC_INIT(0);
-
-static struct DRM_DISP_CCORR_COEF_T *g_disp_ccorr_coef[DISP_CCORR_TOTAL] = {
-	NULL };
-static int g_ccorr_color_matrix[DISP_CCORR_TOTAL][3][3] = {
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	} };
-static int g_ccorr_prev_matrix[DISP_CCORR_TOTAL][3][3] = {
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	} };
-static int g_rgb_matrix[DISP_CCORR_TOTAL][3][3] = {
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	},
-	{
-		{1024, 0, 0},
-		{0, 1024, 0},
-		{0, 0, 1024}
-	} };
-static struct DRM_DISP_CCORR_COEF_T g_multiply_matrix_coef;
-static int g_disp_ccorr_without_gamma;
-static int g_disp_ccorr_temp_linear;
-
-static DECLARE_WAIT_QUEUE_HEAD(g_ccorr_get_irq_wq);
-//static DEFINE_SPINLOCK(g_ccorr_get_irq_lock);
-static DEFINE_SPINLOCK(g_ccorr_clock_lock);
-static atomic_t g_ccorr_get_irq = ATOMIC_INIT(0);
-
-/* FOR TRANSITION */
-static DEFINE_SPINLOCK(g_pq_bl_change_lock);
-static int g_old_pq_backlight;
-static int g_pq_backlight;
-static int g_pq_backlight_db;
-static atomic_t g_ccorr_is_init_valid = ATOMIC_INIT(0);
-
-static DEFINE_MUTEX(g_ccorr_global_lock);
-// For color conversion bug fix
-//static bool need_offset;
-#define OFFSET_VALUE (1024)
-
-/* TODO */
-/* static ddp_module_notify g_ccorr_ddp_notify; */
-
-// It's a work around for no comp assigned in functions.
-static struct mtk_ddp_comp *default_comp;
-static struct mtk_ddp_comp *ccorr1_default_comp;
+static struct drm_device *g_drm_dev;
 
 static int disp_ccorr_write_coef_reg(struct mtk_ddp_comp *comp,
 	struct cmdq_pkt *handle, int lock);
-/* static void ccorr_dump_reg(void); */
 
-enum CCORR_IOCTL_CMD {
-	SET_CCORR = 0,
-	SET_INTERRUPT,
-	BYPASS_CCORR
-};
+static void disp_ccorr_bypass(struct mtk_ddp_comp *comp, int bypass,
+	int caller, struct cmdq_pkt *handle);
 
-struct mtk_disp_ccorr_data {
-	bool support_shadow;
-	bool need_bypass_shadow;
-	int single_pipe_ccorr_num;
-};
-
-struct mtk_disp_ccorr {
-	struct mtk_ddp_comp ddp_comp;
-	struct drm_crtc *crtc;
-	const struct mtk_disp_ccorr_data *data;
-};
-
-static inline struct mtk_disp_ccorr *comp_to_ccorr(struct mtk_ddp_comp *comp)
+inline struct mtk_disp_ccorr *comp_to_ccorr(struct mtk_ddp_comp *comp)
 {
 	return container_of(comp, struct mtk_disp_ccorr, ddp_comp);
 }
 
-static void disp_ccorr_multiply_3x3(unsigned int ccorrCoef[3][3],
-	int color_matrix[3][3], unsigned int resultCoef[3][3])
+static void disp_ccorr_multiply_3x3(struct mtk_ddp_comp *comp,
+		unsigned int ccorrCoef[3][3], int color_matrix[3][3],
+		unsigned int resultCoef[3][3])
 {
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 	int temp_Result;
 	int signedCcorrCoef[3][3];
 	int i, j;
 
+	for (i = 0; i < 3; i += 1) {
+		DDPINFO("inputCcorrCoef[%d][0-2] = {%d, %d, %d}\n", i,
+			ccorrCoef[i][0], ccorrCoef[i][1], ccorrCoef[i][2]);
+	}
+
+	for (i = 0; i < 3; i += 1) {
+		DDPINFO("inputcolor_matrix[%d][0-2] = {%d, %d, %d}\n", i,
+			color_matrix[i][0], color_matrix[i][1], color_matrix[i][2]);
+	}
+
 	/* convert unsigned 12 bit ccorr coefficient to signed 12 bit format */
 	for (i = 0; i < 3; i += 1) {
 		for (j = 0; j < 3; j += 1) {
-			if (ccorrCoef[i][j] > ccorr_max_positive) {
+			if (ccorrCoef[i][j] > primary_data->ccorr_max_positive)
 				signedCcorrCoef[i][j] =
-					(int)ccorrCoef[i][j] - (ccorr_offset_base<<2);
-			} else {
-				signedCcorrCoef[i][j] =
-					(int)ccorrCoef[i][j];
-			}
+					(int)ccorrCoef[i][j] - (primary_data->ccorr_offset_base<<2);
+			else
+				signedCcorrCoef[i][j] = (int)ccorrCoef[i][j];
 		}
 	}
 
 	for (i = 0; i < 3; i += 1) {
 		DDPINFO("signedCcorrCoef[%d][0-2] = {%d, %d, %d}\n", i,
-			signedCcorrCoef[i][0],
-			signedCcorrCoef[i][1],
-			signedCcorrCoef[i][2]);
+			signedCcorrCoef[i][0], signedCcorrCoef[i][1], signedCcorrCoef[i][2]);
 	}
 
-	temp_Result = (int)((signedCcorrCoef[0][0]*color_matrix[0][0] +
-		signedCcorrCoef[0][1]*color_matrix[1][0] +
-		signedCcorrCoef[0][2]*color_matrix[2][0]) / ccorr_offset_base);
-	resultCoef[0][0] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
+	for (i = 0; i < 3; i++) {
+		for (j = 0; j < 3; j++) {
+			temp_Result = 0;
+			for (int k = 0; k < 3; k++)
+				temp_Result += signedCcorrCoef[i][k] * color_matrix[k][j];
 
-	temp_Result = (int)((signedCcorrCoef[0][0]*color_matrix[0][1] +
-		signedCcorrCoef[0][1]*color_matrix[1][1] +
-		signedCcorrCoef[0][2]*color_matrix[2][1]) / ccorr_offset_base);
-	resultCoef[0][1] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
-
-	temp_Result = (int)((signedCcorrCoef[0][0]*color_matrix[0][2] +
-		signedCcorrCoef[0][1]*color_matrix[1][2] +
-		signedCcorrCoef[0][2]*color_matrix[2][2]) / ccorr_offset_base);
-	resultCoef[0][2] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
-
-	temp_Result = (int)((signedCcorrCoef[1][0]*color_matrix[0][0] +
-		signedCcorrCoef[1][1]*color_matrix[1][0] +
-		signedCcorrCoef[1][2]*color_matrix[2][0]) / ccorr_offset_base);
-	resultCoef[1][0] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
-
-	temp_Result = (int)((signedCcorrCoef[1][0]*color_matrix[0][1] +
-		signedCcorrCoef[1][1]*color_matrix[1][1] +
-		signedCcorrCoef[1][2]*color_matrix[2][1]) / ccorr_offset_base);
-	resultCoef[1][1] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
-
-	temp_Result = (int)((signedCcorrCoef[1][0]*color_matrix[0][2] +
-		signedCcorrCoef[1][1]*color_matrix[1][2] +
-		signedCcorrCoef[1][2]*color_matrix[2][2]) / ccorr_offset_base);
-	resultCoef[1][2] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
-
-	temp_Result = (int)((signedCcorrCoef[2][0]*color_matrix[0][0] +
-		signedCcorrCoef[2][1]*color_matrix[1][0] +
-		signedCcorrCoef[2][2]*color_matrix[2][0]) / ccorr_offset_base);
-	resultCoef[2][0] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
-
-	temp_Result = (int)((signedCcorrCoef[2][0]*color_matrix[0][1] +
-		signedCcorrCoef[2][1]*color_matrix[1][1] +
-		signedCcorrCoef[2][2]*color_matrix[2][1]) / ccorr_offset_base);
-	resultCoef[2][1] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
-
-	temp_Result = (int)((signedCcorrCoef[2][0]*color_matrix[0][2] +
-		signedCcorrCoef[2][1]*color_matrix[1][2] +
-		signedCcorrCoef[2][2]*color_matrix[2][2]) / ccorr_offset_base);
-	resultCoef[2][2] = CCORR_CLIP(temp_Result, ccorr_max_negative, ccorr_max_positive) &
-		ccorr_fullbit_mask;
+			temp_Result = (int)(temp_Result / primary_data->ccorr_offset_base);
+			resultCoef[i][j] = CCORR_CLIP(temp_Result, primary_data->ccorr_max_negative,
+				primary_data->ccorr_max_positive) & primary_data->ccorr_fullbit_mask;
+		}
+	}
 
 	for (i = 0; i < 3; i += 1) {
 		DDPINFO("resultCoef[%d][0-2] = {0x%x, 0x%x, 0x%x}\n", i,
-			resultCoef[i][0],
-			resultCoef[i][1],
-			resultCoef[i][2]);
+			resultCoef[i][0], resultCoef[i][1], resultCoef[i][2]);
 	}
-}
-
-static int disp_ccorr_color_matrix_to_dispsys(struct drm_device *dev)
-{
-	int ret = 0;
-	struct mtk_drm_private *private = dev->dev_private;
-
-	// All Support 3*4 matrix on drm architecture
-	if ((disp_ccorr_number == 1) && (disp_ccorr_linear&0x01)
-		&& (!g_prim_ccorr_force_linear))
-		ret = mtk_drm_helper_set_opt_by_name(private->helper_opt,
-			"MTK_DRM_OPT_PQ_34_COLOR_MATRIX", 0);
-	else
-		ret = mtk_drm_helper_set_opt_by_name(private->helper_opt,
-			"MTK_DRM_OPT_PQ_34_COLOR_MATRIX", 1);
-
-	return ret;
 }
 
 static int disp_ccorr_write_coef_reg(struct mtk_ddp_comp *comp,
 	struct cmdq_pkt *handle, int lock)
 {
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 	struct DRM_DISP_CCORR_COEF_T *ccorr, *multiply_matrix;
 	int ret = 0;
-	int id = index_of_ccorr(comp->id);
 	unsigned int temp_matrix[3][3];
-	unsigned int cfg_val;
+	unsigned int cfg_val = 0, cfg_mask = 0;
 	int i, j;
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
 
 	if (lock)
-		mutex_lock(&g_ccorr_global_lock);
+		mutex_lock(&primary_data->data_lock);
 
-	ccorr = g_disp_ccorr_coef[id];
-	DDPINFO("%s:ccorr id:%d,aosp ccorr:%d,nonlinear:%d\n", __func__, id,
-		disp_aosp_ccorr, g_disp_ccorr_without_gamma);
+	DDPINFO("%s: %s, is_linear:%d, nonlinear:%d\n", __func__, mtk_dump_comp_str(comp),
+		ccorr_data->is_linear, primary_data->disp_ccorr_without_gamma);
+	/* to avoid different show of dual pipe, pipe1 use pipe0's config data */
+	ccorr = primary_data->disp_ccorr_coef;
 	if (ccorr == NULL) {
-		DDPINFO("%s: [%d] is not initialized\n", __func__, id);
+		DDPINFO("%s: %s is not initialized\n", __func__, mtk_dump_comp_str(comp));
 		ret = -EFAULT;
 		goto ccorr_write_coef_unlock;
 	}
 
-	//if (id == 0) {
-		multiply_matrix = &g_multiply_matrix_coef;
-		if (((g_prim_ccorr_force_linear && (disp_ccorr_linear&0x01)) ||
-			(g_prim_ccorr_pq_nonlinear && (disp_ccorr_linear == 0x0))) &&
-			(disp_ccorr_number == 1)) {
-			disp_ccorr_multiply_3x3(ccorr->coef, g_ccorr_color_matrix[id],
-				temp_matrix);
-			disp_ccorr_multiply_3x3(temp_matrix, g_rgb_matrix[id],
-				multiply_matrix->coef);
-		} else {
-			if (disp_aosp_ccorr) {
-				disp_ccorr_multiply_3x3(ccorr->coef, g_ccorr_color_matrix[id],
-					multiply_matrix->coef);//AOSP multiply
-			} else {
-				disp_ccorr_multiply_3x3(ccorr->coef, g_rgb_matrix[id],
-					multiply_matrix->coef);//PQ service multiply
-			}
-		}
-		ccorr = multiply_matrix;
+	multiply_matrix = &primary_data->multiply_matrix_coef;
+	disp_ccorr_multiply_3x3(comp, ccorr->coef, primary_data->ccorr_color_matrix,
+		temp_matrix);
+	disp_ccorr_multiply_3x3(comp, temp_matrix, primary_data->rgb_matrix,
+		multiply_matrix->coef);
+	ccorr = multiply_matrix;
 
-		ccorr->offset[0] = g_disp_ccorr_coef[id]->offset[0];
-		ccorr->offset[1] = g_disp_ccorr_coef[id]->offset[1];
-		ccorr->offset[2] = g_disp_ccorr_coef[id]->offset[2];
-	//}
+	ccorr->offset[0] = primary_data->disp_ccorr_coef->offset[0];
+	ccorr->offset[1] = primary_data->disp_ccorr_coef->offset[1];
+	ccorr->offset[2] = primary_data->disp_ccorr_coef->offset[2];
 
 	// For 6885 need to left shift one bit
-	if (disp_ccorr_caps.ccorr_bit == 12) {
-		for (i = 0; i < 3; i++)
-			for (j = 0; j < 3; j++)
-				ccorr->coef[i][j] = ccorr->coef[i][j]<<1;
+	if (priv->data->mmsys_id != MMSYS_MT6768 &&
+		priv->data->mmsys_id != MMSYS_MT6765 &&
+		priv->data->mmsys_id != MMSYS_MT6761) {
+		DDPINFO("%s: shifting ccorr for bit:%d\n",
+			__func__,  primary_data->disp_ccorr_caps.ccorr_bit);
+		if (primary_data->disp_ccorr_caps.ccorr_bit == 12) {
+			for (i = 0; i < 3; i++)
+				for (j = 0; j < 3; j++)
+					ccorr->coef[i][j] = ccorr->coef[i][j]<<1;
+		}
 	}
 
-	if (handle == NULL) {
-		/* use CPU to write */
-		writel(1, comp->regs + DISP_REG_CCORR_EN);
-		cfg_val = 0x2 | g_ccorr_relay_value[id] |
-			     (g_disp_ccorr_without_gamma << 2) |
-				(g_ccorr_8bit_switch[id] << 10);
-		writel(cfg_val, comp->regs + DISP_REG_CCORR_CFG);
-		writel(((ccorr->coef[0][0] & CCORR_13BIT_MASK) << 16) |
-			(ccorr->coef[0][1] & CCORR_13BIT_MASK),
-			comp->regs + CCORR_REG(0));
-		writel(((ccorr->coef[0][2] & CCORR_13BIT_MASK) << 16) |
-			(ccorr->coef[1][0] & CCORR_13BIT_MASK),
-			comp->regs + CCORR_REG(1));
-		writel(((ccorr->coef[1][1] & CCORR_13BIT_MASK) << 16) |
-			(ccorr->coef[1][2] & CCORR_13BIT_MASK),
-			comp->regs + CCORR_REG(2));
-		writel(((ccorr->coef[2][0] & CCORR_13BIT_MASK) << 16) |
-			(ccorr->coef[2][1] & CCORR_13BIT_MASK),
-			comp->regs + CCORR_REG(3));
-		writel(((ccorr->coef[2][2] & CCORR_13BIT_MASK) << 16),
-			comp->regs + CCORR_REG(4));
-		/* Ccorr Offset */
-		writel(((ccorr->offset[0] & CCORR_COLOR_OFFSET_MASK) |
-			(0x1 << 31)),
-			comp->regs + DISP_REG_CCORR_COLOR_OFFSET_0);
-		writel(((ccorr->offset[1] & CCORR_COLOR_OFFSET_MASK)),
-			comp->regs + DISP_REG_CCORR_COLOR_OFFSET_1);
-		writel(((ccorr->offset[2] & CCORR_COLOR_OFFSET_MASK)),
-			comp->regs + DISP_REG_CCORR_COLOR_OFFSET_2);
-	} else {
-		/* use CMDQ to write */
-
-		cfg_val = 0x2 | g_ccorr_relay_value[index_of_ccorr(comp->id)] |
-				(g_disp_ccorr_without_gamma << 2 |
-				(g_ccorr_8bit_switch[id] << 10));
-
-		cmdq_pkt_write(handle, comp->cmdq_base,
-			comp->regs_pa + DISP_REG_CCORR_CFG, cfg_val, ~0);
+	if (handle) {
+		SET_VAL_MASK(cfg_val, cfg_mask, 1, CCORR_CFG_ENGINE_EN);
+		SET_VAL_MASK(cfg_val, cfg_mask, primary_data->disp_ccorr_without_gamma, CCORR_CFG_GAMMA_OFF);
 
 		cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + CCORR_REG(0),
@@ -436,665 +212,388 @@ static int disp_ccorr_write_coef_reg(struct mtk_ddp_comp *comp,
 		cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + DISP_REG_CCORR_COLOR_OFFSET_2,
 			(ccorr->offset[2] & CCORR_COLOR_OFFSET_MASK), ~0);
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_CCORR_CFG, cfg_val, cfg_mask);
 	}
 
 	DDPINFO("%s: finish\n", __func__);
 ccorr_write_coef_unlock:
 	if (lock)
-		mutex_unlock(&g_ccorr_global_lock);
+		mutex_unlock(&primary_data->data_lock);
 
 	return ret;
 }
 
-void disp_ccorr_on_end_of_frame(struct mtk_ddp_comp *comp)
+static void disp_ccorr_on_start_of_frame(struct mtk_ddp_comp *comp)
 {
-	unsigned int intsta;
-	unsigned long flags;
-	int index = index_of_ccorr(comp->id);
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 
-	spin_lock_irqsave(&g_ccorr_clock_lock, flags);
-
-	if (atomic_read(&g_ccorr_is_clock_on[index]) != 1) {
-		DDPINFO("%s: clock is off. enabled:%d\n", __func__, 0);
-
-		spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
+	if (ccorr_data->path_order != 0)
 		return;
-	}
-	intsta = readl(comp->regs + DISP_REG_CCORR_INTSTA);
-
-	if (intsta & 0x2) {	/* End of frame */
-		// Clear irq
-		writel(intsta & ~0x3, comp->regs
-			+ DISP_REG_CCORR_INTSTA);
-
-		if (index == 0) {
-			atomic_set(&g_ccorr_get_irq, 1);
-			wake_up_interruptible(&g_ccorr_get_irq_wq);
-		}
-	}
-	spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-}
-
-static void disp_ccorr_set_interrupt(struct mtk_ddp_comp *comp,
-					int enabled)
-{
-	if (default_comp == NULL)
-		default_comp = comp;
-
-	if (!enabled && (g_old_pq_backlight != g_pq_backlight))
-		g_old_pq_backlight = g_pq_backlight;
-	else {
-		mtk_crtc_user_cmd(&(comp->mtk_crtc->base), comp,
-			SET_INTERRUPT, &enabled);
-		DDPINFO("[mtk_debug] to SET_INTERRUPT");
+	if (atomic_read(&primary_data->ccorr_irq_en) == 1 ||
+			primary_data->sbd_on) {
+		atomic_set(&primary_data->ccorr_get_irq, 1);
+		wake_up_interruptible(&primary_data->ccorr_get_irq_wq);
 	}
 }
 
-static void disp_ccorr_clear_irq_only(struct mtk_ddp_comp *comp)
+static int disp_ccorr_wait_irq(struct mtk_ddp_comp *comp)
 {
-	unsigned int intsta;
-	unsigned long flags;
-	int index = index_of_ccorr(comp->id);
-
-	DDPDBG("%s @ %d......... spin_trylock_irqsave ++ ",
-		__func__, __LINE__);
-	if (spin_trylock_irqsave(&g_ccorr_clock_lock, flags)) {
-		DDPDBG("%s @ %d......... spin_trylock_irqsave -- ",
-			__func__, __LINE__);
-		if (atomic_read(&g_ccorr_is_clock_on[index]) != 1) {
-			DDPINFO("%s: clock is off. enabled:%d\n", __func__, 0);
-
-			spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-			DDPDBG("%s @ %d......... spin_unlock_irqrestore -- ",
-				__func__, __LINE__);
-			return;
-		}
-		intsta = readl(comp->regs + DISP_REG_CCORR_INTSTA);
-
-		DDPINFO("%s: intsta: 0x%x\n", __func__, intsta);
-
-		if (intsta & 0x2) { /* End of frame */
-			writel(intsta & ~0x3, comp->regs
-					+ DISP_REG_CCORR_INTSTA);
-		}
-		spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-		DDPDBG("%s @ %d......... spin_unlock_irqrestore -- ",
-			__func__, __LINE__);
-	} else {
-		DDPINFO("%s @ %d......... Failed to spin_trylock_irqsave -- ",
-			__func__, __LINE__);
-	}
-
-
-	/* disable interrupt */
-	//disp_ccorr_set_interrupt(comp, 0);
-
-	DDPDBG("%s @ %d......... spin_trylock_irqsave ++ ",
-		__func__, __LINE__);
-	if (spin_trylock_irqsave(&g_ccorr_clock_lock, flags)) {
-		DDPDBG("%s @ %d......... spin_trylock_irqsave -- ",
-			__func__, __LINE__);
-		if (atomic_read(&g_ccorr_is_clock_on[index]) != 1) {
-			DDPINFO("%s: clock is off. enabled:%d\n", __func__, 0);
-
-			spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-			DDPDBG("%s @ %d......... spin_unlock_irqrestore -- ",
-				__func__, __LINE__);
-			return;
-		}
-
-		{
-			/* Disable output frame end interrupt */
-			writel(0x0, comp->regs + DISP_REG_CCORR_INTEN);
-			DDPINFO("%s: Interrupt disabled\n", __func__);
-		}
-			spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-			DDPDBG("%s @ %d......... spin_unlock_irqrestore -- ",
-				__func__, __LINE__);
-	} else {
-		DDPINFO("%s @ %d......... Failed to spin_trylock_irqsave -- ",
-			__func__, __LINE__);
-	}
-
-
-}
-
-static irqreturn_t mtk_disp_ccorr_irq_handler(int irq, void *dev_id)
-{
-	struct mtk_disp_ccorr *priv = dev_id;
-	struct mtk_ddp_comp *ccorr = &priv->ddp_comp;
-
-	disp_ccorr_on_end_of_frame(ccorr);
-
-	return IRQ_HANDLED;
-}
-
-static int disp_ccorr_wait_irq(struct drm_device *dev, unsigned long timeout)
-{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 	int ret = 0;
 
-	if (atomic_read(&g_ccorr_get_irq) == 0) {
+	if (atomic_read(&primary_data->ccorr_get_irq) == 0) {
 		DDPDBG("%s: wait_event_interruptible ++ ", __func__);
-		ret = wait_event_interruptible(g_ccorr_get_irq_wq,
-			atomic_read(&g_ccorr_get_irq) == 1);
+		ret = wait_event_interruptible(primary_data->ccorr_get_irq_wq,
+			atomic_read(&primary_data->ccorr_get_irq) == 1);
 		DDPDBG("%s: wait_event_interruptible -- ", __func__);
 		DDPINFO("%s: get_irq = 1, waken up", __func__);
 		DDPINFO("%s: get_irq = 1, ret = %d", __func__, ret);
-		if (atomic_read(&g_irq_backlight_change))
-			atomic_set(&g_irq_backlight_change, 0);
 	} else {
-		/* If g_ccorr_get_irq is already set, */
+		/* If primary_data->ccorr_get_irq is already set, */
 		/* means PQService was delayed */
 		DDPINFO("%s: get_irq = 0", __func__);
 	}
 
-	atomic_set(&g_ccorr_get_irq, 0);
+	atomic_set(&primary_data->ccorr_get_irq, 0);
 
 	return ret;
 }
-
-static int disp_pq_copy_backlight_to_user(int *backlight)
-{
-	unsigned long flags;
-	int ret = 0;
-
-	/* We assume only one thread will call this function */
-	spin_lock_irqsave(&g_pq_bl_change_lock, flags);
-	g_pq_backlight_db = g_pq_backlight;
-	spin_unlock_irqrestore(&g_pq_bl_change_lock, flags);
-
-	memcpy(backlight, &g_pq_backlight_db, sizeof(int));
-
-	DDPINFO("%s: %d\n", __func__, ret);
-
-	return ret;
-}
-
-void disp_pq_notify_backlight_changed(int bl_1024)
-{
-	unsigned long flags;
-
-	spin_lock_irqsave(&g_pq_bl_change_lock, flags);
-	g_old_pq_backlight = g_pq_backlight;
-	g_pq_backlight = bl_1024;
-	spin_unlock_irqrestore(&g_pq_bl_change_lock, flags);
-
-	if (atomic_read(&g_ccorr_is_init_valid) != 1)
-		return;
-
-	DDPINFO("%s: %d\n", __func__, bl_1024);
-
-#if CONFIG_MI_DISP
-	mi_disp_feature_event_notify_by_type(mi_get_disp_id("primary"), MI_DISP_EVENT_BACKLIGHT, sizeof(bl_1024), bl_1024);
-#endif
-	if (m_new_pq_persist_property[DISP_PQ_CCORR_SILKY_BRIGHTNESS]) {
-		DDPINFO("[mtk_debug] g_ccorr_relay_value = %d\n", g_ccorr_relay_value[index_of_ccorr(default_comp->id)]);
-		if (default_comp != NULL &&
-			g_ccorr_relay_value[index_of_ccorr(default_comp->id)] != 1) {
-			DDPINFO("[mtk_debug] before disp_ccorr_set_interrupt");
-			disp_ccorr_set_interrupt(default_comp, 1);
-
-			if (default_comp != NULL &&
-					default_comp->mtk_crtc != NULL)
-				mtk_crtc_check_trigger(default_comp->mtk_crtc, false,
-					true);
-
-			atomic_set(&g_irq_backlight_change, 1);
-			DDPINFO("%s: trigger refresh when backlight changed", __func__);
-		}
-	} else {
-		if (default_comp != NULL && (g_old_pq_backlight == 0 || bl_1024 == 0)) {
-			disp_ccorr_set_interrupt(default_comp, 1);
-
-			if (default_comp != NULL &&
-					default_comp->mtk_crtc != NULL)
-				mtk_crtc_check_trigger(default_comp->mtk_crtc, false,
-					true);
-
-			atomic_set(&g_irq_backlight_change, 1);
-			DDPINFO("%s: trigger refresh when backlight ON/Off", __func__);
-		}
-	}
-}
-EXPORT_SYMBOL(disp_pq_notify_backlight_changed);
 
 static int disp_ccorr_set_coef(
 	const struct DRM_DISP_CCORR_COEF_T *user_color_corr,
-	struct mtk_ddp_comp *comp,
-	struct cmdq_pkt *handle)
+	struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 	int ret = 0;
-	struct DRM_DISP_CCORR_COEF_T *ccorr, *old_ccorr;
-	int id = index_of_ccorr(comp->id);
-	int i;
-	ccorr = kmalloc(sizeof(struct DRM_DISP_CCORR_COEF_T), GFP_KERNEL);
-	if (ccorr == NULL) {
-		DDPPR_ERR("%s: no memory\n", __func__);
-		return -EFAULT;
+	struct DRM_DISP_CCORR_COEF_T *ccorr;
+
+	if (primary_data->disp_ccorr_coef == NULL) {
+		ccorr = kmalloc(sizeof(struct DRM_DISP_CCORR_COEF_T), GFP_KERNEL);
+		if (ccorr == NULL) {
+			PQ_ERR("%s: no memory\n", __func__);
+			return -EFAULT;
+		}
+		primary_data->disp_ccorr_coef = ccorr;
 	}
 
-	if (user_color_corr == NULL) {
+	if (user_color_corr == NULL)
 		ret = -EFAULT;
-		kfree(ccorr);
-	} else {
-		memcpy(ccorr, user_color_corr,
+	else {
+		mutex_lock(&primary_data->data_lock);
+		memcpy(primary_data->disp_ccorr_coef, user_color_corr,
 			sizeof(struct DRM_DISP_CCORR_COEF_T));
 
-		if (id >= 0 && id < DISP_CCORR_TOTAL) {
-			mutex_lock(&g_ccorr_global_lock);
+		DDPINFO("%s: Set module(%s) coef\n", __func__, mtk_dump_comp_str(comp));
 
-			old_ccorr = g_disp_ccorr_coef[id];
-			g_disp_ccorr_coef[id] = ccorr;
-			/* if ((g_disp_ccorr_coef[id]->offset[0] == 0) &&
-				(g_disp_ccorr_coef[id]->offset[1] == 0) &&
-				(g_disp_ccorr_coef[id]->offset[2] == 0) &&
-				need_offset) {
-				DDPINFO("%s:need change offset", __func__);
-				g_disp_ccorr_coef[id]->offset[0] =
-						(ccorr_offset_base << 1) << ccorr_offset_mask;
-				g_disp_ccorr_coef[id]->offset[1] =
-						(ccorr_offset_base << 1) << ccorr_offset_mask;
-				g_disp_ccorr_coef[id]->offset[2] =
-						(ccorr_offset_base << 1) << ccorr_offset_mask;
-			}
-			*/
-			DDPINFO("%s: Set module(%d) coef", __func__, id);
-			if (disp_aosp_ccorr)
-				disp_aosp_ccorr = false;
-
-			ret = disp_ccorr_write_coef_reg(comp, handle, 0);
-			for (i = 0; i < 3; i += 1) {
-				DDPINFO("disp_ccorr_set_coef g_ccorr_color_matrix[%d][0-2] = {%d, %d, %d}\n",
-				i,
-				g_ccorr_color_matrix[id][i][0],
-				g_ccorr_color_matrix[id][i][1],
-				g_ccorr_color_matrix[id][i][2]);
-			}
-			mutex_unlock(&g_ccorr_global_lock);
-
-			if (old_ccorr != NULL)
-				kfree(old_ccorr);
-
-			mtk_crtc_check_trigger(comp->mtk_crtc, false, false);
-		} else {
-			DDPPR_ERR("%s: invalid ID = %d\n", __func__, id);
-			ret = -EFAULT;
-			kfree(ccorr);
-		}
+		ret = disp_ccorr_write_coef_reg(comp, handle, 0);
+		mutex_unlock(&primary_data->data_lock);
+		//mtk_crtc_check_trigger(comp->mtk_crtc, false, false);
 	}
 
 	return ret;
 }
 
-static int mtk_disp_ccorr_set_interrupt(struct mtk_ddp_comp *comp, void *data)
+static int disp_ccorr_set_interrupt(struct mtk_ddp_comp *comp, void *data)
 {
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 	int enabled = *((int *)data);
-	unsigned long flags;
-	int index = index_of_ccorr(comp->id);
 	int ret = 0;
 
-	DDPDBG("%s @ %d......... spin_lock_irqsave ++ %d\n", __func__, __LINE__, index);
-	spin_lock_irqsave(&g_ccorr_clock_lock, flags);
-	DDPDBG("%s @ %d......... spin_lock_irqsave -- ",
-		__func__, __LINE__);
-	if (atomic_read(&g_ccorr_is_clock_on[index]) != 1) {
-		DDPINFO("%s: clock is off. enabled:%d\n",
-			__func__, enabled);
-
-		spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-		DDPDBG("%s @ %d......... spin_unlock_irqrestore -- ",
-			__func__, __LINE__);
-		return ret;
-	}
-
-	if (enabled || g_old_pq_backlight != g_pq_backlight) {
-		if (readl(comp->regs + DISP_REG_CCORR_EN) == 0) {
-			/* Print error message */
-			DDPINFO("[WARNING] DISP_REG_CCORR_EN not enabled!\n");
-		}
-		/* Enable output frame end interrupt */
-		writel(0x2, comp->regs + DISP_REG_CCORR_INTEN);
+	if (enabled) {
+		if (ccorr_data->path_order == 0)
+			atomic_set(&primary_data->ccorr_irq_en, 1);
 		DDPINFO("%s: Interrupt enabled\n", __func__);
 	} else {
 		/* Disable output frame end interrupt */
-		writel(0x0, comp->regs + DISP_REG_CCORR_INTEN);
+		if (ccorr_data->path_order == 0)
+			atomic_set(&primary_data->ccorr_irq_en, 0);
 		DDPINFO("%s: Interrupt disabled\n", __func__);
 	}
-	spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-	DDPDBG("%s @ %d......... spin_unlock_irqrestore -- ",
-		__func__, __LINE__);
 	return ret;
 }
-int disp_ccorr_set_color_matrix(struct mtk_ddp_comp *comp,
-	struct cmdq_pkt *handle, int32_t matrix[16], int32_t hint, bool fte_flag)
+
+/*
+ * ret
+ *     0 success
+ *     1 skip for special case(disp_ccorr_number = 1)
+ *     2 skip for linear setting
+ *     -EFAULT error
+ */
+int disp_ccorr_set_color_matrix(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+	int32_t matrix[16], int32_t hint, bool fte_flag, bool linear)
 {
-	int ret = 0;
 	int i, j;
 	int ccorr_without_gamma = 0;
 	bool need_refresh = false;
 	bool identity_matrix = true;
-	int id = index_of_ccorr(comp->id);
-	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-	struct drm_crtc *crtc = &mtk_crtc->base;
-	struct mtk_drm_private *priv = crtc->dev->dev_private;
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 	struct DRM_DISP_CCORR_COEF_T *ccorr;
 
 	if (handle == NULL) {
-		DDPPR_ERR("%s: cmdq can not be NULL\n", __func__);
+		PQ_ERR("%s: cmdq can not be NULL\n", __func__);
 		return -EFAULT;
 	}
 
-	if (g_disp_ccorr_coef[id] == NULL) {
-		ccorr = kmalloc(sizeof(struct DRM_DISP_CCORR_COEF_T), GFP_KERNEL);
-		if (ccorr == NULL) {
-			DDPPR_ERR("%s: no memory\n", __func__);
-			return -EFAULT;
-		}
-		g_disp_ccorr_coef[id] = ccorr;
+	if (ccorr_data->is_linear != linear) {
+		DDPMSG("%s: hwc_linear = %d, comp_linear =%d, comp:%s\n", __func__,
+			linear, ccorr_data->is_linear, mtk_dump_comp_str(comp));
+		return 2;
 	}
 
-	mutex_lock(&g_ccorr_global_lock);
+	if (primary_data->disp_ccorr_coef == NULL) {
+		ccorr = kmalloc(sizeof(struct DRM_DISP_CCORR_COEF_T), GFP_KERNEL);
+		if (ccorr == NULL) {
+			PQ_ERR("%s: no memory\n", __func__);
+			return -EFAULT;
+		}
+		primary_data->disp_ccorr_coef = ccorr;
 
+		for (i = 0; i < 3; i++) {
+			for (j = 0; j < 3; j++) {
+				primary_data->disp_ccorr_coef->coef[i][j] = 0;
+				if (i == j)
+					primary_data->disp_ccorr_coef->coef[i][j] =
+						primary_data->ccorr_offset_base;
+			}
+		}
+	}
+
+	mutex_lock(&primary_data->data_lock);
 
 	for (i = 0; i < 3; i++) {
 		for (j = 0; j < 3; j++) {
 			/* Copy Color Matrix */
-			g_ccorr_color_matrix[id][i][j] = matrix[j*4 + i];
+			primary_data->ccorr_color_matrix[i][j] = matrix[j*4 + i];
 
 			/* early jump out */
 			if (ccorr_without_gamma == 1)
 				continue;
 
-			if (i == j && g_ccorr_color_matrix[id][i][j] != ccorr_offset_base) {
+			if (i == j && primary_data->ccorr_color_matrix[i][j] !=
+					primary_data->ccorr_offset_base) {
 				ccorr_without_gamma = 1;
 				identity_matrix = false;
-			} else if (i != j && g_ccorr_color_matrix[id][i][j] != 0) {
+			} else if (i != j && primary_data->ccorr_color_matrix[i][j] != 0) {
 				ccorr_without_gamma = 1;
 				identity_matrix = false;
 			}
 		}
 	}
+
+	DDPINFO("%s, ccorr linear:%d\n", __func__, linear);
+	if (linear)
+		ccorr_without_gamma = 0;
+	else
+		ccorr_without_gamma = 1;
 
 	// hint: 0: identity matrix; 1: arbitraty matrix
 	// fte_flag: true: gpu overlay && hwc not identity matrix
 	// arbitraty matrix maybe identity matrix or color transform matrix;
 	// only when set identity matrix and not gpu overlay, open display color
-	DDPINFO("hint: %d, identity: %d, fte_flag: %d, bypass: color0:%d color1:%d",
-		hint, identity_matrix, fte_flag, bypass_color0, bypass_color1);
+	DDPINFO("hint: %d, identity: %d, fte_flag: %d, %s bypass color:%d\n",
+		hint, identity_matrix, fte_flag, mtk_dump_comp_str(comp), ccorr_data->bypass_color);
 	if (((hint == 0) || ((hint == 1) && identity_matrix)) && (!fte_flag)) {
-		if (id == 0) {
-			if (bypass_color0 == true) {
-				struct mtk_ddp_comp *comp_color0 =
-					priv->ddp_comp[DDP_COMPONENT_COLOR0];
-				ddp_color_bypass_color(comp_color0, false, handle);
-				bypass_color0 = false;
-			}
-		} else if (id == 1 || id == 2) {
-			if (bypass_color1 == true) {
-				struct mtk_ddp_comp *comp_color1 =
-					priv->ddp_comp[DDP_COMPONENT_COLOR1];
-				ddp_color_bypass_color(comp_color1, false, handle);
-				bypass_color1 = false;
-			}
-		} else {
-			DDPINFO("%s, id is invalid!\n", __func__);
+		if (ccorr_data->bypass_color == true) {
+			disp_color_bypass(ccorr_data->color_comp, 0, PQ_FEATURE_KRN_SET_COLOR_MATRIX, handle);
+			ccorr_data->bypass_color = false;
 		}
 	} else {
-		if (id == 0) {
-			if ((bypass_color0 == false) && (disp_ccorr_number == 1)
-				&& (!(disp_ccorr_linear & 0x01))) {
-				struct mtk_ddp_comp *comp_color0 =
-					priv->ddp_comp[DDP_COMPONENT_COLOR0];
-				ddp_color_bypass_color(comp_color0, true, handle);
-				bypass_color0 = true;
-			}
-		} else if (id == 1 || id == 2) {
-			if ((bypass_color1 == false) && (disp_ccorr_number == 1)
-				&& (!(disp_ccorr_linear & 0x01))) {
-				struct mtk_ddp_comp *comp_color1 =
-					priv->ddp_comp[DDP_COMPONENT_COLOR1];
-				ddp_color_bypass_color(comp_color1, true, handle);
-				bypass_color1 = true;
-			}
-		} else {
-			DDPINFO("%s, id is invalid!\n", __func__);
+		if ((ccorr_data->bypass_color == false) &&
+				(primary_data->disp_ccorr_number == 1) &&
+				(ccorr_data->is_linear != 1)) {
+			disp_color_bypass(ccorr_data->color_comp, 1, PQ_FEATURE_KRN_SET_COLOR_MATRIX, handle);
+			ccorr_data->bypass_color = true;
 		}
 	}
 
-	// offset part
-/*	if ((matrix[12] != 0) || (matrix[13] != 0) || (matrix[14] != 0))
-		need_offset = true;
-	else
-		need_offset = false;
-*/
-
-	g_disp_ccorr_coef[id]->offset[0] = (matrix[12] << 1) << ccorr_offset_mask;
-	g_disp_ccorr_coef[id]->offset[1] = (matrix[13] << 1) << ccorr_offset_mask;
-	g_disp_ccorr_coef[id]->offset[2] = (matrix[14] << 1) << ccorr_offset_mask;
-
-	//if only ccorr0 hw exist and aosp forece linear or
-	//pq force nonlinear,id should be 0, g_disp_ccorr_coef
-	//should be PQ ioctl data, so no need to set value here
-
-	if (!(((g_prim_ccorr_force_linear && (disp_ccorr_linear&0x01)) ||
-		(g_prim_ccorr_pq_nonlinear && (disp_ccorr_linear == 0x0))) &&
-		(disp_ccorr_number == 1))) {
-		for (i = 0; i < 3; i++)
-			for (j = 0; j < 3; j++) {
-				g_disp_ccorr_coef[id]->coef[i][j] = 0;
-				if (i == j)
-					g_disp_ccorr_coef[id]->coef[i][j] = ccorr_offset_base;
-		}
-	}
+	primary_data->disp_ccorr_coef->offset[0] =
+		(matrix[12] << 1) << primary_data->ccorr_offset_mask;
+	primary_data->disp_ccorr_coef->offset[1] =
+		(matrix[13] << 1) << primary_data->ccorr_offset_mask;
+	primary_data->disp_ccorr_coef->offset[2] =
+		(matrix[14] << 1) << primary_data->ccorr_offset_mask;
 
 	for (i = 0; i < 3; i += 1) {
-		DDPDBG("g_ccorr_color_matrix[%d][0-2] = {%d, %d, %d}\n",
+		DDPDBG("ccorr_color_matrix[%d][0-2] = {%d, %d, %d}\n",
 				i,
-				g_ccorr_color_matrix[id][i][0],
-				g_ccorr_color_matrix[id][i][1],
-				g_ccorr_color_matrix[id][i][2]);
+				primary_data->ccorr_color_matrix[i][0],
+				primary_data->ccorr_color_matrix[i][1],
+				primary_data->ccorr_color_matrix[i][2]);
 	}
 
-	DDPDBG("g_ccorr_color_matrix offset {%d, %d, %d}, hint: %d\n",
-		g_disp_ccorr_coef[id]->offset[0],
-		g_disp_ccorr_coef[id]->offset[1],
-		g_disp_ccorr_coef[id]->offset[2], hint);
+	DDPDBG("ccorr_color_matrix offset {%d, %d, %d}, hint: %d\n",
+		primary_data->disp_ccorr_coef->offset[0],
+		primary_data->disp_ccorr_coef->offset[1],
+		primary_data->disp_ccorr_coef->offset[2], hint);
 
-	g_disp_ccorr_without_gamma = ccorr_without_gamma;
-	g_disp_ccorr_temp_linear = g_disp_ccorr_without_gamma;
+	primary_data->disp_ccorr_without_gamma = ccorr_without_gamma;
 
-	disp_aosp_ccorr = true;
 	disp_ccorr_write_coef_reg(comp, handle, 0);
+	if ((comp->mtk_crtc != NULL) && (comp->mtk_crtc->is_dual_pipe))
+		disp_ccorr_write_coef_reg(ccorr_data->companion, handle, 0);
 
 	for (i = 0; i < 3; i++) {
 		for (j = 0; j < 3; j++) {
-			if (g_ccorr_prev_matrix[id][i][j]
-				!= g_ccorr_color_matrix[id][i][j]) {
+			if (primary_data->ccorr_prev_matrix[i][j]
+				!= primary_data->ccorr_color_matrix[i][j]) {
 				/* refresh when matrix changed */
 				need_refresh = true;
 			}
 			/* Copy Color Matrix */
-			g_ccorr_prev_matrix[id][i][j] = g_ccorr_color_matrix[id][i][j];
+			primary_data->ccorr_prev_matrix[i][j] =
+				primary_data->ccorr_color_matrix[i][j];
 		}
 	}
 
 	for (i = 0; i < 3; i += 1) {
-		DDPINFO("g_ccorr_color_matrix[%d][0-2] = {%d, %d, %d}\n",
+		DDPINFO("primary_data->ccorr_color_matrix[%d][0-2] = {%d, %d, %d}\n",
 				i,
-				g_ccorr_color_matrix[id][i][0],
-				g_ccorr_color_matrix[id][i][1],
-				g_ccorr_color_matrix[id][i][2]);
+				primary_data->ccorr_color_matrix[i][0],
+				primary_data->ccorr_color_matrix[i][1],
+				primary_data->ccorr_color_matrix[i][2]);
 	}
 
-	DDPINFO("g_disp_ccorr_without_gamma: [%d], need_refresh: [%d]\n",
-		g_disp_ccorr_without_gamma, need_refresh);
+	DDPINFO("primary_data->disp_ccorr_without_gamma: [%d], need_refresh: [%d]\n",
+		primary_data->disp_ccorr_without_gamma, need_refresh);
 
-	mutex_unlock(&g_ccorr_global_lock);
+	mutex_unlock(&primary_data->data_lock);
+
+	if (primary_data->ccorr_hw_valid == 0) {
+		disp_ccorr_bypass(comp, 0, PQ_FEATURE_DEFAULT, handle);
+		primary_data->ccorr_hw_valid = 1;
+	}
 
 	if (need_refresh == true && comp->mtk_crtc != NULL)
-		mtk_crtc_check_trigger(comp->mtk_crtc, false, false);
+		mtk_crtc_check_trigger(comp->mtk_crtc, true, false);
 
-	return ret;
-}
-
-int disp_ccorr_set_RGB_Gain(struct mtk_ddp_comp *comp,
-	struct cmdq_pkt *handle,
-	int r, int g, int b)
-{
-	int ret;
-	int id = index_of_ccorr(comp->id);
-
-	mutex_lock(&g_ccorr_global_lock);
-	g_rgb_matrix[id][0][0] = r;
-	g_rgb_matrix[id][1][1] = g;
-	g_rgb_matrix[id][2][2] = b;
-
-	DDPINFO("%s: r[%d], g[%d], b[%d]", __func__, r, g, b);
-	ret = disp_ccorr_write_coef_reg(comp, NULL, 0);
-	mutex_unlock(&g_ccorr_global_lock);
-
-	return ret;
-}
-
-int mtk_drm_ioctl_set_ccorr(struct drm_device *dev, void *data,
-		struct drm_file *file_priv)
-{
-	struct mtk_drm_private *private = dev->dev_private;
-	struct mtk_ddp_comp *comp = private->ddp_comp[DDP_COMPONENT_CCORR0];
-	struct drm_crtc *crtc = private->crtc[0];
-	struct DRM_DISP_CCORR_COEF_T *ccorr_config = data;
-#ifdef CONFIG_MI_DISP_SILKY_BRIGHTNESS_CRC
-	struct mi_dc_crc_config *crc_config = kmalloc(sizeof(struct mi_dc_crc_config), GFP_KERNEL);
-	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
-	struct mtk_ddp_comp *out_comp = mtk_ddp_comp_request_output(mtk_crtc);
-	static bool dc_status = false;
-	static bool last_dc_status = false;
-	static bool dc_changed = false;
-	static bool need_init_dcThreshold = true;
-	static int last_bl = 0;
-#endif
-	int ret;
-
-	if (ccorr_config->hw_id == DRM_DISP_CCORR1) {
-		comp = private->ddp_comp[DDP_COMPONENT_CCORR1];
-		g_disp_ccorr_without_gamma = CCORR_INVERSE_GAMMA;
-	} else if (disp_ccorr_linear&0x01) {
-		g_disp_ccorr_without_gamma = CCORR_INVERSE_GAMMA;
-	} else {
-		g_disp_ccorr_without_gamma = CCORR_BYASS_GAMMA;
-		g_prim_ccorr_pq_nonlinear = true;
-	}
-#ifdef CONFIG_MI_DISP_SILKY_BRIGHTNESS_CRC
-	if (m_new_pq_persist_property[DISP_PQ_CCORR_SILKY_BRIGHTNESS] ||
-		m_new_pq_persist_property[DISP_PQ_MI_SOFT_BRIGHTNESS]) {
-
-		ret = mtk_crtc_user_cmd(crtc, comp, SET_CCORR, data);
-
-		crc_config->coef0 = ccorr_config->crccoef0;
-		crc_config->coef1 = ccorr_config->crccoef1;
-		crc_config->brightness = ccorr_config->FinalBacklight;
-		crc_config->dc_threshold = ccorr_config->dcthreshold;
-		if (need_init_dcThreshold) {
-			mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_THRESHOLD, crc_config);
-			need_init_dcThreshold = false;
-			pr_info("%s crc_config->dc_threshold = %d\n", __func__, crc_config->dc_threshold);
-		}
-
-		if ((ccorr_config->silky_bright_flag) == 1 &&
-			ccorr_config->FinalBacklight != 0 && !g_zero_backlight) {
-			DDPINFO("brightness = %d, silky_bright_flag = %d",
-				ccorr_config->FinalBacklight,
-				ccorr_config->silky_bright_flag);
-			dc_status = mtk_ddp_comp_io_cmd(out_comp, NULL, MI_GET_DC_STATUS, NULL);
-			dc_changed = last_dc_status == dc_status? false: true;
-			pr_info("%s dc_status = %d, dc_changed = %d, coef0 = %d, coef1 = %d, hw_brightness = %d, dc_threshold = %d",
-				__func__, dc_status, dc_changed, crc_config->coef0, crc_config->coef1, crc_config->brightness, crc_config->dc_threshold);
-			/* normal->DC */
-			if (dc_changed && dc_status) {
-				mtk_leds_brightness_set("lcd-backlight", ccorr_config->FinalBacklight);
-				if (crc_config->brightness < crc_config->dc_threshold) {
-					//mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_CRC_BL_PACK, crc_config);
-					crc_config->brightness = ccorr_config->dcthreshold;
-					mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_BACKLIGHT, crc_config);
-					crc_config->brightness = ccorr_config->FinalBacklight;
-					mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_CRC, crc_config);
-				}
-			/* DC->normal */
-			} else if (dc_changed && !dc_status) {
-				pr_info("%s set crc off and restore backlight", __func__);
-				mtk_leds_brightness_set("lcd-backlight", ccorr_config->FinalBacklight);
-				mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_BACKLIGHT, crc_config);
-				mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_CRC_OFF, NULL);
-			/* DC mode */
-			} else if (dc_status && crc_config->brightness < crc_config->dc_threshold) {
-				mtk_leds_brightness_set("lcd-backlight", ccorr_config->FinalBacklight);
-				mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_CRC, crc_config);
-			} else if (dc_status && last_bl < crc_config->dc_threshold && crc_config->brightness >= crc_config->dc_threshold) {
-				mtk_leds_brightness_set("lcd-backlight", ccorr_config->FinalBacklight);
-				mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_CRC, crc_config);
-				//mtk_ddp_comp_io_cmd(out_comp, NULL, MI_SET_DC_CRC_OFF, NULL);
-			/* normal mode & bl>dcThreshold in DC*/
-			} else {
-				mtk_leds_brightness_set("lcd-backlight", ccorr_config->FinalBacklight);
-			}
-			last_dc_status = dc_status;
-		}
-		last_bl = ccorr_config->FinalBacklight;
-
-		mtk_crtc_check_trigger(comp->mtk_crtc, false, true);
-		kfree(crc_config);
-		return ret;
-	} else {
-		kfree(crc_config);
-		return mtk_crtc_user_cmd(crtc, comp, SET_CCORR, data);
-	}
-#else
-	if (m_new_pq_persist_property[DISP_PQ_CCORR_SILKY_BRIGHTNESS] ||
-		m_new_pq_persist_property[DISP_PQ_MI_SOFT_BRIGHTNESS]) {
-
-		ret = mtk_crtc_user_cmd(crtc, comp, SET_CCORR, data);
-
-		if ((ccorr_config->silky_bright_flag) == 1 &&
-			ccorr_config->FinalBacklight != 0) {
-			DDPINFO("brightness = %d, silky_bright_flag = %d",
-				ccorr_config->FinalBacklight,
-				ccorr_config->silky_bright_flag);
-			mtk_leds_brightness_set("lcd-backlight",
-				ccorr_config->FinalBacklight);
-		}
-
-		mtk_crtc_check_trigger(comp->mtk_crtc, false, true);
-
-		return ret;
-	} else {
-		return mtk_crtc_user_cmd(crtc, comp, SET_CCORR, data);
-	}
-#endif
+	return 0;
 }
 
 #ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+static int disp_ccorr_copy_backlight_to_user(struct mtk_ddp_comp *comp, struct mtk_pq_disp_info *disp_info)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	int ret = 0;
+
+	/* We assume only one thread will call this function */
+	mutex_lock(&primary_data->bl_lock);
+	primary_data->pq_backlight_db = primary_data->pq_backlight;
+
+	if (primary_data->old_pq_backlight != primary_data->pq_backlight)
+		primary_data->old_pq_backlight = primary_data->pq_backlight;
+
+	mutex_unlock(&primary_data->bl_lock);
+
+	memcpy(&disp_info->backlight, &primary_data->pq_backlight_db, sizeof(primary_data->pq_backlight_db));
+	memcpy(&disp_info->panel_nits, &primary_data->pq_panel_nits, sizeof(primary_data->pq_panel_nits));
+	memcpy(&disp_info->fps, &primary_data->fps, sizeof(primary_data->fps));
+
+	DDPINFO("%s: bl:%d, nits:%d, fps:%d\n", __func__,
+		primary_data->pq_backlight_db, primary_data->pq_panel_nits, primary_data->fps);
+
+	return ret;
+}
+
+void disp_ccorr_notify_backlight_changed(struct mtk_ddp_comp *comp, int bl_1024, int panel_nits, bool need_lock)
+{
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	struct pq_common_data *pq_data = mtk_crtc->pq_data;
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+
+	mutex_lock(&primary_data->bl_lock);
+	primary_data->old_pq_backlight = primary_data->pq_backlight;
+	primary_data->pq_backlight = bl_1024;
+	primary_data->pq_panel_nits = panel_nits;
+	mutex_unlock(&primary_data->bl_lock);
+
+	if (atomic_read(&primary_data->ccorr_is_init_valid) != 1)
+		return;
+
+	DDPINFO("%s: bl:%d, nits:%d\n", __func__, bl_1024, panel_nits);
+
+	if (primary_data->led_type == TYPE_ATOMIC)
+		return;
+
+	if (pq_data->new_persist_property[DISP_PQ_CCORR_SILKY_BRIGHTNESS]) {
+		if (primary_data->relay_state != 0) {
+			mtk_crtc_check_trigger(mtk_crtc, true, need_lock);
+			DDPINFO("%s: trigger refresh when backlight changed", __func__);
+		}
+	} else {
+		if (primary_data->old_pq_backlight == 0 || bl_1024 == 0) {
+
+			mtk_crtc_check_trigger(mtk_crtc, true, need_lock);
+			DDPINFO("%s: trigger refresh when backlight ON/Off", __func__);
+		}
+	}
+}
+EXPORT_SYMBOL(disp_ccorr_notify_backlight_changed);
+
 int led_brightness_changed_event_to_pq(struct notifier_block *nb, unsigned long event,
 	void *v)
 {
 	int trans_level;
 	struct led_conf_info *led_conf;
+	struct drm_crtc *crtc = NULL;
+	struct mtk_drm_crtc *mtk_crtc = NULL;
+	struct mtk_ddp_comp *comp = NULL;
 
 	led_conf = (struct led_conf_info *)v;
+	if (!led_conf) {
+		PQ_ERR("%s: led_conf is NULL!\n", __func__);
+		return -1;
+	}
+	crtc = disp_pq_get_crtc_from_connector(led_conf->connector_id, g_drm_dev);
+	if (crtc == NULL) {
+		led_conf->aal_enable = 0;
+		PQ_ERR("%s: failed to get crtc!\n", __func__);
+		return -1;
+	}
+	mtk_crtc = to_mtk_crtc(crtc);
+	if (!(mtk_crtc->crtc_caps.crtc_ability & ABILITY_PQ) ||
+			atomic_read(&mtk_crtc->pq_data->pipe_info_filled) != 1) {
+		DDPINFO("%s, bl %d no need pq, connector_id:%d, crtc_id:%d\n", __func__,
+				led_conf->cdev.brightness, led_conf->connector_id, drm_crtc_index(crtc));
+		led_conf->aal_enable = 0;
+		return 0;
+	}
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(mtk_crtc, MTK_DISP_CCORR, 0);
+	if (!comp) {
+		led_conf->aal_enable = 0;
+		PQ_ERR("%s, comp is null!\n", __func__);
+		return -1;
+	}
 
 	switch (event) {
 	case LED_BRIGHTNESS_CHANGED:
 		trans_level = led_conf->cdev.brightness;
-		if (0 == trans_level)
-			g_zero_backlight = true;
-		else
-			g_zero_backlight = false;
-		disp_pq_notify_backlight_changed(trans_level);
+
+		if (led_conf->led_type == LED_TYPE_ATOMIC)
+			break;
+
+		disp_ccorr_notify_backlight_changed(comp, trans_level, -1, true);
 		DDPINFO("%s: brightness changed: %d(%d)\n",
 			__func__, trans_level, led_conf->cdev.brightness);
 		break;
 	case LED_STATUS_SHUTDOWN:
-		disp_pq_notify_backlight_changed(0);
-		g_zero_backlight = true;
+		if (led_conf->led_type == LED_TYPE_ATOMIC)
+			break;
+
+		disp_ccorr_notify_backlight_changed(comp, 0, -1, true);
+		break;
+	case LED_TYPE_CHANGED:
+		pr_info("[leds -> ccorr] led type changed: %d", led_conf->led_type);
+		struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+		struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+		primary_data->led_type = (unsigned int)led_conf->led_type;
 		break;
 	default:
 		break;
@@ -1108,71 +607,207 @@ static struct notifier_block leds_init_notifier = {
 };
 #endif
 
-int mtk_drm_ioctl_ccorr_eventctl(struct drm_device *dev, void *data,
-		struct drm_file *file_priv)
+int disp_ccorr_eventctl(struct mtk_ddp_comp *comp, void *data)
 {
-	struct mtk_drm_private *private = dev->dev_private;
-	struct mtk_ddp_comp *comp = private->ddp_comp[DDP_COMPONENT_CCORR0];
 	int ret = 0;
 	/* TODO: dual pipe */
 	int *enabled = data;
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
 
-	if (enabled || g_old_pq_backlight != g_pq_backlight)
-		mtk_crtc_check_trigger(comp->mtk_crtc, false, true);
+	if (!mtk_drm_use_retrigger(priv)) {
+		if (enabled)
+			mtk_crtc_check_trigger(mtk_crtc, true, true);
+	}
 
+	if (enabled == NULL) {
+		PQ_ERR("%s, null pointer!\n", __func__);
+		return -1;
+	}
 	//mtk_crtc_user_cmd(crtc, comp, EVENTCTL, data);
 	DDPINFO("ccorr_eventctl, enabled = %d\n", *enabled);
-
-	if ((!atomic_read(&g_irq_backlight_change)) || (*enabled == 1))
-		disp_ccorr_set_interrupt(comp, *enabled);
+	disp_ccorr_set_interrupt(comp, enabled);
 
 	return ret;
 }
 
-int mtk_drm_ioctl_ccorr_get_irq(struct drm_device *dev, void *data,
-		struct drm_file *file_priv)
+int disp_ccorr_set_RGB_gain(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle,
+	int r, int g, int b)
 {
-	int ret = 0;
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	int ret;
 
-	atomic_set(&g_ccorr_is_init_valid, 1);
+	if (ccorr_data->is_linear != 1) {
+		DDPMSG("%s: not linear, return\n", __func__);
+		return 0;
+	}
 
-	disp_ccorr_wait_irq(dev, 60);
+	mutex_lock(&primary_data->data_lock);
+	primary_data->rgb_matrix[0][0] = r;
+	primary_data->rgb_matrix[1][1] = g;
+	primary_data->rgb_matrix[2][2] = b;
 
-	if (disp_pq_copy_backlight_to_user((int *) data) < 0) {
-		DDPPR_ERR("%s: failed", __func__);
-		ret = -EFAULT;
+	DDPINFO("%s: r[%d], g[%d], b[%d]", __func__, r, g, b);
+	ret = disp_ccorr_write_coef_reg(comp, handle, 0);
+	if (comp->mtk_crtc->is_dual_pipe)
+		ret = disp_ccorr_write_coef_reg(ccorr_data->companion, handle, 0);
+	mutex_unlock(&primary_data->data_lock);
+
+	if (primary_data->ccorr_hw_valid == 0) {
+		disp_ccorr_bypass(comp, 0, PQ_FEATURE_DEFAULT, handle);
+		primary_data->ccorr_hw_valid = 1;
 	}
 
 	return ret;
 }
 
-int mtk_drm_ioctl_support_color_matrix(struct drm_device *dev, void *data,
+int disp_ccorr_cfg_set_ccorr(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, void *data, unsigned int data_size)
+{
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	struct pq_common_data *pq_data = mtk_crtc->pq_data;
+	struct mtk_disp_ccorr *ccorr = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr->primary_data;
+	struct DRM_DISP_CCORR_COEF_T *ccorr_config;
+	struct mtk_ddp_comp *output_comp = NULL;
+	unsigned int connector_id = 0;
+	int ret = 0;
+
+	output_comp = mtk_ddp_comp_request_output(mtk_crtc);
+	if (output_comp == NULL) {
+		PQ_ERR("%s: failed to get output_comp!\n", __func__);
+		return -1;
+	}
+	mtk_ddp_comp_io_cmd(output_comp, NULL, GET_CONNECTOR_ID, &connector_id);
+
+	ccorr_config = data;
+	DDPINFO("%s: hal_linear = %d, comp_linear =%d, comp:%s\n", __func__,
+			ccorr_config->linear, ccorr->is_linear, mtk_dump_comp_str(comp));
+
+	if (ccorr_config->linear != ccorr->is_linear) {
+		DDPINFO("%s: hal_linear = %d, comp_linear =%d, comp:%s\n", __func__,
+			ccorr_config->linear, ccorr->is_linear, mtk_dump_comp_str(comp));
+		return 0;
+	}
+
+	if (ccorr_config->linear == true)
+		primary_data->disp_ccorr_without_gamma = CCORR_INVERSE_GAMMA;
+	else
+		primary_data->disp_ccorr_without_gamma = CCORR_BYPASS_GAMMA;
+
+	if (disp_ccorr_set_coef(ccorr_config,
+		comp, handle) < 0) {
+		PQ_ERR("DISP_IOCTL_SET_CCORR: failed\n");
+		return -EFAULT;
+	}
+
+	if (comp->mtk_crtc->is_dual_pipe) {
+		struct mtk_ddp_comp *comp_ccorr1 = ccorr->companion;
+
+		if (disp_ccorr_set_coef(ccorr_config, comp_ccorr1, handle) < 0) {
+			PQ_ERR("DISP_IOCTL_SET_CCORR: failed\n");
+			return -EFAULT;
+		}
+	}
+
+	if (primary_data->ccorr_hw_valid == 0) {
+		disp_ccorr_bypass(comp, 0, PQ_FEATURE_DEFAULT, handle);
+		primary_data->ccorr_hw_valid = 1;
+	}
+
+	if (pq_data->new_persist_property[DISP_PQ_CCORR_SILKY_BRIGHTNESS]) {
+		if ((ccorr_config->silky_bright_flag) == 1 &&
+			ccorr_config->FinalBacklight != 0) {
+			DDPINFO("connector_id:%d, brightness:%d, silky_bright_flag:%d",
+				connector_id, ccorr_config->FinalBacklight,
+				ccorr_config->silky_bright_flag);
+			mtk_leds_brightness_set(connector_id,
+				ccorr_config->FinalBacklight, 0, (0X01<<SET_BACKLIGHT_LEVEL));
+		}
+	}
+
+	return ret;
+}
+
+int disp_ccorr_act_get_irq(struct mtk_ddp_comp *comp, void *data)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	int ret = 0;
+
+	atomic_set(&primary_data->ccorr_is_init_valid, 1);
+
+	disp_ccorr_wait_irq(comp);
+
+#ifdef CONFIG_LEDS_BRIGHTNESS_CHANGED
+	if (disp_ccorr_copy_backlight_to_user(comp, (struct mtk_pq_disp_info *) data) < 0) {
+		PQ_ERR("%s: failed", __func__);
+		ret = -EFAULT;
+	}
+#endif
+
+	return ret;
+}
+
+int disp_ccorr_act_sbd_cv_mode(struct mtk_ddp_comp *comp, void *data)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+
+	primary_data->sbd_on = *(bool *)data;
+	return 0;
+}
+
+int disp_ccorr_act_get_ccorr_caps(struct mtk_ddp_comp *comp, struct drm_mtk_ccorr_caps *ccorr_caps)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+
+	memcpy(ccorr_caps, &primary_data->disp_ccorr_caps, sizeof(primary_data->disp_ccorr_caps));
+	return 0;
+}
+
+int mtk_drm_ioctl_ccorr_support_color_matrix(struct drm_device *dev, void *data,
 		struct drm_file *file_priv)
 {
+	int i = 0, j=0;
 	int ret = 0;
-	struct DISP_COLOR_TRANSFORM *color_transform;
 	bool support_matrix = true;
 	bool identity_matrix = true;
-	int i, j;
+	struct DISP_COLOR_TRANSFORM *color_transform = data;
+	struct mtk_drm_private *private = dev->dev_private;
+	struct drm_crtc *crtc = private->crtc[0];
+	struct mtk_disp_ccorr *ccorr_data;
+	struct mtk_disp_ccorr_primary *primary_data;
 
-	if (data == NULL) {
+	struct mtk_ddp_comp *comp = mtk_ddp_comp_sel_in_cur_crtc_path(
+		to_mtk_crtc(crtc), MTK_DISP_CCORR, 0);
+	if(!comp) {
+		ret = -EFAULT;
+		DDPINFO("%s comp is NULL ", __func__);
+		return ret;
+	}
+
+	if (color_transform == NULL) {
 		support_matrix = false;
 		ret = -EFAULT;
 		DDPINFO("unsupported matrix");
 		return ret;
 	}
 
-	color_transform = data;
+	ccorr_data = comp_to_ccorr(comp);
+	primary_data = ccorr_data->primary_data;
 
 	// Support matrix:
 	// AOSP is 4x3 matrix. Offset is located at 4th row (not zero)
-
 	for (i = 0 ; i < 3; i++) {
 		if (color_transform->matrix[i][3] != 0) {
 			for (i = 0 ; i < 4; i++) {
 				DDPINFO("unsupported:[%d][0-3]:[%d %d %d %d]",
-					i,
-					color_transform->matrix[i][0],
+					i, color_transform->matrix[i][0],
 					color_transform->matrix[i][1],
 					color_transform->matrix[i][2],
 					color_transform->matrix[i][3]);
@@ -1182,256 +817,507 @@ int mtk_drm_ioctl_support_color_matrix(struct drm_device *dev, void *data,
 			return ret;
 		}
 	}
+
 	if (support_matrix) {
 		ret = 0; //Zero: support color matrix.
 		for (i = 0 ; i < 3; i++)
 			for (j = 0 ; j < 3; j++)
 				if ((i == j) &&
-					(color_transform->matrix[i][j] != ccorr_offset_base))
+					(color_transform->matrix[i][j] !=
+					primary_data->ccorr_offset_base)){
 					identity_matrix = false;
+				}
 	}
 
 	//if only one ccorr and ccorr0 is linear, AOSP matrix unsupport
-	if ((disp_ccorr_number == 1) && (disp_ccorr_linear&0x01)
-		&& (!identity_matrix) && (!g_prim_ccorr_force_linear))
+	if ((primary_data->disp_ccorr_number == 1) &&
+		(ccorr_data->is_linear == 1) && (!identity_matrix))
 		ret = -EFAULT;
 	else
 		ret = 0;
+	return ret;
+}
+
+int mtk_drm_ioctl_ccorr_get_pq_caps(struct drm_device *dev, void *data,
+	struct drm_file *file_priv)
+{
+	struct mtk_drm_private *private = dev->dev_private;
+	struct drm_crtc *crtc = private->crtc[0];
+	struct mtk_ddp_comp *comp = mtk_ddp_comp_sel_in_cur_crtc_path(
+			to_mtk_crtc(crtc), MTK_DISP_CCORR, 0);
+	struct mtk_drm_pq_caps_info *pq_info = data;
+
+	if (IS_ERR_OR_NULL(comp))
+		return -EFAULT;
+
+	return disp_ccorr_act_get_ccorr_caps(comp, &pq_info->ccorr_caps);
+}
+
+static int disp_ccorr_update_dispsys_helper(struct mtk_ddp_comp *comp,
+		struct drm_device *dev)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	int ret = 0;
+	struct mtk_drm_private *private = dev->dev_private;
+
+	// All Support 3*4 matrix on drm architecture
+	if ((primary_data->disp_ccorr_number == 1) && (ccorr_data->is_linear == 1))
+		ret = mtk_drm_helper_set_opt_by_name(private->helper_opt,
+			"MTK_DRM_OPT_PQ_34_COLOR_MATRIX", 0);
+	else
+		ret = mtk_drm_helper_set_opt_by_name(private->helper_opt,
+			"MTK_DRM_OPT_PQ_34_COLOR_MATRIX", 1);
 
 	return ret;
 }
 
-int mtk_get_ccorr_caps(struct drm_mtk_ccorr_caps *ccorr_caps)
+static void disp_ccorr_init_data(struct mtk_ddp_comp *comp)
 {
-	memcpy(ccorr_caps, &disp_ccorr_caps, sizeof(disp_ccorr_caps));
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_ddp_comp *color_comp;
+
+	if (!ccorr_data->is_right_pipe)
+		color_comp = mtk_ddp_comp_sel_in_cur_crtc_path(
+				comp->mtk_crtc, MTK_DISP_COLOR, 0);
+	else
+		color_comp = mtk_ddp_comp_sel_in_dual_pipe(
+				comp->mtk_crtc, MTK_DISP_COLOR, 0);
+	ccorr_data->color_comp = color_comp;
+}
+
+static void disp_ccorr_init_primary_data(struct mtk_ddp_comp *comp)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	struct mtk_disp_ccorr *companion_data = comp_to_ccorr(ccorr_data->companion);
+
+	if (ccorr_data->is_right_pipe) {
+		kfree(ccorr_data->primary_data);
+		ccorr_data->primary_data = companion_data->primary_data;
+		return;
+	}
+
+	init_waitqueue_head(&primary_data->ccorr_get_irq_wq);
+	mutex_init(&primary_data->bl_lock);
+	mutex_init(&primary_data->data_lock);
+	primary_data->ccorr_hw_valid = 0;
+	primary_data->relay_state = 0x1 << PQ_FEATURE_DEFAULT;
+	primary_data->pq_backlight = -1;
+	primary_data->pq_panel_nits = -1;
+	primary_data->fps = 0;
+}
+
+static int disp_ccorr_update_ccorr_base(struct mtk_ddp_comp *comp)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	int i, j;
+
+	if (primary_data->disp_ccorr_caps.ccorr_bit == 12) {
+		primary_data->ccorr_offset_base = 1024;
+		primary_data->ccorr_max_negative = -2048;
+		primary_data->ccorr_max_positive = 2047;
+		primary_data->ccorr_fullbit_mask = 0x0fff;
+		primary_data->ccorr_offset_mask = 14;
+	} else {
+		primary_data->ccorr_offset_base = 2048;
+		primary_data->ccorr_max_negative = -4096;
+		primary_data->ccorr_max_positive = 4095;
+		primary_data->ccorr_fullbit_mask = 0x1fff;
+		primary_data->ccorr_offset_mask = 13;
+	}
+
+	for (i = 0; i < 3; i++)
+		for (j = 0; j < 3; j++) {
+			if (i == j) {
+				primary_data->ccorr_color_matrix[i][j] =
+					primary_data->ccorr_offset_base;
+				primary_data->ccorr_prev_matrix[i][j] =
+					primary_data->ccorr_offset_base;
+				primary_data->rgb_matrix[i][j] =
+					primary_data->ccorr_offset_base;
+			}
+		}
 	return 0;
 }
 
-int mtk_set_ccorr_caps(struct drm_mtk_ccorr_caps *ccorr_caps)
+static void disp_ccorr_get_property_value(struct mtk_ddp_comp *comp, struct device_node *node)
 {
-	if (ccorr_caps->ccorr_linear != disp_ccorr_caps.ccorr_linear) {
-		disp_ccorr_caps.ccorr_linear = ccorr_caps->ccorr_linear;
-		disp_ccorr_linear = disp_ccorr_caps.ccorr_linear;
-		DDPINFO("%s:update ccorr 0 linear by DORA API\n", __func__);
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	int ret;
+
+	ret = of_property_read_u32(node, "ccorr-bit", &primary_data->disp_ccorr_caps.ccorr_bit);
+	if (ret)
+		PQ_ERR("read ccorr_bit failed\n");
+
+	ret = of_property_read_u32(node, "ccorr-num-per-pipe",
+			&primary_data->disp_ccorr_caps.ccorr_number);
+	if (ret)
+		PQ_ERR("read ccorr_number failed\n");
+
+	ret = of_property_read_u32(node, "ccorr-linear", &(ccorr_data->is_linear));
+	if (ret)
+		PQ_ERR("read ccorr-linear failed\n");
+	DDPINFO("%s(%s):ccorr_bit:%d,ccorr_number:%d, is_linear: %d\n",
+		__func__, mtk_dump_comp_str(comp), primary_data->disp_ccorr_caps.ccorr_bit,
+		primary_data->disp_ccorr_caps.ccorr_number, ccorr_data->is_linear);
+
+	primary_data->disp_ccorr_number = primary_data->disp_ccorr_caps.ccorr_number;
+
+	disp_ccorr_update_ccorr_base(comp);
+}
+
+static void disp_ccorr_bypass(struct mtk_ddp_comp *comp, int bypass,
+	int caller, struct cmdq_pkt *handle)
+{
+	struct mtk_disp_ccorr *ccorr_data;
+	struct mtk_disp_ccorr_primary *primary_data;
+	struct mtk_ddp_comp *companion;
+
+	if (comp == NULL) {
+		PQ_ERR("%s, null pointer!", __func__);
+		return;
+	}
+
+	ccorr_data = comp_to_ccorr(comp);
+	primary_data = ccorr_data->primary_data;
+	companion = ccorr_data->companion;
+
+	DDPINFO("%s: comp: %s, bypass: %d, caller: %d, relay_state: 0x%x\n",
+		__func__, mtk_dump_comp_str(comp), bypass, caller, primary_data->relay_state);
+
+	mutex_lock(&primary_data->data_lock);
+	if (bypass) {
+		if (primary_data->relay_state == 0) {
+			cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_REG_CCORR_CFG, CCORR_RELAY_MODE, CCORR_RELAY_MODE);
+			if (comp->mtk_crtc->is_dual_pipe && companion)
+				cmdq_pkt_write(handle, companion->cmdq_base,
+					companion->regs_pa + DISP_REG_CCORR_CFG, CCORR_RELAY_MODE, CCORR_RELAY_MODE);
+		}
+		primary_data->relay_state |= (1 << caller);
+	} else {
+		if (primary_data->relay_state != 0) {
+			primary_data->relay_state &= ~(1 << caller);
+			if (primary_data->relay_state == 0) {
+				cmdq_pkt_write(handle, comp->cmdq_base,
+					comp->regs_pa + DISP_REG_CCORR_CFG, 0x0, CCORR_RELAY_MODE);
+				if (comp->mtk_crtc->is_dual_pipe && companion)
+					cmdq_pkt_write(handle, companion->cmdq_base,
+						companion->regs_pa + DISP_REG_CCORR_CFG, 0x0, CCORR_RELAY_MODE);
+			}
+		}
+	}
+	mutex_unlock(&primary_data->data_lock);
+}
+
+static int disp_ccorr_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+							enum mtk_ddp_io_cmd cmd, void *params)
+{
+	struct mtk_disp_ccorr *data = comp_to_ccorr(comp);
+
+	switch (cmd) {
+	case PQ_FILL_COMP_PIPE_INFO:
+	{
+		bool *is_right_pipe = &data->is_right_pipe;
+		int ret, *path_order = &data->path_order;
+		struct mtk_ddp_comp **companion = &data->companion;
+		struct mtk_disp_ccorr *companion_data;
+
+		if (atomic_read(&comp->mtk_crtc->pq_data->pipe_info_filled) == 1)
+			break;
+		ret = disp_pq_helper_fill_comp_pipe_info(comp, path_order, is_right_pipe, companion);
+		if (!ret && comp->mtk_crtc->is_dual_pipe && data->companion) {
+			companion_data = comp_to_ccorr(data->companion);
+			companion_data->path_order = data->path_order;
+			companion_data->is_right_pipe = !data->is_right_pipe;
+			companion_data->companion = comp;
+		}
+		disp_ccorr_init_data(comp);
+		disp_ccorr_init_primary_data(comp);
+		if (comp->mtk_crtc->is_dual_pipe && data->companion) {
+			disp_ccorr_init_data(data->companion);
+			disp_ccorr_init_primary_data(data->companion);
+		}
+	}
+		break;
+	case NOTIFY_MODE_SWITCH:
+	{
+		if (comp->id == DDP_COMPONENT_CCORR0) {
+			struct mtk_modeswitch_param *modeswitch_param = (struct mtk_modeswitch_param *)params;
+
+			data->primary_data->fps = modeswitch_param->fps;
+			DDPINFO("%s: compId: %d mode switched fps:%d\n",
+				__func__, comp->id, modeswitch_param->fps);
+		}
+	}
+		break;
+	case GET_PQ_CAPS:
+	{
+		struct DISP_PQ_CAPS *pq_caps = (struct DISP_PQ_CAPS *)params;
+		struct DISP_PQ_HW_CAPS *comp_caps;
+
+		if (data->is_linear == 1)
+			comp_caps = &pq_caps->caps[MTK_DISP_PQ_CCORR_LINEAR];
+		else
+			comp_caps = &pq_caps->caps[MTK_DISP_PQ_CCORR_NONLINEAR];
+		comp_caps->valid = 1;
+	}
+		break;
+	default:
+		break;
 	}
 	return 0;
 }
 
-static void mtk_ccorr_config(struct mtk_ddp_comp *comp,
+static int disp_ccorr_ioctl_transact(struct mtk_ddp_comp *comp,
+		unsigned int cmd, void *data, unsigned int data_size)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_drm_pq_caps_info *pq_info = NULL;
+	int ret = -1;
+
+	if (ccorr_data->path_order != 0 &&
+		cmd != PQ_CCORR_SET_PQ_CAPS &&
+		cmd != PQ_CCORR_SET_CCORR)
+		return 0;
+
+	switch (cmd) {
+	case PQ_CCORR_EVENTCTL:
+		ret = disp_ccorr_eventctl(comp, data);
+		break;
+	case PQ_CCORR_AIBLD_CV_MODE:
+		ret = disp_ccorr_act_sbd_cv_mode(comp, data);
+		break;
+	case PQ_CCORR_GET_PQ_CAPS:
+		pq_info = (struct mtk_drm_pq_caps_info *)data;
+		ret = disp_ccorr_act_get_ccorr_caps(comp, &pq_info->ccorr_caps);
+		break;
+	default:
+		break;
+	}
+	return ret;
+}
+
+static int disp_ccorr_frame_config(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle, unsigned int cmd, void *data, unsigned int data_size)
+{
+	int ret = -1;
+
+	DDPINFO("%s CMD = %d\n", __func__, cmd);
+	switch (cmd) {
+	case PQ_CCORR_SET_CCORR:
+		ret = disp_ccorr_cfg_set_ccorr(comp, handle, data, data_size);
+		break;
+	default:
+		break;
+	}
+	return ret;
+}
+
+static int disp_ccorr_set_partial_update(struct mtk_ddp_comp *comp,
+		struct cmdq_pkt *handle, struct mtk_rect partial_roi, unsigned int enable)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	unsigned int full_height = mtk_crtc_get_height_by_comp(__func__,
+						&comp->mtk_crtc->base, comp, true);
+	unsigned int top_overhead_v, bot_overhead_v;
+
+	DDPDBG("%s, %s set partial update, height:%d, enable:%d\n",
+			__func__, mtk_dump_comp_str(comp), partial_roi.height, enable);
+
+	ccorr_data->set_partial_update = enable;
+	ccorr_data->roi_height = partial_roi.height;
+	top_overhead_v = (!comp->mtk_crtc->tile_overhead_v.top_overhead_v)
+				? 0 : ccorr_data->tile_overhead_v.top_overhead_v;
+	bot_overhead_v = (!comp->mtk_crtc->tile_overhead_v.bot_overhead_v)
+				? 0 : ccorr_data->tile_overhead_v.bot_overhead_v;
+
+	DDPDBG("%s, %s overhead_v T:%d overhead_v B:%d\n",
+			__func__, mtk_dump_comp_str(comp), top_overhead_v, bot_overhead_v);
+
+	if (ccorr_data->set_partial_update == MTK_PARTIAL_UPDATE_SISO) {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_REG_CCORR_SIZE,
+				ccorr_data->roi_height + top_overhead_v + bot_overhead_v, 0x1fff);
+	} else {
+		cmdq_pkt_write(handle, comp->cmdq_base,
+				comp->regs_pa + DISP_REG_CCORR_SIZE,
+				full_height, 0x1fff);
+	}
+
+	return 0;
+}
+
+static void disp_ccorr_config_overhead(struct mtk_ddp_comp *comp,
+	struct mtk_ddp_config *cfg)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+
+	DDPINFO("line: %d\n", __LINE__);
+
+	if (cfg->tile_overhead.is_support) {
+		/*set component overhead*/
+		if (!ccorr_data->is_right_pipe) {
+			ccorr_data->tile_overhead.comp_overhead = 0;
+			/*add component overhead on total overhead*/
+			cfg->tile_overhead.left_overhead +=
+				ccorr_data->tile_overhead.comp_overhead;
+			cfg->tile_overhead.left_in_width +=
+				ccorr_data->tile_overhead.comp_overhead;
+			/*copy from total overhead info*/
+			ccorr_data->tile_overhead.in_width =
+				cfg->tile_overhead.left_in_width;
+			ccorr_data->tile_overhead.overhead =
+				cfg->tile_overhead.left_overhead;
+		} else {
+			ccorr_data->tile_overhead.comp_overhead = 0;
+			/*add component overhead on total overhead*/
+			cfg->tile_overhead.right_overhead +=
+				ccorr_data->tile_overhead.comp_overhead;
+			cfg->tile_overhead.right_in_width +=
+				ccorr_data->tile_overhead.comp_overhead;
+			/*copy from total overhead info*/
+			ccorr_data->tile_overhead.in_width =
+				cfg->tile_overhead.right_in_width;
+			ccorr_data->tile_overhead.overhead =
+				cfg->tile_overhead.right_overhead;
+		}
+	}
+}
+
+static void disp_ccorr_config_overhead_v(struct mtk_ddp_comp *comp,
+	struct total_tile_overhead_v  *tile_overhead_v)
+{
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+
+	DDPDBG("line: %d\n", __LINE__);
+
+	/*set component overhead*/
+	ccorr_data->tile_overhead_v.comp_overhead_v = 0;
+	/*add component overhead on total overhead*/
+	tile_overhead_v->top_overhead_v +=
+		ccorr_data->tile_overhead_v.comp_overhead_v;
+	tile_overhead_v->bot_overhead_v +=
+		ccorr_data->tile_overhead_v.comp_overhead_v;
+	/*copy from total overhead info*/
+	ccorr_data->tile_overhead_v.top_overhead_v = tile_overhead_v->top_overhead_v;
+	ccorr_data->tile_overhead_v.bot_overhead_v = tile_overhead_v->bot_overhead_v;
+}
+
+static void disp_ccorr_config(struct mtk_ddp_comp *comp,
 			     struct mtk_ddp_config *cfg,
 			     struct cmdq_pkt *handle)
 {
 	unsigned int width;
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	unsigned int top_overhead_v, bot_overhead_v;
 
-	if (comp->mtk_crtc->is_dual_pipe)
-		width = cfg->w / 2;
-	else
-		width = cfg->w;
+	if (comp->mtk_crtc->is_dual_pipe && cfg->tile_overhead.is_support) {
+		width = ccorr_data->tile_overhead.in_width;
+	} else {
+		if (comp->mtk_crtc->is_dual_pipe)
+			width = cfg->w / 2;
+		else
+			width = cfg->w;
+	}
 
-	DDPINFO("%s\n", __func__);
+	DDPINFO("%s, compId: %d\n", __func__, comp->id);
 
 	if (cfg->source_bpc == 8)
-		g_ccorr_8bit_switch[index_of_ccorr(comp->id)] = 1;
+		primary_data->ccorr_8bit_switch = 1;
 	else if (cfg->source_bpc == 10)
-		g_ccorr_8bit_switch[index_of_ccorr(comp->id)] = 0;
+		primary_data->ccorr_8bit_switch = 0;
 	else
 		DDPINFO("Disp CCORR's bit is : %u\n", cfg->bpc);
 
 	cmdq_pkt_write(handle, comp->cmdq_base,
-		       comp->regs_pa + DISP_REG_CCORR_SIZE,
-		       (width << 16) | cfg->h, ~0);
-}
-
-static void mtk_ccorr_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
-{
-	DDPINFO("%s\n", __func__);
-
-	disp_aosp_ccorr = false;
-	g_disp_ccorr_without_gamma = CCORR_INVERSE_GAMMA;
-
-	if (disp_ccorr_number == 2) {
-		if (comp->id == DDP_COMPONENT_CCORR0) {
-			disp_aosp_ccorr = true;
-			g_disp_ccorr_without_gamma = g_disp_ccorr_temp_linear;
-		}
-
-		if ((comp->mtk_crtc->is_dual_pipe) &&
-			(comp->id == DDP_COMPONENT_CCORR2)) {
-			disp_aosp_ccorr = true;
-			g_disp_ccorr_without_gamma = g_disp_ccorr_temp_linear;
-		}
-
-	} else if (!(disp_ccorr_linear & 0x01)) {
-		disp_aosp_ccorr = true;
-		g_disp_ccorr_without_gamma = g_disp_ccorr_temp_linear;
+				comp->regs_pa + DISP_REG_CCORR_CFG,
+				primary_data->ccorr_8bit_switch << 10, 0x1 << 10);
+	if (ccorr_data->set_partial_update != MTK_PARTIAL_UPDATE_SISO)
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_CCORR_SIZE,
+			(width << 16) | cfg->h, ~0);
+	else {
+		top_overhead_v = (!comp->mtk_crtc->tile_overhead_v.top_overhead_v)
+					? 0 : ccorr_data->tile_overhead_v.top_overhead_v;
+		bot_overhead_v = (!comp->mtk_crtc->tile_overhead_v.bot_overhead_v)
+					? 0 : ccorr_data->tile_overhead_v.bot_overhead_v;
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_CCORR_SIZE,
+			(width << 16) | (ccorr_data->roi_height + top_overhead_v + bot_overhead_v), ~0);
 	}
 
-	disp_ccorr_write_coef_reg(comp, handle, 1);
+	/* Bypass shadow register*/
+	if (ccorr_data->data->need_bypass_shadow)
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			       comp->regs_pa + DISP_REG_CCORR_SHADOW, 0x1 << 2, 0x1 << 2);
+	else
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			       comp->regs_pa + DISP_REG_CCORR_SHADOW, 0x0 << 2, 0x1 << 2);
 
+	DDPINFO("%s, compId: %d, ccorr_hw_valid: %d\n", __func__, comp->id, primary_data->ccorr_hw_valid);
+
+	mutex_lock(&primary_data->data_lock);
+	if (primary_data->ccorr_hw_valid == 1) {
+		primary_data->disp_ccorr_without_gamma = CCORR_INVERSE_GAMMA;
+		if (ccorr_data->is_linear != 1)
+			primary_data->disp_ccorr_without_gamma = CCORR_BYPASS_GAMMA;
+
+		disp_ccorr_write_coef_reg(comp, handle, 0);
+	}
+
+	if (primary_data->relay_state != 0)
+		cmdq_pkt_write(handle, comp->cmdq_base,
+			comp->regs_pa + DISP_REG_CCORR_CFG, 0x3, (0x1 << 1) | CCORR_RELAY_MODE);
+	mutex_unlock(&primary_data->data_lock);
+}
+
+void disp_ccorr_first_cfg(struct mtk_ddp_comp *comp,
+	       struct mtk_ddp_config *cfg, struct cmdq_pkt *handle)
+{
+	struct drm_display_mode *mode;
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+
+	if (comp->id == DDP_COMPONENT_CCORR0) {
+		mode = mtk_crtc_get_display_mode_by_comp(__func__, &mtk_crtc->base, comp, false);
+		if ((mode != NULL) && (ccorr_data != NULL)) {
+			ccorr_data->primary_data->fps = drm_mode_vrefresh(mode);
+			DDPINFO("%s: first config set fps: %d\n", __func__, ccorr_data->primary_data->fps);
+		}
+	}
+
+	disp_ccorr_config(comp, cfg, handle);
+}
+
+static void disp_ccorr_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
+{
 	cmdq_pkt_write(handle, comp->cmdq_base,
 		       comp->regs_pa + DISP_REG_CCORR_EN, 0x1, 0x1);
 }
 
-static void mtk_ccorr_bypass(struct mtk_ddp_comp *comp, int bypass,
-	struct cmdq_pkt *handle)
+static void disp_ccorr_prepare(struct mtk_ddp_comp *comp)
 {
-	DDPINFO("%s\n", __func__);
-	cmdq_pkt_write(handle, comp->cmdq_base,
-		       comp->regs_pa + DISP_REG_CCORR_CFG, bypass, 0x1);
-	g_ccorr_relay_value[index_of_ccorr(comp->id)] = bypass;
-}
-
-static int mtk_ccorr_user_cmd(struct mtk_ddp_comp *comp,
-	struct cmdq_pkt *handle, unsigned int cmd, void *data)
-{
-	DDPINFO("%s: cmd: %d\n", __func__, cmd);
-	switch (cmd) {
-	case SET_CCORR:
-	{
-		struct DRM_DISP_CCORR_COEF_T *config = data;
-		struct mtk_disp_ccorr *ccorr = comp_to_ccorr(comp);
-
-		if (disp_ccorr_set_coef(config,
-			comp, handle) < 0) {
-			DDPPR_ERR("DISP_IOCTL_SET_CCORR: failed\n");
-			return -EFAULT;
-		}
-		if (comp->mtk_crtc->is_dual_pipe) {
-			struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-			struct drm_crtc *crtc = &mtk_crtc->base;
-			struct mtk_drm_private *priv = crtc->dev->dev_private;
-			struct mtk_ddp_comp *comp_ccorr1 = priv->ddp_comp[DDP_COMPONENT_CCORR1];
-			if (ccorr->data->single_pipe_ccorr_num == 2)
-				comp_ccorr1 = priv->ddp_comp[DDP_COMPONENT_CCORR3];
-
-			if (disp_ccorr_set_coef(config, comp_ccorr1, handle) < 0) {
-				DDPPR_ERR("DISP_IOCTL_SET_CCORR: failed\n");
-				return -EFAULT;
-			}
-		}
-
-	}
-	break;
-
-	case SET_INTERRUPT:
-	{
-		struct mtk_disp_ccorr *ccorr = comp_to_ccorr(comp);
-
-		mtk_disp_ccorr_set_interrupt(comp, data);
-		if (comp->mtk_crtc->is_dual_pipe) {
-			struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-			struct drm_crtc *crtc = &mtk_crtc->base;
-			struct mtk_drm_private *priv = crtc->dev->dev_private;
-			struct mtk_ddp_comp *comp_ccorr1 = priv->ddp_comp[DDP_COMPONENT_CCORR1];
-			if (ccorr->data->single_pipe_ccorr_num == 2)
-				comp_ccorr1 = priv->ddp_comp[DDP_COMPONENT_CCORR2];
-
-			mtk_disp_ccorr_set_interrupt(comp_ccorr1, data);
-		}
-	}
-	break;
-
-	case BYPASS_CCORR:
-	{
-		int *value = data;
-		int i, ccorr_num = 1;
-		struct mtk_ddp_comp *comp_ccorr[4] = { NULL };
-
-		struct mtk_disp_ccorr *ccorr = comp_to_ccorr(comp);
-		struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-		struct drm_crtc *crtc = &mtk_crtc->base;
-		struct mtk_drm_private *priv = crtc->dev->dev_private;
-
-		comp_ccorr[0] = comp;
-
-		if ((ccorr->data->single_pipe_ccorr_num == 2) &&
-			comp->mtk_crtc->is_dual_pipe) {
-			ccorr_num = 4;
-			comp_ccorr[1] = priv->ddp_comp[DDP_COMPONENT_CCORR1];
-			comp_ccorr[2] = priv->ddp_comp[DDP_COMPONENT_CCORR2];
-			comp_ccorr[3] = priv->ddp_comp[DDP_COMPONENT_CCORR3];
-		} else if ((ccorr->data->single_pipe_ccorr_num == 2) ||
-			comp->mtk_crtc->is_dual_pipe) {
-			ccorr_num = 2;
-			comp_ccorr[1] = priv->ddp_comp[DDP_COMPONENT_CCORR1];
-		}
-
-		for (i = 0; i < ccorr_num; i++) {
-			if (comp_ccorr[i] != NULL)
-				mtk_ccorr_bypass(comp_ccorr[i], *value, handle);
-		}
-	}
-	break;
-
-	default:
-		DDPPR_ERR("%s: error cmd: %d\n", __func__, cmd);
-		return -EINVAL;
-	}
-	return 0;
-}
-
-struct ccorr_backup {
-	unsigned int REG_CCORR_CFG;
-};
-static struct ccorr_backup g_ccorr_backup;
-
-static void ddp_ccorr_backup(struct mtk_ddp_comp *comp)
-{
-	g_ccorr_backup.REG_CCORR_CFG =
-		readl(comp->regs + DISP_REG_CCORR_CFG);
-}
-
-static void ddp_ccorr_restore(struct mtk_ddp_comp *comp)
-{
-	writel(g_ccorr_backup.REG_CCORR_CFG, comp->regs + DISP_REG_CCORR_CFG);
-}
-
-static void mtk_ccorr_prepare(struct mtk_ddp_comp *comp)
-{
-	struct mtk_disp_ccorr *ccorr = comp_to_ccorr(comp);
-
-	DDPINFO("%s\n", __func__);
-
+	DDPINFO("%s, comp: %s\n", __func__, mtk_dump_comp_str(comp));
 	mtk_ddp_comp_clk_prepare(comp);
-	atomic_set(&g_ccorr_is_clock_on[index_of_ccorr(comp->id)], 1);
-
-	/* Bypass shadow register and read shadow register */
-	if (ccorr->data->need_bypass_shadow)
-		mtk_ddp_write_mask_cpu(comp, CCORR_BYPASS_SHADOW,
-			DISP_REG_CCORR_SHADOW, CCORR_BYPASS_SHADOW);
-	ddp_ccorr_restore(comp);
 }
 
-static void mtk_ccorr_unprepare(struct mtk_ddp_comp *comp)
+static void disp_ccorr_unprepare(struct mtk_ddp_comp *comp)
 {
-	unsigned long flags;
+	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
+	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
 
-	disp_ccorr_clear_irq_only(comp);
+	DDPINFO("%s, comp: %s\n", __func__, mtk_dump_comp_str(comp));
 
-	DDPINFO("%s @ %d......... spin_lock_irqsave ++ ", __func__, __LINE__);
-	spin_lock_irqsave(&g_ccorr_clock_lock, flags);
-	DDPINFO("%s @ %d......... spin_lock_irqsave -- ", __func__, __LINE__);
-	atomic_set(&g_ccorr_is_clock_on[index_of_ccorr(comp->id)], 0);
-	spin_unlock_irqrestore(&g_ccorr_clock_lock, flags);
-	DDPDBG("%s @ %d......... spin_unlock_irqrestore ", __func__, __LINE__);
-	wake_up_interruptible(&g_ccorr_get_irq_wq); // wake up who's waiting isr
-	ddp_ccorr_backup(comp);
+	wake_up_interruptible(&primary_data->ccorr_get_irq_wq); // wake up who's waiting isr
 	mtk_ddp_comp_clk_unprepare(comp);
-
-	DDPINFO("%s\n", __func__);
-
 }
 
-static const struct mtk_ddp_comp_funcs mtk_disp_ccorr_funcs = {
-	.config = mtk_ccorr_config,
-	.start = mtk_ccorr_start,
-	.bypass = mtk_ccorr_bypass,
-	.user_cmd = mtk_ccorr_user_cmd,
-	.prepare = mtk_ccorr_prepare,
-	.unprepare = mtk_ccorr_unprepare,
-};
-
-static int mtk_disp_ccorr_bind(struct device *dev, struct device *master,
+static int disp_ccorr_bind(struct device *dev, struct device *master,
 			       void *data)
 {
 	struct mtk_disp_ccorr *priv = dev_get_drvdata(dev);
@@ -1439,6 +1325,8 @@ static int mtk_disp_ccorr_bind(struct device *dev, struct device *master,
 	int ret;
 
 	DDPINFO("%s\n", __func__);
+	if (!g_drm_dev)
+		g_drm_dev = drm_dev;
 
 	ret = mtk_ddp_comp_register(drm_dev, &priv->ddp_comp);
 	if (ret < 0) {
@@ -1447,11 +1335,11 @@ static int mtk_disp_ccorr_bind(struct device *dev, struct device *master,
 		return ret;
 	}
 
-	disp_ccorr_color_matrix_to_dispsys(drm_dev);
+	disp_ccorr_update_dispsys_helper(&priv->ddp_comp, drm_dev);
 	return 0;
 }
 
-static void mtk_disp_ccorr_unbind(struct device *dev, struct device *master,
+static void disp_ccorr_unbind(struct device *dev, struct device *master,
 				  void *data)
 {
 	struct mtk_disp_ccorr *priv = dev_get_drvdata(dev);
@@ -1460,139 +1348,68 @@ static void mtk_disp_ccorr_unbind(struct device *dev, struct device *master,
 	mtk_ddp_comp_unregister(drm_dev, &priv->ddp_comp);
 }
 
-static const struct component_ops mtk_disp_ccorr_component_ops = {
-	.bind	= mtk_disp_ccorr_bind,
-	.unbind = mtk_disp_ccorr_unbind,
+static const struct mtk_ddp_comp_funcs mtk_disp_ccorr_funcs = {
+	.config = disp_ccorr_config,
+	.first_cfg = disp_ccorr_first_cfg,
+	.start = disp_ccorr_start,
+	.bypass = disp_ccorr_bypass,
+	.io_cmd = disp_ccorr_io_cmd,
+	.prepare = disp_ccorr_prepare,
+	.unprepare = disp_ccorr_unprepare,
+	.config_overhead = disp_ccorr_config_overhead,
+	.config_overhead_v = disp_ccorr_config_overhead_v,
+	.pq_frame_config = disp_ccorr_frame_config,
+	.mutex_sof_irq = disp_ccorr_on_start_of_frame,
+	.pq_ioctl_transact = disp_ccorr_ioctl_transact,
+	.partial_update = disp_ccorr_set_partial_update,
 };
 
-void mtk_ccorr_dump(struct mtk_ddp_comp *comp)
-{
-	void __iomem *baddr = comp->regs;
+static const struct component_ops mtk_disp_ccorr_component_ops = {
+	.bind	= disp_ccorr_bind,
+	.unbind = disp_ccorr_unbind,
+};
 
-	DDPDUMP("== %s REGS:0x%x ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
-	mtk_cust_dump_reg(baddr, 0x0, 0x20, 0x30, -1);
-	mtk_cust_dump_reg(baddr, 0x24, 0x28, -1, -1);
-
-	mtk_cust_dump_reg(baddr, 0x80, 0x84, 0x88, -1);
-	mtk_cust_dump_reg(baddr, 0x8C, 0x90, -1, -1);
-	mtk_cust_dump_reg(baddr, 0x100, 0x104, 0x108, -1);
-}
-
-static int  mtk_update_ccorr_base(void)
-{
-	int g, i, j;
-
-	if (disp_ccorr_caps.ccorr_bit == 12)
-		return 0;
-
-	ccorr_offset_base = 2048;
-	ccorr_max_negative = ccorr_offset_base*(-2);
-	ccorr_max_positive = (ccorr_offset_base*2)-1;
-	ccorr_fullbit_mask = 0x1fff;
-	ccorr_offset_mask = 13;
-
-	for (g = 0; g < DISP_CCORR_TOTAL; g++)
-		for (i = 0; i < 3; i++)
-			for (j = 0; j < 3; j++) {
-				if (i == j) {
-					g_ccorr_color_matrix[g][i][j] = ccorr_offset_base;
-					g_ccorr_prev_matrix[g][i][j] = ccorr_offset_base;
-					g_rgb_matrix[g][i][j] = ccorr_offset_base;
-				}
-			}
-	return 0;
-}
-
-static void mtk_get_ccorr_property(struct device_node *node)
-{
-	int ret;
-	int ccorr0_force_linear = 0;
-
-	ret = of_property_read_u32(node, "ccorr_bit", &disp_ccorr_caps.ccorr_bit);
-	if (ret)
-		DDPPR_ERR("read ccorr_bit failed\n");
-
-	ret = of_property_read_u32(node, "ccorr_num_per_pipe", &disp_ccorr_caps.ccorr_number);
-	if (ret)
-		DDPPR_ERR("read ccorr_number failed\n");
-
-	ret = of_property_read_u32(node, "ccorr_linear_per_pipe", &disp_ccorr_caps.ccorr_linear);
-	if (ret)
-		DDPPR_ERR("read ccorr_linear failed\n");
-
-	ret = of_property_read_u32(node, "ccorr_prim_force_linear", &ccorr0_force_linear);
-	if (ret)
-		DDPPR_ERR("read ccorr_prim_force_linear failed\n");
-
-	DDPINFO("%s:ccorr_bit:%d,ccorr_number:%d,ccorr_linear:%d,ccorr0 force linear:%d\n",
-		__func__, disp_ccorr_caps.ccorr_bit, disp_ccorr_caps.ccorr_number,
-		disp_ccorr_caps.ccorr_linear, ccorr0_force_linear);
-
-	disp_ccorr_number = disp_ccorr_caps.ccorr_number;
-	disp_ccorr_linear = disp_ccorr_caps.ccorr_linear;
-
-	if (ccorr0_force_linear == 0x1)
-		g_prim_ccorr_force_linear = true;
-	else
-		g_prim_ccorr_force_linear = false;
-
-	mtk_update_ccorr_base();
-
-}
-
-static int mtk_disp_ccorr_probe(struct platform_device *pdev)
+static int disp_ccorr_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_disp_ccorr *priv;
 	enum mtk_ddp_comp_id comp_id;
-	int irq;
-	int ret;
+	int ret = -1;
 
 	DDPINFO("%s+\n", __func__);
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (priv == NULL)
-		return -ENOMEM;
+		goto error_dev_init;
 
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
+	priv->primary_data = kzalloc(sizeof(*priv->primary_data), GFP_KERNEL);
+	if (priv->primary_data == NULL) {
+		ret = -ENOMEM;
+		PQ_ERR("Failed to alloc primary_data %d\n", ret);
+		goto error_dev_init;
+	}
 
 	comp_id = mtk_ddp_comp_get_id(dev->of_node, MTK_DISP_CCORR);
 	if ((int)comp_id < 0) {
-		DDPPR_ERR("Failed to identify by alias: %d\n", comp_id);
-		return comp_id;
+		PQ_ERR("Failed to identify by alias: %d\n", comp_id);
+		ret = (int)comp_id;
+		goto error_primary;
 	}
 
-	if (comp_id == DDP_COMPONENT_CCORR0) {
-		disp_ccorr_caps.ccorr_bit = 12;
-		disp_ccorr_caps.ccorr_number = 1;
-		disp_ccorr_caps.ccorr_linear = 0x01;
-		g_prim_ccorr_force_linear = false;
-		g_prim_ccorr_pq_nonlinear = false;
-		mtk_get_ccorr_property(dev->of_node);
-	}
-
-	if (!default_comp && comp_id == DDP_COMPONENT_CCORR0)
-		default_comp = &priv->ddp_comp;
-	if (!ccorr1_default_comp &&
-		comp_id == DDP_COMPONENT_CCORR1)
-		ccorr1_default_comp = &priv->ddp_comp;
+	priv->primary_data->disp_ccorr_caps.ccorr_bit = 12;
+	priv->primary_data->disp_ccorr_caps.ccorr_number = 1;
+	disp_ccorr_get_property_value(&priv->ddp_comp, dev->of_node);
 
 	ret = mtk_ddp_comp_init(dev, dev->of_node, &priv->ddp_comp, comp_id,
 				&mtk_disp_ccorr_funcs);
 	if (ret != 0) {
-		DDPPR_ERR("Failed to initialize component: %d\n", ret);
-		return ret;
+		PQ_ERR("Failed to initialize component: %d\n", ret);
+		goto error_primary;
 	}
 
 	priv->data = of_device_get_match_data(dev);
 
 	platform_set_drvdata(pdev, priv);
-
-	ret = devm_request_irq(dev, irq, mtk_disp_ccorr_irq_handler,
-			       IRQF_TRIGGER_NONE | IRQF_SHARED,
-			       dev_name(dev), priv);
 
 	mtk_ddp_comp_pm_enable(&priv->ddp_comp);
 
@@ -1608,10 +1425,17 @@ static int mtk_disp_ccorr_probe(struct platform_device *pdev)
 #endif
 	DDPINFO("%s-\n", __func__);
 
+error_primary:
+	if (ret < 0)
+		kfree(priv->primary_data);
+error_dev_init:
+	if (ret < 0)
+		devm_kfree(dev, priv);
+
 	return ret;
 }
 
-static int mtk_disp_ccorr_remove(struct platform_device *pdev)
+static void disp_ccorr_remove(struct platform_device *pdev)
 {
 	struct mtk_disp_ccorr *priv = dev_get_drvdata(&pdev->dev);
 
@@ -1622,90 +1446,154 @@ static int mtk_disp_ccorr_remove(struct platform_device *pdev)
 	if (priv->ddp_comp.id == DDP_COMPONENT_CCORR0)
 		mtk_leds_unregister_notifier(&leds_init_notifier);
 #endif
-	return 0;
 }
 
-static const struct mtk_disp_ccorr_data mt6779_ccorr_driver_data = {
+static const struct mtk_disp_ccorr_data mt6768_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = false,
-	.single_pipe_ccorr_num = 1,
+};
+
+static const struct mtk_disp_ccorr_data mt6761_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = false,
+};
+
+static const struct mtk_disp_ccorr_data mt6765_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
 };
 
 static const struct mtk_disp_ccorr_data mt6885_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = false,
-	.single_pipe_ccorr_num = 1,
 };
 
-static const struct mtk_disp_ccorr_data mt6873_ccorr_driver_data = {
+static const struct mtk_disp_ccorr_data mt6877_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = true,
-	.single_pipe_ccorr_num = 1,
 };
 
 static const struct mtk_disp_ccorr_data mt6853_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = true,
-	.single_pipe_ccorr_num = 2,
 };
 
 static const struct mtk_disp_ccorr_data mt6833_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = true,
-	.single_pipe_ccorr_num = 1,
+};
+
+static const struct mtk_disp_ccorr_data mt6781_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
 };
 
 static const struct mtk_disp_ccorr_data mt6983_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = true,
-	.single_pipe_ccorr_num = 2,
 };
 
 static const struct mtk_disp_ccorr_data mt6895_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = true,
-	.single_pipe_ccorr_num = 2,
 };
 
 static const struct mtk_disp_ccorr_data mt6879_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = true,
-	.single_pipe_ccorr_num = 2,
+};
+
+static const struct mtk_disp_ccorr_data mt6985_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_ccorr_data mt6897_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_ccorr_data mt6886_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_ccorr_data mt6989_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_ccorr_data mt6878_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_ccorr_data mt6991_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
+};
+
+static const struct mtk_disp_ccorr_data mt6993_ccorr_driver_data = {
+	.support_shadow     = false,
+	.need_bypass_shadow = true,
 };
 
 static const struct mtk_disp_ccorr_data mt6855_ccorr_driver_data = {
 	.support_shadow     = false,
 	.need_bypass_shadow = true,
-	.single_pipe_ccorr_num = 2,
 };
 
 static const struct of_device_id mtk_disp_ccorr_driver_dt_match[] = {
-	{ .compatible = "mediatek,mt6779-disp-ccorr",
-	  .data = &mt6779_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6761-disp-ccorr",
+	  .data = &mt6761_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6765-disp-ccorr",
+	  .data = &mt6765_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6768-disp-ccorr",
+	  .data = &mt6768_ccorr_driver_data},
 	{ .compatible = "mediatek,mt6885-disp-ccorr",
 	  .data = &mt6885_ccorr_driver_data},
-	{ .compatible = "mediatek,mt6873-disp-ccorr",
-	  .data = &mt6873_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6877-disp-ccorr",
+	  .data = &mt6877_ccorr_driver_data},
 	{ .compatible = "mediatek,mt6853-disp-ccorr",
 	  .data = &mt6853_ccorr_driver_data},
 	{ .compatible = "mediatek,mt6833-disp-ccorr",
 	  .data = &mt6833_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6781-disp-ccorr",
+	  .data = &mt6781_ccorr_driver_data},
 	{ .compatible = "mediatek,mt6983-disp-ccorr",
 	  .data = &mt6983_ccorr_driver_data},
 	{ .compatible = "mediatek,mt6895-disp-ccorr",
 	  .data = &mt6895_ccorr_driver_data},
-	{ .compatible = "mediatek,mt6879-disp-ccorr",
-	  .data = &mt6879_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6789-disp-ccorr",
+	  .data = &mt6789_ccorr_driver_data},
 	{ .compatible = "mediatek,mt6855-disp-ccorr",
 	  .data = &mt6855_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6879-disp-ccorr",
+	  .data = &mt6879_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6985-disp-ccorr",
+	  .data = &mt6985_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6886-disp-ccorr",
+	  .data = &mt6886_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6835-disp-ccorr",
+	  .data = &mt6835_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6897-disp-ccorr",
+	  .data = &mt6897_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6989-disp-ccorr",
+	  .data = &mt6989_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6878-disp-ccorr",
+	  .data = &mt6878_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6991-disp-ccorr",
+	  .data = &mt6991_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6993-disp-ccorr",
+	  .data = &mt6993_ccorr_driver_data},
 	{},
 };
 
 MODULE_DEVICE_TABLE(of, mtk_disp_ccorr_driver_dt_match);
 
 struct platform_driver mtk_disp_ccorr_driver = {
-	.probe = mtk_disp_ccorr_probe,
-	.remove = mtk_disp_ccorr_remove,
+	.probe = disp_ccorr_probe,
+	.remove = disp_ccorr_remove,
 	.driver = {
 
 			.name = "mediatek-disp-ccorr",
@@ -1714,14 +1602,67 @@ struct platform_driver mtk_disp_ccorr_driver = {
 		},
 };
 
-void disp_ccorr_set_bypass(struct drm_crtc *crtc, int bypass)
+void disp_ccorr_dump(struct mtk_ddp_comp *comp)
 {
-	int ret;
+	void __iomem *baddr = comp->regs;
 
-	if (g_ccorr_relay_value[index_of_ccorr(default_comp->id)] == bypass &&
-		g_ccorr_relay_value[index_of_ccorr(ccorr1_default_comp->id)] == bypass)
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
 		return;
-	ret = mtk_crtc_user_cmd(crtc, default_comp, BYPASS_CCORR, &bypass);
+	}
 
-	DDPINFO("%s : ret = %d", __func__, ret);
+	DDPDUMP("== %s REGS:0x%llx ==\n", mtk_dump_comp_str(comp), comp->regs_pa);
+	mtk_cust_dump_reg(baddr, 0x0, 0x20, 0x30, -1);
+	mtk_cust_dump_reg(baddr, 0x24, 0x28, -1, -1);
+}
+
+void disp_ccorr_regdump(struct mtk_ddp_comp *comp)
+{
+	struct mtk_disp_ccorr *ccorr = comp_to_ccorr(comp);
+	void __iomem *baddr = comp->regs;
+	bool isDualPQ = comp->mtk_crtc->is_dual_pipe;
+	int k;
+
+	DDPDUMP("== %s REGS:0x%llx ==\n", mtk_dump_comp_str(comp),
+			comp->regs_pa);
+	DDPDUMP("== %s RELAY_STATE: 0x%x ==\n", mtk_dump_comp_str(comp),
+			ccorr->primary_data->relay_state);
+	DDPDUMP("[%s REGS Start Dump]\n", mtk_dump_comp_str(comp));
+	for (k = 0; k <= 0x110; k += 16) {
+		DDPDUMP("0x%04x: 0x%08x 0x%08x 0x%08x 0x%08x\n", k,
+			readl(baddr + k),
+			readl(baddr + k + 0x4),
+			readl(baddr + k + 0x8),
+			readl(baddr + k + 0xc));
+	}
+	DDPDUMP("[%s REGS End Dump]\n", mtk_dump_comp_str(comp));
+	if (isDualPQ && ccorr->companion) {
+		baddr = ccorr->companion->regs;
+		DDPDUMP("== %s REGS:0x%llx ==\n", mtk_dump_comp_str(ccorr->companion),
+				ccorr->companion->regs_pa);
+		DDPDUMP("[%s REGS Start Dump]\n", mtk_dump_comp_str(ccorr->companion));
+		for (k = 0; k < 0x110; k += 16) {
+			DDPDUMP("0x%04x: 0x%08x 0x%08x 0x%08x 0x%08x\n", k,
+				readl(baddr + k),
+				readl(baddr + k + 0x4),
+				readl(baddr + k + 0x8),
+				readl(baddr + k + 0xc));
+		}
+		DDPDUMP("[%s REGS End Dump]\n", mtk_dump_comp_str(ccorr->companion));
+	}
+}
+
+unsigned int disp_ccorr_bypass_info(struct mtk_drm_crtc *mtk_crtc)
+{
+	struct mtk_ddp_comp *comp;
+	struct mtk_disp_ccorr *ccorr_data;
+
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(mtk_crtc, MTK_DISP_CCORR, 0);
+	if (!comp) {
+		PQ_ERR("%s, comp is null!\n", __func__);
+		return 1;
+	}
+	ccorr_data = comp_to_ccorr(comp);
+
+	return ccorr_data->primary_data->relay_state != 0 ? 1 : 0;
 }

@@ -41,85 +41,6 @@ config MTK_LPM_MODULE_NAME
 	  name if the MTK_LPM_MODULE_NAME didn't
 	  set before.
 
-config MTK_LPM_MT6779
-	tristate "Specify Mediatek LPM Platform is MT6779"
-	depends on MTK_LOW_POWER_MODULE
-	help
-	  Select MediaTek Low Power Module Platform is MT6779
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6779.
-	  If unsure, set N to disable.
-
-config MTK_LPM_MT6853
-	tristate "Specify Mediatek LPM Platform is MT6853"
-	depends on MTK_LOW_POWER_MODULE
-	select MTK_LPM_DBG_COMMON
-	help
-	  Select MediaTek Low Power Module Platform is MT6853
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6853.
-	  If unsure, set N to disable.
-
-config MTK_LPM_MT6855
-	tristate "Specify Mediatek LPM Platform is MT6855"
-	depends on MTK_LOW_POWER_MODULE
-	select MTK_LPM_DBG_COMMON
-	help
-	  Select MediaTek Low Power Module Platform is MT6855
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6855.
-	  If unsure, set N to disable.
-
-config MTK_LPM_MT6873
-	tristate "Specify Mediatek LPM Platform is MT6873"
-	depends on MTK_LOW_POWER_MODULE
-	select MTK_LPM_DBG_COMMON
-	help
-	  Select MediaTek Low Power Module Platform is MT6873
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6873.
-	  If unsure, set N to disable.
-
-config MTK_LPM_MT6879
-	tristate "Specify Mediatek LPM Platform is MT6879"
-	depends on MTK_LOW_POWER_MODULE
-	select MTK_LPM_DBG_COMMON
-	help
-	  Select MediaTek Low Power Module Platform is MT6879
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6879.
-	  If unsure, set N to disable.
-
-config MTK_LPM_MT6885
-	tristate "Specify Mediatek LPM Platform is MT6885"
-	depends on MTK_LOW_POWER_MODULE
-	select MTK_LPM_DBG_COMMON
-	help
-	  Select MediaTek Low Power Module Platform is MT6885
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6885.
-	  If unsure, set N to disable.
-
-config MTK_LPM_MT6893
-	tristate "Specify Mediatek LPM Platform is MT6893"
-	depends on MTK_LOW_POWER_MODULE
-	select MTK_LPM_DBG_COMMON
-	help
-	  Select MediaTek Low Power Module Platform is MT6893
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6893.
-	  If unsure, set N to disable.
-
-config MTK_LPM_MT6895
-	tristate "Specify Mediatek LPM Platform is MT6895"
-	depends on MTK_LOW_POWER_MODULE
-	select MTK_LPM_DBG_COMMON
-	help
-	  Select MediaTek Low Power Module Platform is MT6895
-	  for power management.
-	  Set Y to select this feature for specific platform-mt6895.
-	  If unsure, set N to disable.
-
 config MTK_LPM_MT6983
 	tristate "Specify Mediatek LPM Platform is MT6983"
 	depends on MTK_LOW_POWER_MODULE
@@ -129,3 +50,81 @@ config MTK_LPM_MT6983
 	  for power management.
 	  Set Y to select this feature for specific platform-mt6983.
 	  If unsure, set N to disable.
+
+config MTK_LPM_MT6985
+	tristate "Specify Mediatek LPM Platform is MT6985"
+	depends on MTK_LOW_POWER_MODULE
+	select MTK_LPM_DBG_COMMON
+	help
+	  Select MediaTek Low Power Module Platform is MT6985
+	  for power management.
+	  Set Y to select this feature for specific platform-mt6985.
+	  If unsure, set N to disable.
+
+config MTK_LPM_MT6858
+	tristate "Specify Mediatek LPM Platform is MT6858"
+	depends on MTK_LOW_POWER_MODULE
+	select MTK_LPM_DBG_COMMON
+	help
+	  Select MediaTek Low Power Module Platform is MT6858
+	  for power management.
+	  Set Y to select this feature for specific platform-mt6858.
+	  If unsure, set N to disable.
+
+config MTK_LPM_MT6886
+	tristate "Specify Mediatek LPM Platform is MT6886"
+	depends on MTK_LOW_POWER_MODULE
+	select MTK_LPM_DBG_COMMON
+	help
+	  Select MediaTek Low Power Module Platform is MT6886
+	  for power management.
+	  Set Y to select this feature for specific platform-mt6886.
+	  If unsure, set N to disable.
+
+config MTK_LPM_MT6897
+	tristate "Specify Mediatek LPM Platform is MT6897"
+	depends on MTK_LOW_POWER_MODULE
+	select MTK_LPM_DBG_COMMON
+	help
+	  Select MediaTek Low Power Module Platform is MT6897
+	  for power management.
+	  Set Y to select this feature for specific platform-mt6897.
+	  If unsure, set N to disable.
+
+config MTK_LPM_MT6989
+	tristate "Specify Mediatek LPM Platform is MT6989"
+	depends on MTK_LOW_POWER_MODULE
+	select MTK_LPM_DBG_COMMON
+	help
+	  Select MediaTek Low Power Module Platform is MT6989
+	  for power management.
+	  Set Y to select this feature for specific platform-mt6989.
+	  If unsure, set N to disable.
+
+config MTK_LPM_MT6991
+	tristate "Specify Mediatek LPM Platform is MT6991"
+	depends on MTK_LOW_POWER_MODULE
+	select MTK_LPM_DBG_COMMON
+	help
+	  Select MediaTek Low Power Module Platform is MT6991
+	  for power management.
+	  Set Y to select this feature for specific platform-mt6991.
+	  If unsure, set N to disable.
+
+config MTK_LPM_MT6993
+	tristate "Specify Mediatek LPM Platform is MT6993"
+	depends on MTK_LOW_POWER_MODULE
+	select MTK_LPM_DBG_COMMON
+	help
+	  Select MediaTek Low Power Module Platform is MT6993
+	  for power management.
+	  Set Y to select this feature for specific platform-mt6993.
+	  If unsure, set N to disable.
+
+config MTK_SYS_RES_DBG_SUPPORT
+	tristate "Meditaek System Resource Debug Info Support"
+	help
+	  Select MTK_SYS_RES_DBG_SUPPORT to enable
+	  MediaTek system resource debug information dump.
+	  Select "m" if you want to enable.
+	  Select "n" if unsure.

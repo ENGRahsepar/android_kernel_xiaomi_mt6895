@@ -20,10 +20,12 @@
 #include <linux/random.h>
 #include <linux/seq_file.h>
 #include <linux/pm_runtime.h>
+#include <linux/vmalloc.h>
 #include <mboot_params.h>
 
 #include "gpueb_ipi.h"
 #include "gpueb_helper.h"
+#include "ghpm_wrapper.h"
 
 // MTK common IPI/MBOX
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
@@ -39,109 +41,120 @@ const char *gpueb_mbox_pin_recv_name[20];
 unsigned int g_mbox_size = 0;
 unsigned int g_slot_size = 0;
 unsigned int g_ts_mbox;
+static void __iomem *g_gpueb_mbox_ipi;
+
+#if IPI_TEST
+struct test_msg {
+	int msg;
+	int padding[3];
+} msg_tx[32], msg_rx[32];
+#endif
 
 static int gpueb_ipi_table_init(struct platform_device *pdev)
 {
 	enum table_item_num {
 		send_item_num = 3,
-		recv_item_num = 4
+		recv_item_num = 5
 	};
-	u32 i, ret, mbox_id, recv_opt, pin_name_size, cnt_elems;
+	int ret;
+	u32 i, mbox_id, recv_opt, cb_opt, pin_name_size, cnt_elems;
+
+	gpueb_mboxdev.name = GPUEB_MBOXDEV_NAME;
 
 	// Get MBOX num
-	of_property_read_u32(pdev->dev.of_node, "mbox_count",
+	of_property_read_u32(pdev->dev.of_node, "mbox-count",
 			&gpueb_mboxdev.count);
 	if (!gpueb_mboxdev.count) {
-		gpueb_pr_debug("mbox count not found\n");
+		gpueb_log_d(GPUEB_TAG, "mbox count not found");
 		return false;
 	}
 
 	// Get MBOX size
-	of_property_read_u32(pdev->dev.of_node, "mbox_size",
+	of_property_read_u32(pdev->dev.of_node, "mbox-size",
 			&g_mbox_size);
 	if (g_mbox_size == 0) {
-		gpueb_pr_debug("mbox size not found\n");
+		gpueb_log_d(GPUEB_TAG, "mbox size not found");
 		return false;
 	}
 
 	// Get SLOT size
-	of_property_read_u32(pdev->dev.of_node, "slot_size",
+	of_property_read_u32(pdev->dev.of_node, "slot-size",
 			&g_slot_size);
 	if (g_slot_size == 0) {
-		gpueb_pr_debug("slot size not found\n");
+		gpueb_log_d(GPUEB_TAG, "slot size not found");
 		return false;
 	}
 
 	// Get mbox for timesync
-	of_property_read_u32(pdev->dev.of_node, "ts_mbox",
+	of_property_read_u32(pdev->dev.of_node, "ts-mbox",
 			&g_ts_mbox);
 	if (g_ts_mbox > gpueb_mboxdev.count) {
-		gpueb_pr_debug("ts_mbox(%d) > mbox_count(%d)\n",
+		gpueb_log_d(GPUEB_TAG, "ts-mbox(%d) > mbox-count(%d)",
 			g_ts_mbox, gpueb_mboxdev.count);
 		return false;
 	}
 
 	// Get send PIN num
 	cnt_elems = of_property_count_u32_elems(
-			pdev->dev.of_node, "send_table");
+			pdev->dev.of_node, "send-table");
 	if (cnt_elems <= 0) {
-		gpueb_pr_debug("send table not found\n");
+		gpueb_log_d(GPUEB_TAG, "send table not found");
 		return false;
 	}
 	gpueb_mboxdev.send_count = cnt_elems / send_item_num;
 
 	// Get recv PIN num
 	cnt_elems = of_property_count_u32_elems(
-			pdev->dev.of_node, "recv_table");
+			pdev->dev.of_node, "recv-table");
 	if (cnt_elems <= 0) {
-		gpueb_pr_debug("recv table not found\n");
+		gpueb_log_d(GPUEB_TAG, "recv table not found");
 		return false;
 	}
 	gpueb_mboxdev.recv_count = cnt_elems / recv_item_num;
 
 	// Get send PIN name
 	ret = of_property_read_string_array(pdev->dev.of_node,
-			"send_name_table",
+			"send-name-table",
 			gpueb_mbox_pin_send_name,
 			gpueb_mboxdev.send_count);
 	if (ret < 0) {
-		gpueb_pr_debug("Could not find send_name_table in dts\n");
+		gpueb_log_d(GPUEB_TAG, "Could not find send-name-table in dts");
 		return false;
 	}
 
 	// Check if #element in gpueb_mbox_pin_send_name is enough or not
 	pin_name_size = ARRAY_SIZE(gpueb_mbox_pin_send_name);
 	if (pin_name_size < gpueb_mboxdev.send_count) {
-		gpueb_pr_debug("gpueb_mbox_pin_send_name size(%d) smaller than send_count:%d\n",
+		gpueb_log_d(GPUEB_TAG, "gpueb_mbox_pin_send_name size(%d) smaller than send_count:%d",
 				pin_name_size, gpueb_mboxdev.send_count);
 		return false;
 	}
 
 	for (i = 0; i < gpueb_mboxdev.send_count; i++) {
-		gpueb_pr_debug("send_name_table[%d] = %s\n",
+		gpueb_log_d(GPUEB_TAG, "send-name-table[%d] = %s",
 				i, gpueb_mbox_pin_send_name[i]);
 	}
 
 	// Get recv PIN name
 	ret = of_property_read_string_array(pdev->dev.of_node,
-			"recv_name_table",
+			"recv-name-table",
 			gpueb_mbox_pin_recv_name,
 			gpueb_mboxdev.recv_count);
 	if (ret < 0) {
-		gpueb_pr_debug("Could not find recv_name_table in dts\n");
+		gpueb_log_d(GPUEB_TAG, "Could not find recv-name-table in dts");
 		return false;
 	}
 
 	// Check if #element in gpueb_mbox_pin_send_name is enough or not
 	pin_name_size = ARRAY_SIZE(gpueb_mbox_pin_recv_name);
 	if (pin_name_size < gpueb_mboxdev.recv_count) {
-		gpueb_pr_debug("gpueb_mbox_pin_recv_name size(%d) smaller than recv_count:%d\n",
+		gpueb_log_d(GPUEB_TAG, "gpueb_mbox_pin_recv_name size(%d) smaller than recv_count:%d",
 				pin_name_size, gpueb_mboxdev.recv_count);
 		return false;
 	}
 
 	for (i = 0; i < gpueb_mboxdev.recv_count; i++) {
-		gpueb_pr_debug("recv_name_table[%d] = %s\n",
+		gpueb_log_d(GPUEB_TAG, "recv-name-table[%d] = %s",
 				i, gpueb_mbox_pin_recv_name[i]);
 	}
 
@@ -167,31 +180,32 @@ static int gpueb_ipi_table_init(struct platform_device *pdev)
 	gpueb_mbox_pin_send = gpueb_mboxdev.pin_send_table;
 	for (i = 0; i < gpueb_mboxdev.send_count; i++) {
 		ret = of_property_read_u32_index(pdev->dev.of_node,
-				"send_table",
+				"send-table",
 				i * send_item_num,
 				&gpueb_mbox_pin_send[i].chan_id);
 		if (ret) {
-			gpueb_pr_debug("Cannot get ipi id (%d):%d\n", i, __LINE__);
+			gpueb_log_d(GPUEB_TAG, "Cannot get ipi id (%d):%d", i, __LINE__);
 			return false;
 		}
 		gpueb_mbox_pin_send[i].pin_index = gpueb_mbox_pin_send[i].chan_id;
 
 		ret = of_property_read_u32_index(pdev->dev.of_node,
-				"send_table",
+				"send-table",
 				i * send_item_num + 1,
 				&mbox_id);
 		if (ret) {
-			gpueb_pr_debug("Cannot get mbox id (%d):%d\n", i, __LINE__);
+			gpueb_log_d(GPUEB_TAG, "Cannot get mbox id (%d):%d", i, __LINE__);
 			return false;
 		}
-		// Because mbox and recv_opt is a bit-field
+		/* Because mbox is a bit-field */
 		gpueb_mbox_pin_send[i].mbox = mbox_id;
+
 		ret = of_property_read_u32_index(pdev->dev.of_node,
-				"send_table",
+				"send-table",
 				i * send_item_num + 2,
 				&gpueb_mbox_pin_send[i].msg_size);
 		if (ret) {
-			gpueb_pr_debug("Cannot get pin size (%d):%d\n", i, __LINE__);
+			gpueb_log_d(GPUEB_TAG, "Cannot get pin size (%d):%d", i, __LINE__);
 			return false;
 		}
 	}
@@ -204,44 +218,56 @@ static int gpueb_ipi_table_init(struct platform_device *pdev)
 	gpueb_mbox_pin_recv = gpueb_mboxdev.pin_recv_table;
 	for (i = 0; i < gpueb_mboxdev.recv_count; ++i) {
 		ret = of_property_read_u32_index(pdev->dev.of_node,
-				"recv_table",
+				"recv-table",
 				i * recv_item_num,
 				&gpueb_mbox_pin_recv[i].chan_id);
 		if (ret) {
-			gpueb_pr_debug("Cannot get ipi id (%d):%d\n", i, __LINE__);
+			gpueb_log_d(GPUEB_TAG, "Cannot get ipi id (%d):%d", i, __LINE__);
 			return false;
 		}
 		gpueb_mbox_pin_recv[i].pin_index = gpueb_mbox_pin_recv[i].chan_id;
 
 		ret = of_property_read_u32_index(pdev->dev.of_node,
-				"recv_table",
+				"recv-table",
 				i * recv_item_num + 1,
 				&mbox_id);
 		if (ret) {
-			gpueb_pr_debug("Cannot get mbox id (%d):%d\n", i, __LINE__);
+			gpueb_log_d(GPUEB_TAG, "Cannot get mbox id (%d):%d", i, __LINE__);
 			return false;
 		}
-
-		// Because mbox and recv_opt(0:receive ,1: response) is a bit-field
+		/* Because mbox is a bit-field */
 		gpueb_mbox_pin_recv[i].mbox = mbox_id;
+
 		ret = of_property_read_u32_index(pdev->dev.of_node,
-				"recv_table",
+				"recv-table",
 				i * recv_item_num + 2,
 				&gpueb_mbox_pin_recv[i].msg_size);
 		if (ret) {
-			gpueb_pr_debug("Cannot get pin size (%d):%d\n", i, __LINE__);
+			gpueb_log_d(GPUEB_TAG, "Cannot get pin size (%d):%d", i, __LINE__);
 			return false;
 		}
+
 		ret = of_property_read_u32_index(pdev->dev.of_node,
-				"recv_table",
+				"recv-table",
 				i * recv_item_num + 3,
 				&recv_opt);
 		if (ret) {
-			gpueb_pr_debug("Cannot get recv opt (%d):%d\n", i, __LINE__);
+			gpueb_log_d(GPUEB_TAG, "Cannot get recv opt (%d):%d", i, __LINE__);
 			return false;
 		}
-		/* because mbox and recv_opt is a bit-field */
+		/* because recv_opt(0:receive ,1: response) is a bit-field */
 		gpueb_mbox_pin_recv[i].recv_opt = recv_opt;
+
+		ret = of_property_read_u32_index(pdev->dev.of_node,
+				"recv-table",
+				i * recv_item_num + 4,
+				&cb_opt);
+		if (ret) {
+			gpueb_log_d(GPUEB_TAG, "Cannot get callback opt (%d):%d", i, __LINE__);
+			return false;
+		}
+		/* because cb_ctx_opt(0:isr context, 1:process context) is a bit-field */
+		gpueb_mbox_pin_recv[i].cb_ctx_opt = cb_opt;
 	}
 
 	return true;
@@ -267,14 +293,14 @@ void gpueb_mbox_setup_pin_table(unsigned int mbox)
 	}
 
 	if (last_ofs > g_mbox_size)
-		gpueb_pr_debug("mbox%d exceed the maximum size\n", mbox);
+		gpueb_log_d(GPUEB_TAG, "mbox%d exceed the maximum size", mbox);
 
 	return;
 }
 
 void gpueb_plat_ipi_timeout_cb(int ipi_id)
 {
-	gpueb_pr_debug("Error: possible error IPI %d\n", ipi_id);
+	gpueb_log_d(GPUEB_TAG, "Error: possible error IPI %d", ipi_id);
 
 	ipi_monitor_dump(&gpueb_ipidev);
 	//mtk_emidbg_dump();
@@ -287,24 +313,20 @@ int gpueb_ipi_init(struct platform_device *pdev)
 {
 	int i = 0;
 	int ret;
+	struct device *gpueb_dev = &pdev->dev;
+	struct resource *res = NULL;
 
 	ret = gpueb_ipi_table_init(pdev);
 	if (ret == 0)
 		return -ENODEV;
 
 	// Create mbox dev
-	gpueb_pr_debug("mbox probe start\n");
+	gpueb_log_d(GPUEB_TAG, "mbox probe start");
 	for (i = 0; i < gpueb_mboxdev.count; i++) {
 		gpueb_mbox_info[i].mbdev = &gpueb_mboxdev;
 		ret = mtk_mbox_probe(pdev, gpueb_mbox_info[i].mbdev, i);
 		if (ret < 0 || gpueb_mboxdev.info_table[i].irq_num < 0) {
-			gpueb_pr_debug("mbox%d probe fail, ret = %d\n", i, ret);
-			continue;
-		}
-
-		ret = enable_irq_wake(gpueb_mboxdev.info_table[i].irq_num);
-		if (ret < 0) {
-			gpueb_pr_debug("mbox%d enable irq fail, ret = %d\n", i, ret);
+			gpueb_log_d(GPUEB_TAG, "mbox%d probe fail, ret = %d", i, ret);
 			continue;
 		}
 		gpueb_mbox_setup_pin_table(i);
@@ -324,7 +346,7 @@ int gpueb_ipi_init(struct platform_device *pdev)
 			gpueb_mbox_info[i].mbdev->info_table[i].send_status_reg,
 			gpueb_mbox_info[i].mbdev->info_table[i].recv_status_reg);
 		if (ret) {
-			gpueb_pr_debug("mbox%d smem init fali, ret = %d\n", i, ret);
+			gpueb_log_d(GPUEB_TAG, "mbox%d smem init fali, ret = %d", i, ret);
 			return ret;
 		}
 	}
@@ -343,35 +365,40 @@ int gpueb_ipi_init(struct platform_device *pdev)
 			&gpueb_mboxdev,
 			gpueb_mboxdev.send_count);
 	if (ret != IPI_ACTION_DONE) {
-		gpueb_pr_debug("ipi devcie register fail!");
+		gpueb_log_d(GPUEB_TAG, "ipi devcie register fail!");
 		return ret;
 	}
-	gpueb_pr_debug("mbox probe done\n");
+	gpueb_log_d(GPUEB_TAG, "mbox probe done");
 
 #if IPI_TEST
-	/* Do IPI test with EB via every channel */
-	ret = gpueb_ipi_test(pdev);
-	if (ret != 0)
-		gpueb_pr_info("@%s: gpueb_ipi_test fail, ret = %d\n", __func__, ret);
-	gpueb_pr_info("@%s: gpueb_ipi_test pass, ret = %d\n", __func__, ret);
+	ret = gpueb_ipi_test_init();
+	if (ret) {
+		gpueb_log_i(GPUEB_TAG, "fail to init ipi register (%d)", ret);
+		WARN_ON(1);
+		return ret;
+	}
 #endif
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "mbox0_send");
+	if (unlikely(!res)) {
+		gpueb_log_i(GPUEB_TAG, "fail to get resource MBOX0_SEND");
+		return -1;
+	}
+	g_gpueb_mbox_ipi = devm_ioremap(gpueb_dev, res->start, resource_size(res));
+	if (unlikely(!g_gpueb_mbox_ipi)) {
+		gpueb_log_i(GPUEB_TAG, "fail to ioremap MBOX0_SEND: 0x%llx", res->start);
+		return -1;
+	}
 
 	return 0;
 }
 
 #if IPI_TEST
-int gpueb_ipi_test(struct platform_device *pdev)
+int gpueb_ipi_test_init(void)
 {
 	int ret = 0;
 	int ipi = 0;
 	unsigned int ipi_count = gpueb_mboxdev.send_count;
-	struct test_msg {
-		int msg;
-		int padding[10];
-	};
-	struct test_msg msg_tx[8] = {0};
-	struct test_msg msg_rx[8] = {0};
-	int test_result = 0;
 
 	/* Register IPI channel */
 	for (ipi = 0; ipi < ipi_count; ipi++) {
@@ -381,114 +408,62 @@ int gpueb_ipi_test(struct platform_device *pdev)
 				NULL,
 				(void *)&msg_rx[ipi]);
 		if (ret != IPI_ACTION_DONE) {
-			gpueb_pr_debug("%s: ipi:#%d register fail! ret = %d\n",
-					__func__, ipi, ret);
-			if (ret != IPI_DUPLEX)
-				return ret;
+			gpueb_log_d(GPUEB_TAG, "ipi:#%d register fail! ret = %d",
+					ipi, ret);
+			if (ret == IPI_DUPLEX) {
+				/* ipi already registered, unregister it and register again */
+				gpueb_log_d(GPUEB_TAG, "ipi:#%d register: IPI_DUPLEX",
+					ipi);
+				ret = mtk_ipi_unregister(&gpueb_ipidev, ipi);
+				if (ret != IPI_ACTION_DONE) {
+					gpueb_log_d(GPUEB_TAG, "ipi:#%d unregister fail! ret = %d",
+						ipi, ret);
+					break;
+				}
+				ret = mtk_ipi_register(&gpueb_ipidev, ipi, NULL, NULL,
+					(void *)&msg_rx[ipi]);
+				if (ret != IPI_ACTION_DONE) {
+					gpueb_log_d(GPUEB_TAG, "ipi:#%d register fail again! ret = %d",
+						ipi, ret);
+					break;
+				}
+			} else {
+				break;
+			}
 		}
 	}
+	return ret;
+}
 
-	/* IPI Test Round 1 */
-	for (ipi = 0; ipi < ipi_count; ipi++) {
-		if (ipi % 2 == 0) {
-			/* Test mtk_ipi_send_compl */
-			msg_tx[ipi].msg = (ipi + 1) * 10;
-			gpueb_pr_debug("%s: ipi:#%d mtk_ipi_send_compl data: %d\n",
-					__func__, ipi, msg_tx[ipi].msg);
-			ret = mtk_ipi_send_compl(
-				&gpueb_ipidev, // GPUEB's IPI device
-				ipi, // Send channel
-				0, // 0: wait, 1: polling
-				(void *)&msg_tx[ipi], // Send data
-				1, // 1 slot message = 1 * 4 = 4 bytes
-				IPI_TIMEOUT_MS); // Timeout value in milisecond
+int gpueb_ipi_send_compl_test(int ipi, int msg)
+{
+	int ret = 0;
 
-			if (ret != IPI_ACTION_DONE) {
-				gpueb_pr_info("%s: IPI fail ret=%d\n", __func__, ret);
-				return ret;
-			}
-			gpueb_pr_debug("%s: ipi:#%d ack data: %d\n",
-					__func__, ipi, msg_rx[ipi].msg);
-		} else {
-			/* Test mtk_ipi_send */
-			msg_tx[ipi].msg = ipi + 1;
-			gpueb_pr_debug("%s: ipi:#%d mtk_ipi_send data: %d\n",
-					__func__, ipi, msg_tx[ipi].msg);
-			ret = mtk_ipi_send(
-				&gpueb_ipidev, // GPUEB's IPI device
-				ipi, // Send channel
-				0, // 0: wait, 1: polling
-				(void *)&msg_tx[ipi], // Send data
-				1, // 1 slot message = 1 * 4 = 4 bytes
-				IPI_TIMEOUT_MS); // Timeout value in milisecond
+	/* Test mtk_ipi_send_compl */
+	msg_tx[ipi].msg = msg;
+	gpueb_log_d(GPUEB_TAG, "ipi:#%d mtk_ipi_send_compl data: %d",
+			ipi, msg_tx[ipi].msg);
+	ret = mtk_ipi_send_compl(
+		&gpueb_ipidev, // GPUEB's IPI device
+		ipi, // Send channel
+		0, // 0: wait, 1: polling
+		(void *)&msg_tx[ipi], // Send data
+		1, // 1 slot message = 1 * 4 = 4 bytes
+		IPI_TIMEOUT_MS); // Timeout value in milisecond
 
-			if (ret != IPI_ACTION_DONE) {
-				gpueb_pr_info("%s: IPI fail ret=%d\n", __func__, ret);
-				return ret;
-			}
-			/* Test mtk_ipi_send */
-			gpueb_pr_debug("%s: ipi:#%d mtk_ipi_recv data\n", __func__, ipi);
-			ret = mtk_ipi_recv(
-				&gpueb_ipidev, // GPUEB's IPI device
-				ipi);
-			if (ret != IPI_ACTION_DONE) {
-				gpueb_pr_info("%s: IPI mtk_ipi_recv fail ret=%d\n", __func__, ret);
-				return ret;
-			}
-			gpueb_pr_debug("%s: ipi:#%d recv data: %d\n",
-					__func__, ipi, msg_rx[ipi].msg);
-		}
-
-		test_result = (msg_rx[ipi].msg - msg_tx[ipi].msg != 1);
+	if (ret != IPI_ACTION_DONE) {
+		gpueb_log_i(GPUEB_TAG, "IPI fail ret=%d", ret);
+		return ret;
 	}
+	gpueb_log_d(GPUEB_TAG, "ipi:#%d ack data: %d",
+			ipi, msg_rx[ipi].msg);
 
-	/* IPI Test Round 2 */
-	for (ipi = 0; ipi < ipi_count; ipi++) {
-		if  (ipi % 2 == 0) {
-			/* Test mtk_ipi_send */
-			msg_tx[ipi].msg = ipi + 1;
-			gpueb_pr_debug("%s: ipi:#%d mtk_ipi_send data: %d\n",
-					__func__, ipi, msg_tx[ipi].msg);
-			ret = mtk_ipi_send(&gpueb_ipidev, ipi, 0,
-					(void *)&msg_tx[ipi], 1, IPI_TIMEOUT_MS);
-			if (ret != IPI_ACTION_DONE) {
-				gpueb_pr_info("%s: IPI fail ret=%d\n", __func__, ret);
-				return ret;
-			}
-			/* Test mtk_ipi_send */
-			gpueb_pr_debug("%s: ipi:#%d receiving data\n", __func__, ipi);
-			ret = mtk_ipi_recv(&gpueb_ipidev, ipi);
-			if (ret != IPI_ACTION_DONE) {
-				gpueb_pr_info("%s: IPI mtk_ipi_recv fail ret=%d\n", __func__, ret);
-				return ret;
-			}
-			gpueb_pr_debug("%s: ipi:#%d recv data: %d\n",
-					__func__, ipi, msg_rx[ipi].msg);
-		} else {
-			/* Test mtk_ipi_send_compl */
-			msg_tx[ipi].msg = (ipi + 1) * 10;
-			gpueb_pr_debug("%s: ipi:#%d mtk_ipi_send_compl data: %d\n",
-					__func__, ipi, msg_tx[ipi].msg);
-			ret = mtk_ipi_send_compl(
-				&gpueb_ipidev, // GPUEB's IPI device
-				ipi, // Send channel
-				0, // 0: wait, 1: polling
-				(void *)&msg_tx[ipi], // Send data
-				1, // 1 slot message = 1 * 4 = 4 bytes
-				IPI_TIMEOUT_MS); // Timeout value in milisecond
+	return msg_rx[ipi].msg;
+}
 
-			if (ret != IPI_ACTION_DONE) {
-				gpueb_pr_info("%s: IPI fail ret=%d\n", __func__, ret);
-				return ret;
-			}
-			gpueb_pr_debug("%s: ipi:#%d ack data: %d\n",
-					__func__, ipi, msg_rx[ipi].msg);
-		}
-
-		test_result = (msg_rx[ipi].msg - msg_tx[ipi].msg != 1);
-	}
-
-	return test_result;
+int gpueb_get_send_pin_count(void)
+{
+	return gpueb_mboxdev.send_count;
 }
 #endif
 
@@ -537,3 +512,70 @@ void *get_gpueb_ipidev(void)
 	return &gpueb_ipidev;
 }
 EXPORT_SYMBOL_GPL(get_gpueb_ipidev);
+
+int get_gpueb_slot_size(void)
+{
+	return g_slot_size;
+}
+EXPORT_SYMBOL_GPL(get_gpueb_slot_size);
+
+unsigned int gpueb_get_mbox1_irq(void)
+{
+	unsigned int val = 0;
+
+	if (g_gpueb_mbox_ipi) {
+		/* g_gpueb_mbox_ipi (0x13C62000) */
+		/* GPUEB to APMCU IRQ[1] SW INT Status (0x13C62088) */
+		val = readl(g_gpueb_mbox_ipi + 0x88);
+	} else
+		gpueb_log_i(GPUEB_TAG, "null g_gpueb_mbox_ipi");
+
+	return val;
+}
+EXPORT_SYMBOL_GPL(gpueb_get_mbox1_irq);
+
+void gpueb_clr_mbox1_irq(unsigned int val)
+{
+	if (g_gpueb_mbox_ipi) {
+		/* g_gpueb_mbox_ipi (0x13C62000) */
+		/* GPUEB to APMCU IRQ[1] SW INT Clear (0x13C62084) */
+		writel(val, (g_gpueb_mbox_ipi + 0x84));
+	} else
+		gpueb_log_i(GPUEB_TAG, "null g_gpueb_mbox_ipi");
+}
+EXPORT_SYMBOL_GPL(gpueb_clr_mbox1_irq);
+
+int mtk_ipi_send_compl_to_gpueb(int ipi_id, int opt, void *data, int len, unsigned long timeout)
+{
+	int ret;
+
+	gpueb_log_d(GHPM_TAG, "ENTRY, ipi_id=%d", ipi_id);
+
+	/* On mfg0 and gpueb */
+	ret = gpueb_ctrl(GHPM_ON, MFG1_OFF, SUSPEND_POWER_ON);
+	if (ret) {
+		gpueb_log_e(GHPM_TAG, "gpueb on fail, return value=%d\n", ret);
+		return ret;
+	}
+
+	gpueb_log_d(GHPM_TAG, "gpueb ctrl on finish and ready to mtk_ipi_send_compl");
+
+	ret = mtk_ipi_send_compl(get_gpueb_ipidev(), ipi_id, opt, data, len, timeout);
+	if (unlikely(ret != IPI_ACTION_DONE)) {
+		gpueb_log_e(GHPM_TAG, "[ABORT] fail to send IPI: ipi_id=%d ret=%d", ipi_id, ret);
+		return ret;
+	}
+	gpueb_log_d(GHPM_TAG, "mtk_ipi_send_compl success\n");
+
+	/* Off mfg0 and gpueb */
+	ret = gpueb_ctrl(GHPM_OFF, MFG1_OFF, SUSPEND_POWER_OFF);
+	if (ret) {
+		gpueb_log_e(GHPM_TAG, "gpueb off fail, return value=%d\n", ret);
+		return ret;
+	}
+
+	gpueb_log_d(GHPM_TAG, "Exit, ipi_id=%d\n", ipi_id);
+
+	return ret;
+}
+EXPORT_SYMBOL(mtk_ipi_send_compl_to_gpueb);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-//
-// Copyright (c) 2021 MediaTek Inc.
-// Author: Ren-Ting Wang <ren-ting.wang@mediatek.com>
+/*
+ * Copyright (c) 2022 MediaTek Inc.
+ * Author: Owen Chen <owen.chen@mediatek.com>
+ */
 
 #include <linux/io.h>
 #include <linux/module.h>
@@ -19,6 +20,7 @@
 #define EVT_LEN				40
 #define PWR_ID_SHIFT			0
 #define PWR_STA_SHIFT			8
+
 
 static DEFINE_SPINLOCK(trace_lock);
 static unsigned int pwr_event[EVT_LEN];
@@ -651,63 +653,6 @@ static void trace_power_event(unsigned int id, unsigned int pwr_sta)
 	spin_unlock_irqrestore(&trace_lock, flags);
 }
 
-static struct pd_sta pd_pwr_msk[] = {
-	{MT6895_POWER_DOMAIN_MD, PWR_STA, 0x00000001},
-	{MT6895_POWER_DOMAIN_CONN, PWR_STA, 0x00000002},
-	{MT6895_POWER_DOMAIN_UFS0_SHUTDOWN, PWR_STA, 0x00000010},
-	{MT6895_POWER_DOMAIN_AUDIO, PWR_STA, 0x00000020},
-	{MT6895_POWER_DOMAIN_ADSP_TOP_DORMANT, PWR_STA, 0x00000040},
-	{MT6895_POWER_DOMAIN_ADSP_INFRA, PWR_STA, 0x00000080},
-	{MT6895_POWER_DOMAIN_ISP_MAIN, PWR_STA, 0x00000200},
-	{MT6895_POWER_DOMAIN_ISP_DIP1, PWR_STA, 0x00000400},
-	{MT6895_POWER_DOMAIN_ISP_IPE, PWR_STA, 0x00000800},
-	{MT6895_POWER_DOMAIN_ISP_VCORE, PWR_STA, 0x00001000},
-	{MT6895_POWER_DOMAIN_VDE0, PWR_STA, 0x00002000},
-	{MT6895_POWER_DOMAIN_VDE1, PWR_STA, 0x00004000},
-	{MT6895_POWER_DOMAIN_VEN0, PWR_STA, 0x00008000},
-	{MT6895_POWER_DOMAIN_VEN1, PWR_STA, 0x00010000},
-	{MT6895_POWER_DOMAIN_CAM_MAIN, PWR_STA, 0x00020000},
-	{MT6895_POWER_DOMAIN_CAM_MRAW, PWR_STA, 0x00040000},
-	{MT6895_POWER_DOMAIN_CAM_SUBA, PWR_STA, 0x00080000},
-	{MT6895_POWER_DOMAIN_CAM_SUBB, PWR_STA, 0x00100000},
-	{MT6895_POWER_DOMAIN_CAM_SUBC, PWR_STA, 0x00200000},
-	{MT6895_POWER_DOMAIN_CAM_VCORE, PWR_STA, 0x00400000},
-	{MT6895_POWER_DOMAIN_MDP0, PWR_STA, 0x00800000},
-	{MT6895_POWER_DOMAIN_MDP1, PWR_STA, 0x01000000},
-	{MT6895_POWER_DOMAIN_DISP, PWR_STA, 0x02000000},
-	{MT6895_POWER_DOMAIN_DISP1, PWR_STA, 0x04000000},
-	{MT6895_POWER_DOMAIN_MM_INFRA, PWR_STA, 0x08000000},
-	{MT6895_POWER_DOMAIN_MM_PROC_DORMANT, PWR_STA, 0x10000000},
-	{MT6895_POWER_DOMAIN_DP_TX, PWR_STA, 0x20000000},
-	{MT6895_POWER_DOMAIN_MFG1, XPU_PWR_STA, 0x00000004},
-	{MT6895_POWER_DOMAIN_MFG2, XPU_PWR_STA, 0x00000008},
-	{MT6895_POWER_DOMAIN_MFG3, XPU_PWR_STA, 0x00000010},
-	{MT6895_POWER_DOMAIN_MFG4, XPU_PWR_STA, 0x00000020},
-	{MT6895_POWER_DOMAIN_MFG5, XPU_PWR_STA, 0x00000040},
-	{MT6895_POWER_DOMAIN_MFG6, XPU_PWR_STA, 0x00000080},
-	{MT6895_POWER_DOMAIN_MFG7, XPU_PWR_STA, 0x00000100},
-	{MT6895_POWER_DOMAIN_MFG8, XPU_PWR_STA, 0x00000200},
-	{MT6895_POWER_DOMAIN_MFG9, XPU_PWR_STA, 0x00000400},
-	{MT6895_POWER_DOMAIN_MFG10, XPU_PWR_STA, 0x00000800},
-	{MT6895_POWER_DOMAIN_MFG11, XPU_PWR_STA, 0x00001000},
-	{MT6895_POWER_DOMAIN_MFG12, XPU_PWR_STA, 0x00002000},
-	{MT6895_POWER_DOMAIN_APU, OTHER_STA, 0x00000200},
-};
-
-static struct pd_sta *get_pd_pwr_msk(int pd_id)
-{
-	int i;
-
-	if (pd_id == PD_NULL || pd_id > ARRAY_SIZE(pd_pwr_msk))
-		return NULL;
-
-	for (i = 0; i < ARRAY_SIZE(pd_pwr_msk); i++) {
-		if (pd_id == pd_pwr_msk[i].pd_id)
-			return &pd_pwr_msk[pd_id];
-	}
-
-	return NULL;
-}
 
 static int off_mtcmos_id[] = {
 	MT6895_POWER_DOMAIN_UFS0_SHUTDOWN,
@@ -795,20 +740,30 @@ static struct pdchk_ops pdchk_mt6895_ops = {
 	.is_in_pd_list = is_in_pd_list,
 	.debug_dump = debug_dump,
 	.log_dump = log_dump,
-	.get_pd_pwr_msk = get_pd_pwr_msk,
+	//.get_pd_pwr_msk = get_pd_pwr_msk,
 	.get_off_mtcmos_id = get_off_mtcmos_id,
 	.get_notice_mtcmos_id = get_notice_mtcmos_id,
 	.is_mtcmos_chk_bug_on = is_mtcmos_chk_bug_on,
 	.get_suspend_allow_id = get_suspend_allow_id,
 	.trace_power_event = trace_power_event,
+	//.pdchk_suspend_retry = pdchk_suspend_retry,
 };
 
 static int pd_chk_mt6895_probe(struct platform_device *pdev)
 {
+
 	pdchk_common_init(&pdchk_mt6895_ops);
 
 	return 0;
 }
+
+static const struct of_device_id of_match_pdchk_mt6895[] = {
+	{
+		.compatible = "mediatek,mt6895-pdchk",
+	}, {
+		/* sentinel */
+	}
+};
 
 static struct platform_driver pd_chk_mt6895_drv = {
 	.probe = pd_chk_mt6895_probe,
@@ -816,6 +771,7 @@ static struct platform_driver pd_chk_mt6895_drv = {
 		.name = "pd-chk-mt6895",
 		.owner = THIS_MODULE,
 		.pm = &pdchk_dev_pm_ops,
+		.of_match_table = of_match_pdchk_mt6895,
 	},
 };
 
@@ -825,12 +781,6 @@ static struct platform_driver pd_chk_mt6895_drv = {
 
 static int __init pd_chk_init(void)
 {
-	static struct platform_device *pd_chk_dev;
-
-	pd_chk_dev = platform_device_register_simple("pd-chk-mt6895", -1, NULL, 0);
-	if (IS_ERR(pd_chk_dev))
-		pr_warn("unable to register pd-chk device");
-
 	return platform_driver_register(&pd_chk_mt6895_drv);
 }
 

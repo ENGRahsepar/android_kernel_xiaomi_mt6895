@@ -188,6 +188,22 @@ static int mtk_ccu_mb_rx(struct mtk_ccu *ccu,
 		ccu->mb->queue[next].msg_id,
 		ccu->mb->queue[next].in_data_ptr);
 		ret = rear - front + 1;
+#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
+		LOG_DBG_IPI("fs[%d,%d,%d],sc[%d,%d,%d],cam[%d,%d,%d],senif[%d,%d,%d]\n",
+			ccu->bootcnt[0][0].counter, ccu->bootcnt[0][1].counter,
+			ccu->bootcnt[0][2].counter, ccu->bootcnt[1][0].counter,
+			ccu->bootcnt[1][1].counter, ccu->bootcnt[1][2].counter,
+			ccu->bootcnt[2][0].counter, ccu->bootcnt[2][1].counter,
+			ccu->bootcnt[2][2].counter, ccu->bootcnt[3][0].counter,
+			ccu->bootcnt[3][1].counter, ccu->bootcnt[3][2].counter);
+		LOG_DBG_IPI("img[%d,%d,%d],icmdq[%d,%d,%d],dvfs[%d,%d,%d],gce[%d,%d,%d]\n",
+			ccu->bootcnt[4][0].counter, ccu->bootcnt[4][1].counter,
+			ccu->bootcnt[4][2].counter, ccu->bootcnt[5][0].counter,
+			ccu->bootcnt[5][1].counter, ccu->bootcnt[5][2].counter,
+			ccu->bootcnt[6][0].counter, ccu->bootcnt[6][1].counter,
+			ccu->bootcnt[6][2].counter, ccu->bootcnt[7][0].counter,
+			ccu->bootcnt[7][1].counter, ccu->bootcnt[7][2].counter);
+#endif
 	} else
 		ret = 0;
 
@@ -202,6 +218,7 @@ irqreturn_t mtk_ccu_isr_handler(int irq, void *priv)
 	static struct mtk_ccu_msg msg;
 	struct mtk_ccu *ccu = (struct mtk_ccu *)priv;
 	mtk_ccu_ipc_handle_t handler;
+	void *handler_priv;
 #if defined(SECURE_CCU)
 	struct arm_smccc_res res;
 #endif
@@ -213,20 +230,34 @@ irqreturn_t mtk_ccu_isr_handler(int irq, void *priv)
 
 	if (!ccu->poweron) {
 		LOG_DBG_IPI("ccu->poweron false.\n");
+#ifdef REQUEST_IRQ_IN_INIT
+		if (spin_trylock(&ccu->ccu_irq_lock)) {
+			if (ccu->disirq) {
+				ccu->disirq = false;
+				spin_unlock(&ccu->ccu_irq_lock);
+				disable_irq_nosync(ccu->irq_num);
+			} else
+				spin_unlock(&ccu->ccu_irq_lock);
+		}
+#endif
 		spin_unlock(&ccu->ccu_poweron_lock);
 		goto ISR_EXIT;
 	}
 
 	/*clear interrupt status*/
 #if defined(SECURE_CCU)
+	if (ccu->ccu_version > CCU_VER_ISP71)
+		writel(1, ccu->ccu_base + MTK_CCU_INT_CLR_EXCH);
+	else {
 #ifdef CONFIG_ARM64
-	arm_smccc_smc(MTK_SIP_KERNEL_CCU_CONTROL, (u64) CCU_SMC_REQ_CLEAR_INT,
-			(u64)1, 0, 0, 0, 0, 0, &res);
+		arm_smccc_smc(MTK_SIP_KERNEL_CCU_CONTROL, (u64) CCU_SMC_REQ_CLEAR_INT,
+				(u64)1, 0, 0, 0, 0, 0, &res);
 #endif
 #ifdef CONFIG_ARM_PSCI
-	arm_smccc_smc(MTK_SIP_KERNEL_CCU_CONTROL, (u32) CCU_SMC_REQ_CLEAR_INT,
-			(u32)1, 0, 0, 0, 0, 0, &res);
+		arm_smccc_smc(MTK_SIP_KERNEL_CCU_CONTROL, (u32) CCU_SMC_REQ_CLEAR_INT,
+				(u32)1, 0, 0, 0, 0, 0, &res);
 #endif
+	}
 #else
 	writel(0xFF, ccu->ccu_base + MTK_CCU_INT_CLR);
 	// int_st = readl(ccu->ccu_base + MTK_CCU_INT_ST);
@@ -237,8 +268,14 @@ irqreturn_t mtk_ccu_isr_handler(int irq, void *priv)
 	while (1) {
 		mb_cnt = mtk_ccu_mb_rx(ccu, &msg);
 		if (mb_cnt == 0) {
-			if (ccu->disirq)
-				disable_irq_nosync(ccu->irq_num);
+			if (spin_trylock(&ccu->ccu_irq_lock)) {
+				if (ccu->disirq) {
+					ccu->disirq = false;
+					spin_unlock(&ccu->ccu_irq_lock);
+					disable_irq_nosync(ccu->irq_num);
+				} else
+					spin_unlock(&ccu->ccu_irq_lock);
+			}
 			goto ISR_EXIT;
 		}
 
@@ -247,11 +284,10 @@ irqreturn_t mtk_ccu_isr_handler(int irq, void *priv)
 
 		mutex_lock(&ccu->ipc_desc_lock);
 		handler = ccu->ipc_desc[msg.msg_id].handler;
+		handler_priv = ccu->ipc_desc[msg.msg_id].priv;
 		mutex_unlock(&ccu->ipc_desc_lock);
-		if (ccu->ipc_desc[msg.msg_id].handler != NULL) {
-			ccu->ipc_desc[msg.msg_id].handler(msg.in_data_ptr,
-			msg.inDataSize, ccu->ipc_desc[msg.msg_id].priv);
-		}
+		if (handler != NULL)
+			handler(msg.in_data_ptr, msg.inDataSize, handler_priv);
 	}
 
 ISR_EXIT:
@@ -263,11 +299,14 @@ void mtk_ccu_rproc_ipc_init(struct mtk_ccu *ccu)
 {
 	uint8_t *dmbase = (uint8_t *)ccu->dmem_base;
 	uint8_t *ctrlbase = (uint8_t *)ccu->ccu_base;
+	uint32_t trig_reg_offset;
 	struct shared_buf_map *sb_map_ptr =
 		(struct shared_buf_map *)(dmbase + MTK_CCU_SHARED_BUF_OFFSET);
 
+	trig_reg_offset = (ccu->ccu_version == CCU_VER_ISP7SP) ?
+		MTK_CCU_INT_TRG_ISP7SP : MTK_CCU_INT_TRG;
 	ccu->ccu_ipc.ccuIntTrigPtr =
-		(uint32_t *)(ctrlbase + MTK_CCU_INT_TRG);
+		(uint32_t *)(ctrlbase + trig_reg_offset);
 	ccu->ccu_ipc.ccuIpcPtr =
 		(struct ap2ccu_ipc *)(dmbase + sb_map_ptr->ipc_base_offset);
 	ccu->ccu_ipc.ipcDataPtr = dmbase + sb_map_ptr->ipc_data_base_offset;
@@ -277,6 +316,14 @@ void mtk_ccu_rproc_ipc_init(struct mtk_ccu *ccu)
 		ccu->ccu_ipc.ipcDataSize = MTK_CCU_IPC_IOBUF_CAPACITY;
 	ccu->ccu_ipc.is_initialized = true;
 	LOG_DBG_IPI("IPC max size %d bytes", ccu->ccu_ipc.ipcDataSize);
+}
+
+void mtk_ccu_rproc_ipc_uninit(struct mtk_ccu *ccu)
+{
+	if (!ccu)
+		return;
+
+	ccu->ccu_ipc.is_initialized = false;
 }
 
 int mtk_ccu_ipc_register(struct platform_device *pdev,
@@ -343,8 +390,9 @@ int mtk_ccu_rproc_ipc_send(struct platform_device *pdev,
 		return -EINVAL;
 	}
 
-	LOG_DBG_IPI("[%u] ft(%d), msgId(%d)\n",
-		(uint32_t)arch_timer_read_counter(), featureType, msgId);
+	if (featureType == MTK_CCU_FEATURE_SYSCTRL)
+		LOG_DBG_IPI("[%u] ft(%d), msgId(%d)\n",
+			(uint32_t)arch_timer_read_counter(), featureType, msgId);
 
 	if ((inDataSize) && (!inDataPtr)) {
 		dev_err(ccu->dev, "inDataPtr is NULL\n");

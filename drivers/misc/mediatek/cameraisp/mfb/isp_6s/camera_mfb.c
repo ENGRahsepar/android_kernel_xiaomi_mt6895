@@ -40,6 +40,7 @@
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
 #include "mtk-interconnect.h"
+#include <soc/mediatek/mmdvfs_v3.h>
 #endif
 
 #define USE_SW_TOKEN
@@ -86,6 +87,8 @@ struct MFB_CLK_STRUCT {
 	struct clk *CG_MFB_IMG_4;
 };
 struct MFB_CLK_STRUCT mfb_clk;
+static struct clk *img_mmdvfs_clk;
+
 #endif	/* !defined(CONFIG_MTK_LEGACY) && defined(CONFIG_COMMON_CLK)  */
 #endif
 
@@ -138,6 +141,7 @@ struct MFB_CLK_STRUCT mfb_clk;
 #define MFB_DBG_TASKLET             (0x00000020)
 
 
+
 /* ///////////////////////////////////////////////////////////////// */
 
 /******************************************************************************
@@ -153,6 +157,16 @@ struct MFB_CLK_STRUCT mfb_clk;
 			MSF_INT_ST)
 
 #define CMDQ_REG_MASK 0xffffffff
+
+
+static unsigned int g_platform_id;
+
+#define MFB_USE_POLLING
+#define IMGSYS_POLL_TIME_INFINI 0xFFFF
+#define MSSCMDQ_INT_STA (0x15812508)
+#define MSFCMDQ_INT_STA (0x158107c8)
+
+#define mt6858_mmdvfs
 
 static irqreturn_t ISP_Irq_MSS(signed int Irq, void *DeviceId);
 static irqreturn_t ISP_Irq_MSF(signed int Irq, void *DeviceId);
@@ -266,7 +280,7 @@ static u64 *speeds;
 
 static spinlock_t SpinLockMfbPmqos;
 static unsigned int qos_scen[4];
-static unsigned int qos_total;
+static unsigned long qos_total, qos_report;
 
 #define MFB_PORT_NUM 8
 static struct icc_path *path_mfb[MFB_PORT_NUM];
@@ -413,8 +427,9 @@ static struct SV_LOG_STR gSvLog[MFB_IRQ_TYPE_AMOUNT];
 			_cnt[ppb][logT]]);    \
 	avaLen = str_leng - 1 - gSvLog[irq]._cnt[ppb][logT];\
 	if (avaLen > 1) {\
-		snprintf((char *)(pDes), avaLen, fmt,\
-			##__VA_ARGS__);   \
+		if (snprintf((char *)(pDes), avaLen, fmt,\
+			##__VA_ARGS__) < 0) \
+			LOG_ERR("log snprintf fail"); \
 		if ('\0' != gSvLog[irq]._str[ppb][logT][str_leng - 1]) {\
 			LOG_ERR("log str over flow(%d)", irq);\
 		} \
@@ -479,7 +494,8 @@ static struct SV_LOG_STR gSvLog[MFB_IRQ_TYPE_AMOUNT];
 			ptr = pDes = (char *)&(\
 			     pSrc->_str[ppb][logT][pSrc->_cnt[ppb][logT]]);\
 			ptr2 = &(pSrc->_cnt[ppb][logT]);\
-			snprintf((char *)(pDes), avaLen, fmt, ##__VA_ARGS__);\
+			if (snprintf((char *)(pDes), avaLen, fmt, ##__VA_ARGS__) < 0) \
+				LOG_ERR("log snprintf fail"); \
 			while (*ptr++ != '\0') {\
 				(*ptr2)++;\
 			} \
@@ -731,75 +747,193 @@ void MFBQOS_Update(bool start, unsigned int scen, unsigned long bw)
 	int volt, ret, i;
 	unsigned long freq;
 	struct dev_pm_opp *opp;
+	unsigned int qos_port_temp = 0;
 
 	LOG_DBG("start: %d, MFB scen: %d, bw: %lu", start, scen, bw);
-	if (start) { /* start MFB, configure MMDVFS to highest CLK */
-		LOG_DBG("MFB total: %ld", qos_total);
-		spin_lock(&(SpinLockMfbPmqos));
-		if (bw != 0)
-			qos_scen[scen] = bw;
-		qos_total = qos_total + bw;
-		if (qos_total > 600000000) {
-			spin_unlock(&(SpinLockMfbPmqos));
-			freq = speeds[0];
-			opp = dev_pm_opp_find_freq_ceil(
-					MFB_devs[0].dev, &freq);
-			volt = dev_pm_opp_get_voltage(opp);
-			dev_pm_opp_put(opp);
-		} else if (qos_total > 300000000) {
-			spin_unlock(&(SpinLockMfbPmqos));
-			freq = speeds[1];
-			opp = dev_pm_opp_find_freq_ceil(
-					MFB_devs[0].dev, &freq);
-			volt = dev_pm_opp_get_voltage(opp);
-			dev_pm_opp_put(opp);
-		} else if (qos_total > 100000000) {
-			spin_unlock(&(SpinLockMfbPmqos));
-			freq = speeds[2];
-			opp = dev_pm_opp_find_freq_ceil(
-					MFB_devs[0].dev, &freq);
-			volt = dev_pm_opp_get_voltage(opp);
-			dev_pm_opp_put(opp);
-		} else {
-			spin_unlock(&(SpinLockMfbPmqos));
-			volt = 0;
+
+	if (g_platform_id == 0x6858) {
+		if (start) { /* start MFB, configure MMDVFS to highest CLK */
+			LOG_DBG("MFB total: %lu", qos_total);
+			spin_lock(&(SpinLockMfbPmqos));
+			if (bw != 0)
+				qos_scen[scen] = bw;
+			qos_total = qos_total + bw;
+			if (qos_total > 600000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[3];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 300000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[2];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 100000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[1];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else {
+				freq = speeds[0];
+				spin_unlock(&(SpinLockMfbPmqos));
+				volt = 0;
+			}
+		} else { /* finish MFB, config MMDVFS to lowest CLK */
+			LOG_DBG("MFB total: %ld", qos_total);
+			spin_lock(&(SpinLockMfbPmqos));
+			qos_total = qos_total - qos_scen[scen];
+			if (qos_total > 600000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[3];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 300000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[2];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 100000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[1];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else {
+				freq = speeds[0];
+				spin_unlock(&(SpinLockMfbPmqos));
+				volt = 0;
+			}
 		}
-	} else { /* finish MFB, config MMDVFS to lowest CLK */
-		LOG_DBG("MFB total: %ld", qos_total);
-		spin_lock(&(SpinLockMfbPmqos));
-		qos_total = qos_total - qos_scen[scen];
-		if (qos_total > 600000000) {
-			spin_unlock(&(SpinLockMfbPmqos));
-			freq = speeds[0];
-			opp = dev_pm_opp_find_freq_ceil(
-					MFB_devs[0].dev, &freq);
-			volt = dev_pm_opp_get_voltage(opp);
-			dev_pm_opp_put(opp);
-		} else if (qos_total > 300000000) {
-			spin_unlock(&(SpinLockMfbPmqos));
-			freq = speeds[1];
-			opp = dev_pm_opp_find_freq_ceil(
-					MFB_devs[0].dev, &freq);
-			volt = dev_pm_opp_get_voltage(opp);
-			dev_pm_opp_put(opp);
-		} else if (qos_total > 100000000) {
-			spin_unlock(&(SpinLockMfbPmqos));
-			freq = speeds[2];
-			opp = dev_pm_opp_find_freq_ceil(
-					MFB_devs[0].dev, &freq);
-			volt = dev_pm_opp_get_voltage(opp);
-			dev_pm_opp_put(opp);
-		} else {
-			spin_unlock(&(SpinLockMfbPmqos));
-			volt = 0;
+	} else {
+		if (start) { /* start MFB, configure MMDVFS to highest CLK */
+			LOG_DBG("MFB total: %lu", qos_total);
+			spin_lock(&(SpinLockMfbPmqos));
+			if (bw != 0)
+				qos_scen[scen] = bw;
+			qos_total = qos_total + bw;
+			if (qos_total > 600000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[0];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 300000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[1];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 100000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[2];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else {
+				freq = speeds[3];
+				spin_unlock(&(SpinLockMfbPmqos));
+				volt = 0;
+			}
+		} else { /* finish MFB, config MMDVFS to lowest CLK */
+			LOG_DBG("MFB total: %ld", qos_total);
+			spin_lock(&(SpinLockMfbPmqos));
+			qos_total = qos_total - qos_scen[scen];
+			if (qos_total > 600000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[0];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 300000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[1];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else if (qos_total > 100000000) {
+				spin_unlock(&(SpinLockMfbPmqos));
+				freq = speeds[2];
+				opp = dev_pm_opp_find_freq_ceil(
+						MFB_devs[0].dev, &freq);
+				volt = dev_pm_opp_get_voltage(opp);
+				dev_pm_opp_put(opp);
+			} else {
+				freq = speeds[3];
+				spin_unlock(&(SpinLockMfbPmqos));
+				volt = 0;
+			}
 		}
 	}
-	ret = regulator_set_voltage(regu, volt, INT_MAX);
+
+	if (g_platform_id == 0x6858) {
+		LOG_DBG("freq = %lu", freq);
+		ret = clk_set_rate(img_mmdvfs_clk, freq);
+	} else {
+		ret = regulator_set_voltage(regu, volt, INT_MAX);
+	}
+
 	if (ret)
 		LOG_ERR("PMQOS error ret = %d", ret);
 
-	for (i = 0; i < MFB_PORT_NUM; i++)
-		mtk_icc_set_bw(path_mfb[i], Bps_to_icc(qos_total), 0);
+	spin_lock(&SpinLockMfbPmqos);
+	if (qos_total > 2000000000)
+		qos_report = 2000000000;
+	else
+		qos_report = qos_total;
+	spin_unlock(&SpinLockMfbPmqos);
+
+	LOG_DBG("qos_report: %lu\n", qos_report);
+	for (i = 0; i < MFB_PORT_NUM; i++) {
+		switch (i) {
+		case 0:
+			qos_port_temp = qos_report * 15 / 100;
+			break;
+		case 1:
+			qos_port_temp = qos_report * 13 / 100;
+			break;
+		case 2:
+			qos_port_temp = qos_report * 14 / 100;
+			break;
+		case 3:
+			qos_port_temp = qos_report * 1 / 100;
+			break;
+		case 4:
+			qos_port_temp = qos_report * 11 / 100;
+			break;
+		case 5:
+			qos_port_temp = qos_report * 4 / 100;
+			break;
+		case 6:
+			qos_port_temp = qos_report * 29 / 100;
+			break;
+		case 7:
+			qos_port_temp = qos_report * 16 / 100;
+			break;
+		}
+		if (qos_report == 2000000000) {
+			qos_port_temp = qos_report; // temp to test
+			LOG_INF("qos for MFB capture !");
+		}
+		LOG_DBG("port num: %d, qos_port_temp: %d\n", i, qos_port_temp);
+		mtk_icc_set_bw(path_mfb[i], Bps_to_icc(qos_port_temp), 0);
+	}
+
 }
 #endif
 
@@ -843,7 +977,7 @@ static int mfb_get_dma_buf(struct gki_buf *gbf, int fd)
 	if (IS_ERR(gbf->attach))
 		goto err_attach;
 
-	gbf->sgt = dma_buf_map_attachment(gbf->attach, DMA_BIDIRECTIONAL);
+	gbf->sgt = dma_buf_map_attachment_unlocked(gbf->attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(gbf->sgt))
 		goto err_map;
 	LOG_DBG("QQ get_dma: dma_buf=%p, attach=%p, sgt=%p", gbf->dma_buf, gbf->attach, gbf->sgt);
@@ -860,7 +994,7 @@ err_attach:
 static void mfb_put_dma_buf(struct gki_buf *gbf)
 {
 	LOG_DBG("QX put_dma: dma_buf=%p, attach=%p, sgt=%p", gbf->dma_buf, gbf->attach, gbf->sgt);
-	dma_buf_unmap_attachment(gbf->attach, gbf->sgt, DMA_BIDIRECTIONAL);
+	dma_buf_unmap_attachment_unlocked(gbf->attach, gbf->sgt, DMA_BIDIRECTIONAL);
 	dma_buf_detach(gbf->dma_buf, gbf->attach);
 	dma_buf_put(gbf->dma_buf);
 }
@@ -922,7 +1056,15 @@ static void mss_pkt_tcmds(struct cmdq_pkt *handle,
 		cmdq_pkt_write(handle, NULL, (dma_addr_t)MFB_MSS_START_HW,
 				0x1, CMDQ_REG_MASK);
 		/* wfe */
+	if (g_platform_id == 0x6858) {
+		LOG_DBG("MFB_USE_POLLING");
+		cmdq_pkt_poll_timeout(handle, 0x1, SUBSYS_NO_SUPPORT,
+						MSSCMDQ_INT_STA, 0x1, IMGSYS_POLL_TIME_INFINI,
+						CMDQ_GPR_R08);
+	} else {
 		cmdq_pkt_wfe(handle, mss_done_event_id);
+	}
+
 		cmdq_pkt_write(handle, NULL, (dma_addr_t)MFB_MSS_INT_STA_HW,
 				0x1, CMDQ_REG_MASK);
 		LOG_DBG("MSS_CMDQ_ENABLE%d = 0x%x", t,
@@ -935,7 +1077,7 @@ static void mss_pkt_tcmds(struct cmdq_pkt *handle,
 					pMssConfig->MSSDMT_TDRI_BASE[t]);
 	}
 	LOG_DBG("%s: tpipe_used is %d", __func__, pMssConfig->tpipe_used);
-	LOG_INF("mss cmdq write done %d", pMssConfig->tpipe_used);
+	LOG_DBG("mss cmdq write done %d", pMssConfig->tpipe_used);
 #endif
 }
 
@@ -1038,7 +1180,14 @@ signed int CmdqMSSHW(struct frame *frame)
 #ifndef BYPASS_REG
 	cmdq_pkt_write(handle, NULL, (dma_addr_t)MFB_MSS_START_HW,
 			0x1, CMDQ_REG_MASK);
-	cmdq_pkt_wfe(handle, mss_done_event_id);
+	if (g_platform_id == 0x6858) {
+		LOG_DBG("MFB_USE_POLLING");
+		cmdq_pkt_poll_timeout(handle, 0x1, SUBSYS_NO_SUPPORT,
+						MSSCMDQ_INT_STA, 0x1, IMGSYS_POLL_TIME_INFINI,
+						CMDQ_GPR_R08);
+	} else {
+		cmdq_pkt_wfe(handle, mss_done_event_id);
+	}
 	/* non-blocking API, Please  use cmdqRecFlushAsync() */
 #endif
 #endif
@@ -1048,8 +1197,10 @@ signed int CmdqMSSHW(struct frame *frame)
 #ifdef MFB_PMQOS
 	MFBQOS_Update(1, 0, pMssConfig->qos);
 #endif
+	LOG_DBG("MSS after pkt flush");
 	cmdq_pkt_flush_threaded(handle, mss_norm_sirq, (void *)handle);
 #endif
+
 	return 0;
 }
 
@@ -1057,7 +1208,7 @@ signed int mss_enque_cb(struct frame *frames, void *req)
 {
 	unsigned int f, fcnt;
 	struct MFB_MSSRequest *_req;
-	struct MFB_MSSConfig *pcfg;
+	struct MFB_MSSConfig *pcfg __maybe_unused;
 
 	_req = (struct MFB_MSSRequest *) req;
 
@@ -1080,7 +1231,7 @@ signed int mss_deque_cb(struct frame *frames, void *req)
 {
 	unsigned int f, fcnt;
 	struct MFB_MSSRequest *_req;
-	struct MFB_MSSConfig *pcfg;
+	struct MFB_MSSConfig *pcfg __maybe_unused;
 
 	_req = (struct MFB_MSSRequest *) req;
 
@@ -1234,7 +1385,14 @@ static void msf_pkt_tcmds(struct cmdq_pkt *handle,
 		cmdq_pkt_write(handle, NULL, (dma_addr_t)MFB_MSF_START_HW,
 				0x1, CMDQ_REG_MASK);
 		/* wfe */
+	if (g_platform_id == 0x6858) {
+		LOG_DBG("MFB_USE_POLLING");
+		cmdq_pkt_poll_timeout(handle, 0x1, SUBSYS_NO_SUPPORT,
+						MSFCMDQ_INT_STA, 0x1, IMGSYS_POLL_TIME_INFINI,
+						CMDQ_GPR_R09);
+	} else {
 		cmdq_pkt_wfe(handle, msf_done_event_id);
+	}
 		cmdq_pkt_write(handle, NULL, (dma_addr_t)MFB_MSF_INT_STA_HW,
 				0x1, CMDQ_REG_MASK);
 		LOG_DBG("MSF_CMDQ_ENABLE%d = 0x%x", t,
@@ -1345,7 +1503,14 @@ signed int CmdqMSFHW(struct frame *frame)
 #ifndef BYPASS_REG
 	cmdq_pkt_write(handle, NULL, (dma_addr_t)MFB_MSF_START_HW,
 			0x1, CMDQ_REG_MASK);
-	cmdq_pkt_wfe(handle, msf_done_event_id);
+	if (g_platform_id == 0x6858) {
+		LOG_DBG("MFB_USE_POLLING");
+		cmdq_pkt_poll_timeout(handle, 0x1, SUBSYS_NO_SUPPORT,
+						MSFCMDQ_INT_STA, 0x1, IMGSYS_POLL_TIME_INFINI,
+						CMDQ_GPR_R09);
+	} else {
+		cmdq_pkt_wfe(handle, msf_done_event_id);
+	}
 
 	/* non-blocking API, Please  use cmdqRecFlushAsync() */
 #endif
@@ -1356,6 +1521,7 @@ signed int CmdqMSFHW(struct frame *frame)
 #ifdef MFB_PMQOS
 	MFBQOS_Update(1, 2, pMsfConfig->qos);
 #endif
+	LOG_DBG("MSF after pkt flush");
 	cmdq_pkt_flush_threaded(handle, msf_norm_sirq, (void *)handle);
 #endif
 	return 0;
@@ -1365,7 +1531,7 @@ signed int msf_enque_cb(struct frame *frames, void *req)
 {
 	unsigned int f, fcnt;
 	struct MFB_MSFRequest *_req;
-	struct MFB_MSFConfig *pcfg;
+	struct MFB_MSFConfig *pcfg __maybe_unused;
 
 	_req = (struct MFB_MSFRequest *) req;
 
@@ -1386,7 +1552,7 @@ signed int msf_deque_cb(struct frame *frames, void *req)
 {
 	unsigned int f, fcnt;
 	struct MFB_MSFRequest *_req;
-	struct MFB_MSFConfig *pcfg;
+	struct MFB_MSFConfig *pcfg __maybe_unused;
 
 	_req = (struct MFB_MSFRequest *) req;
 
@@ -1655,35 +1821,53 @@ static inline void MFB_Prepare_Enable_ccf_clock(void)
 	 * CG_SCP_SYS_DIS-> CG_MM_SMI_COMMON -> CG_SCP_SYS_ISP -> MFB clk
 	 */
 	pm_runtime_get_sync(MFB_devs[0].dev);
-	ret = mtk_smi_larb_get(MFB_devs[0].larb);
-	if (MFB_devs[0].larb_b != NULL)
-		ret = mtk_smi_larb_get(MFB_devs[0].larb_b);
-	if (ret)
-		LOG_ERR("mtk_smi_larb_get error\n");
-	//smi_bus_prepare_enable(SMI_LARB11, MFB_DEV_NAME);
-	ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_0);
-	if (ret)
-		LOG_ERR("cannot prepare and enable CG_MFB_IMG_0 clock\n");
+	LOG_INF("MFB_Prepare_Enable_ccf_clock!!");
 
-	ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_1);
-	if (ret)
-		LOG_ERR("cannot prepare and enable CG_MFB_IMG_1 clock\n");
+	if (g_platform_id == 0x6858) {
+		ret = mtk_mmdvfs_enable_vcp(true, VCP_PWR_USR_IMG);
+		LOG_INF("vcp enable! ret = %d", ret);
+	}
 
-	ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_2);
-	if (ret)
-		LOG_ERR("cannot prepare and enable CG_MFB_IMG_2 clock\n");
+	/*	ret = mtk_smi_larb_get(MFB_devs[0].larb);
+	 *	if (MFB_devs[0].larb_b != NULL)
+	 *		ret = mtk_smi_larb_get(MFB_devs[0].larb_b);
+	 *	if (ret)
+	 *		LOG_ERR("mtk_smi_larb_get error\n");
+	 */
+/*smi_bus_prepare_enable(SMI_LARB11, MFB_DEV_NAME);*/
+	if(mfb_clk.CG_MFB_IMG_0 != NULL) {
+		ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_0);
+		if (ret)
+			LOG_ERR("cannot prepare and enable CG_MFB_IMG_0 clock\n");
+	}
 
-	if (mfb_clk.CG_MFB_IMG_3 == NULL)
-		return;
-	ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_3);
-	if (ret)
-		LOG_ERR("cannot prepare and enable CG_MFB_IMG_3 clock\n");
+	if(mfb_clk.CG_MFB_IMG_1 != NULL) {
+		ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_1);
+		if (ret)
+			LOG_ERR("cannot prepare and enable CG_MFB_IMG_1 clock\n");
+	}
 
-	if (mfb_clk.CG_MFB_IMG_4 == NULL)
-		return;
-	ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_4);
-	if (ret)
-		LOG_ERR("cannot prepare and enable CG_MFB_IMG_4 clock\n");
+	if(mfb_clk.CG_MFB_IMG_2 != NULL) {
+		ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_2);
+		if (ret)
+			LOG_ERR("cannot prepare and enable CG_MFB_IMG_2 clock\n");
+	}
+
+	if(mfb_clk.CG_MFB_IMG_3 != NULL) {
+		ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_3);
+		if (ret)
+			LOG_ERR("cannot prepare and enable CG_MFB_IMG_3 clock\n");
+	}
+
+	if(mfb_clk.CG_MFB_IMG_4 != NULL) {
+		ret = clk_prepare_enable(mfb_clk.CG_MFB_IMG_4);
+		if (ret)
+			LOG_ERR("cannot prepare and enable CG_MFB_IMG_4 clock\n");
+	}
+
+/*cmdq enable*/
+	cmdq_mbox_enable(mss_clt->chan);
+	cmdq_mbox_enable(msf_clt->chan);
 }
 
 static inline void MFB_Disable_Unprepare_ccf_clock(void)
@@ -1691,6 +1875,12 @@ static inline void MFB_Disable_Unprepare_ccf_clock(void)
 	/* must keep this clk close order:
 	 * MFB clk -> CG_SCP_SYS_ISP -> CG_MM_SMI_COMMON -> CG_SCP_SYS_DIS
 	 */
+	int ret;
+
+	// cmdq disable
+	cmdq_mbox_disable(msf_clt->chan);
+	cmdq_mbox_disable(mss_clt->chan);
+
 	if (mfb_clk.CG_MFB_IMG_4 != NULL)
 		clk_disable_unprepare(mfb_clk.CG_MFB_IMG_4);
 	if (mfb_clk.CG_MFB_IMG_3 != NULL)
@@ -1699,9 +1889,16 @@ static inline void MFB_Disable_Unprepare_ccf_clock(void)
 	clk_disable_unprepare(mfb_clk.CG_MFB_IMG_1);
 	clk_disable_unprepare(mfb_clk.CG_MFB_IMG_0);
 	/*smi_bus_disable_unprepare(SMI_LARB11, MFB_DEV_NAME);*/
+/*
 	if (MFB_devs[0].larb_b != NULL)
 		mtk_smi_larb_put(MFB_devs[0].larb_b);
 	mtk_smi_larb_put(MFB_devs[0].larb);
+*/
+	if (g_platform_id == 0x6858) {
+		ret = mtk_mmdvfs_enable_vcp(false, VCP_PWR_USR_IMG);
+		LOG_INF("vcp disable! ret = %d", ret);
+	}
+
 	pm_runtime_put_sync(MFB_devs[0].dev);
 }
 #endif
@@ -3082,6 +3279,9 @@ static long MFB_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				goto EXIT;
 			}
 
+			/* Protect the Multi Process */
+			mutex_lock(&gMfbMsfMutex);
+
 			if (copy_from_user(
 				g_MsfEnqueReq_Struct.MsfFrameConfig,
 				(void *)mfb_MsfReq.m_pMsfConfig,
@@ -3094,9 +3294,6 @@ static long MFB_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			}
 			msf_get_reqs(mfb_MsfReq.exec, &reqs);
 			pUserInfo->reqs = reqs;
-
-			/* Protect the Multi Process */
-			mutex_lock(&gMfbMsfMutex);
 
 			spin_lock_irqsave(
 				&(MFBInfo.SpinLockIrq[MFB_IRQ_TYPE_INT_MSF_ST]),
@@ -3290,159 +3487,199 @@ EXIT:
  *
  ******************************************************************************/
 static int compat_get_MFB_read_register_data(
-	struct compat_MFB_REG_IO_STRUCT __user *data32,
-	struct MFB_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct MFB_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err;
+	long ret = -1;
+	struct compat_MFB_REG_IO_STRUCT data32 = {0};
 
-	err = get_user(uptr, &data32->pData);
-	err |= put_user(compat_ptr(uptr), &data->pData);
-	err |= get_user(count, &data32->Count);
-	err |= put_user(count, &data->Count);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_MFB_REG_IO_STRUCT));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->pData = compat_ptr(data32.pData);
+	data->Count = data32.Count;
+
+	return ret;
 }
 
 static int compat_put_MFB_read_register_data(
-	struct compat_MFB_REG_IO_STRUCT __user *data32,
-	struct MFB_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct MFB_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->pData); */
-	/* err |= put_user(uptr, &data32->pData); */
-	err |= get_user(count, &data->Count);
-	err |= put_user(count, &data32->Count);
-	return err;
+	long ret = -1;
+	struct compat_MFB_REG_IO_STRUCT data32 = {0};
+
+	data32.Count = (compat_uint_t)(data->Count);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_MFB_REG_IO_STRUCT)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
 
 static int compat_get_MFB_mss_enque_req_data(
-	struct compat_MFB_MSSRequest __user *data32,
-	struct MFB_MSSRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSSRequest *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret = -1;
+	struct compat_MFB_MSSRequest data32 = {0};
 
-	err = get_user(uptr, &data32->m_pMssConfig);
-	err |= put_user(compat_ptr(uptr), &data->m_pMssConfig);
-	err |= get_user(count, &data32->m_ReqNum);
-	err |= put_user(count, &data->m_ReqNum);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_MFB_MSSRequest));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->m_pMssConfig = compat_ptr(data32.m_pMssConfig);
+	data->m_ReqNum = data32.m_ReqNum;
+
+	return ret;
 }
 
 
 static int compat_put_MFB_mss_enque_req_data(
-	struct compat_MFB_MSSRequest __user *data32,
-	struct MFB_MSSRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSSRequest *data)
 {
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pMssConfig); */
-	/* err |= put_user(uptr, &data32->m_pMssConfig); */
-	err |= get_user(count, &data->m_ReqNum);
-	err |= put_user(count, &data32->m_ReqNum);
-	return err;
+	long ret = -1;
+	struct compat_MFB_MSSRequest data32 = {0};
+
+	data32.m_ReqNum = (compat_uint_t)(data->m_ReqNum);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_MFB_MSSRequest)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
 
 
 static int compat_get_MFB_mss_deque_req_data(
-	struct compat_MFB_MSSRequest __user *data32,
-	struct MFB_MSSRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSSRequest *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret = -1;
+	struct compat_MFB_MSSRequest data32 = {0};
 
-	err = get_user(uptr, &data32->m_pMssConfig);
-	err |= put_user(compat_ptr(uptr), &data->m_pMssConfig);
-	err |= get_user(count, &data32->m_ReqNum);
-	err |= put_user(count, &data->m_ReqNum);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_MFB_MSSRequest));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->m_pMssConfig = compat_ptr(data32.m_pMssConfig);
+	data->m_ReqNum = data32.m_ReqNum;
+
+	return ret;
 }
 
 
 static int compat_put_MFB_mss_deque_req_data(
-	struct compat_MFB_MSSRequest __user *data32,
-	struct MFB_MSSRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSSRequest *data)
 {
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pMssConfig); */
-	/* err |= put_user(uptr, &data32->m_pMssConfig); */
-	err |= get_user(count, &data->m_ReqNum);
-	err |= put_user(count, &data32->m_ReqNum);
-	return err;
+	long ret = -1;
+	struct compat_MFB_MSSRequest data32 = {0};
+
+	data32.m_ReqNum = (compat_uint_t)(data->m_ReqNum);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_MFB_MSSRequest)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
 
 static int compat_get_MFB_msf_enque_req_data(
-	struct compat_MFB_MSFRequest __user *data32,
-	struct MFB_MSFRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSFRequest *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret = -1;
+	struct compat_MFB_MSFRequest data32 = {0};
 
-	err = get_user(uptr, &data32->m_pMsfConfig);
-	err |= put_user(compat_ptr(uptr), &data->m_pMsfConfig);
-	err |= get_user(count, &data32->m_ReqNum);
-	err |= put_user(count, &data->m_ReqNum);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_MFB_MSFRequest));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->m_pMsfConfig = compat_ptr(data32.m_pMsfConfig);
+	data->m_ReqNum = data32.m_ReqNum;
+
+	return ret;
 }
 
 
 static int compat_put_MFB_msf_enque_req_data(
-	struct compat_MFB_MSFRequest __user *data32,
-	struct MFB_MSFRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSFRequest *data)
 {
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pMsfConfig); */
-	/* err |= put_user(uptr, &data32->m_pMsfConfig); */
-	err |= get_user(count, &data->m_ReqNum);
-	err |= put_user(count, &data32->m_ReqNum);
-	return err;
+	long ret = -1;
+	struct compat_MFB_MSFRequest data32 = {0};
+
+	data32.m_ReqNum = (compat_uint_t)(data->m_ReqNum);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_MFB_MSFRequest)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
 
 
 static int compat_get_MFB_msf_deque_req_data(
-	struct compat_MFB_MSFRequest __user *data32,
-	struct MFB_MSFRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSFRequest *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret = -1;
+	struct compat_MFB_MSFRequest data32 = {0};
 
-	err = get_user(uptr, &data32->m_pMsfConfig);
-	err |= put_user(compat_ptr(uptr), &data->m_pMsfConfig);
-	err |= get_user(count, &data32->m_ReqNum);
-	err |= put_user(count, &data->m_ReqNum);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+		(unsigned long)sizeof(struct compat_MFB_MSFRequest));
+
+	if (ret != 0L) {
+		LOG_INF("Copy data from user failed!\n");
+		return ret;
+	}
+
+	data->m_pMsfConfig = compat_ptr(data32.m_pMsfConfig);
+	data->m_ReqNum = data32.m_ReqNum;
+
+	return ret;
 }
 
 
 static int compat_put_MFB_msf_deque_req_data(
-	struct compat_MFB_MSFRequest __user *data32,
-	struct MFB_MSFRequest __user *data)
+	unsigned long arg,
+	struct MFB_MSFRequest *data)
 {
-	compat_uint_t count;
-	/*compat_uptr_t uptr;*/
-	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pMsfConfig); */
-	/* err |= put_user(uptr, &data32->m_pMsfConfig); */
-	err |= get_user(count, &data->m_ReqNum);
-	err |= put_user(count, &data32->m_ReqNum);
-	return err;
+	long ret = -1;
+	struct compat_MFB_MSFRequest data32 = {0};
+
+	data32.m_ReqNum = (compat_uint_t)(data->m_ReqNum);
+
+	if (copy_to_user(compat_ptr(arg), &data32,
+			sizeof(struct compat_MFB_MSFRequest)) != 0) {
+		LOG_NOTICE("copy_to_user failed");
+		ret = -EFAULT;
+	}
+	return ret;
 }
 
 static long MFB_ioctl_compat(struct file *filp,
@@ -3458,16 +3695,10 @@ static long MFB_ioctl_compat(struct file *filp,
 	switch (cmd) {
 	case COMPAT_MFB_MSS_READ_REGISTER:
 		{
-			struct compat_MFB_REG_IO_STRUCT __user *data32;
-			struct MFB_REG_IO_STRUCT __user *data;
+			struct MFB_REG_IO_STRUCT data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_read_register_data(data32, data);
+			err = compat_get_MFB_read_register_data(arg, &data);
 			if (err) {
 				LOG_INF(
 					"compat_get_MFB_MSS_read_register_data error!!!\n");
@@ -3475,8 +3706,8 @@ static long MFB_ioctl_compat(struct file *filp,
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp,
-				MFB_MSS_READ_REGISTER, (unsigned long)data);
-			err = compat_put_MFB_read_register_data(data32, data);
+				MFB_MSS_READ_REGISTER, (unsigned long)&data);
+			err = compat_put_MFB_read_register_data(arg, &data);
 			if (err) {
 				LOG_INF(
 					"compat_put_MFB_MSS_read_register_data error!!!\n");
@@ -3486,16 +3717,10 @@ static long MFB_ioctl_compat(struct file *filp,
 		}
 	case COMPAT_MFB_MSF_READ_REGISTER:
 		{
-			struct compat_MFB_REG_IO_STRUCT __user *data32;
-			struct MFB_REG_IO_STRUCT __user *data;
+			struct MFB_REG_IO_STRUCT data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_read_register_data(data32, data);
+			err = compat_get_MFB_read_register_data(arg, &data);
 			if (err) {
 				LOG_INF(
 					"compat_get_MFB_read_register_data error!!!\n");
@@ -3503,8 +3728,8 @@ static long MFB_ioctl_compat(struct file *filp,
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp,
-				MFB_MSF_READ_REGISTER, (unsigned long)data);
-			err = compat_put_MFB_read_register_data(data32, data);
+				MFB_MSF_READ_REGISTER, (unsigned long)&data);
+			err = compat_put_MFB_read_register_data(arg, &data);
 			if (err) {
 				LOG_INF(
 					"compat_put_MFB_read_register_data error!!!\n");
@@ -3514,16 +3739,10 @@ static long MFB_ioctl_compat(struct file *filp,
 		}
 	case COMPAT_MFB_MSS_WRITE_REGISTER:
 		{
-			struct compat_MFB_REG_IO_STRUCT __user *data32;
-			struct MFB_REG_IO_STRUCT __user *data;
+			struct MFB_REG_IO_STRUCT data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_read_register_data(data32, data);
+			err = compat_get_MFB_read_register_data(arg, &data);
 			if (err) {
 				LOG_INF(
 				"COMPAT_MFB_MSS_WRITE_REGISTER error!!!\n");
@@ -3531,21 +3750,15 @@ static long MFB_ioctl_compat(struct file *filp,
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp,
-				MFB_MSS_WRITE_REGISTER, (unsigned long)data);
+				MFB_MSS_WRITE_REGISTER, (unsigned long)&data);
 			return ret;
 		}
 	case COMPAT_MFB_MSF_WRITE_REGISTER:
 		{
-			struct compat_MFB_REG_IO_STRUCT __user *data32;
-			struct MFB_REG_IO_STRUCT __user *data;
+			struct MFB_REG_IO_STRUCT data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_read_register_data(data32, data);
+			err = compat_get_MFB_read_register_data(arg, &data);
 			if (err) {
 				LOG_INF(
 				"COMPAT_MFB_MSF_WRITE_REGISTER error!!!\n");
@@ -3553,29 +3766,23 @@ static long MFB_ioctl_compat(struct file *filp,
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp,
-				MFB_MSF_WRITE_REGISTER, (unsigned long)data);
+				MFB_MSF_WRITE_REGISTER, (unsigned long)&data);
 			return ret;
 		}
 	case COMPAT_MFB_MSS_ENQUE_REQ:
 		{
-			struct compat_MFB_MSSRequest __user *data32;
-			struct MFB_MSSRequest __user *data;
+			struct MFB_MSSRequest data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_mss_enque_req_data(data32, data);
+			err = compat_get_MFB_mss_enque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSS_ENQUE_REQ error!!!\n");
 				return err;
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp, MFB_MSS_ENQUE_REQ,
-						       (unsigned long)data);
-			err = compat_put_MFB_mss_enque_req_data(data32, data);
+						       (unsigned long)&data);
+			err = compat_put_MFB_mss_enque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSS_ENQUE_REQ error!!!\n");
 				return err;
@@ -3584,24 +3791,18 @@ static long MFB_ioctl_compat(struct file *filp,
 		}
 	case COMPAT_MFB_MSS_DEQUE_REQ:
 		{
-			struct compat_MFB_MSSRequest __user *data32;
-			struct MFB_MSSRequest __user *data;
+			struct MFB_MSSRequest data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_mss_deque_req_data(data32, data);
+			err = compat_get_MFB_mss_deque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSS_DEQUE_REQ error!!!\n");
 				return err;
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp, MFB_MSS_DEQUE_REQ,
-						       (unsigned long)data);
-			err = compat_put_MFB_mss_deque_req_data(data32, data);
+						       (unsigned long)&data);
+			err = compat_put_MFB_mss_deque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSS_DEQUE_REQ error!!!\n");
 				return err;
@@ -3611,24 +3812,18 @@ static long MFB_ioctl_compat(struct file *filp,
 
 	case COMPAT_MFB_MSF_ENQUE_REQ:
 		{
-			struct compat_MFB_MSFRequest __user *data32;
-			struct MFB_MSFRequest __user *data;
+			struct MFB_MSFRequest data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_msf_enque_req_data(data32, data);
+			err = compat_get_MFB_msf_enque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSF_ENQUE_REQ error!!!\n");
 				return err;
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp, MFB_MSF_ENQUE_REQ,
-						       (unsigned long)data);
-			err = compat_put_MFB_msf_enque_req_data(data32, data);
+						       (unsigned long)&data);
+			err = compat_put_MFB_msf_enque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSF_ENQUE_REQ error!!!\n");
 				return err;
@@ -3637,24 +3832,18 @@ static long MFB_ioctl_compat(struct file *filp,
 		}
 	case COMPAT_MFB_MSF_DEQUE_REQ:
 		{
-			struct compat_MFB_MSFRequest __user *data32;
-			struct MFB_MSFRequest __user *data;
+			struct MFB_MSFRequest data;
 			int err;
 
-			data32 = compat_ptr(arg);
-			data = compat_alloc_user_space(sizeof(*data));
-			if (data == NULL)
-				return -EFAULT;
-
-			err = compat_get_MFB_msf_deque_req_data(data32, data);
+			err = compat_get_MFB_msf_deque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSF_DEQUE_REQ error!!!\n");
 				return err;
 			}
 			ret =
 			    filp->f_op->unlocked_ioctl(filp, MFB_MSF_DEQUE_REQ,
-						       (unsigned long)data);
-			err = compat_put_MFB_msf_deque_req_data(data32, data);
+						       (unsigned long)&data);
+			err = compat_put_MFB_msf_deque_req_data(arg, &data);
 			if (err) {
 				LOG_INF("COMPAT_MFB_MSF_DEQUE_REQ error!!!\n");
 				return err;
@@ -3760,6 +3949,7 @@ static signed int MFB_open(struct inode *pInode, struct file *pFile)
 
 #ifdef MFB_PMQOS
 		qos_total = 0;
+		qos_report = 0;
 		for (i = 0; i < 4; i++)
 			qos_scen[i] = 0;
 #endif
@@ -3931,6 +4121,63 @@ EXIT:
 	return Ret;
 }
 
+static void MFB_add_device_link(struct platform_device *pDev)
+{
+	char mtk_larb_str[32];
+	int i = 0, mtk_larb = 0, mtk_larbs = 0, larb_num = 0;
+	unsigned int larb_id = 0;
+	struct device_node *larb_node;
+	struct device_link *link;
+	struct platform_device *larb_pdev;
+
+	mtk_larb = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larb", NULL);
+	mtk_larbs = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larbs", NULL);
+
+	if (mtk_larb > mtk_larbs) {
+		larb_num = mtk_larb;
+		strncpy(mtk_larb_str, "mediatek,larb", 14);
+	} else {
+		larb_num = mtk_larbs;
+		strncpy(mtk_larb_str, "mediatek,larbs", 15);
+	}
+
+	LOG_INF("larb_num: %d; (%d, %d)\n", larb_num, mtk_larb, mtk_larbs);
+
+	if (larb_num <= 0) {
+		LOG_INF("%s: find no larb", pDev->dev.of_node->name);
+		return;
+	}
+
+	for (i = 0; i < larb_num; i++) {
+		larb_node = of_parse_phandle(pDev->dev.of_node, mtk_larb_str, i);
+		if (!larb_node) {
+			LOG_INF("%s: [%d]: failed to get larb from %s\n",
+				pDev->dev.of_node->name, i, mtk_larb_str);
+			continue;
+		}
+		larb_pdev = of_find_device_by_node(larb_node);
+		if (WARN_ON(!larb_pdev)) {
+			of_node_put(larb_node);
+			LOG_INF("%s: failed to get larb pdev\n", pDev->dev.of_node->name);
+			continue;
+		}
+
+		if (of_property_read_u32(larb_node, "mediatek,larb-id", &larb_id))
+			LOG_INF("Error: get larb id from DTS fail!!\n");
+		else
+			LOG_INF("%s gets larb_id=%d\n",
+				pDev->dev.of_node->name, larb_id);
+
+		of_node_put(larb_node);
+
+		link = device_link_add(&pDev->dev, &larb_pdev->dev,
+				DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+		if (!link)
+			LOG_INF("%s: [%d]: unable to link smi larb %d\n",
+				pDev->dev.of_node->name, i, larb_id);
+	}
+}
+
 /******************************************************************************
  *
  ******************************************************************************/
@@ -4064,6 +4311,8 @@ static signed int MFB_probe(struct platform_device *pDev)
 		LOG_INF("msf ba 0x%08X\n",msf_base);
 	}
 
+MFB_add_device_link(pDev);
+
 #ifdef CMDQ_COMMON
 	/*cmdq*/
 	MFB_cmdq_dev = &pDev->dev;
@@ -4109,6 +4358,9 @@ static signed int MFB_probe(struct platform_device *pDev)
 				"MFB_CG_IMG_3");
 		mfb_clk.CG_MFB_IMG_4 = devm_clk_get(&pDev->dev,
 				"MFB_CG_IMG_4");
+		img_mmdvfs_clk = devm_clk_get(&pDev->dev,
+				"CLK_MMDVFS_IMG");
+
 
 		if (IS_ERR(mfb_clk.CG_MFB_IMG_0))
 			LOG_ERR("cannot get CG_MFB_IMG_0 clock\n");
@@ -4117,12 +4369,16 @@ static signed int MFB_probe(struct platform_device *pDev)
 		if (IS_ERR(mfb_clk.CG_MFB_IMG_2))
 			LOG_ERR("cannot get CG_MFB_IMG_2 clock\n");
 		if (IS_ERR(mfb_clk.CG_MFB_IMG_3)) {
-			mfb_clk.CG_MFB_IMG_3 = NULL; 
+			mfb_clk.CG_MFB_IMG_3 = NULL;
 			LOG_ERR("cannot get CG_MFB_IMG_3 clock\n");
-		} 
+		}
 		if (IS_ERR(mfb_clk.CG_MFB_IMG_4)) {
-			mfb_clk.CG_MFB_IMG_4 = NULL; 
+			mfb_clk.CG_MFB_IMG_4 = NULL;
 			LOG_ERR("cannot get CG_MFB_IMG_4 clock\n");
+		}
+		if (IS_ERR(img_mmdvfs_clk)) {
+			img_mmdvfs_clk = NULL;
+			LOG_ERR("cannot get img_mmdvfs_clk clock\n");
 		}
 #endif
 #endif	/* !defined(CONFIG_MTK_LEGACY) && defined(CONFIG_COMMON_CLK)  */
@@ -4187,7 +4443,7 @@ PM_OK:
 #endif
 
 		/* Create class register */
-		pMFBClass = class_create(THIS_MODULE, "MFBdrv");
+		pMFBClass = class_create("MFBdrv");
 		if (IS_ERR(pMFBClass)) {
 			Ret = PTR_ERR(pMFBClass);
 			LOG_ERR("Unable to create class, err = %d", Ret);
@@ -4263,7 +4519,7 @@ EXIT:
 /******************************************************************************
  * Called when the device is being detached from the driver
  ******************************************************************************/
-static signed int MFB_remove(struct platform_device *pDev)
+void MFB_remove(struct platform_device *pDev)
 {
 	/*struct resource *pRes;*/
 	signed int IrqNum;
@@ -4322,7 +4578,6 @@ static signed int MFB_remove(struct platform_device *pDev)
 	device_destroy(pMFBClass, MFBDevNo);
 	class_destroy(pMFBClass);
 	pMFBClass = NULL;
-	return 0;
 }
 
 /******************************************************************************
@@ -4531,12 +4786,15 @@ static signed int __init MFB_Init(void)
 	void *tmp;
 	int i;
 
-	LOG_DBG("- E.");
+	LOG_INF("- E.");
 	Ret = platform_driver_register(&MFBDriver);
 	if (Ret < 0) {
 		LOG_ERR("platform_driver_register fail");
 		return Ret;
 	}
+
+	g_platform_id = GET_PLATFORM_ID("mediatek,msf");
+	LOG_INF("g_platform_id = 0x%x\n", g_platform_id);
 
 #if CHECK_SERVICE_IF_0
 	struct device_node *node = NULL;
@@ -4613,7 +4871,7 @@ static signed int __init MFB_Init(void)
 		return Ret;
 	}
 #endif
-	LOG_DBG("- X. Ret: %d.", Ret);
+	LOG_INF("- X. Ret: %d.", Ret);
 	return Ret;
 }
 
@@ -4844,4 +5102,5 @@ module_init(MFB_Init);
 module_exit(MFB_Exit);
 MODULE_DESCRIPTION("Camera MFB driver");
 MODULE_AUTHOR("MM3SW5");
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL");

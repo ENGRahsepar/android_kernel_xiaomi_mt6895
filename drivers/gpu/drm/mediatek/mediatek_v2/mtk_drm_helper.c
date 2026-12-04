@@ -17,6 +17,8 @@
 
 static enum DISP_HELPER_STAGE disp_global_stage;
 
+static const char *help_info_desc_empty = "MTK_DRM_OPT_NONE";
+
 static struct mtk_drm_helper help_info[] = {
 	{MTK_DRM_OPT_STAGE, 0, "MTK_DRM_OPT_STAGE"},       /* must enable */
 	{MTK_DRM_OPT_USE_CMDQ, 0, "MTK_DRM_OPT_USE_CMDQ"}, /* must enable */
@@ -31,12 +33,14 @@ static struct mtk_drm_helper help_info[] = {
 	{MTK_DRM_OPT_IDLEMGR_SWTCH_DECOUPLE, 0,
 	 "MTK_DRM_OPT_IDLEMGR_SWTCH_DECOUPLE"},
 	{MTK_DRM_OPT_IDLEMGR_BY_REPAINT, 0, "MTK_DRM_OPT_IDLEMGR_BY_REPAINT"},
+	{MTK_DRM_OPT_IDLEMGR_BY_WB, 0, "MTK_DRM_OPT_IDLEMGR_BY_WB"},
 	{MTK_DRM_OPT_IDLEMGR_ENTER_ULPS, 0, "MTK_DRM_OPT_IDLEMGR_ENTER_ULPS"},
 	{MTK_DRM_OPT_IDLEMGR_KEEP_LP11, 0, "MTK_DRM_OPT_IDLEMGR_KEEP_LP11"},
 	{MTK_DRM_OPT_DYNAMIC_RDMA_GOLDEN_SETTING, 0,
 	 "MTK_DRM_OPT_DYNAMIC_RDMA_GOLDEN_SETTING"},
 	{MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ, 0,
 	 "MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ"},
+	{MTK_DRM_OPT_IDLEMGR_ASYNC, 0, "MTK_DRM_OPT_IDLEMGR_ASYNC"},
 	{MTK_DRM_OPT_MET_LOG, 0, "MTK_DRM_OPT_MET_LOG"},
 	/* low power option end */
 
@@ -46,9 +50,13 @@ static struct mtk_drm_helper help_info[] = {
 	{MTK_DRM_OPT_PRESENT_FENCE, 1, "MTK_DRM_OPT_PRESENT_FENCE"},
 	{MTK_DRM_OPT_RDMA_UNDERFLOW_AEE, 0, "MTK_DRM_OPT_RDMA_UNDERFLOW_AEE"},
 	{MTK_DRM_OPT_DSI_UNDERRUN_AEE, 0, "MTK_DRM_OPT_DSI_UNDERRUN_AEE"},
+	{MTK_DRM_OPT_ODDMR_OD_AEE, 0, "MTK_DRM_OPT_ODDMR_OD_AEE"},
+	{MTK_DRM_OPT_ODDMR_DMR_AEE, 0, "MTK_DRM_OPT_ODDMR_DMR_AEE"},
+	{MTK_DRM_OPT_MBRAIN, 0, "MTK_DRM_OPT_MBRAIN"},
 	{MTK_DRM_OPT_HRT, 1, "MTK_DRM_OPT_HRT"},
 	/* HRT_MODE, 0 -> legacy PMQOS, 1 -> HRT BW */
 	{MTK_DRM_OPT_HRT_MODE, 0, "MTK_DRM_OPT_HRT_MODE"},
+	{MTK_DRM_OPT_HRT_DEBUG, 0, "MTK_DRM_OPT_HRT_DEBUG"},
 	{MTK_DRM_OPT_DELAYED_TRIGGER, 0, "MTK_DRM_OPT_DELAYED_TRIGGER"},
 	{MTK_DRM_OPT_OVL_EXT_LAYER, 0, "MTK_DRM_OPT_OVL_EXT_LAYER"},
 	{MTK_DRM_OPT_AOD, 0, "MTK_DRM_OPT_AOD"},
@@ -74,13 +82,57 @@ static struct mtk_drm_helper help_info[] = {
 	{MTK_DRM_OPT_DYN_MIPI_CHANGE, 1, "MTK_DRM_OPT_DYN_MIPI_CHANGE"},
 	{MTK_DRM_OPT_PRIM_DUAL_PIPE, 0, "MTK_DRM_OPT_PRIM_DUAL_PIPE"},
 	{MTK_DRM_OPT_MSYNC2_0, 0, "MTK_DRM_OPT_MSYNC2_0"},
+	{MTK_DRM_OPT_WAIT_EPT, 0, "MTK_DRM_OPT_WAIT_EPT"},
 	{MTK_DRM_OPT_MML_PRIMARY, 0, "MTK_DRM_OPT_MML_PRIMARY"},
 	{MTK_DRM_OPT_MML_SUPPORT_CMD_MODE, 0, "MTK_DRM_OPT_MML_SUPPORT_CMD_MODE"},
+	{MTK_DRM_OPT_MML_PQ, 0, "MTK_DRM_OPT_MML_PQ"},
+	{MTK_DRM_OPT_MML_IR, 0, "MTK_DRM_OPT_MML_IR"},
 	{MTK_DRM_OPT_DUAL_TE, 0, "MTK_DRM_OPT_DUAL_TE"},
 	/* Resolution switch */
 	{MTK_DRM_OPT_RES_SWITCH, 1, "MTK_DRM_OPT_RES_SWITCH"},
-	{MTK_DRM_OPT_PRE_TE, 1, "MTK_DRM_OPT_PRE_TE"},
+	{MTK_DRM_OPT_RES_SWITCH_ON_AP, 1, "MTK_DRM_OPT_RES_SWITCH_ON_AP"},
+	{MTK_DRM_OPT_PREFETCH_TE, 0, "MTK_DRM_OPT_PREFETCH_TE"},
+	{MTK_DRM_OPT_VIDLE_APSRC_OFF, 0, "MTK_DRM_OPT_VIDLE_APSRC_OFF"},
+	{MTK_DRM_OPT_VIDLE_DSI_PLL_OFF, 0, "MTK_DRM_OPT_VIDLE_DSI_PLL_OFF"},
+	{MTK_DRM_OPT_CHECK_TRIGGER_MERGE, 0, "MTK_DRM_OPT_CHECK_TRIGGER_MERGE"},
 	{MTK_DRM_OPT_VIRTUAL_DISP, 1, "MTK_DRM_OPT_VIRTUAL_DISP"},
+	{MTK_DRM_OPT_SHARE_SRAM, 0, "MTK_DRM_OPT_SHARE_SRAM"},
+	{MTK_DRM_OPT_OVL_BW_MONITOR, 0, "MTK_DRM_OPT_OVL_BW_MONITOR"},
+	{MTK_DRM_OPT_OVL_BWM20, 0, "MTK_DRM_OPT_OVL_BWM20"},
+	{MTK_DRM_OPT_GPU_CACHE, 0, "MTK_DRM_OPT_GPU_CACHE"},
+	{MTK_DRM_OPT_SPHRT, 1, "MTK_DRM_OPT_SPHRT"},
+	{MTK_DRM_OPT_SDPA_OVL_SWITCH, 0, "MTK_DRM_OPT_SDPA_OVL_SWITCH"},
+	{MTK_DRM_OPT_TILE_OVERHEAD, 0, "MTK_DRM_OPT_TILE_OVERHEAD"},
+	{MTK_DRM_OPT_HRT_BY_LARB, 0, "MTK_DRM_OPT_HRT_BY_LARB"},
+	{MTK_DRM_OPT_MAX_CHANNEL_HRT, 0, "MTK_DRM_OPT_MAX_CHANNEL_HRT"},
+	{MTK_DRM_OPT_VIDLE_TOP_EN, 0, "MTK_DRM_OPT_VIDLE_TOP_EN"},
+	{MTK_DRM_OPT_VIDLE_MTCMOS_DT_EN, 0, "MTK_DRM_OPT_VIDLE_MTCMOS_DT_EN"},
+	{MTK_DRM_OPT_VIDLE_MMINFRA_DT_EN, 0, "MTK_DRM_OPT_VIDLE_MMINFRA_DT_EN"},
+	{MTK_DRM_OPT_VIDLE_DVFS_DT_EN, 0, "MTK_DRM_OPT_VIDLE_DVFS_DT_EN"},
+	{MTK_DRM_OPT_VIDLE_QOS_DT_EN, 0, "MTK_DRM_OPT_VIDLE_QOS_DT_EN"},
+	{MTK_DRM_OPT_VIDLE_GCE_TS_EN, 0, "MTK_DRM_OPT_VIDLE_GCE_TOP_EN"},
+	{MTK_DRM_OPT_VIDLE_DECOUPLE_MODE, 0, "MTK_DRM_OPT_VIDLE_DECOUPLE_MODE"},
+	{MTK_DRM_OPT_VIDLE_VDO_PANEL, 0, "MTK_DRM_OPT_VIDLE_VDO_PANEL"},
+	{MTK_DRM_OPT_VIDLE_HOME_SCREEN_IDLE, 0, "MTK_DRM_OPT_VIDLE_HOME_SCREEN_IDLE"},
+	{MTK_DRM_OPT_VIDLE_FULL_SCENARIO, 0, "MTK_DRM_OPT_VIDLE_FULL_SCENARIO"},
+	{MTK_DRM_OPT_DPC_PRE_TE_EN, 0, "MTK_DRM_OPT_DPC_PRE_TE_EN"},
+	{MTK_DRM_OPT_OVLSYS_CASCADE, 0, "MTK_DRM_OPT_OVLSYS_CASCADE"},
+	{MTK_DRM_OPT_PARTIAL_UPDATE, 0, "MTK_DRM_OPT_PARTIAL_UPDATE"},
+	{MTK_DRM_OPT_SLC_ALL_CACHE, 0, "MTK_DRM_OPT_SLC_ALL_CACHE"},
+	{MTK_DRM_OPT_VBLANK_CONFIG_REC, 0, "MTK_DRM_OPT_VBLANK_CONFIG_REC"},
+	{MTK_DRM_OPT_OVL_WCG_BY_COLOR_MODE, 0, "MTK_DRM_OPT_OVL_WCG_BY_COLOR_MODE"},
+	{MTK_DRM_OPT_LTPO_VM, 0, "MTK_DRM_OPT_LTPO_VM"},
+	{MTK_DRM_OPT_DPINTF_UNDERFLOW_AEE, 0, "MTK_DRM_OPT_DPINTF_UNDERFLOW_AEE"},
+	{MTK_DRM_OPT_FRAME_SUBMIT, 0, "MTK_DRM_OPT_FRAME_SUBMIT"},
+#if defined(DRM_RETRIGGER_ENABLE)
+	{MTK_DRM_OPT_RETRIGGER, 0, "MTK_DRM_OPT_RETRIGGER"},
+#else
+	{MTK_DRM_OPT_RETRIGGER, 0, "MTK_DRM_OPT_RETRIGGER_EXTERNAL"},
+#endif
+	{MTK_DRM_OPT_DSI_LPC_EN, 0, "MTK_DRM_OPT_DSI_LPC_EN"},
+	{MTK_DRM_OPT_PROP_INHERITANCE, 0, "MTK_DRM_OPT_PROP_INHERITANCE"},
+	{MTK_DRM_OPT_PKT_POOL, 0, "MTK_DRM_OPT_PKT_POOL"},
+	{MTK_DRM_OPT_MML_DL_SUB_CFG_CLINET, 0, "MTK_DRM_OPT_MML_DL_SUB_CFG_CLINET"},
 };
 
 enum DISP_HELPER_STAGE disp_helper_get_stage(void)
@@ -96,14 +148,11 @@ void disp_helper_set_stage(enum DISP_HELPER_STAGE stage)
 static const char *mtk_drm_helper_opt_spy(struct mtk_drm_helper *helper_opt,
 					  enum MTK_DRM_HELPER_OPT option)
 {
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(help_info); i++) {
-		if (helper_opt[i].opt == option)
-			return helper_opt[i].desc;
+	if (unlikely(option >= MTK_DRM_OPT_NUM)) {
+		return "unknown option!!";
 	}
 
-	return "unknown option!!";
+	return helper_opt[option].desc;
 }
 
 enum MTK_DRM_HELPER_OPT
@@ -124,22 +173,16 @@ mtk_drm_helper_name_to_opt(struct mtk_drm_helper *helper_opt, const char *name)
 int mtk_drm_helper_set_opt(struct mtk_drm_helper *helper_opt,
 			   enum MTK_DRM_HELPER_OPT option, int value)
 {
-	unsigned int i;
-
-	if (option >= MTK_DRM_OPT_NUM) {
+	if (unlikely(option >= MTK_DRM_OPT_NUM)) {
 		DDPINFO("wrong option: %d\n", option);
 		return -EINVAL;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(help_info); i++) {
-		if (helper_opt[i].opt == option && helper_opt[i].val != value) {
-			DDPMSG("Set Option %d(%s) from (%d) to (%d)\n", option,
-			       mtk_drm_helper_opt_spy(helper_opt, option),
-			       mtk_drm_helper_get_opt(helper_opt, option),
-			       value);
+	if (helper_opt[option].val != value) {
+		DDPMSG("Set Option %d(%s) from (%d) to (%d)\n",
+			option, helper_opt[option].desc, helper_opt[option].val, value);
 
-			helper_opt[i].val = value;
-		}
+		helper_opt[option].val = value;
 	}
 
 	return 0;
@@ -160,42 +203,54 @@ int mtk_drm_helper_set_opt_by_name(struct mtk_drm_helper *helper_opt,
 int mtk_drm_helper_get_opt(struct mtk_drm_helper *helper_opt,
 			   enum MTK_DRM_HELPER_OPT option)
 {
-	int ret = 0;
-	int i;
-
-	if (option >= MTK_DRM_OPT_NUM) {
+	if (unlikely(option >= MTK_DRM_OPT_NUM)) {
 		DDPINFO("%s: option invalid %d\n", __func__, option);
 		return -1;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(help_info); i++) {
-		if (helper_opt[i].opt == option)
-			return helper_opt[i].val;
-	}
-
-	return ret;
+	return helper_opt[option].val;
 }
 
 void mtk_drm_helper_init(struct device *dev, struct mtk_drm_helper **helper_opt)
 {
-	int i, value, index, ret;
+	int i, value, index1, index2, ret;
 	struct mtk_drm_helper *tmp_opt;
 
-	tmp_opt = kmalloc(sizeof(help_info), GFP_KERNEL);
+	tmp_opt = kmalloc(sizeof(struct mtk_drm_helper) * MTK_DRM_OPT_NUM, GFP_KERNEL);
 	if (!tmp_opt) {
 		DDPPR_ERR("helper info creation failed\n");
 		return;
 	}
 
-	memcpy(tmp_opt, help_info, sizeof(help_info));
 	for (i = 0; i < MTK_DRM_OPT_NUM; i++) {
-		index = of_property_match_string(dev->of_node, "helper-name",
-						 help_info[i].desc);
-		if (index < 0)
+		tmp_opt[i].opt = i;
+		tmp_opt[i].val = 0;
+		tmp_opt[i].desc = help_info_desc_empty;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(help_info); i++) {
+		int opt = help_info[i].opt;
+		if (opt < MTK_DRM_OPT_NUM) {
+			memcpy(&tmp_opt[opt], &help_info[i], sizeof(struct mtk_drm_helper));
+		}
+	}
+
+	for (i = 0; i < MTK_DRM_OPT_NUM; i++) {
+		index1 = of_property_match_string(dev->of_node, "helper-name",
+						 tmp_opt[i].desc);
+		index2 = of_property_match_string(dev->of_node, "helper-name-proj",
+						 tmp_opt[i].desc);
+
+		if (index1 < 0)
 			value = 0;
-		else {
+		else if (index2 >= 0) {
 			ret = of_property_read_u32_index(
-				dev->of_node, "helper-value", index, &value);
+				dev->of_node, "helper-value-proj", index2, &value);
+			if (ret < 0)
+				value = 0;
+		} else {
+			ret = of_property_read_u32_index(
+				dev->of_node, "helper-value", index1, &value);
 			if (ret < 0)
 				value = 0;
 		}
@@ -211,6 +266,27 @@ void mtk_drm_helper_init(struct device *dev, struct mtk_drm_helper **helper_opt)
 		mtk_drm_helper_set_opt_by_name(tmp_opt,
 				"MTK_DRM_OPT_MML_SUPPORT_CMD_MODE", 1);
 
+	if (of_property_read_bool(dev->of_node, "idlemgr-by-wb")) {
+		DDPMSG("%s, enable idlemgr_wb\n", __func__);
+		mtk_drm_helper_set_opt_by_name(tmp_opt,
+				"MTK_DRM_OPT_IDLEMGR_BY_WB", 1);
+		mtk_drm_helper_set_opt_by_name(tmp_opt,
+				"MTK_DRM_OPT_IDLEMGR_BY_REPAINT", 0);
+	}
+#if IS_ENABLED(CONFIG_MTK_DISPLAY_DUAL_PIPE_DUAL_PORT_SUPPORT)
+	mtk_drm_helper_set_opt_by_name(tmp_opt,
+			"MTK_DRM_OPT_PRIM_DUAL_PIPE", 1);
+	mtk_drm_helper_set_opt_by_name(tmp_opt,
+			"MTK_DRM_OPT_TILE_OVERHEAD", 1);
+	mtk_drm_helper_set_opt_by_name(tmp_opt,
+			"MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ", 1);
+	mtk_drm_helper_set_opt_by_name(tmp_opt,
+			"MTK_DRM_OPT_IDLEMGR_BY_REPAINT", 1);
+	mtk_drm_helper_set_opt_by_name(tmp_opt,
+			"MTK_DRM_OPT_OVL_BWM20", 0);
+	mtk_drm_helper_set_opt_by_name(tmp_opt,
+			"MTK_DRM_OPT_DSI_UNDERRUN_AEE", 1);
+#endif
 	*helper_opt = tmp_opt;
 }
 
@@ -220,7 +296,7 @@ int mtk_drm_helper_get_opt_list(struct mtk_drm_helper *helper_opt,
 	int len = 0;
 	int i = 0;
 
-	for (i = 0; i < ARRAY_SIZE(help_info); i++) {
+	for (i = 0; i < MTK_DRM_OPT_NUM; i++) {
 		if (stringbuf != NULL && buf_len > 0)
 			len += scnprintf(stringbuf + len, buf_len - len,
 					 "Option: [%d][%s] Value: [%d]\n", i,

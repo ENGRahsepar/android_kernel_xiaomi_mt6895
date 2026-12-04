@@ -5,6 +5,7 @@
  * Copyright (c) 2020 MediaTek Inc.
  */
 
+#include <linux/version.h>
 #include <linux/slab.h>
 #include <linux/mutex.h>
 
@@ -13,11 +14,24 @@
 #include "mddp_filter.h"
 #include "mddp_sm.h"
 #include "mddp_usage.h"
+#include "mddp_dev.h"
 
 //------------------------------------------------------------------------------
 // Struct definition.
 // -----------------------------------------------------------------------------
 typedef int32_t (*mddp_sm_init_func_t)(struct mddp_app_t *app);
+
+struct feature_set {
+	enum mddp_vc_mf_id_e type;
+	uint32_t bm; // bit map
+};
+
+struct check_feature_rsp {
+	uint16_t        major_version;
+	uint16_t        minor_version;
+	uint32_t        num;
+	struct          feature_set fs[]; // Unfixed size
+};
 
 //------------------------------------------------------------------------------
 // Global variables.
@@ -58,32 +72,252 @@ static void _mddp_set_state(struct mddp_app_t *app, enum mddp_state_e new_state)
 
 void mddp_check_feature(void)
 {
-	struct mddp_md_msg_t           *md_msg;
+	struct mddp_md_msg_t *md_msg;
 	struct mddp_app_t *app;
+	struct check_feature_req_k66 ap_info_k66 = {
+		.android_version = 15,
+		.minor_version = 0,
+		.wifi_feature = WIFI_STATE_LEN2B,
+		.kernel_version = KERNEL_VERSION(6, 12, 0),
+	};
 
-	md_msg = kzalloc(sizeof(struct mddp_md_msg_t), GFP_ATOMIC);
+	md_msg = kzalloc(sizeof(struct mddp_md_msg_t),
+			GFP_ATOMIC);
 	if (unlikely(!md_msg)) {
 		MDDP_F_LOG(MDDP_LL_NOTICE,
 			"%s: failed to alloc md_msg bug!\n", __func__);
 		return;
 	}
 
+	MDDP_S_LOG(MDDP_LL_DEBUG,
+			"%s:, android_version [%d], wifi_feature [%d], kernel_version [%d]",
+			__func__, ap_info_k66.android_version,
+			ap_info_k66.wifi_feature, ap_info_k66.kernel_version);
 	md_msg->msg_id = IPC_MSG_ID_MDFPM_CHECK_FEATURE_REQ;
-	md_msg->data_len = 0;
-
+	md_msg->data_len = sizeof(struct check_feature_req_k66);
 	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
 	app->abnormal_flags |= MDDP_ABNORMAL_CHECK_FEATURE_ABSENT;
-
+	memcpy(&md_msg->data, &ap_info_k66, md_msg->data_len);
 	mddp_ipc_send_md(app, md_msg, MDFPM_USER_ID_MDFPM);
 }
 
-static void mddp_handshake_done(uint32_t feature)
+static void mddp_handshake_done(void *buf, uint32_t buf_len)
 {
 	struct mddp_app_t *app;
 
 	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
-	atomic_set(&app->feature, feature);
+	if (app->reset_cnt) {
+		MDDP_S_LOG(MDDP_LL_DEBUG,
+			"%s: FeatureSet Already updated! app->reset_cnt [%d]",
+			__func__, app->reset_cnt);
+		mddpw_notify_wlan_mdinfo(); // Notify wlan driver on MD reset
+		return;
+	}
 	app->abnormal_flags &= ~MDDP_ABNORMAL_CHECK_FEATURE_ABSENT;
+	app->reset_cnt++;
+
+	if (buf_len == 4) {
+		app->feature = *(uint32_t *)buf;
+	} else {
+		struct check_feature_rsp *rsp;
+		int i;
+
+		rsp = (struct check_feature_rsp *)buf;
+		if (buf_len == (8 + (rsp->num * 8))) {
+			app->feature |= MDDP_FEATURE_NEW_INFO;
+			app->mddp_feat.major_version = rsp->major_version;
+			app->mddp_feat.minor_version = rsp->minor_version;
+			for (i = 0; i < rsp->num; i++) {
+				switch (rsp->fs[i].type) {
+				case MF_ID_COMMON:
+					app->mddp_feat.common = rsp->fs[i].bm;
+					app->feature |= MDDP_FEATURE_MCIF_WIFI;
+					break;
+				case MF_ID_WFC:
+					app->mddp_feat.wfc = rsp->fs[i].bm;
+					app->feature |= MDDP_FEATURE_MCIF_WIFI;
+					break;
+				case MF_ID_MDDP_WH:
+					app->mddp_feat.wh = rsp->fs[i].bm;
+					app->feature |= MDDP_FEATURE_MDDP_WH;
+					break;
+				default:
+					break;
+				}
+				MDDP_S_LOG(MDDP_LL_DEBUG,
+					"%s[%d] Sub featureset: common[%d], wfc[%d], wh[%d]",
+					__func__, i, app->mddp_feat.common,
+					app->mddp_feat.wfc, app->mddp_feat.wh);
+			}
+		} else
+			MDDP_S_LOG(MDDP_LL_ERR, "MD response size(%d) error, num(%d)",
+					buf_len, rsp->num);
+	}
+	if (!mddp_check_subfeature(MF_ID_MDDP_WH, MDDP_WH_CONNECTION_BASED))
+		mddp_connection_base_activated_s = false;
+	/* wlan should be notified after setting the feature on MD Reset */
+	mddpw_notify_wlan_mdinfo();
+}
+
+bool mddp_check_subfeature(int type, int feat)
+{
+	struct mddp_app_t *app;
+
+	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
+	switch (type) {
+	case MF_ID_COMMON:
+		return app->mddp_feat.common & (1 << feat);
+	case MF_ID_WFC:
+		return app->mddp_feat.wfc & (1 << feat);
+	case MF_ID_MDDP_WH:
+		return app->mddp_feat.wh & (1 << feat);
+	default:
+		return 0;
+	}
+}
+EXPORT_SYMBOL(mddp_check_subfeature);
+
+char operate[4][14] = {
+	"Add dl filter",
+	"Del dl filter",
+	"Add ul filter",
+	"Del ul filter"
+};
+
+uint32_t printV4Msg(struct mdfpm_log *mdfpm_log_buf, int action_id_t, char *str_dstate)
+{
+	uint32_t size;
+	uint16_t port[2];
+	char SrcAddr[16];
+	char DstAddr[16];
+
+	snprintf(SrcAddr, 16, "%3u.%3u.%3u.%3u",
+			mdfpm_log_buf->buf[0], mdfpm_log_buf->buf[1],
+			mdfpm_log_buf->buf[2], mdfpm_log_buf->buf[3]);
+	snprintf(DstAddr, 16, "%3u.%3u.%3u.%3u",
+			mdfpm_log_buf->buf[4], mdfpm_log_buf->buf[5],
+			mdfpm_log_buf->buf[6], mdfpm_log_buf->buf[7]);
+	port[0] = mdfpm_log_buf->buf[9] << 8 | mdfpm_log_buf->buf[8];
+	port[1] = mdfpm_log_buf->buf[11] << 8 | mdfpm_log_buf->buf[10];
+	size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+			"[MDDP_WH] %s, src_addr(%s), dst_addr(%s), src_port(%5u), dst_port(%5u)",
+			operate[action_id_t%4], SrcAddr, DstAddr, port[0], port[1]);
+	MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+	return size;
+}
+
+uint32_t printV6Msg(struct mdfpm_log *mdfpm_log_buf, int action_id_t, char *str_dstate)
+{
+	uint32_t idx, size;
+	uint16_t d16Addr[16], v6Port[2];
+	char v6SrcAddr[40];
+	char v6DstAddr[40];
+
+	for (idx = 0; idx < 16; idx++)
+		d16Addr[idx] = mdfpm_log_buf->buf[2*idx+1] << 8 | mdfpm_log_buf->buf[2*idx];
+	snprintf(v6SrcAddr, 40,	"%4x:%4x:%4x:%4x:%4x:%4x:%4x:%4x",
+			d16Addr[0], d16Addr[1], d16Addr[2], d16Addr[3],
+			d16Addr[4], d16Addr[5], d16Addr[6], d16Addr[7]);
+	snprintf(v6DstAddr, 40, "%4x:%4x:%4x:%4x:%4x:%4x:%4x:%4x",
+			d16Addr[8], d16Addr[9], d16Addr[10], d16Addr[11],
+			d16Addr[12], d16Addr[13], d16Addr[14], d16Addr[15]);
+	v6Port[0] = mdfpm_log_buf->buf[33] << 8 | mdfpm_log_buf->buf[32];
+	v6Port[1] = mdfpm_log_buf->buf[35] << 8 | mdfpm_log_buf->buf[34];
+	size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+			"[MDDP_WH] %s, src_addr(%s), dst_addr(%s), src_port(%5u), dst_port(%5u)",
+			operate[action_id_t%4], v6SrcAddr, v6DstAddr, v6Port[0], v6Port[1]);
+	MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+	return size;
+}
+
+char buffer[MDFPM_SEND_LOG_BUF_SZ];
+uint32_t print_unexpected_id(struct mdfpm_log *mdfpm_log_buf, uint32_t buf_len, char *str_dstate)
+{
+	uint32_t i, size, idx = 0;
+
+	for (i = 0; i < buf_len; i++)
+		idx += snprintf(&buffer[idx], buf_len-idx, "%u", mdfpm_log_buf->buf[i]);
+	size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+			"[MDDP_WH] Unexpected id, buffer:%s", buffer);
+	MDDP_S_LOG(MDDP_LL_DEBUG, "%s\n", str_dstate);
+	return size;
+}
+
+char str_dstate[MDFPM_SEND_LOG_BUF_SZ];
+static void mddp_print_mdfpm_log(struct mdfpm_log *buf, uint32_t buf_len)
+{
+	uint32_t size = 0;
+	struct mdfpm_log *mdfpm_log_buf;
+
+	if (buf_len >= MDFPM_SEND_LOG_HEADER) {
+		mdfpm_log_buf = (struct mdfpm_log *)buf;
+		switch (mdfpm_log_buf->action_id) {
+		case MDFPM_LOG_NONE:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ, "[MDDP_WH] None");
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MDDP_WH_RUN:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ, "[MDDP_WH] Running");
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MDDP_WH_STOP:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ, "[MDDP_WH] Stopped");
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MDDP_EM_TEST:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+					"[MDDP_WH] em_test_cmd_id(%u)",
+					mdfpm_log_buf->buf[0]);
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MDDP_WH_LOCK_MD:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+					"[MDDP_WH] Lock MD path(%u)",
+					mdfpm_log_buf->buf[0]);
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MDDP_WH_RM_BY_REQ:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+					"[MDDP_WH] Del filter by req, task_id(%u), level(%u)",
+					mdfpm_log_buf->buf[0], mdfpm_log_buf->buf[1]);
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MDDP_WH_RM_BY_ASSIGN:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+					"[MDDP_WH] Del filter by assign, level(%u)",
+					mdfpm_log_buf->buf[0]);
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MDDP_WH_RM_BY_SCORE:
+			size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+					"[MDDP_WH] Del filter by score, level(%u)",
+					mdfpm_log_buf->buf[0]);
+			MDDP_S_LOG(MDDP_LL_DEBUG, "%s", str_dstate);
+			break;
+		case MDFPM_LOG_MD_ADD_FILTER_V4:
+		case MDFPM_LOG_MD_DEL_FILTER_V4:
+		case MDFPM_LOG_CS_ADD_FILTER_V4:
+		case MDFPM_LOG_CS_DEL_FILTER_V4:
+			size = printV4Msg(mdfpm_log_buf, mdfpm_log_buf->action_id, &str_dstate[0]);
+			break;
+		case MDFPM_LOG_MD_ADD_FILTER_V6:
+		case MDFPM_LOG_MD_DEL_FILTER_V6:
+		case MDFPM_LOG_CS_ADD_FILTER_V6:
+		case MDFPM_LOG_CS_DEL_FILTER_V6:
+			size = printV6Msg(mdfpm_log_buf, mdfpm_log_buf->action_id, &str_dstate[0]);
+			break;
+		default:
+			break;
+		}
+		if (mdfpm_log_buf->action_id >= MDFPM_LOG_NUM)
+			size = print_unexpected_id(mdfpm_log_buf, buf_len, &str_dstate[0]);
+	} else {
+		size = snprintf(str_dstate, MDFPM_SEND_LOG_BUF_SZ,
+				"[MDDP_WH] error, buf_len(%u) should large than %u",
+				buf_len, MDFPM_SEND_LOG_HEADER);
+		MDDP_S_LOG(MDDP_LL_INFO, "%s", str_dstate);
+	}
+	mddp_enqueue_md_log(MDDP_MD_LOG_ID_GET_LOG, size, str_dstate);
 }
 
 static int32_t mddp_sm_ctrl_msg_hdlr(
@@ -95,7 +329,10 @@ static int32_t mddp_sm_ctrl_msg_hdlr(
 
 	switch (msg_id) {
 	case IPC_MSG_ID_MDFPM_CHECK_FEATURE_RSP:
-		mddp_handshake_done(*(uint32_t *)buf);
+		mddp_handshake_done(buf, buf_len);
+		break;
+	case IPC_MSG_ID_MDFPM_LOG:
+		mddp_print_mdfpm_log(buf, buf_len);
 		break;
 	default:
 		MDDP_S_LOG(MDDP_LL_ERR,
@@ -128,7 +365,6 @@ int32_t mddp_sm_init(void)
 		_mddp_set_state(app, MDDP_STATE_UNINIT);
 
 		mddp_sm_init_func_list_s[idx](app);
-		atomic_set(&app->feature, 0);
 	}
 	mutex_init(&mddp_state_handler_mtx);
 
@@ -179,7 +415,7 @@ enum mddp_state_e mddp_sm_set_state_by_md_rsp(struct mddp_app_t *app,
 
 	complete(&app->md_resp_comp);
 	curr_state = mddp_get_state(app);
-	event = (md_rsp_result) ? MDDP_EVT_MD_RSP_OK : MDDP_EVT_MD_RSP_FAIL;
+	event = MDDP_EVT_MD_RSP_OK;
 
 	if (curr_state == prev_state) {
 		/* OK.

@@ -11,30 +11,38 @@
 # See http://www.gnu.org/licenses/gpl-2.0.html for more details.
 #
 
+ifeq ($(CONFIG_MTK_ECCCI_DRIVER), m)
+
+ccflags-y += -DCCCI_KMODULE_ENABLE
+
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/inc
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/port
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/platform
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/mt6873
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/include/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/rv/
+#ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/hif/
+
+endif
+
 ifeq ($(CONFIG_MTK_ECCCI_DRIVER), y)
 
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci/inc
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci/
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci/port
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci/platform
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/scp/mt6873
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/scp/include/
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/include/
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci/hif/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/ccmni/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/inc
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/port
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/mt6873
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/include/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/rv/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/eccci/hif/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/pbm/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/mdpm/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/memory-amms/
 
 # fsm objects
-obj-$(CONFIG_MTK_ECCCI_DRIVER) := ccci_fsm_all.o
 
-ccci_fsm_all-y := ccci_fsm.o \
-			ccci_fsm_ioctl.o \
-			ccci_fsm_monitor.o \
-			ccci_fsm_poller.o \
-			ccci_fsm_scp.o \
-			ccci_fsm_ee.o \
-			ccci_fsm_sys.o \
-			mdee_dumper_v1.o \
-			mdee_dumper_v2.o \
-			mdee_dumper_v3.o \
-			mdee_dumper_v5.o
 
 endif

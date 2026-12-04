@@ -4,7 +4,8 @@
  * Copyright (C) 2020 XiaoMi, Inc.
  */
 
-#define pr_fmt(fmt) "mi_drm_crtc:[%s:%d] " fmt, __func__, __LINE__
+//#define pr_fmt(fmt) "mi_drm_crtc:[%s:%d] " fmt, __func__, __LINE__
+#define pr_fmt(fmt) "[mi_drm_crtc]" fmt
 
 #include <drm/drm_crtc.h>
 #include <linux/completion.h>
@@ -12,6 +13,7 @@
 #include "mtk_drm_crtc.h"
 #include "mtk_drm_trace.h"
 #include "mtk_debug.h"
+#include "mtk_dsi.h"
 
 #include "mi_drm_crtc.h"
 #include "mi_dsi_panel.h"
@@ -57,12 +59,7 @@ int mi_drm_bl_wait_for_completion(struct drm_crtc *crtc, unsigned int level)
 		mtk_drm_trace_begin("mi_drm_bl_wait_for_completion-%d", level);
 
 		reinit_completion(&dsi->bl_wait_completion);
-
-#if IS_ENABLED(CONFIG_DRM_PANEL_M11R_38_0A_0A_DSC_CMD) || IS_ENABLED(CONFIG_DRM_PANEL_M9_42_02_0A_DSC_CMD)
 		ret = wait_for_completion_timeout(&dsi->bl_wait_completion, msecs_to_jiffies(800));
-#else
-		ret = wait_for_completion_timeout(&dsi->bl_wait_completion, msecs_to_jiffies(300));
-#endif
 		DISP_INFO("bl_wait_for_completion_timeout return %d\n", ret);
 
 		mtk_drm_trace_end();
@@ -175,3 +172,4 @@ int mi_drm_crtc_update_layer_state(struct drm_crtc *crtc)
 
 	return ret;
 }
+

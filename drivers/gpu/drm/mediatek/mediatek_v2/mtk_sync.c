@@ -93,11 +93,12 @@ static struct sync_pt *mtk_sync_pt_create(struct sync_timeline *obj,
 		return NULL;
 
 	mtk_sync_timeline_get(obj);
+	spin_lock_irq(&obj->lock);
+
 	dma_fence_init(&pt->base, &mtk_sync_timeline_fence_ops, &obj->lock,
 		   obj->context, value);
 	INIT_LIST_HEAD(&pt->link);
 
-	spin_lock_irq(&obj->lock);
 	if (!dma_fence_is_signaled_locked(&pt->base)) {
 		struct rb_node **p = &obj->pt_tree.rb_node;
 		struct rb_node *parent = NULL;
@@ -250,7 +251,7 @@ static void mtk_sync_timeline_signal(struct sync_timeline *obj,
 		 * prevent deadlocking on timeline->lock inside
 		 * timeline_fence_release().
 		 */
-		if (0 != time)
+		if (time != 0)
 			dma_fence_signal_timestamp_locked(&pt->base, time);
 		else
 			dma_fence_signal_locked(&pt->base);
@@ -277,7 +278,7 @@ struct sync_timeline *mtk_sync_timeline_create(const char *name)
 
 	kref_init(&obj->kref);
 	obj->context = dma_fence_context_alloc(1);
-	strlcpy(obj->name, name, sizeof(obj->name));
+	strscpy(obj->name, name, sizeof(obj->name));
 
 	obj->pt_tree = RB_ROOT;
 	INIT_LIST_HEAD(&obj->pt_list);
@@ -335,5 +336,87 @@ err:
 	return err;
 }
 EXPORT_SYMBOL_GPL(mtk_sync_fence_create);
+
+int mtk_sync_share_fence_create(struct sync_timeline *obj,
+	struct fence_data *data,
+	struct dma_resv *resv)
+{
+	int err;
+	struct sync_pt *pt;
+
+	pt = mtk_sync_pt_create(obj, data->value);
+	if (!pt) {
+		err = -ENOMEM;
+		return err;
+	}
+
+	err = dma_resv_reserve_fences(resv, 1);
+	dma_fence_put(&pt->base);
+	if (unlikely(err))
+		return err;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_sync_share_fence_create);
+
+void mtk_sync_timeline_to_fence(struct sync_timeline *obj,
+				     unsigned int index, struct dma_fence **fence)
+{
+	struct sync_pt *pt, *next;
+	bool found = false;
+
+	spin_lock_irq(&obj->lock);
+	list_for_each_entry_safe(pt, next, &obj->pt_list, link) {
+		if (pt->base.seqno == index) {
+			found =true;
+			break;
+		}
+	}
+
+	if (found)
+		*fence = &pt->base;
+	spin_unlock_irq(&obj->lock);
+
+
+}
+EXPORT_SYMBOL_GPL(mtk_sync_timeline_to_fence);
+
+
+void mtk_sync_fence_get(struct dma_fence *fence)
+{
+	dma_fence_get(fence);
+}
+EXPORT_SYMBOL_GPL(mtk_sync_fence_get);
+
+
+/*sync fence put*/
+void mtk_sync_fence_put(struct dma_fence *fence)
+{
+	dma_fence_put(fence);
+}
+EXPORT_SYMBOL_GPL(mtk_sync_fence_put);
+
+
+/*sync fence wait*/
+int mtk_sync_fence_wait_timeout(struct dma_fence *fence, unsigned long timeout)
+{
+	long ret;
+
+	if (mtk_sync_timeline_fence_signaled(fence))
+		return 0;
+
+	ret = dma_fence_wait_timeout(fence, true, timeout);
+	if (ret == 0) {
+		pr_debug("fence %llu timeout\n", fence->seqno);
+		return -1;
+	}
+
+	if (ret > 0)
+		return 0;
+
+	pr_debug("fence %llu wait error\n", fence->seqno);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_sync_fence_wait_timeout);
 
 MODULE_LICENSE("GPL");

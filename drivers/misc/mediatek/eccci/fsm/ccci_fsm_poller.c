@@ -4,6 +4,8 @@
  */
 
 #include "ccci_fsm_internal.h"
+#include "modem_sys.h"
+#include "ccci_mbrain.h"
 
 #define POLLING_INTERVAL_TIME 75000
 #define POLLING_TIMEOUT 15
@@ -11,12 +13,12 @@
 
 static int fsm_get_no_response_assert_type(struct ccci_fsm_poller *poller_ctl)
 {
-	unsigned long long traffic_info[3];
+	unsigned long long traffic_info[3] = {0};
 	u64 latest_isr_time = 0;
 	u64 latest_q0_isr_time = 0;
 	u64 latest_q0_rx_time = 0;
 	unsigned long long last_poll_time = 0;
-	int md_id = 0, ret;
+	int ret;
 	unsigned long rem_nsec0, rem_nsec1, rem_nsec2, rem_nsec3;
 
 	if (!poller_ctl)
@@ -30,7 +32,6 @@ static int fsm_get_no_response_assert_type(struct ccci_fsm_poller *poller_ctl)
 		latest_q0_rx_time = traffic_info[2];
 	}
 	last_poll_time = poller_ctl->latest_poll_start_time;
-	md_id = poller_ctl->md_id;
 
 	rem_nsec0 = (last_poll_time == 0 ?
 		0 : do_div(last_poll_time, NSEC_PER_SEC));
@@ -41,7 +42,7 @@ static int fsm_get_no_response_assert_type(struct ccci_fsm_poller *poller_ctl)
 	rem_nsec3 = (latest_q0_rx_time == 0 ?
 		0 : do_div(latest_q0_rx_time, NSEC_PER_SEC));
 
-	CCCI_ERROR_LOG(md_id, FSM,
+	CCCI_ERROR_LOG(0, FSM,
 		"polling: start=%llu.%06lu, isr=%llu.%06lu,q0_isr=%llu.%06lu, q0_rx=%llu.%06lu\n",
 		last_poll_time, rem_nsec0 / 1000,
 		latest_isr_time, rem_nsec1 / 1000,
@@ -52,24 +53,53 @@ static int fsm_get_no_response_assert_type(struct ccci_fsm_poller *poller_ctl)
 	if (poller_ctl->latest_poll_start_time > traffic_info[1]) {
 		/* send status < last isr time */
 		if (poller_ctl->latest_poll_start_time < traffic_info[0])
-			CCCI_ERROR_LOG(md_id, FSM,
+			CCCI_ERROR_LOG(0, FSM,
 				"After polling start, have isr but no polling isr, maybe md no response\n");
 		else {
-			CCCI_ERROR_LOG(md_id, FSM,
+			CCCI_ERROR_LOG(0, FSM,
 				"After polling start, no any irq, check ap irq status and md side send or no\n");
 		}
 		return MD_FORCE_ASSERT_BY_MD_NO_RESPONSE;
 	}
 	 /* send status > last wq time, < last isr time */
 	if (poller_ctl->latest_poll_start_time > traffic_info[2]) {
-		CCCI_ERROR_LOG(md_id, FSM,
+		CCCI_ERROR_LOG(0, FSM,
 		"no work after poll but isr, rx queue maybe blocked\n");
-		return MD_FORCE_ASSERT_BY_AP_Q0_BLOCKED;
+		return MD_FORCE_ASSERT_BY_MD_NO_RESPONSE;
 	}
 
-	CCCI_ERROR_LOG(md_id, FSM,
+	CCCI_ERROR_LOG(0, FSM,
 	"AP polling isr & rx queue & kthread normally after polling start, MD may not response\n");
 	return MD_FORCE_ASSERT_BY_MD_NO_RESPONSE;
+}
+
+extern ccci_mbrain_event_notify_func_t ccci_mbrain_get_event_notify_fp(void);
+
+static void send_timeout_info_to_mbrain(unsigned long long time)
+{
+	int ret = 0;
+	struct fsm_poll_data ccci_mbrain_data;
+	ccci_mbrain_event_notify_func_t ccci_mbrain_event_notify_fp = NULL;
+
+	ccci_mbrain_event_notify_fp = ccci_mbrain_get_event_notify_fp();
+	if (!ccci_mbrain_event_notify_fp) {
+		CCCI_NORMAL_LOG(0, FSM, "ccci_mbrain_get_event_notify_fp return NULL\n");
+		return;
+	}
+
+	memset(&ccci_mbrain_data, 0, sizeof(struct fsm_poll_data));
+	ccci_mbrain_data.time_stamp = time;
+
+	ret = snprintf(ccci_mbrain_data.key_info, sizeof(ccci_mbrain_data.key_info),
+					"fsd_poll_main -> send heartbeat packet time");
+	if (ret < 0 || ret >= sizeof(ccci_mbrain_data.key_info))
+		CCCI_ERROR_LOG(0, FSM, "snprintf fail, ret: %d\n", ret);
+
+	ccci_mbrain_data.cost_time = POLLING_TIMEOUT;
+
+	ret = ccci_mbrain_event_notify_fp(CCCI_MBRAIN_EVENT_FSM_POLL, (void *)&ccci_mbrain_data);
+	if (ret != 0)
+		CCCI_ERROR_LOG(0, FSM, "send info to mbrain fail, ret %d\n", ret);
 }
 
 static int fsm_poll_main(void *data)
@@ -81,27 +111,25 @@ static int fsm_poll_main(void *data)
 	enum MD_STATE md_state;
 
 	while (1) {
-		md_state = ccci_fsm_get_md_state(poller_ctl->md_id);
+		md_state = ccci_fsm_get_md_state();
 		if (md_state != READY
-			||
-			ccci_port_get_critical_user(poller_ctl->md_id,
-				CRIT_USR_MDLOG) != 1)
+			|| ccci_port_get_critical_user(CRIT_USR_MDLOG) != 1)
 			goto next;
 		poller_ctl->poller_state = FSM_POLLER_WAITING_RESPONSE;
 		poller_ctl->latest_poll_start_time = local_clock();
-		ret = ccci_port_send_msg_to_md(poller_ctl->md_id,
-				CCCI_STATUS_TX, 0, 0, 1);
-		CCCI_NORMAL_LOG(poller_ctl->md_id, FSM,
+		ret = ccci_port_send_msg_to_md(CCCI_STATUS_TX, 0, 0, 1);
+		CCCI_NORMAL_LOG(0, FSM,
 				"poll MD status send msg %d\n", ret);
 		ret = wait_event_timeout(poller_ctl->status_rx_wq,
 		poller_ctl->poller_state == FSM_POLLER_RECEIVED_RESPONSE,
 		POLLING_TIMEOUT * HZ);
-		CCCI_NORMAL_LOG(poller_ctl->md_id, FSM,
+		CCCI_NORMAL_LOG(0, FSM,
 			"poll MD status wait done %d\n", ret);
 		if (!ret) { /* timeout */
-			md_state = ccci_fsm_get_md_state(poller_ctl->md_id);
+			send_timeout_info_to_mbrain(poller_ctl->latest_poll_start_time);
+			md_state = ccci_fsm_get_md_state();
 			if (md_state == READY) {
-				CCCI_ERROR_LOG(poller_ctl->md_id, FSM,
+				CCCI_ERROR_LOG(0, FSM,
 					"poll MD status timeout, force assert\n");
 				/*
 				 * mtk09077: q0.mp2 ccci_hif_ccif.c:
@@ -111,18 +139,13 @@ static int fsm_poll_main(void *data)
 				fsm_get_no_response_assert_type(poller_ctl);
 				if (assert_md_type
 					== MD_FORCE_ASSERT_BY_MD_NO_RESPONSE)
-					ccci_md_dump_info(poller_ctl->md_id,
-						DUMP_FLAG_IRQ_STATUS, NULL, 0);
-				ccci_md_dump_info(poller_ctl->md_id,
-					DUMP_FLAG_QUEUE_0, NULL, 0);
-				ccci_md_force_assert(poller_ctl->md_id,
-					assert_md_type, NULL, 0);
+					ccci_md_dump_info(DUMP_FLAG_IRQ_STATUS, NULL, 0);
+				ccci_md_dump_info(DUMP_FLAG_QUEUE_0, NULL, 0);
+				ccci_md_force_assert(assert_md_type, NULL, 0);
 
 				count = 0;
 				while (count < FORCE_ASSERT_TIMEOUT / 200) {
-					if (ccci_fsm_get_md_state(
-						poller_ctl->md_id)
-							== EXCEPTION) {
+					if (ccci_fsm_get_md_state() == EXCEPTION) {
 						count = 0;
 						break;
 					}
@@ -130,10 +153,9 @@ static int fsm_poll_main(void *data)
 					msleep(200);
 				}
 				if (count) {
-					CCCI_ERROR_LOG(poller_ctl->md_id, FSM,
+					CCCI_ERROR_LOG(0, FSM,
 						"MD long time no response\n");
-					ccci_md_dump_info(poller_ctl->md_id,
-						DUMP_FLAG_QUEUE_0, NULL, 0);
+					ccci_md_dump_info(DUMP_FLAG_QUEUE_0, NULL, 0);
 					fsm_append_command(ctl,
 						CCCI_COMMAND_MD_HANG, 0);
 				}
@@ -148,35 +170,29 @@ next:
 
 int fsm_poller_init(struct ccci_fsm_poller *poller_ctl)
 {
-	struct ccci_fsm_ctl *ctl = container_of(poller_ctl,
-		struct ccci_fsm_ctl, poller_ctl);
-
 	init_waitqueue_head(&poller_ctl->status_rx_wq);
-	poller_ctl->md_id = ctl->md_id;
+
 	poller_ctl->poll_thread = kthread_run(fsm_poll_main, poller_ctl,
-		"ccci_poll%d", poller_ctl->md_id + 1);
+		"ccci_poll");
 	return 0;
 }
 
 
-int ccci_fsm_recv_status_packet(int md_id, struct sk_buff *skb)
+int ccci_fsm_recv_status_packet(struct sk_buff *skb)
 {
-	struct ccci_fsm_ctl *ctl = fsm_get_entity_by_md_id(md_id);
+	struct ccci_fsm_ctl *ctl = ccci_fsm_entries;
 	struct ccci_fsm_poller *poller_ctl = NULL;
 
 	if (!ctl)
 		return -CCCI_ERR_INVALID_PARAM;
 	poller_ctl = &ctl->poller_ctl;
 
-	CCCI_NORMAL_LOG(poller_ctl->md_id, FSM,
-		"received MD status response %x\n", *(((u32 *)skb->data) + 2));
 	/*
-	 * ccci_util_cmpt_mem_dump(poller_ctl->md_id,
-	 * CCCI_DUMP_REPEAT, skb->data, skb->len);
+	 * ccci_util_cmpt_mem_dump(CCCI_DUMP_REPEAT, skb->data, skb->len);
 	 */
 	poller_ctl->poller_state = FSM_POLLER_RECEIVED_RESPONSE;
 	wake_up(&poller_ctl->status_rx_wq);
-	ccci_free_skb(skb);
+
 	return 0;
 }
 

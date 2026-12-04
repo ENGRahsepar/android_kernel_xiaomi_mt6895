@@ -26,10 +26,18 @@
 #include "cmdq_virtual.h"
 #include "cmdq_reg.h"
 #include "mdp_common.h"
+
+#include "mmqos-vcp.h"
+#include "mtk-interconnect.h"
+#include <linux/pm_opp.h>
+#include <linux/regulator/consumer.h>
+#include <soc/mediatek/mmdvfs_v3.h>
+#include <soc/mediatek/smi.h>
 #if IS_ENABLED(CONFIG_MMPROFILE)
 #include "cmdq_mmp.h"
 #endif
 #ifdef CMDQ_SECURE_PATH_SUPPORT
+#include <asm/kvm_pkvm_module.h>
 #include <cmdq-sec.h>
 #endif
 
@@ -49,8 +57,8 @@ struct cmdq_cmd_struct {
 
 /* mutex and spinlock in core, first define first lock */
 static DEFINE_MUTEX(cmdq_clock_mutex);
-static DEFINE_MUTEX(cmdq_res_mutex);
 static DEFINE_MUTEX(cmdq_handle_list_mutex);
+static DEFINE_MUTEX(cmdq_routine_mutex);
 static DEFINE_MUTEX(cmdq_thread_mutex);
 static DEFINE_MUTEX(cmdq_inst_check_mutex);
 
@@ -75,7 +83,6 @@ static struct cmdq_base *cmdq_client_base;
 struct device *mbox_dev;
 
 static atomic_t cmdq_thread_usage;
-static atomic_t cmdq_thread_usage_clk;
 static wait_queue_head_t *cmdq_wait_queue; /* task done notify */
 static struct DumpCommandBufferStruct cmdq_command_dump;
 
@@ -309,7 +316,7 @@ void cmdq_core_deinit_group_cb(void)
 static bool cmdq_core_is_valid_group(u32 engGroup)
 {
 	/* check range */
-	if (engGroup < 0 || engGroup >= cmdq_mdp_get_func()->getGroupMax())
+	if (engGroup >= cmdq_mdp_get_func()->getGroupMax())
 		return false;
 
 	return true;
@@ -322,6 +329,11 @@ s32 cmdqCoreRegisterDispatchModCB(
 
 	if (!cmdq_core_is_valid_group(engGroup))
 		return -EFAULT;
+
+	if (!cmdq_group_cb) {
+		CMDQ_ERR("%s callback group not ready\n", __func__);
+		return -EFAULT;
+	}
 
 	CMDQ_MSG("Register %d group engines' dispatch callback\n",
 		engGroup);
@@ -339,6 +351,11 @@ s32 cmdqCoreRegisterTrackTaskCB(u32 engGroup,
 	if (!cmdq_core_is_valid_group(engGroup))
 		return -EFAULT;
 
+	if (!cmdq_group_cb) {
+		CMDQ_ERR("%s callback group not ready\n", __func__);
+		return -EFAULT;
+	}
+
 	CMDQ_MSG("Register %d group engines' callback\n", engGroup);
 	CMDQ_MSG("trackTask:%ps\n", trackTask);
 
@@ -355,6 +372,11 @@ s32 cmdqCoreRegisterErrorResetCB(u32 engGroup,
 
 	if (!cmdq_core_is_valid_group(engGroup))
 		return -EFAULT;
+
+	if (!cmdq_group_cb) {
+		CMDQ_ERR("%s callback group not ready\n", __func__);
+		return -EFAULT;
+	}
 
 	CMDQ_MSG("Register %d group engines' callback\n", engGroup);
 	CMDQ_MSG("errorReset:%ps\n", errorReset);
@@ -516,6 +538,15 @@ static u32 cmdq_core_interpret_wpr_address_data_register(
 	return reg_id;
 }
 
+#define mdp_snprintf(reqLen, textBuf, bufLen, string, args...) \
+do { \
+	reqLen = snprintf(textBuf, bufLen, string, ##args); \
+	if (reqLen < 0) { \
+		CMDQ_LOG("snprintf failed.\n"); \
+		reqLen = 0; \
+	} \
+} while (0)
+
 s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 	const u32 op, const u32 arg_a, const u32 arg_b)
 {
@@ -530,10 +561,10 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 	case CMDQ_CODE_MOVE:
 		if (1 & (arg_a >> 23)) {
 			reg_id = ((arg_a >> 16) & 0x1f) + CMDQ_GPR_V3_OFFSET;
-			reqLen = snprintf(textBuf, bufLen,
+			mdp_snprintf(reqLen, textBuf, bufLen,
 				"MOVE:0x%08x to Reg%d\n", arg_b, reg_id);
 		} else {
-			reqLen = snprintf(textBuf, bufLen,
+			mdp_snprintf(reqLen, textBuf, bufLen,
 				"Set MASK:0x%08x\n", arg_b);
 		}
 		break;
@@ -543,7 +574,7 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 	case CMDQ_CODE_READ_S:
 	case CMDQ_CODE_WRITE_S:
 	case CMDQ_CODE_WRITE_S_W_MASK:
-		reqLen = snprintf(textBuf, bufLen, "%s: ",
+		mdp_snprintf(reqLen, textBuf, bufLen, "%s: ",
 			cmdq_core_parse_op(op));
 		bufLen -= reqLen;
 		textBuf += reqLen;
@@ -565,9 +596,9 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 		if (arg_value_type != 0) {
 			reg_id = cmdq_core_interpret_wpr_value_data_register(
 				op, arg_value);
-			reqLen = snprintf(textBuf, bufLen, "Reg%d, ", reg_id);
+			mdp_snprintf(reqLen, textBuf, bufLen, "Reg%d, ", reg_id);
 		} else {
-			reqLen = snprintf(textBuf, bufLen, "0x%08x, ",
+			mdp_snprintf(reqLen, textBuf, bufLen, "0x%08x, ",
 				arg_value);
 		}
 		bufLen -= reqLen;
@@ -577,13 +608,13 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 		if (arg_addr_type != 0) {
 			reg_id = cmdq_core_interpret_wpr_address_data_register(
 				op, arg_addr);
-			reqLen = snprintf(textBuf, bufLen, "Reg%d, ", reg_id);
+			mdp_snprintf(reqLen, textBuf, bufLen, "Reg%d, ", reg_id);
 			bufLen -= reqLen;
 			textBuf += reqLen;
 		} else {
 			reg_addr = cmdq_core_subsys_to_reg_addr(arg_addr);
 
-			reqLen = snprintf(textBuf, bufLen,
+			mdp_snprintf(reqLen, textBuf, bufLen,
 				"addr:0x%08x [%s], ", reg_addr & addr_mask,
 				cmdq_get_func()->parseModule(reg_addr));
 			bufLen -= reqLen;
@@ -597,27 +628,27 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 			use_mask = 1;
 		else if (op == CMDQ_CODE_READ_S || op == CMDQ_CODE_WRITE_S)
 			use_mask = 0;
-		reqLen = snprintf(textBuf, bufLen, "use_mask:%d\n", use_mask);
+		mdp_snprintf(reqLen, textBuf, bufLen, "use_mask:%d\n", use_mask);
 		break;
 	case CMDQ_CODE_JUMP:
 		if (arg_a) {
 			if (arg_a & (1 << 22)) {
 				/* jump by register */
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"JUMP(register): Reg%d\n", arg_b);
 			} else {
 				/* absolute */
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"JUMP(absolute):0x%08x\n", arg_b);
 			}
 		} else {
 			/* relative */
 			if ((s32) arg_b >= 0) {
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"JUMP(relative):+%d\n",
 					(s32)CMDQ_REG_REVERT_ADDR(arg_b));
 			} else {
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"JUMP(relative):%d\n",
 					(s32)CMDQ_REG_REVERT_ADDR(arg_b));
 			}
@@ -625,21 +656,21 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 		break;
 	case CMDQ_CODE_WFE:
 		if (arg_b == 0x80008001) {
-			reqLen = snprintf(textBuf, bufLen,
+			mdp_snprintf(reqLen, textBuf, bufLen,
 				"Wait And Clear Event:%s\n",
 				cmdq_core_get_event_name(arg_a));
 		} else if (arg_b == 0x80000000) {
-			reqLen = snprintf(textBuf, bufLen, "Clear Event:%s\n",
+			mdp_snprintf(reqLen, textBuf, bufLen, "Clear Event:%s\n",
 				cmdq_core_get_event_name(arg_a));
 		} else if (arg_b == 0x80010000) {
-			reqLen = snprintf(textBuf, bufLen, "Set Event:%s\n",
+			mdp_snprintf(reqLen, textBuf, bufLen, "Set Event:%s\n",
 				cmdq_core_get_event_name(arg_a));
 		} else if (arg_b == 0x00008001) {
-			reqLen = snprintf(textBuf, bufLen,
+			mdp_snprintf(reqLen, textBuf, bufLen,
 				"Wait No Clear Event:%s\n",
 				cmdq_core_get_event_name(arg_a));
 		} else {
-			reqLen = snprintf(textBuf, bufLen,
+			mdp_snprintf(reqLen, textBuf, bufLen,
 				"SYNC:%s, upd:%d op:%d val:%d wait:%d wop:%d val:%d\n",
 				cmdq_core_get_event_name(arg_a),
 				(arg_b >> 31) & 0x1,
@@ -651,17 +682,17 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 		break;
 	case CMDQ_CODE_EOC:
 		if (arg_a == 0 && arg_b == 0x00000001) {
-			reqLen = snprintf(textBuf, bufLen, "EOC\n");
+			mdp_snprintf(reqLen, textBuf, bufLen, "EOC\n");
 		} else {
-			reqLen = snprintf(textBuf, bufLen, "MARKER:");
+			mdp_snprintf(reqLen, textBuf, bufLen, "MARKER:");
 			bufLen -= reqLen;
 			textBuf += reqLen;
 			if (arg_b == 0x00100000) {
-				reqLen = snprintf(textBuf, bufLen, " Disable");
+				mdp_snprintf(reqLen, textBuf, bufLen, " Disable");
 			} else if (arg_b == 0x00130000) {
-				reqLen = snprintf(textBuf, bufLen, " Enable");
+				mdp_snprintf(reqLen, textBuf, bufLen, " Enable");
 			} else {
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"no_suspnd:%d no_inc:%d m:%d m_en:%d prefetch:%d irq:%d\n",
 						(arg_a & (1 << 21)) > 0,
 						(arg_a & (1 << 16)) > 0,
@@ -679,18 +710,18 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 			const u32 s_op =
 				(arg_a & CMDQ_ARG_A_SUBSYS_MASK) >> subsys_bit;
 
-			reqLen = snprintf(textBuf, bufLen, "%s: ",
+			mdp_snprintf(reqLen, textBuf, bufLen, "%s: ",
 				cmdq_core_parse_op(op));
 			bufLen -= reqLen;
 			textBuf += reqLen;
 
-			reqLen = snprintf(textBuf, bufLen, "Reg%d = ",
+			mdp_snprintf(reqLen, textBuf, bufLen, "Reg%d = ",
 				(arg_a & 0xFFFF));
 			bufLen -= reqLen;
 			textBuf += reqLen;
 
 			if (s_op == CMDQ_LOGIC_ASSIGN) {
-				reqLen = snprintf(textBuf, bufLen, "0x%08x\n",
+				mdp_snprintf(reqLen, textBuf, bufLen, "0x%08x\n",
 					arg_b);
 				bufLen -= reqLen;
 				textBuf += reqLen;
@@ -699,10 +730,10 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 				const u32 arg_b_i = (arg_b >> 16) & 0xFFFF;
 
 				if (arg_b_type != 0)
-					reqLen = snprintf(textBuf, bufLen,
+					mdp_snprintf(reqLen, textBuf, bufLen,
 						"~Reg%d\n", arg_b_i);
 				else
-					reqLen = snprintf(textBuf, bufLen,
+					mdp_snprintf(reqLen, textBuf, bufLen,
 						"~%d\n", arg_b_i);
 
 				bufLen -= reqLen;
@@ -715,26 +746,26 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 
 				/* arg_b_i */
 				if (arg_b_type != 0) {
-					reqLen = snprintf(textBuf, bufLen,
+					mdp_snprintf(reqLen, textBuf, bufLen,
 						"Reg%d ", arg_b_i);
 				} else {
-					reqLen = snprintf(textBuf, bufLen,
+					mdp_snprintf(reqLen, textBuf, bufLen,
 						"%d ", arg_b_i);
 				}
 				bufLen -= reqLen;
 				textBuf += reqLen;
 				/* operator */
-				reqLen = snprintf(textBuf, bufLen, "%s ",
+				mdp_snprintf(reqLen, textBuf, bufLen, "%s ",
 					cmdq_core_parse_logic_sop(s_op));
 				bufLen -= reqLen;
 				textBuf += reqLen;
 				/* arg_c_i */
 				if (arg_c_type != 0) {
-					reqLen = snprintf(textBuf, bufLen,
+					mdp_snprintf(reqLen, textBuf, bufLen,
 						"Reg%d\n", arg_c_i);
 				} else {
-					reqLen = snprintf(textBuf, bufLen,
-						"%d\n", CMDQ_REG_REVERT_ADDR(
+					mdp_snprintf(reqLen, textBuf, bufLen,
+						"%d\n", (u32)CMDQ_REG_REVERT_ADDR(
 						arg_c_i));
 				}
 				bufLen -= reqLen;
@@ -756,43 +787,43 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 			const u32 arg_b_type = arg_a & (1 << 22);
 			const u32 arg_c_type = arg_a & (1 << 21);
 
-			reqLen = snprintf(textBuf, bufLen, "%s: if (",
+			mdp_snprintf(reqLen, textBuf, bufLen, "%s: if (",
 				cmdq_core_parse_op(op));
 			bufLen -= reqLen;
 			textBuf += reqLen;
 
 			/* arg_b_i */
 			if (arg_b_type != 0) {
-				reqLen = snprintf(textBuf, bufLen, "Reg%d ",
+				mdp_snprintf(reqLen, textBuf, bufLen, "Reg%d ",
 					arg_b_i);
 			} else {
-				reqLen = snprintf(textBuf, bufLen, "%d ",
+				mdp_snprintf(reqLen, textBuf, bufLen, "%d ",
 					arg_b_i);
 			}
 			bufLen -= reqLen;
 			textBuf += reqLen;
 			/* operator */
-			reqLen = snprintf(textBuf, bufLen, "%s ",
+			mdp_snprintf(reqLen, textBuf, bufLen, "%s ",
 				cmdq_core_parse_jump_c_sop(s_op));
 			bufLen -= reqLen;
 			textBuf += reqLen;
 			/* arg_c_i */
 			if (arg_c_type != 0) {
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"Reg%d) jump ", arg_c_i);
 			} else {
-				reqLen = snprintf(textBuf, bufLen,
-					"%d) jump ", CMDQ_REG_REVERT_ADDR(
+				mdp_snprintf(reqLen, textBuf, bufLen,
+					"%d) jump ", (u32)CMDQ_REG_REVERT_ADDR(
 					arg_c_i));
 			}
 			bufLen -= reqLen;
 			textBuf += reqLen;
 			/* jump to */
 			if (arg_a_type != 0) {
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"Reg%d\n", arg_a_i);
 			} else {
-				reqLen = snprintf(textBuf, bufLen,
+				mdp_snprintf(reqLen, textBuf, bufLen,
 					"+%d\n", arg_a_i);
 			}
 			bufLen -= reqLen;
@@ -800,7 +831,7 @@ s32 cmdq_core_interpret_instruction(char *textBuf, s32 bufLen,
 		}
 		break;
 	default:
-		reqLen = snprintf(textBuf, bufLen,
+		mdp_snprintf(reqLen, textBuf, bufLen,
 			"UNDEFINED (0x%02x 0x%08x%08x)\n",
 			op, arg_a, arg_b);
 		break;
@@ -843,6 +874,11 @@ bool cmdq_core_should_secure_log(void)
 bool cmdq_core_should_pqrb_log(void)
 {
 	return cmdq_ctx.logLevel & (1 << CMDQ_LOG_LEVEL_PQ_READBACK);
+}
+
+bool cmdq_core_should_clock_log(void)
+{
+	return cmdq_ctx.logLevel & (1 << CMDQ_LOG_LEVEL_CLOCK);
 }
 
 bool cmdq_core_aee_enable(void)
@@ -908,10 +944,14 @@ void cmdq_long_string(char *buf, u32 *offset, s32 *max_size,
 	va_start(arg_ptr, string);
 	buffer = buf + (*offset);
 	msg_len = vsnprintf(buffer, *max_size, string, arg_ptr);
-	*max_size -= msg_len;
-	if (*max_size < 0)
-		*max_size = 0;
-	*offset += msg_len;
+	if (unlikely(msg_len < 0)) {
+		CMDQ_ERR("%s vsnprintf failed!!!\n", __func__);
+	} else {
+		*max_size -= msg_len;
+		if (*max_size < 0)
+			*max_size = 0;
+		*offset += msg_len;
+	}
 	va_end(arg_ptr);
 }
 
@@ -945,13 +985,21 @@ int cmdq_core_print_record_title(char *_buf, int bufLen)
 
 	length = snprintf(buf, bufLen,
 		"index,pid,scn,flag,task_pri,is_sec,size,thr#,thr_pri,");
-	bufLen -= length;
-	buf += length;
+	if (unlikely(length < 0)) {
+		CMDQ_ERR("%s snprintf (index...) failed!!!\n", __func__);
+	} else {
+		bufLen -= length;
+		buf += length;
+	}
 
 	length = snprintf(buf, bufLen,
 		"submit,acq_thr,irq_time,begin_wait,exec_time,buf_alloc,buf_rec,buf_rel,total_time,start,end,jump\n");
-	bufLen -= length;
-	buf += length;
+	if (unlikely(length < 0)) {
+		CMDQ_ERR("%s snprintf(submit...) failed!!!\n", __func__);
+	} else {
+		bufLen -= length;
+		buf += length;
+	}
 
 	length = (buf - _buf);
 
@@ -1022,8 +1070,12 @@ static int cmdq_core_print_record(const struct RecordStruct *pRecord,
 		pRecord->priority, pRecord->is_secure, pRecord->size,
 		pRecord->thread,
 		cmdq_get_func()->priority(pRecord->scenario));
-	bufLen -= length;
-	buf += length;
+	if (unlikely(length < 0)) {
+		CMDQ_ERR("%s snprintf failed!!!\n", __func__);
+	} else {
+		bufLen -= length;
+		buf += length;
+	}
 
 	length = snprintf(buf, bufLen,
 		"%5llu.%06lu,%4d%s,%4d%s,%4d%s,%4d%s,%dus,%dus,%dus,%4d%s,",
@@ -1031,15 +1083,23 @@ static int cmdq_core_print_record(const struct RecordStruct *pRecord,
 		IRQTime, unit[1], beginWaitTime, unit[2], execTime, unit[3],
 		pRecord->durAlloc, pRecord->durReclaim, pRecord->durRelease,
 		totalTime, unit[4]);
-	bufLen -= length;
-	buf += length;
+	if (unlikely(length < 0)) {
+		CMDQ_ERR("%s snprintf failed!!!\n", __func__);
+	} else {
+		bufLen -= length;
+		buf += length;
+	}
 
 	/* record address */
 	length = snprintf(buf, bufLen,
 		"0x%08x,0x%08x,0x%08x",
 		pRecord->start, pRecord->end, pRecord->jump);
-	bufLen -= length;
-	buf += length;
+	if (unlikely(length < 0)) {
+		CMDQ_ERR("%s snprintf failed!!!\n", __func__);
+	} else {
+		bufLen -= length;
+		buf += length;
+	}
 
 	profileMarkerCount = pRecord->profileMarkerCount;
 	if (profileMarkerCount > CMDQ_MAX_PROFILE_MARKER_IN_TASK)
@@ -1049,13 +1109,21 @@ static int cmdq_core_print_record(const struct RecordStruct *pRecord,
 		length = snprintf(buf, bufLen, ",%s,%lld",
 			pRecord->profileMarkerTag[i],
 			pRecord->profileMarkerTimeNS[i]);
-		bufLen -= length;
-		buf += length;
+		if (unlikely(length < 0)) {
+			CMDQ_ERR("%s snprintf failed!!!\n", __func__);
+		} else {
+			bufLen -= length;
+			buf += length;
+		}
 	}
 
 	length = snprintf(buf, bufLen, "\n");
-	bufLen -= length;
-	buf += length;
+	if (unlikely(length < 0)) {
+		CMDQ_ERR("%s snprintf failed!!!\n", __func__);
+	} else {
+		bufLen -= length;
+		buf += length;
+	}
 
 	length = (buf - _buf);
 	return length;
@@ -1220,8 +1288,10 @@ int cmdq_core_print_status_seq(struct seq_file *m, void *v)
 				buf->va_base, &buf->pa_base);
 		}
 
-		client = cmdq_clients[handle->thread];
+		client = cmdq_clients[(u32)handle->thread];
+		cmdq_mbox_enable(client->chan);
 		cmdq_task_get_thread_irq(client->chan, &irq);
+		cmdq_mbox_disable(client->chan);
 
 		seq_printf(m,
 			"Scenario:%d Priority:%d Flag:0x%llx va end:0x%p IRQ:0x%x\n",
@@ -1247,7 +1317,7 @@ int cmdq_core_print_status_seq(struct seq_file *m, void *v)
 
 static s32 cmdq_core_get_thread_id(s32 scenario)
 {
-	return cmdq_get_func()->getThreadID(scenario, false);
+	return cmdq_get_func()->getThreadID(0, scenario, false);
 }
 
 static void cmdq_core_dump_thread(const struct cmdqRecStruct *handle,
@@ -1283,7 +1353,7 @@ static void cmdq_core_dump_thread(const struct cmdqRecStruct *handle,
 
 	CMDQ_LOG(
 		"[%s]===== Error Thread Status index:%d enabled:%d scenario:%d =====\n",
-		tag, thread, value[8], cmdq_ctx.thread[thread].scenario);
+		tag, thread, value[8], cmdq_ctx.thread[(u32)thread].scenario);
 
 	CMDQ_LOG(
 		"[%s]PC:0x%08x End:0x%08x Wait Token:0x%08x IRQ:0x%x IRQ_EN:0x%x cookie:%u\n",
@@ -1435,6 +1505,11 @@ void *cmdq_core_alloc_hw_buffer_clt(struct device *dev, size_t size,
 	s32 alloc_cnt, alloc_max = 1 << 10;
 	void *va = NULL;
 
+	if (unlikely(!mdp_rb_pool)) {
+		CMDQ_ERR("%s mdp_rb_pool is not exist!!!\n", __func__);
+		return NULL;
+	}
+
 	va = mdp_pool_alloc_impl(mdp_rb_pool, dma_handle,
 		&mdp_rb_pool_cnt, mdp_rb_pool_limit);
 
@@ -1514,11 +1589,15 @@ void cmdq_core_free_hw_buffer_clt(struct device *dev, size_t size,
 	atomic_dec(&cmdq_alloc_cnt[CMDQ_CLT_MAX]);
 	atomic_dec(&cmdq_alloc_cnt[clt]);
 
-	if (pool)
-		mdp_pool_free_impl(mdp_rb_pool, cpu_addr, dma_handle,
-			&mdp_rb_pool_cnt);
-	else
-		cmdq_core_free_hw_buffer(dev, size, cpu_addr, dma_handle);
+	if (unlikely(!mdp_rb_pool)) {
+		CMDQ_ERR("%s mdp_rb_pool is not exist!!!\n", __func__);
+	} else {
+		if (pool)
+			mdp_pool_free_impl(mdp_rb_pool, cpu_addr, dma_handle,
+				&mdp_rb_pool_cnt);
+		else
+			cmdq_core_free_hw_buffer(dev, size, cpu_addr, dma_handle);
+	}
 }
 
 void cmdq_core_free_hw_buffer(struct device *dev, size_t size,
@@ -1716,6 +1795,11 @@ int cmdqCoreAllocWriteAddress(u32 count, dma_addr_t *paStart,
 	struct WriteAddrStruct *pWriteAddr = NULL;
 	int status = 0;
 
+	if (unlikely(!cmdq_mbox_dev_get())) {
+		CMDQ_ERR("%s mbox device is not exist!!!\n", __func__);
+		return -EINVAL;
+	}
+
 	do {
 		if (!paStart) {
 			CMDQ_ERR("invalid output argument\n");
@@ -1860,11 +1944,9 @@ void cmdqCoreReadWriteAddressBatch(dma_addr_t *addrs, u32 count, u32 *val_out)
 		else
 			val_out[i] = 0;
 
-		if (i < count) {
-			CMDQ_LOG_PQ("PQ readback ==> va:%#lx, val_out[%d]:%d, pa:%pa\n",
-				(u32 *)(cur_waddr->va + (pa - cur_waddr->pa)),
+		if (cur_waddr && i < count)
+			CMDQ_LOG_PQ("PQ readback ==> val_out[%d]:%d, pa:%pa\n",
 				i, val_out[i], &addrs[i]);
-		}
 	}
 
 	CMDQ_PROF_MMP(mdp_mmp_get_event()->read_reg,
@@ -1923,6 +2005,11 @@ int cmdqCoreFreeWriteAddress(dma_addr_t paStart, enum CMDQ_CLT_ENUM clt)
 	bool foundEntry;
 	unsigned long flags;
 
+	if (unlikely(!cmdq_mbox_dev_get())) {
+		CMDQ_ERR("%s mbox device is not exist!!!\n", __func__);
+		return -EINVAL;
+	}
+
 	foundEntry = false;
 
 	/* search for the entry */
@@ -1969,6 +2056,11 @@ int cmdqCoreFreeWriteAddressByNode(void *fp, enum CMDQ_CLT_ENUM clt)
 	struct list_head free_list;
 	unsigned long flags;
 	u32 pid = 0;
+
+	if (unlikely(!cmdq_mbox_dev_get())) {
+		CMDQ_ERR("%s mbox device is not exist!!!\n", __func__);
+		return -EINVAL;
+	}
 
 	INIT_LIST_HEAD(&free_list);
 
@@ -2217,7 +2309,7 @@ s32 cmdq_core_print_error(char *buf)
 void cmdq_core_set_log_level(const s32 value)
 {
 	if (value == CMDQ_LOG_LEVEL_NORMAL) {
-		/* Only print CMDQ ERR and CMDQ LOG */
+		/* Only print CMDQ ERR and CMDQ LOG, reset to normal */
 		cmdq_ctx.logLevel = CMDQ_LOG_LEVEL_NORMAL;
 	} else if (value < CMDQ_LOG_LEVEL_MAX) {
 		/* Modify log level */
@@ -2387,7 +2479,7 @@ static void cmdq_core_parse_handle_error(const struct cmdqRecStruct *handle,
 	u32 thread, const char **moduleName, s32 *flag,
 	u32 *insts, u32 size, u32 **pc_va)
 {
-	u32 op, arg_a, arg_b;
+	u32 op, arg_a;
 	u32 addr = 0;
 	const char *module = NULL;
 	dma_addr_t curr_pc = 0;
@@ -2399,7 +2491,7 @@ static void cmdq_core_parse_handle_error(const struct cmdqRecStruct *handle,
 		return;
 	}
 
-	client = cmdq_clients[handle->thread];
+	client = cmdq_clients[(u32)handle->thread];
 
 	do {
 		/* other cases, use instruction to judge
@@ -2424,7 +2516,6 @@ static void cmdq_core_parse_handle_error(const struct cmdqRecStruct *handle,
 
 		op = (insts[1] & 0xFF000000) >> 24;
 		arg_a = insts[1] & (~0xFF000000);
-		arg_b = insts[0];
 
 		/* quick exam by hwflag first */
 		module = cmdq_get_func()->parseHandleErrorModule(handle);
@@ -2454,7 +2545,9 @@ static void cmdq_core_parse_handle_error(const struct cmdqRecStruct *handle,
 
 	/* fill output parameter */
 	*moduleName = module ? module : "CMDQ";
+	cmdq_mbox_enable(client->chan);
 	cmdq_task_get_thread_irq(client->chan, flag);
+	cmdq_mbox_disable(client->chan);
 	if (pc_va)
 		*pc_va = cmdq_core_get_pc_va(curr_pc, handle);
 }
@@ -2558,7 +2651,7 @@ static void cmdq_core_dump_handle_summary(const struct cmdqRecStruct *handle,
 		return;
 	}
 
-	client = cmdq_clients[handle->thread];
+	client = cmdq_clients[(u32)handle->thread];
 
 	/* Do summary ! */
 	cmdq_core_parse_handle_error(handle, thread, &module, &irqFlag,
@@ -2598,12 +2691,23 @@ void cmdq_core_dump_handle_buffer(const struct cmdq_pkt *pkt,
 				pkt->avail_buf_size);
 		else
 			va = (u32 *)(buf->va_base + CMDQ_CMD_BUFFER_SIZE);
-		va -= 4;
 
-		CMDQ_LOG(
-			"[%s]va:0x%p pa:%pa last inst (0x%p) 0x%08x:%08x 0x%08x:%08x\n",
-			tag, buf->va_base, &buf->pa_base,
-			va, va[1], va[0], va[3], va[2]);
+		if (CMDQ_CMD_BUFFER_SIZE - pkt->avail_buf_size >= CMDQ_INST_SIZE * 2) {
+			va -= 4;
+
+			CMDQ_LOG(
+				"[%s]va:0x%p pa:%pa last inst (0x%p) 0x%08x:%08x 0x%08x:%08x\n",
+				tag, buf->va_base, &buf->pa_base,
+				va, va[1], va[0], va[3], va[2]);
+		} else {
+			va -= 2;
+
+			CMDQ_LOG(
+				"[%s]va:0x%p pa:%pa last inst (0x%p) 0x%08x:%08x\n",
+				tag, buf->va_base, &buf->pa_base,
+				va, va[1], va[0]);
+		}
+
 	}
 }
 
@@ -2646,7 +2750,7 @@ u32 *cmdq_core_dump_pc(const struct cmdqRecStruct *handle,
 	if (!handle)
 		return NULL;
 
-	client = cmdq_clients[handle->thread];
+	client = cmdq_clients[(u32)handle->thread];
 	cmdq_task_get_thread_pc(client->chan, &curr_pc);
 
 	pcVA = cmdq_core_get_pc_va(curr_pc, handle);
@@ -2697,7 +2801,6 @@ static void cmdq_core_dump_error_handle(const struct cmdqRecStruct *handle,
 	u32 thread, u32 **pc_out)
 {
 	u32 *hwPC = NULL;
-	u64 printEngineFlag = 0;
 
 	cmdq_core_dump_thread(handle, thread, true, "ERR");
 
@@ -2707,8 +2810,6 @@ static void cmdq_core_dump_error_handle(const struct cmdqRecStruct *handle,
 
 		CMDQ_ERR("========= [CMDQ] Error Task Status =========\n");
 		cmdq_core_dump_handle(handle, "ERR");
-
-		printEngineFlag |= handle->engineFlag;
 	}
 
 	if (cmdq_ctx.errNum > 1)
@@ -2753,8 +2854,23 @@ static void cmdq_core_attach_cmdq_error(
 	CMDQ_ERR("============== [CMDQ] Begin of Error %d =============\n",
 		cmdq_ctx.errNum);
 
-	cmdq_core_dump_handle_summary(handle, thread, &nghandle, nginfo_out);
-	cmdq_core_dump_error_handle(handle, thread, pc_out);
+#ifdef CMDQ_SECURE_PKVM
+	if (handle->pkt_sec) {
+		mutex_lock(&cmdq_routine_mutex);
+		CMDQ_ERR("[PKVM] cmdq_sec_mbox_stop pkt:%p cl:%p cnt:%d\n",
+			handle->pkt_sec, handle->pkt_sec->cl,
+			atomic_read(&cmdq_ctx.secure_cnt));
+		atomic_set(&cmdq_ctx.secure_cnt, 0);
+		cmdq_sec_mbox_stop_throwAEE (handle->pkt_sec->cl, true);
+		mutex_unlock(&cmdq_routine_mutex);
+	}
+#endif
+
+	if (!handle->secData.is_secure) {
+		cmdq_core_dump_handle_summary(handle, thread, &nghandle, nginfo_out);
+		cmdq_core_dump_error_handle(handle, thread, pc_out);
+	} else
+		CMDQ_ERR("No dump info for secure path\n");
 
 
 	CMDQ_ERR("============== [CMDQ] End of Error %d =============\n",
@@ -2834,7 +2950,7 @@ static void cmdq_core_attach_engine_error(
 	u64 print_eng_flag = 0;
 	CmdqMdpGetEngineGroupBits get_engine_group_bit = NULL;
 	struct CmdqCBkStruct *callback = NULL;
-	const char *engine_group_names =
+	const char **engine_group_names =
 		cmdq_mdp_get_func()->getEngineGroupName();
 
 	if (short_log) {
@@ -3033,7 +3149,7 @@ s32 cmdq_core_acquire_thread(enum CMDQ_SCENARIO_ENUM scenario, bool exclusive)
 
 	mutex_lock(&cmdq_thread_mutex);
 	for (idx = CMDQ_DYNAMIC_THREAD_ID_START;
-		idx < cmdq_dev_get_thread_count(); idx++) {
+		idx >= 0 && idx < cmdq_dev_get_thread_count(); idx++) {
 		/* ignore all static thread */
 		if (cmdq_ctx.thread[idx].used)
 			continue;
@@ -3066,9 +3182,9 @@ s32 cmdq_core_acquire_thread(enum CMDQ_SCENARIO_ENUM scenario, bool exclusive)
 
 void cmdq_core_release_thread(s32 scenario, s32 thread)
 {
-	if (thread == CMDQ_INVALID_THREAD) {
-		CMDQ_ERR("release invalid thread by scenario:%d\n",
-			scenario);
+	if (thread < 0) {
+		CMDQ_ERR("%s release invalid thread(%d) by scenario:%d\n",
+			__func__, thread, scenario);
 		return;
 	}
 
@@ -3086,6 +3202,7 @@ void cmdq_core_release_thread(s32 scenario, s32 thread)
 			thread);
 		dump_stack();
 	}
+
 	if (!cmdq_ctx.thread[thread].acquire)
 		CMDQ_MSG("thread:%d released\n", thread);
 	mutex_unlock(&cmdq_thread_mutex);
@@ -3228,18 +3345,6 @@ static void cmdq_core_clk_enable(struct cmdqRecStruct *handle)
 	if (clock_count == 1)
 		mdp_lock_wake_lock(true);
 
-	if (!handle->secData.is_secure) {
-		s32 clk_cnt = atomic_inc_return(&cmdq_thread_usage_clk);
-
-		if (clk_cnt == 1)
-			cmdq_mbox_enable(((struct cmdq_client *)
-				handle->pkt->cl)->chan);
-	}
-#ifdef CMDQ_SECURE_PATH_SUPPORT
-		else {
-			cmdq_sec_mbox_enable(((struct cmdq_client *)
-				handle->pkt->cl)->chan);
-#endif
 	cmdq_mdp_reset_resource();
 
 	cmdq_core_group_clk_cb(true, handle->engineFlag, handle->engine_clk);
@@ -3251,21 +3356,6 @@ static void cmdq_core_clk_disable(struct cmdqRecStruct *handle)
 
 	cmdq_core_group_clk_cb(false, handle->engineFlag, handle->engine_clk);
 
-	if (!handle->secData.is_secure) {
-		s32 clk_cnt = atomic_dec_return(&cmdq_thread_usage_clk);
-
-		if (clk_cnt == 0)
-			cmdq_mbox_disable(((struct cmdq_client *)
-				handle->pkt->cl)->chan);
-		else if (clk_cnt < 0)
-			CMDQ_ERR("disable clock %s error usage:%d\n",
-				__func__, clk_cnt);
-	}
-#ifdef CMDQ_SECURE_PATH_SUPPORT
-	else
-		cmdq_sec_mbox_disable(((struct cmdq_client *)
-			handle->pkt->cl)->chan);
-#endif
 	clock_count = atomic_dec_return(&cmdq_thread_usage);
 
 	CMDQ_MSG("[CLOCK]disable usage:%d\n", clock_count);
@@ -3283,8 +3373,8 @@ s32 cmdq_core_suspend_hw_thread(s32 thread)
 {
 	struct cmdq_client *client;
 
-	if (thread == CMDQ_INVALID_THREAD) {
-		CMDQ_ERR("invalid thread to suspend\n");
+	if (thread < 0) {
+		CMDQ_ERR("%s invalid thread(%d) to suspend\n", __func__, thread);
 		return -EINVAL;
 	}
 
@@ -3554,6 +3644,105 @@ void cmdq_core_replace_v3_instr(struct cmdqRecStruct *handle, s32 thread)
 	}
 }
 
+#ifdef CMDQ_SECURE_PKVM
+s32 cmdq_config_secure_routine(struct cmdqRecStruct *handle)
+{
+	s32 err = 0;
+	s32 thread_sec;
+	struct cmdq_client *cl_sec = NULL;
+	struct cmdq_pkt *pkt_sec;
+
+	if (!handle)
+		return 0;
+
+	mutex_lock(&cmdq_routine_mutex);
+	if (cmdq_ctx.pkt_sec) {
+		handle->pkt_sec = cmdq_ctx.pkt_sec;
+		goto unlock;
+	}
+
+	thread_sec = cmdq_get_func()->getThreadID(0, CMDQ_SCENARIO_USER_MDP, true);
+	CMDQ_MSG("%s acquire thread_sec:%d for thread:%d\n", __func__,
+		thread_sec, handle->thread);
+
+	cl_sec = cmdq_helper_mbox_client(thread_sec);
+	if (unlikely(!cl_sec)) {
+		CMDQ_ERR("%s: secure client is invalid, thread:%d\n", __func__,
+			thread_sec);
+		err = -EINVAL;
+		goto unlock;
+	}
+
+	pkt_sec = cmdq_pkt_create(cl_sec);
+	if (IS_ERR(pkt_sec)) {
+		err = PTR_ERR(pkt_sec);
+		CMDQ_ERR("create pkt_sec failed err:%d\n", err);
+		goto unlock;
+	}
+
+	cmdq_sec_pkt_set_data(pkt_sec, 0, 0, CMDQ_SEC_USER_MDP, CMDQ_METAEX_TZMP);
+	cmdq_sec_pkt_set_mtee(pkt_sec, true);
+	cmdq_pkt_finalize_loop(pkt_sec);
+	cmdq_ctx.pkt_sec = pkt_sec;
+	handle->pkt_sec = pkt_sec;
+	CMDQ_LOG("[PKVM] created pkt_sec:%p cl:%p\n",
+		handle->pkt_sec, handle->pkt_sec->cl);
+unlock:
+	CMDQ_MSG("[PKVM] acquired pkt_sec:%p\n", handle->pkt_sec);
+	mutex_unlock(&cmdq_routine_mutex);
+	return err;
+}
+
+static void cmdq_flush_secure_routine(struct cmdqRecStruct *handle)
+{
+	s32 count;
+
+	mutex_lock(&cmdq_routine_mutex);
+	count = atomic_inc_return(&cmdq_ctx.secure_cnt);
+	if (count == 1) {
+		CMDQ_MSG("[PKVM] %s cmdq_pkt_flush_async pkt:%p\n",
+			__func__, handle->pkt_sec);
+		cmdq_pkt_flush_async(handle->pkt_sec, NULL, NULL);
+	}
+	mutex_unlock(&cmdq_routine_mutex);
+
+	if (count <= 0)
+		CMDQ_ERR("%s negative routine ref:%d\n", __func__, count);
+}
+
+static void cmdq_remove_secure_routine(struct cmdqRecStruct *handle)
+{
+	s32 count;
+
+	mutex_lock(&cmdq_routine_mutex);
+	count = atomic_dec_return(&cmdq_ctx.secure_cnt);
+	if (count == 0) {
+		CMDQ_MSG("[PKVM] %s cmdq_sec_mbox_stop pkt:%p cl:%p\n",
+			__func__, handle->pkt_sec, handle->pkt_sec->cl);
+		cmdq_sec_mbox_stop(handle->pkt_sec->cl);
+		cmdq_sec_pkt_wait_complete(handle->pkt_sec);
+	}
+	mutex_unlock(&cmdq_routine_mutex);
+
+	if (count < 0)
+		CMDQ_ERR("%s negative routine ref:%d\n", __func__, count);
+}
+#endif
+
+void cmdq_remove_handle_from_handle_active(struct cmdqRecStruct *handle)
+{
+	struct cmdqRecStruct *handle_active_node;
+
+	mutex_lock(&cmdq_handle_list_mutex);
+	list_for_each_entry(handle_active_node, &cmdq_ctx.handle_active, list_entry) {
+		if (handle_active_node == handle) {
+			list_del_init(&handle_active_node->list_entry);
+			break;
+		}
+	}
+	mutex_unlock(&cmdq_handle_list_mutex);
+}
+
 void cmdq_core_release_handle_by_file_node(void *file_node)
 {
 	struct cmdqRecStruct *handle;
@@ -3577,8 +3766,23 @@ void cmdq_core_release_handle_by_file_node(void *file_node)
 		 * The ideal solution is to stop / cancel HW operation
 		 * immediately, but we cannot do so due to SMI hang risk.
 		 */
-		client = cmdq_clients[handle->thread];
-		cmdq_mbox_thread_remove_task(client->chan, handle->pkt);
+		client = cmdq_clients[(u32)handle->thread];
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+		if (handle->pkt->sec_data)
+			cmdq_sec_mbox_stop(client);
+		else
+#endif
+			cmdq_mbox_thread_remove_task(client->chan, handle->pkt);
+
+		if (handle->pkt_rb) {
+			client = cmdq_clients[(u32)handle->thread_rb];
+			cmdq_mbox_thread_remove_task(client->chan, handle->pkt_rb);
+		}
+#ifdef CMDQ_SECURE_PKVM
+		if (handle->pkt_sec)
+			cmdq_remove_secure_routine(handle);
+#endif
+
 		cmdq_pkt_auto_release_task(handle, true);
 	}
 	mutex_unlock(&cmdq_handle_list_mutex);
@@ -3588,7 +3792,6 @@ s32 cmdq_core_suspend(void)
 {
 	s32 ref_count;
 	u32 exec_thread = 0;
-	bool kill_task = false;
 
 	ref_count = atomic_read(&cmdq_thread_usage);
 	if (ref_count)
@@ -3600,12 +3803,10 @@ s32 cmdq_core_suspend(void)
 		CMDQ_ERR(
 			"[SUSPEND] MDP running, kill tasks. threads:0x%08x ref:%d\n",
 			exec_thread, ref_count);
-		kill_task = true;
 	} else if ((ref_count > 0) || (0x80000000 & exec_thread)) {
 		CMDQ_ERR(
 			"[SUSPEND] other running, kill tasks. threads:0x%08x ref:%d\n",
 			exec_thread, ref_count);
-		kill_task = true;
 	}
 
 	CMDQ_MSG("CMDQ is suspended\n");
@@ -3892,13 +4093,7 @@ static s32 cmdq_pkt_lock_handle(struct cmdqRecStruct *handle,
 	struct cmdq_client *client;
 	s32 ref;
 
-	if (handle->thread == CMDQ_INVALID_THREAD) {
-		CMDQ_ERR("invalid thread handle:0x%p scenario:%d\n",
-			handle, handle->scenario);
-		return -EINVAL;
-	}
-
-	client = cmdq_clients[handle->thread];
+	client = cmdq_clients[(u32)handle->thread];
 	if (!client) {
 		CMDQ_ERR("mbox client not ready for thread:%d\n",
 			handle->thread);
@@ -3915,8 +4110,8 @@ static s32 cmdq_pkt_lock_handle(struct cmdqRecStruct *handle,
 		return -EBUSY;
 	}
 
-	CMDQ_MSG("lock handle:0x%p thread:%d engine:0x%llx scenario:%u\n",
-		handle, handle->thread, handle->res_flag_acquire,
+	CMDQ_MSG("%s lock handle:0x%p thread:%d engine:0x%llx scenario:%u\n",
+		__func__, handle, handle->thread, handle->res_flag_acquire,
 		handle->scenario);
 
 	/* change state to busy */
@@ -3937,6 +4132,7 @@ static s32 cmdq_pkt_lock_handle(struct cmdqRecStruct *handle,
 
 	mutex_lock(&cmdq_handle_list_mutex);
 	list_add_tail(&handle->list_entry, &cmdq_ctx.handle_active);
+	cmdq_task_use(handle);
 	mutex_unlock(&cmdq_handle_list_mutex);
 
 	return 0;
@@ -3983,7 +4179,7 @@ static s32 cmdq_core_get_pmqos_handle_list(struct cmdqRecStruct *handle,
 	if (!pkt_list)
 		return -ENOMEM;
 
-	client = cmdq_clients[handle->thread];
+	client = cmdq_clients[(u32)handle->thread];
 
 	cmdq_task_get_pkt_from_thread(client->chan, pkt_list,
 		handle_list_size, &pkt_count);
@@ -4006,6 +4202,11 @@ void cmdq_pkt_release_handle(struct cmdqRecStruct *handle)
 	struct cmdqRecStruct **pmqos_handle_list = NULL;
 	u32 handle_count;
 
+	if (!handle || !handle->pkt) {
+		CMDQ_ERR("handle->pkt is not exist\n");
+		return;
+	}
+
 	CMDQ_MSG("release handle:0x%p pkt:0x%p thread:%d engine:0x%llx\n",
 		handle, handle->pkt, handle->thread,
 		handle->res_flag_release);
@@ -4016,6 +4217,7 @@ void cmdq_pkt_release_handle(struct cmdqRecStruct *handle)
 			handle, ref, handle->thread);
 		mutex_lock(&cmdq_handle_list_mutex);
 		list_del_init(&handle->list_entry);
+		cmdq_task_destroy(handle);
 		mutex_unlock(&cmdq_handle_list_mutex);
 		dump_stack();
 		return;
@@ -4024,14 +4226,14 @@ void cmdq_pkt_release_handle(struct cmdqRecStruct *handle)
 	cmdq_core_track_handle_record(handle, handle->thread);
 
 	/* TODO: remove is_secure check */
-	if (handle->thread != CMDQ_INVALID_THREAD &&
-		!handle->secData.is_secure) {
+	if (handle->thread != CMDQ_INVALID_THREAD) {
 		ctx = cmdq_core_get_context();
-		mutex_lock(&ctx->thread[handle->thread].thread_mutex);
+
+		mutex_lock(&ctx->thread[(u32)handle->thread].thread_mutex);
 		/* PMQoS Implement */
 		mutex_lock(&cmdq_thread_mutex);
 		handle_count =
-			--ctx->thread[handle->thread].handle_count;
+			--ctx->thread[(u32)handle->thread].handle_count;
 
 		if (handle_count) {
 			pmqos_handle_list = kcalloc(handle_count + 1,
@@ -4049,7 +4251,7 @@ void cmdq_pkt_release_handle(struct cmdqRecStruct *handle)
 
 		kfree(pmqos_handle_list);
 		mutex_unlock(&cmdq_thread_mutex);
-		mutex_unlock(&ctx->thread[handle->thread].thread_mutex);
+		mutex_unlock(&ctx->thread[(u32)handle->thread].thread_mutex);
 	}
 
 	/* protect multi-thread lock/unlock same time */
@@ -4069,6 +4271,7 @@ void cmdq_pkt_release_handle(struct cmdqRecStruct *handle)
 
 	mutex_lock(&cmdq_handle_list_mutex);
 	list_del_init(&handle->list_entry);
+	cmdq_task_destroy(handle);
 	mutex_unlock(&cmdq_handle_list_mutex);
 }
 
@@ -4107,7 +4310,6 @@ static void cmdq_pkt_err_dump_handler(struct cmdq_cb_data data)
 static void cmdq_pkt_flush_handler(struct cmdq_cb_data data)
 {
 	struct cmdqRecStruct *handle = (struct cmdqRecStruct *)data.data;
-	struct cmdq_client *client = NULL;
 
 	if (!handle)
 		return;
@@ -4160,8 +4362,6 @@ static void cmdq_pkt_flush_handler(struct cmdq_cb_data data)
 
 		return;
 	}
-
-	client = cmdq_clients[handle->thread];
 
 	if (data.err == -ETIMEDOUT) {
 		/* error dump may processed on error handler */
@@ -4249,13 +4449,13 @@ s32 cmdq_pkt_wait_flush_ex_result(struct cmdqRecStruct *handle)
 	CMDQ_PROF_MMP(mdp_mmp_get_event()->wait_task,
 		MMPROFILE_FLAG_PULSE, ((unsigned long)handle), handle->thread);
 
-	if (!cmdq_clients[handle->thread]) {
+	if (!cmdq_clients[(u32)handle->thread]) {
 		CMDQ_ERR("thread:%d cannot use since client is not used\n",
 			handle->thread);
 		return -EINVAL;
 	}
 
-	client = cmdq_clients[handle->thread];
+	client = cmdq_clients[(u32)handle->thread];
 	if (!client->chan->mbox || !client->chan->mbox->dev)
 		CMDQ_AEE("CMDQ",
 			"chan:%u mbox:%p or mbox->dev:%p invalid!!",
@@ -4265,7 +4465,7 @@ s32 cmdq_pkt_wait_flush_ex_result(struct cmdqRecStruct *handle)
 	do {
 		/* wait event and pre-dump */
 		waitq = wait_event_timeout(
-			cmdq_wait_queue[handle->thread],
+			cmdq_wait_queue[(u32)handle->thread],
 			handle->pkt->flush_item != NULL,
 			msecs_to_jiffies(CMDQ_PREDUMP_TIMEOUT_MS));
 
@@ -4278,6 +4478,12 @@ s32 cmdq_pkt_wait_flush_ex_result(struct cmdqRecStruct *handle)
 	} while (1);
 
 	status = cmdq_pkt_wait_complete(handle->pkt);
+	if (handle->pkt_rb)
+		status = cmdq_pkt_wait_complete(handle->pkt_rb);
+#ifdef CMDQ_SECURE_PKVM
+	if (handle->pkt_sec)
+		cmdq_remove_secure_routine(handle);
+#endif
 
 	if (handle->profile_exec) {
 		u32 *va = cmdq_pkt_get_perf_ret(handle->pkt);
@@ -4292,10 +4498,10 @@ s32 cmdq_pkt_wait_flush_ex_result(struct cmdqRecStruct *handle)
 		MMPROFILE_FLAG_PULSE, ((unsigned long)handle),
 		handle->wakedUp - handle->beginWait);
 
-	CMDQ_SYSTRACE_BEGIN("%s_wait_release\n", __func__);
+	CMDQ_TRACE_FORCE_BEGIN("%s_wait_release\n", __func__);
 	cmdq_pkt_release_handle(handle);
 
-	CMDQ_SYSTRACE_END();
+	CMDQ_TRACE_FORCE_END();
 	CMDQ_PROF_MMP(mdp_mmp_get_event()->wait_task_clean,
 		MMPROFILE_FLAG_PULSE, ((unsigned long)handle->pkt),
 		(unsigned long)handle->pkt);
@@ -4349,6 +4555,12 @@ static void cmdq_pkt_auto_release_destroy_work(struct work_struct *work)
 s32 cmdq_pkt_auto_release_task(struct cmdqRecStruct *handle,
 	bool destroy)
 {
+	if (handle->auto_released) {
+		CMDQ_ERR("Handle: %p pkt:%p already auto released\n",
+			handle, handle->pkt);
+		return 0;
+	}
+
 	if (handle->thread == CMDQ_INVALID_THREAD) {
 		CMDQ_ERR(
 			"handle:0x%p pkt:0x%p invalid thread:%d scenario:%d\n",
@@ -4359,22 +4571,25 @@ s32 cmdq_pkt_auto_release_task(struct cmdqRecStruct *handle,
 	CMDQ_PROF_MMP(mdp_mmp_get_event()->autoRelease_add,
 		MMPROFILE_FLAG_PULSE, ((unsigned long)handle), handle->thread);
 
-	if (destroy) {
-		/* the work item is embedded in pTask already
-		 * but we need to initialized it
-		 */
-		INIT_WORK(&handle->auto_release_work,
-			cmdq_pkt_auto_release_destroy_work);
-	} else {
-		/* use for mdp release by file node case,
-		 * helps destroy task since user space not wait.
-		 */
-		INIT_WORK(&handle->auto_release_work,
-			cmdq_pkt_auto_release_work);
-	}
+	if (!work_pending(&handle->auto_release_work)) {
+		if (destroy) {
+			/* the work item is embedded in pTask already
+			 * but we need to initialized it
+			 */
+			INIT_WORK(&handle->auto_release_work,
+				cmdq_pkt_auto_release_destroy_work);
+		} else {
+			/* use for mdp release by file node case,
+			 * helps destroy task since user space not wait.
+			 */
+			INIT_WORK(&handle->auto_release_work,
+				cmdq_pkt_auto_release_work);
+		}
 
-	queue_work(cmdq_ctx.taskThreadAutoReleaseWQ[handle->thread],
-		&handle->auto_release_work);
+		queue_work(cmdq_ctx.taskThreadAutoReleaseWQ[handle->thread],
+			&handle->auto_release_work);
+		handle->auto_released = true;
+	}
 	return 0;
 }
 
@@ -4387,6 +4602,7 @@ static s32 cmdq_pkt_flush_async_ex_impl(struct cmdqRecStruct *handle,
 	struct ContextStruct *ctx;
 	u32 handle_count;
 	static wait_queue_head_t *wait_q;
+	int32_t thread;
 
 	if (!handle->finalized) {
 		CMDQ_ERR("handle not finalized:0x%p scenario:%d\n",
@@ -4412,55 +4628,67 @@ static s32 cmdq_pkt_flush_async_ex_impl(struct cmdqRecStruct *handle,
 	ctx = cmdq_core_get_context();
 
 	/* protect qos and communite with mbox */
-	mutex_lock(&ctx->thread[handle->thread].thread_mutex);
+	mutex_lock(&ctx->thread[(u32)handle->thread].thread_mutex);
 
 	/* TODO: remove pmqos in seure path */
-	if (!handle->secData.is_secure) {
-		/* PMQoS */
-		CMDQ_SYSTRACE_BEGIN("%s_pmqos\n", __func__);
-		mutex_lock(&cmdq_thread_mutex);
-		handle_count = ctx->thread[handle->thread].handle_count;
+	/* PMQoS */
+	CMDQ_SYSTRACE_BEGIN("%s_pmqos\n", __func__);
+	mutex_lock(&cmdq_thread_mutex);
+	handle_count = ctx->thread[(u32)handle->thread].handle_count;
 
-		pmqos_handle_list = kcalloc(handle_count + 1,
-			sizeof(*pmqos_handle_list), GFP_KERNEL);
+	pmqos_handle_list = kcalloc(handle_count + 1,
+		sizeof(*pmqos_handle_list), GFP_KERNEL);
+	if (pmqos_handle_list) {
+		if (handle_count)
+			cmdq_core_get_pmqos_handle_list(handle,
+				pmqos_handle_list, handle_count);
 
-		if (pmqos_handle_list) {
-			if (handle_count)
-				cmdq_core_get_pmqos_handle_list(handle,
-					pmqos_handle_list, handle_count);
-
-			pmqos_handle_list[handle_count] = handle;
-		}
-
-		cmdq_core_group_begin_task(handle, pmqos_handle_list,
-			handle_count + 1);
-
-		kfree(pmqos_handle_list);
-		ctx->thread[handle->thread].handle_count++;
-		mutex_unlock(&cmdq_thread_mutex);
-		CMDQ_SYSTRACE_END();
+		pmqos_handle_list[handle_count] = handle;
 	}
 
+	cmdq_core_group_begin_task(handle, pmqos_handle_list,
+		handle_count + 1);
+
+	kfree(pmqos_handle_list);
+	ctx->thread[(u32)handle->thread].handle_count++;
+	mutex_unlock(&cmdq_thread_mutex);
+	CMDQ_SYSTRACE_END();
+
 	CMDQ_SYSTRACE_BEGIN("%s\n", __func__);
+#ifdef CMDQ_SECURE_PKVM
+	if (handle->pkt_sec)
+		cmdq_flush_secure_routine(handle);
+#endif
+
 	cmdq_core_replace_v3_instr(handle, handle->thread);
 	if (handle->pkt->cl != client) {
 		CMDQ_LOG("[warn]client not match before flush:0x%p and 0x%p\n",
 			handle->pkt->cl, client);
 		handle->pkt->cl = client;
 	}
-	wait_q = &cmdq_wait_queue[handle->thread];
+	wait_q = &cmdq_wait_queue[(u32)handle->thread];
+	thread = handle->thread;
+
+	/* check vcp ready or not*/
+	if (mmdvfs_get_version()) {
+		if (!mmqos_vcp_ready_done())
+			CMDQ_ERR("mmqos_vcp_cb_ready_done is false\n");
+	}
 	err = cmdq_pkt_flush_async(handle->pkt, cmdq_pkt_flush_handler,
 		(void *)handle);
 	wake_up(wait_q);
 
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	if (handle->pkt_rb)
+		cmdq_pkt_flush_async(handle->pkt_rb, NULL, NULL);
+#endif
 	CMDQ_SYSTRACE_END();
 
-	mutex_unlock(&ctx->thread[handle->thread].thread_mutex);
+	mutex_unlock(&ctx->thread[(u32)thread].thread_mutex);
 
 	if (err < 0) {
-		CMDQ_ERR("pkt flush failed err:%d pkt:0x%p\n",
-			err, handle->pkt);
-		cmdq_pkt_release_handle(handle);
+		CMDQ_ERR("pkt flush failed err:%d handle:%p thread:%d\n",
+			err, handle, thread);
 		return err;
 	}
 
@@ -4536,7 +4764,7 @@ s32 cmdq_pkt_stop(struct cmdqRecStruct *handle)
 		return -EINVAL;
 	}
 
-	client = cmdq_clients[handle->thread];
+	client = cmdq_clients[(u32)handle->thread];
 
 	/* TODO: need way to prevent user destroy handle in callback,
 	 * but before we handle all things, since after callback we still
@@ -4570,14 +4798,14 @@ struct device *cmdq_mbox_dev_get(void)
 	if (mbox_dev)
 		return mbox_dev;
 
-	CMDQ_ERR("mbox device not exist\n");
+	CMDQ_ERR("mbox device is not exist\n");
 	return NULL;
 }
 
 s32 cmdq_helper_mbox_register(struct device *dev)
 {
 	u32 i;
-	s32 chan_id;
+	s32 chan_id = CMDQ_INVALID_THREAD;
 	struct cmdq_client *clt;
 	int thread_cnt;
 
@@ -4603,15 +4831,25 @@ s32 cmdq_helper_mbox_register(struct device *dev)
 		}
 
 		cmdq_clients[chan_id] = clt;
-		CMDQ_LOG("chan %d 0x%p dev:0x%p\n",
+		CMDQ_LOG("chan_id %d 0x%p dev:0x%p\n",
 			chan_id, cmdq_clients[chan_id]->chan, dev);
 
 		if (!cmdq_entry && chan_id >= CMDQ_DYNAMIC_THREAD_ID_START)
 			cmdq_entry = clt;
 	}
 
-	mbox_dev = cmdq_clients[chan_id]->chan->mbox->dev;
+	if (unlikely(chan_id < 0)) {
+		CMDQ_ERR("%s chan_id(%d) is invalid\n", __func__, chan_id);
+	} else {
+		mbox_dev = cmdq_clients[chan_id]->chan->mbox->dev;
+		if (unlikely(!mbox_dev))
+			CMDQ_ERR("%s mbox_dev is not exist\n", __func__);
+		else
+			CMDQ_MSG("%s mbox_dev init success\n", __func__);
+	}
+
 	cmdq_client_base = cmdq_register_device(dev);
+
 
 	/* for mm like mdp set large pool count */
 	for (i = CMDQ_DYNAMIC_THREAD_ID_START;
@@ -4684,10 +4922,15 @@ void cmdq_core_initialize(void)
 		if (!cmdq_clients[index])
 			cmdq_ctx.thread[index].used = true;
 
-#if defined(CONFIG_MTK_SEC_VIDEO_PATH_SUPPORT) || \
-	defined(CONFIG_MTK_CAM_SECURITY_SUPPORT)
+#ifdef CMDQ_SECURE_PATH_SUPPORT
 	/* for secure path reserve irq notify thread */
 	cmdq_ctx.thread[CMDQ_SEC_IRQ_THREAD].used = true;
+#endif
+#ifdef CMDQ_SECURE_PKVM
+	if (is_protected_kvm_enabled()) {
+		thread_id = cmdq_get_func()->getThreadID(0, CMDQ_SCENARIO_USER_MDP, true);
+		cmdq_mbox_set_thread_timeout(cmdq_clients[thread_id]->chan, CMDQ_NO_TIMEOUT);
+	}
 #endif
 
 	for (index = 0; index < ARRAY_SIZE(cmdq_ctx.thread); index++)
@@ -4723,8 +4966,13 @@ void cmdq_core_initialize(void)
 
 	cmdq_ctx.enableProfile = 1 << CMDQ_PROFILE_EXEC;
 
-	mdp_rb_pool = dma_pool_create("mdp_rb", cmdq_mbox_dev_get(),
-		CMDQ_BUF_ALLOC_SIZE, 0, 0);
+	if (unlikely(!cmdq_mbox_dev_get()))
+		CMDQ_ERR("%s mbox device is not exist!!!\n", __func__);
+
+	mdp_rb_pool = cmdq_alloc_user_pool("mdp_rb", cmdq_mbox_dev_get());
+	if (unlikely(!mdp_rb_pool))
+		CMDQ_ERR("%s mdp_rb_pool is not exist!!!\n", __func__);
+
 	atomic_set(&mdp_rb_pool_cnt, 0);
 
 	mdp_wake_lock = wakeup_source_register(cmdq_dev_get(), "mdp_pm_lock");
@@ -4756,6 +5004,9 @@ void cmdq_core_deinitialize(void)
 	cmdq_wait_queue = NULL;
 	kfree(cmdq_ctx.inst_check_buffer);
 	cmdq_ctx.inst_check_buffer = NULL;
+	if (cmdq_ctx.pkt_sec)
+		cmdq_pkt_destroy(cmdq_ctx.pkt_sec);
+	cmdq_ctx.pkt_sec = NULL;
 	cmdq_helper_mbox_clear_pools();
 }
 
@@ -4769,4 +5020,33 @@ unsigned long cmdq_get_tracing_mark(void)
 	 */
 
 	return tracing_mark_write_addr;
+}
+
+#if IS_ENABLED(CONFIG_TRACING) && IS_ENABLED(CONFIG_MTK_MDP_DEBUG)
+static noinline int tracing_mark_write(char *buf)
+{
+	trace_puts(buf);
+	return 0;
+}
+#endif
+
+int tracing_mark_write_cmdq(char *fmt, ...)
+{
+#if IS_ENABLED(CONFIG_TRACING) && IS_ENABLED(CONFIG_MTK_MDP_DEBUG)
+	char buf[TRACE_MDP_MSG_LEN];
+	va_list args;
+	int len;
+
+	va_start(args, fmt);
+	len = vsnprintf(buf, sizeof(buf), fmt, args);
+	va_end(args);
+
+	if (len >= TRACE_MDP_MSG_LEN) {
+		CMDQ_ERR("%s trace size %u exceed limit\n", __func__, len);
+		return -1;
+	}
+
+	tracing_mark_write(buf);
+#endif
+	return 0;
 }

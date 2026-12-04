@@ -67,6 +67,10 @@
 #define TIPC_IOC_MAGIC			'r'
 #define TIPC_IOC_CONNECT		_IOW(TIPC_IOC_MAGIC, 0x80, char *)
 
+#define TIPC_READ_MAX_RETRY_CNT		5
+#define TIPC_READ_MAX_TIMEOUT_MS	1000
+//#define TRUSTY_IPC_DEBUG
+
 struct tipc_virtio_dev;
 
 struct tipc_msg_hdr {
@@ -75,7 +79,7 @@ struct tipc_msg_hdr {
 	u32 reserved;
 	u16 len;
 	u16 flags;
-	u8 data[0];
+	u8 data[];
 } __packed;
 
 enum tipc_ctrl_msg_types {
@@ -89,7 +93,7 @@ enum tipc_ctrl_msg_types {
 struct tipc_ctrl_msg {
 	u32 type;
 	u32 body_len;
-	u8 body[0];
+	u8 body[];
 } __packed;
 
 struct tipc_conn_req_body {
@@ -427,28 +431,28 @@ static int vds_select_cpu(struct tipc_virtio_dev *vds, int32_t cpu_affinity)
 		cpu = ffs(online_cpus & atomic_read(&vds->allowed_cpus) &
 			  vds->default_cpumask) - 1;
 
-		if (!cpu_online(cpu))
+		if (cpu < 0 || !cpu_online(cpu))
 			cpu = fls(online_cpus &
 				  atomic_read(&vds->allowed_cpus)) - 1;
-
-		if (!cpu_online(cpu))
-			cpu = fls(online_cpus) - 1;
 	} else if (cpu_affinity > 0) {
 		cpu = ffs(online_cpus & atomic_read(&vds->allowed_cpus) &
 			  cpu_affinity) - 1;
 
-		if (!cpu_online(cpu))
+		if (cpu < 0 || !cpu_online(cpu))
 			cpu = fls(online_cpus & cpu_affinity) - 1;
-
-		if (!cpu_online(cpu))
-			cpu = fls(online_cpus) - 1;
 	}
 	preempt_enable();
 
+	/* If there is not a suitable cpu number, just give a max cpu number. */
+	if (cpu < 0)
+		cpu = fls(online_cpus) - 1;
+
+#ifdef TRUSTY_IPC_DEBUG
 	dev_dbg(&vds->vdev->dev,
 		"%s: select cpu %d, o:0x%x, u:0x%x, a:0x%x, d:0x%x\n",
 		__func__, cpu, online_cpus, cpu_affinity,
 		atomic_read(&vds->allowed_cpus), vds->default_cpumask);
+#endif
 
 	return cpu;
 }
@@ -469,7 +473,9 @@ static int vds_chan_queue_txbuf(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 
 	tipc_chan_prepared(chan);
 
+#ifdef TRUSTY_IPC_DEBUG
 	dev_dbg(&vds->vdev->dev, "%s: queue txvq id %d\n", __func__, txvq_id);
+#endif
 
 	if (vds->state == VDS_ONLINE) {
 		sg_init_one(&sg, mb->buf_va, mb->wpos);
@@ -591,7 +597,7 @@ static void fill_msg_hdr(struct tipc_msg_buf *mb, u32 src, u32 dst)
 	hdr->reserved = 0;
 }
 
-struct tipc_chan *tipc_create_channel(struct device *dev,
+struct tipc_chan *gz_tipc_create_channel(struct device *dev,
 				      const struct tipc_chan_ops *ops,
 				      void *ops_arg)
 {
@@ -619,9 +625,9 @@ struct tipc_chan *tipc_create_channel(struct device *dev,
 	kref_put(&vds->refcount, _free_vds);
 	return chan;
 }
-EXPORT_SYMBOL(tipc_create_channel);
+EXPORT_SYMBOL(gz_tipc_create_channel);
 
-struct tipc_msg_buf *tipc_chan_get_rxbuf(struct tipc_chan *chan)
+struct tipc_msg_buf *gz_tipc_chan_get_rxbuf(struct tipc_chan *chan)
 {
 	/* sanity check */
 	if (unlikely(!virt_addr_valid(chan))) {
@@ -630,9 +636,9 @@ struct tipc_msg_buf *tipc_chan_get_rxbuf(struct tipc_chan *chan)
 	}
 	return vds_alloc_msg_buf(chan->vds);
 }
-EXPORT_SYMBOL(tipc_chan_get_rxbuf);
+EXPORT_SYMBOL(gz_tipc_chan_get_rxbuf);
 
-void tipc_chan_put_rxbuf(struct tipc_chan *chan, struct tipc_msg_buf *mb)
+void gz_tipc_chan_put_rxbuf(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 {
 	/* sanity check */
 	if (unlikely(!virt_addr_valid(chan)))
@@ -640,9 +646,9 @@ void tipc_chan_put_rxbuf(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 	else
 		vds_free_msg_buf(chan->vds, mb);
 }
-EXPORT_SYMBOL(tipc_chan_put_rxbuf);
+EXPORT_SYMBOL(gz_tipc_chan_put_rxbuf);
 
-struct tipc_msg_buf *tipc_chan_get_txbuf_timeout(struct tipc_chan *chan,
+struct tipc_msg_buf *gz_tipc_chan_get_txbuf_timeout(struct tipc_chan *chan,
 						 long timeout)
 {
 	/* sanity check */
@@ -652,9 +658,9 @@ struct tipc_msg_buf *tipc_chan_get_txbuf_timeout(struct tipc_chan *chan,
 	}
 	return vds_get_txbuf(chan->vds, timeout);
 }
-EXPORT_SYMBOL(tipc_chan_get_txbuf_timeout);
+EXPORT_SYMBOL(gz_tipc_chan_get_txbuf_timeout);
 
-void tipc_chan_put_txbuf(struct tipc_chan *chan, struct tipc_msg_buf *mb)
+void gz_tipc_chan_put_txbuf(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 {
 	/* sanity check */
 	if (unlikely(!virt_addr_valid(chan)))
@@ -662,9 +668,9 @@ void tipc_chan_put_txbuf(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 	else
 		vds_put_txbuf(chan->vds, mb);
 }
-EXPORT_SYMBOL(tipc_chan_put_txbuf);
+EXPORT_SYMBOL(gz_tipc_chan_put_txbuf);
 
-int tipc_chan_queue_msg(struct tipc_chan *chan, struct tipc_msg_buf *mb)
+int gz_tipc_chan_queue_msg(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 {
 	int err;
 
@@ -678,8 +684,10 @@ int tipc_chan_queue_msg(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 	switch (chan->state) {
 	case TIPC_CONNECTED:
 		fill_msg_hdr(mb, chan->local, chan->remote);
+#ifdef TRUSTY_IPC_DEBUG
 		pr_debug("%s: TIPC-Send local %d remote %d chan %p\n",
 			 __func__, chan->local, chan->remote, chan);
+#endif
 		err = vds_chan_queue_txbuf(chan, mb);
 		if (err) {
 			/* this should never happen */
@@ -703,10 +711,10 @@ int tipc_chan_queue_msg(struct tipc_chan *chan, struct tipc_msg_buf *mb)
 
 	return err;
 }
-EXPORT_SYMBOL(tipc_chan_queue_msg);
+EXPORT_SYMBOL(gz_tipc_chan_queue_msg);
 
 
-int tipc_chan_connect(struct tipc_chan *chan, const char *name)
+int gz_tipc_chan_connect(struct tipc_chan *chan, const char *name)
 {
 	int err;
 	struct tipc_ctrl_msg *msg;
@@ -776,13 +784,13 @@ int tipc_chan_connect(struct tipc_chan *chan, const char *name)
 	mutex_unlock(&chan->lock);
 
 	if (txbuf)
-		tipc_chan_put_txbuf(chan, txbuf);	/* discard it */
+		gz_tipc_chan_put_txbuf(chan, txbuf);	/* discard it */
 
 	return err;
 }
-EXPORT_SYMBOL(tipc_chan_connect);
+EXPORT_SYMBOL(gz_tipc_chan_connect);
 
-int tipc_chan_shutdown(struct tipc_chan *chan)
+int gz_tipc_chan_shutdown(struct tipc_chan *chan)
 {
 	int err;
 	struct tipc_ctrl_msg *msg;
@@ -832,19 +840,19 @@ int tipc_chan_shutdown(struct tipc_chan *chan)
 
 	if (err) {
 		/* release buffer */
-		tipc_chan_put_txbuf(chan, txbuf);
+		gz_tipc_chan_put_txbuf(chan, txbuf);
 	}
 
 	return err;
 }
-EXPORT_SYMBOL(tipc_chan_shutdown);
+EXPORT_SYMBOL(gz_tipc_chan_shutdown);
 
-void tipc_chan_destroy(struct tipc_chan *chan)
+void gz_tipc_chan_destroy(struct tipc_chan *chan)
 {
 	vds_del_channel(chan->vds, chan);
 	kref_put(&chan->refcount, _free_chan);
 }
-EXPORT_SYMBOL(tipc_chan_destroy);
+EXPORT_SYMBOL(gz_tipc_chan_destroy);
 
 static int dn_wait_for_reply(struct tipc_dn_chan *dn, int timeout)
 {
@@ -886,12 +894,14 @@ struct tipc_msg_buf *dn_handle_msg(void *data, struct tipc_msg_buf *rxbuf)
 	mutex_lock(&dn->lock);
 	if (dn->state == TIPC_CONNECTED) {
 		/* get new buffer */
-		newbuf = tipc_chan_get_rxbuf(dn->chan);
+		newbuf = gz_tipc_chan_get_rxbuf(dn->chan);
 		if (newbuf) {
 			/* queue an old buffer and return a new one */
 			list_add_tail(&rxbuf->node, &dn->rx_msg_queue);
+#ifdef TRUSTY_IPC_DEBUG
 			pr_debug("%s: TIPC-Receive chan %p get rx\n", __func__,
 				 dn->chan);
+#endif
 			wake_up_interruptible(&dn->readq);
 		} else {
 			/*
@@ -1062,7 +1072,7 @@ static int dn_connect_ioctl(struct tipc_dn_chan *dn, char __user *usr_name)
 	name[sizeof(name) - 1] = '\0';
 
 	/* send connect request */
-	err = tipc_chan_connect(dn->chan, name);
+	err = gz_tipc_chan_connect(dn->chan, name);
 	if (err)
 		return err;
 
@@ -1176,7 +1186,7 @@ static ssize_t tipc_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 
 	ret = len;
 	list_del(&mb->node);
-	tipc_chan_put_rxbuf(dn->chan, mb);
+	gz_tipc_chan_put_rxbuf(dn->chan, mb);
 
 out:
 	mutex_unlock(&dn->lock);
@@ -1195,7 +1205,7 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 	if (filp->f_flags & O_NONBLOCK)
 		timeout = 0;
 
-	txbuf = tipc_chan_get_txbuf_timeout(dn->chan, timeout);
+	txbuf = gz_tipc_chan_get_txbuf_timeout(dn->chan, timeout);
 	if (IS_ERR(txbuf))
 		return PTR_ERR(txbuf);
 
@@ -1215,14 +1225,14 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 	}
 
 	/* queue message */
-	ret = tipc_chan_queue_msg(dn->chan, txbuf);
+	ret = gz_tipc_chan_queue_msg(dn->chan, txbuf);
 	if (ret)
 		goto err_out;
 
 	return len;
 
 err_out:
-	tipc_chan_put_txbuf(dn->chan, txbuf);
+	gz_tipc_chan_put_txbuf(dn->chan, txbuf);
 	return ret;
 }
 
@@ -1259,10 +1269,10 @@ static int tipc_release(struct inode *inode, struct file *filp)
 	_free_msg_buf_list(&dn->rx_msg_queue);
 
 	/* shutdown channel  */
-	tipc_chan_shutdown(dn->chan);
+	gz_tipc_chan_shutdown(dn->chan);
 
 	/* and destroy it */
-	tipc_chan_destroy(dn->chan);
+	gz_tipc_chan_destroy(dn->chan);
 
 	return 0;
 }
@@ -1294,7 +1304,7 @@ static char *strdup_s(const char *str)
 	return tmp;
 }
 
-int port_lookup_tid(const char *port, enum tee_id_t *o_tid)
+int gz_port_lookup_tid(const char *port, enum tee_id_t *o_tid)
 {
 	char *last_token, *str, *p;
 	const char *delim = ".";
@@ -1327,8 +1337,10 @@ int port_lookup_tid(const char *port, enum tee_id_t *o_tid)
 
 		if (strncmp(last_token, tr_obj->srv_name, MAX_SRV_NAME_LEN) == 0) {
 			*o_tid = tr_obj->tee_id;
+#ifdef TRUSTY_IPC_DEBUG
 			pr_info("[%s] find last_token %s, tee id %d\n",
 				 __func__, last_token, *o_tid);
+#endif
 			break;
 		}
 	}
@@ -1336,7 +1348,7 @@ int port_lookup_tid(const char *port, enum tee_id_t *o_tid)
 	kfree(str);
 	return 0;
 }
-EXPORT_SYMBOL(port_lookup_tid);
+EXPORT_SYMBOL(gz_port_lookup_tid);
 
 /* Search tipc_virtio_dev by first word of port name. See tee_routing_config.h
  * for detail rules.
@@ -1347,7 +1359,7 @@ static struct tipc_virtio_dev *port_lookup_vds(const char *port)
 	enum tee_id_t tee_id;
 	int ret;
 
-	ret = port_lookup_tid(port, &tee_id);
+	ret = gz_port_lookup_tid(port, &tee_id);
 
 	if (ret) {
 		pr_info("[%s] get tee_id failed %d ret %d, may cause failure\n",
@@ -1412,7 +1424,7 @@ err_vds_lookup:
 	return ret;
 }
 
-int tipc_k_connect(struct tipc_k_handle *h, const char *port)
+int gz_tipc_k_connect(struct tipc_k_handle *h, const char *port)
 {
 	int err;
 	struct tipc_dn_chan *dn = NULL;
@@ -1424,16 +1436,16 @@ int tipc_k_connect(struct tipc_k_handle *h, const char *port)
 	h->dn = dn;
 
 	/* send connect request */
-	err = tipc_chan_connect(dn->chan, port);
+	err = gz_tipc_chan_connect(dn->chan, port);
 	if (err)
 		return err;
 
 	/* and wait for reply */
 	return dn_wait_for_reply(dn, REPLY_TIMEOUT);
 }
-EXPORT_SYMBOL(tipc_k_connect);
+EXPORT_SYMBOL(gz_tipc_k_connect);
 
-int tipc_k_disconnect(struct tipc_k_handle *h)
+int gz_tipc_k_disconnect(struct tipc_k_handle *h)
 {
 	struct tipc_dn_chan *dn = NULL;
 
@@ -1451,19 +1463,19 @@ int tipc_k_disconnect(struct tipc_k_handle *h)
 	_free_msg_buf_list(&dn->rx_msg_queue);
 
 	/* shutdown channel  */
-	tipc_chan_shutdown(dn->chan);
+	gz_tipc_chan_shutdown(dn->chan);
 
 	/* and destroy it */
-	tipc_chan_destroy(dn->chan);
+	gz_tipc_chan_destroy(dn->chan);
 	/* data is now be free in dn_handle_release(..) */
 
 	/*kfree(dn);*/
 
 	return 0;
 }
-EXPORT_SYMBOL(tipc_k_disconnect);
+EXPORT_SYMBOL(gz_tipc_k_disconnect);
 
-ssize_t tipc_k_read(struct tipc_k_handle *h, void *buf, size_t buf_len,
+ssize_t gz_tipc_k_read(struct tipc_k_handle *h, void *buf, size_t buf_len,
 		    unsigned int flags)
 {
 	ssize_t ret;
@@ -1471,9 +1483,15 @@ ssize_t tipc_k_read(struct tipc_k_handle *h, void *buf, size_t buf_len,
 	struct tipc_msg_buf *mb;
 	struct tipc_dn_chan *dn = (struct tipc_dn_chan *)h->dn;
 
+	int retry;
+	bool read_ok = false;
+	struct device *trusty_dev = dn->chan->vds->vdev->dev.parent->parent;
+
 	mutex_lock(&dn->lock);
 
 	while (list_empty(&dn->rx_msg_queue)) {
+		retry = TIPC_READ_MAX_RETRY_CNT;
+		read_ok = false;
 		if (dn->state != TIPC_CONNECTED) {
 			if (dn->state == TIPC_CONNECTING)
 				ret = -ENOTCONN;
@@ -1491,7 +1509,25 @@ ssize_t tipc_k_read(struct tipc_k_handle *h, void *buf, size_t buf_len,
 		if (flags & O_NONBLOCK)
 			return -EAGAIN;
 
-		if (wait_event_interruptible(dn->readq, _got_rx(dn)))
+		/* During stress testing with AVF and mTEE, there are chance that the stdcall
+		 * thread is switched to a different CPU core, causing tasks to return to the
+		 * host before being fully processed in EL2, resulting in the host hanging.
+		 *
+		 * Therefore, we have implemented a timeout and retry mechanism that triggers a
+		 * resend of nop when the host hangs.
+		 */
+		while (--retry && !read_ok) {
+			if (!wait_event_interruptible_timeout(dn->readq, _got_rx(dn),
+			    msecs_to_jiffies(TIPC_READ_MAX_TIMEOUT_MS))) {
+				preempt_disable();
+				gz_trusty_enqueue_nop(trusty_dev, NULL, smp_processor_id());
+				preempt_enable();
+				continue;
+			}
+			read_ok = true;
+		}
+
+		if (!retry && !read_ok)
 			return -ERESTARTSYS;
 
 		mutex_lock(&dn->lock);
@@ -1509,15 +1545,15 @@ ssize_t tipc_k_read(struct tipc_k_handle *h, void *buf, size_t buf_len,
 
 	ret = data_len;
 	list_del(&mb->node);
-	tipc_chan_put_rxbuf(dn->chan, mb);
+	gz_tipc_chan_put_rxbuf(dn->chan, mb);
 
 out:
 	mutex_unlock(&dn->lock);
 	return ret;
 }
-EXPORT_SYMBOL(tipc_k_read);
+EXPORT_SYMBOL(gz_tipc_k_read);
 
-ssize_t tipc_k_write(struct tipc_k_handle *h, void *buf, size_t len,
+ssize_t gz_tipc_k_write(struct tipc_k_handle *h, void *buf, size_t len,
 		     unsigned int flags)
 {
 	ssize_t ret;
@@ -1539,7 +1575,7 @@ ssize_t tipc_k_write(struct tipc_k_handle *h, void *buf, size_t len,
 		return -EFAULT;
 	}
 
-	txbuf = tipc_chan_get_txbuf_timeout(dn->chan, timeout);
+	txbuf = gz_tipc_chan_get_txbuf_timeout(dn->chan, timeout);
 	if (IS_ERR(txbuf))
 		return PTR_ERR(txbuf);
 
@@ -1555,17 +1591,17 @@ ssize_t tipc_k_write(struct tipc_k_handle *h, void *buf, size_t len,
 	dn->chan->cpu_affinity = dn->cpumask;
 
 	/* queue message */
-	ret = tipc_chan_queue_msg(dn->chan, txbuf);
+	ret = gz_tipc_chan_queue_msg(dn->chan, txbuf);
 	if (ret)
 		goto err_out;
 
 	return len;
 
 err_out:
-	tipc_chan_put_txbuf(dn->chan, txbuf);
+	gz_tipc_chan_put_txbuf(dn->chan, txbuf);
 	return ret;
 }
-EXPORT_SYMBOL(tipc_k_write);
+EXPORT_SYMBOL(gz_tipc_k_write);
 
 static void chan_trigger_event(struct tipc_chan *chan, int event)
 {
@@ -1614,7 +1650,7 @@ static int _create_cdev_node(struct device *parent,
 	}
 
 	/* Create a device node */
-	cdn->dev = device_create(tipc_class, parent, devt, NULL, name);
+	cdn->dev = device_create(tipc_class, parent, devt, NULL, "%s", name);
 
 	if (IS_ERR(cdn->dev)) {
 		ret = PTR_ERR(cdn->dev);
@@ -1875,8 +1911,10 @@ static int _handle_rxbuf(struct tipc_virtio_dev *vds,
 		goto drop_it;
 	}
 
+#ifdef TRUSTY_IPC_DEBUG
 	dev_dbg(dev, "From: %d, To: %d, Len: %d, Flags: 0x%x, Reserved: %d\n",
 		msg->src, msg->dst, msg->len, msg->flags, msg->reserved);
+#endif
 
 	/* message directed to control endpoint is a special case */
 	if (msg->dst == TIPC_CTRL_ADDR) {
@@ -1888,9 +1926,11 @@ static int _handle_rxbuf(struct tipc_virtio_dev *vds,
 		if (chan) {
 			/* handle it */
 			tipc_chan_returned(chan);
+#ifdef TRUSTY_IPC_DEBUG
 			dev_dbg(dev,
 				"%s: IPC-Receive local %d remote %d chan %p\n",
 				__func__, msg->dst, msg->src, chan);
+#endif
 			rxbuf = chan->ops->handle_msg(chan->ops_arg, rxbuf);
 			WARN_ON(!rxbuf);
 			kref_put(&chan->refcount, _free_chan);
@@ -1919,7 +1959,7 @@ static void _rxvq_cb(struct virtqueue *rxvq)
 {
 	unsigned int len;
 	struct tipc_msg_buf *mb;
-	unsigned int msg_cnt = 0;
+	unsigned int __maybe_unused msg_cnt = 0;
 	struct tipc_virtio_dev *vds = rxvq->vdev->priv;
 
 	while ((mb = virtqueue_get_buf(rxvq, &len)) != NULL) {
@@ -1955,88 +1995,120 @@ static void _txvq_cb(struct virtqueue *txvq)
 static int tipc_setup_virtqueue(struct tipc_virtio_dev *vds,
 				struct tipc_dev_config *config)
 {
-	int err, i;
+	int err = 0;
 	struct virtio_device *vdev = vds->vdev;
-	struct virtqueue **vqs;
-	vq_callback_t **vq_cbs;
-	char **vq_names;
-	int allvq_num;
+	struct virtqueue **vqs = NULL;
+	struct virtqueue_info *vqs_info = NULL;
+	size_t allvq_num = 0UL;
 
 	allvq_num = vds->rxvq_num + vds->txvq_num;
+	if (unlikely(!allvq_num)) {
+		err = -ENODEV;
+		goto final;
+	}
 
 	/* allocate temporary arrays */
 	vqs = devm_kcalloc(&vdev->dev, allvq_num, sizeof(struct virtqueue *),
-			   GFP_KERNEL);
-	if (!vqs)
-		return -ENOMEM;
+			GFP_KERNEL);
+	if (unlikely(!vqs)) {
+		err = -ENOMEM;
+		goto final;
+	}
 
-	vq_cbs = devm_kcalloc(&vdev->dev, allvq_num, sizeof(vq_callback_t *),
-			      GFP_KERNEL);
-	if (!vq_cbs)
-		return -ENOMEM;
-
-	vq_names = devm_kcalloc(&vdev->dev, allvq_num, sizeof(char *),
-				GFP_KERNEL);
-	if (!vq_names)
-		return -ENOMEM;
+	vqs_info = devm_kcalloc(&vdev->dev, allvq_num,
+			sizeof(struct virtqueue_info), GFP_KERNEL);
+	if (unlikely(!vqs_info)) {
+		err = -ENOMEM;
+		goto final;
+	}
 
 	/* set rx vqueue name & callback */
 	err = snprintf(vds->rxvq_name, MAX_DEV_NAME_LEN, "%s-rxvq-0",
-		       config->dev_name.tee_name);
-	if (err < 0) {
+			config->dev_name.tee_name);
+	if (unlikely(err < 0)) {
 		dev_info(&vds->vdev->dev, "%s set rxvq_name failed err:%d\n",
-			 __func__, err);
+				__func__, err);
 	}
 
-	vq_names[0] = vds->rxvq_name;
-	vq_cbs[0] = _rxvq_cb;
+	vqs_info[0].name = vds->rxvq_name;
+	vqs_info[0].callback = _rxvq_cb;
 
 	/* set tx vqueue name & callback */
-	vds->txvq_name = devm_kcalloc(&vdev->dev, vds->txvq_num,
-				      sizeof(*vds->txvq_name), GFP_KERNEL);
-	if (!vds->txvq_name)
-		return -ENOMEM;
+	if (likely(!vds->txvq_name))
+		vds->txvq_name = devm_kcalloc(&vdev->dev, vds->txvq_num,
+				sizeof(*vds->txvq_name), GFP_KERNEL);
+	if (unlikely(!vds->txvq_name)) {
+		err = -ENOMEM;
+		goto final;
+	}
 
-	for (i = 0; i < vds->txvq_num; i++) {
+	for (size_t i = 0UL; i < vds->txvq_num; ++i) {
 		int txvq_start_idx = vds->rxvq_num;
 
-		err = snprintf(vds->txvq_name[i], MAX_DEV_NAME_LEN, "%s-txvq-%d",
-			       config->dev_name.tee_name, i);
-		if (err < 0) {
+		err = snprintf(vds->txvq_name[i], MAX_DEV_NAME_LEN,
+				"%s-txvq-%zu", config->dev_name.tee_name, i);
+		if (unlikely(err < 0)) {
 			dev_info(&vds->vdev->dev,
-				 "%s set txvq_name failed err:%d\n",
-				 __func__, err);
+					"%s set txvq_name failed err:%d\n",
+					__func__, err);
 		}
 
-		vq_names[txvq_start_idx + i] = vds->txvq_name[i];
-		vq_cbs[txvq_start_idx + i] = _txvq_cb;
+		vqs_info[txvq_start_idx + i].name = vds->txvq_name[i];
+		vqs_info[txvq_start_idx + i].callback = _txvq_cb;
 	}
 
 	/* find tx virtqueues (rx and tx and in this order) */
-	err = vdev->config->find_vqs(vdev, allvq_num, vqs, vq_cbs,
-				     (const char **)vq_names, NULL, NULL);
-	if (err)
-		return err;
+	err = vdev->config->find_vqs(vdev, allvq_num, vqs, vqs_info, NULL);
+	if (unlikely(!!err))
+		goto final;
 
 	vds->rxvq = vqs[0];
 
 	vds->txvq = devm_kcalloc(&vdev->dev, vds->txvq_num,
-				 sizeof(struct virtqueue *), GFP_KERNEL);
-	for (i = 0; i < vds->txvq_num; i++) {
+			sizeof(struct virtqueue *), GFP_KERNEL);
+
+	if (unlikely(!vds->txvq)) {
+		/* Handle allocation failure */
+		err = -ENOMEM;
+		goto final;
+	}
+
+	for (size_t i = 0UL; i < vds->txvq_num; ++i) {
 		int txvq_start_idx = vds->rxvq_num;
 
 		vds->txvq[i] = vqs[txvq_start_idx + i];
 	}
 
-	/* release temporary arrays */
-	devm_kfree(&vdev->dev, vqs);
-	devm_kfree(&vdev->dev, vq_cbs);
-	devm_kfree(&vdev->dev, vq_names);
+	/* flag setup done */
+	err = 0;
 
-	return 0;
+final:
+	/* release tx vqueue stuff if setup fails */
+	if (unlikely(!!err)) {
+		if (unlikely(!!vds->txvq)) {
+			devm_kfree(&vdev->dev, vds->txvq);
+			vds->txvq = NULL;
+		}
+		if (unlikely(!!vds->txvq_name)) {
+			devm_kfree(&vdev->dev, vds->txvq_name);
+			vds->txvq_name = NULL;
+		}
+	}
+
+	/* release temporary arrays */
+	if (likely(!!vqs)) {
+		devm_kfree(&vdev->dev, vqs);
+		vqs = NULL;
+	}
+	if (likely(!!vqs_info)) {
+		devm_kfree(&vdev->dev, vqs_info);
+		vqs_info = NULL;
+	}
+
+	return err;
 }
 
-int tipc_set_default_cpumask(uint32_t cpumask)
+int gz_tipc_set_default_cpumask(uint32_t cpumask)
 {
 	uint32_t cpu_possible_bitmap = 0;
 	int cpu, i;
@@ -2068,7 +2140,7 @@ int tipc_set_default_cpumask(uint32_t cpumask)
 
 	return cpumask_old;
 }
-EXPORT_SYMBOL(tipc_set_default_cpumask);
+EXPORT_SYMBOL(gz_tipc_set_default_cpumask);
 
 static int tipc_setup_cpumask(struct tipc_virtio_dev *vds)
 {
@@ -2076,7 +2148,7 @@ static int tipc_setup_cpumask(struct tipc_virtio_dev *vds)
 	struct device *trusty_dev = vds->vdev->dev.parent->parent;
 	u32 smcnr_get_cmask = MTEE_SMCNR(SMCF_FC_GET_CMASK, trusty_dev);
 
-	cpumask = trusty_fast_call32(trusty_dev, smcnr_get_cmask, 0, 0, 0);
+	cpumask = gz_trusty_fast_call32(trusty_dev, smcnr_get_cmask, 0, 0, 0);
 
 	dev_info(&vds->vdev->dev, "%s GET_CMASK ret 0x%x\n", __func__, cpumask);
 
@@ -2140,7 +2212,7 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	/* set multiple vqueue support */
 	vds->multi_vqueue =
 		((vdev->config->get_features(vdev) == TIPC_MULTIPLE_VQUEUE_FEATURE) &&
-		(trusty_get_api_version(vdev->dev.parent->parent) >=
+		(gz_trusty_get_api_version(vdev->dev.parent->parent) >=
 		TRUSTY_API_VERSION_MULTI_VQUEUE));
 
 	vds->rxvq_num = 1;
@@ -2259,7 +2331,7 @@ static struct virtio_driver virtio_nebula_driver = {
 static int __init tipc_init(void)
 {
 	int ret;
-	dev_t dev;
+	dev_t dev = 0;
 
 	ret = alloc_chrdev_region(&dev, 0, MAX_DEVICES, KBUILD_MODNAME);
 	if (ret) {
@@ -2268,7 +2340,7 @@ static int __init tipc_init(void)
 	}
 
 	tipc_major = MAJOR(dev);
-	tipc_class = class_create(THIS_MODULE, KBUILD_MODNAME);
+	tipc_class = class_create(KBUILD_MODNAME);
 	if (IS_ERR(tipc_class)) {
 		ret = PTR_ERR(tipc_class);
 		pr_info("%s: class_create failed: %d\n", __func__, ret);

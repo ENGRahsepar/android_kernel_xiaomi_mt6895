@@ -8,7 +8,11 @@
 typedef uint32_t tciCommandId_t;
 typedef uint32_t tciResponseId_t;
 typedef uint32_t tciReturnCode_t;
+#ifdef HDCP_TEE_TYPE_TEEGRIS
+typedef uint64_t TEE_VA_TYPE;
+#else
 typedef uint32_t TEE_VA_TYPE;
+#endif
 
 #define RET_COMPARE_PASS 0
 #define RET_COMPARE_FAIL 1
@@ -151,7 +155,7 @@ union tcicmdBody_t {
 	struct cmdHDCPCompare_t cmdHDCPCompare;
 	/* for test only */
 	struct cryptokeys_t cryptokeys;
-} __attribute__ ((__packed__));
+} __packed;
 
 struct cmdHDCP_t {
 	/* request tci header */
@@ -177,6 +181,7 @@ union tciMessage_t {
 struct tci_t {
 	union tciMessage_t message; /**< TCI message */
 };
-const static uint64_t TCI_LENGTH = sizeof(struct tci_t);
+static const uint64_t TCI_LENGTH = sizeof(struct tci_t);
 
 #endif //__TCI_H__
+

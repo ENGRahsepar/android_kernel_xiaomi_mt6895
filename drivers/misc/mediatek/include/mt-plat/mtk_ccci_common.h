@@ -9,18 +9,9 @@
 #include <asm/setup.h>
 #include <linux/device.h>
 #include <linux/skbuff.h>
-/*
- * all code owned by CCCI should use modem index starts from ZERO
- */
+
 enum MD_SYS {
-	/* MD SYS name counts from 1,
-	 * but internal index counts from 0
-	 */
 	MD_SYS1 = 0,
-	MD_SYS2,
-	MD_SYS3,
-	MD_SYS4,
-	MD_SYS5 = 4,
 	MAX_MD_NUM
 };
 
@@ -57,10 +48,9 @@ enum MD_LOAD_TYPE {
 };
 
 /* MD logger configure file */
-#define MD1_LOGGER_FILE_PATH "/data/mdlog/mdlog1_config"
-#define MD2_LOGGER_FILE_PATH "/data/mdlog/mdlog2_config"
+#define MD1_LOGGER_FILE_PATH		"/data/mdlog/mdlog1_config"
+#define MD2_LOGGER_FILE_PATH		"/data/mdlog/mdlog2_config"
 
-/* Image string and header */
 /* image name/path */
 #define MOEDM_IMAGE_NAME		"modem.img"
 #define DSP_IMAGE_NAME			"DSP_ROM"
@@ -69,10 +59,13 @@ enum MD_LOAD_TYPE {
 #define IMG_ERR_STR_LEN			(64)
 
 /* image header constants */
-#define MD_HEADER_MAGIC_NO	"CHECK_HEADER"
-#define DEBUG_STR		"Debug"
-#define RELEASE_STR		"Release"
-#define INVALID_STR		"INVALID"
+#define MD_HEADER_MAGIC_NO		"CHECK_HEADER"
+#define DEBUG_STR			"Debug"
+#define RELEASE_STR			"Release"
+#define INVALID_STR			"INVALID"
+
+#define CCCI_PORT_NAME_LEN		20
+#define CCCI_HEADER_LEN			sizeof(struct ccci_header)
 
 struct ccci_header {
 	/* do NOT assume data[1] is data length in Rx */
@@ -83,6 +76,7 @@ struct ccci_header {
 	u32 reserved;
 } __packed;
 
+/* data path: cldma or dpmaif used */
 struct lhif_header {
 	u16 pdcp_count;
 	u8 flow:4;
@@ -156,167 +150,87 @@ enum{
 	MPU_DOMAIN_INFO_ID_TOTAL_NUM,
 };
 
-/* ============================================================= */
-/* CCCI Error number defination */
-/* ============================================================= */
-/* CCCI error number region */
-#define CCCI_ERR_MODULE_INIT_START_ID   (0)
-#define CCCI_ERR_COMMON_REGION_START_ID	(100)
-#define CCCI_ERR_CCIF_REGION_START_ID	(200)
-#define CCCI_ERR_CCCI_REGION_START_ID	(300)
-#define CCCI_ERR_LOAD_IMG_START_ID	(400)
 
 /* CCCI error number */
-#define CCCI_ERR_MODULE_INIT_O \
-	(CCCI_ERR_MODULE_INIT_START_ID+0)
-#define CCCI_ERR_INIT_DEV_NODE_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+1)
-#define CCCI_ERR_INIT_PLATFORM_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+2)
-#define CCCI_ERR_MK_DEV_NODE_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+3)
-#define CCCI_ERR_INIT_LOGIC_LAYER_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+4)
-#define CCCI_ERR_INIT_MD_CTRL_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+5)
-#define CCCI_ERR_INIT_CHAR_DEV_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+6)
-#define CCCI_ERR_INIT_TTY_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+7)
-#define CCCI_ERR_INIT_IPC_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+8)
-#define CCCI_ERR_INIT_RPC_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+9)
-#define CCCI_ERR_INIT_FS_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+10)
-#define CCCI_ERR_INIT_CCMNI_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+11)
-#define CCCI_ERR_INIT_VIR_CHAR_FAIL \
-	(CCCI_ERR_MODULE_INIT_START_ID+12)
+#define CCCI_ERR_MODULE_INIT_O			0
+#define CCCI_ERR_INIT_DEV_NODE_FAIL		1
+#define CCCI_ERR_INIT_PLATFORM_FAIL		2
+#define CCCI_ERR_MK_DEV_NODE_FAIL		3
+#define CCCI_ERR_INIT_LOGIC_LAYER_FAIL		4
+#define CCCI_ERR_INIT_MD_CTRL_FAIL		5
+#define CCCI_ERR_INIT_CHAR_DEV_FAIL		6
+#define CCCI_ERR_INIT_TTY_FAIL			7
+#define CCCI_ERR_INIT_IPC_FAIL			8
+#define CCCI_ERR_INIT_RPC_FAIL			9
+#define CCCI_ERR_INIT_FS_FAIL			10
+#define CCCI_ERR_INIT_CCMNI_FAIL		11
+#define CCCI_ERR_INIT_VIR_CHAR_FAIL		12
 
 /* ---- Common */
-#define CCCI_ERR_FATAL_ERR \
-	(CCCI_ERR_COMMON_REGION_START_ID+0)
-#define CCCI_ERR_ASSERT_ERR \
-	(CCCI_ERR_COMMON_REGION_START_ID+1)
-#define CCCI_ERR_MD_IN_RESET \
-	(CCCI_ERR_COMMON_REGION_START_ID+2)
-#define CCCI_ERR_RESET_NOT_READY \
-	(CCCI_ERR_COMMON_REGION_START_ID+3)
-#define CCCI_ERR_GET_MEM_FAIL \
-	(CCCI_ERR_COMMON_REGION_START_ID+4)
-#define CCCI_ERR_GET_SMEM_SETTING_FAIL \
-	(CCCI_ERR_COMMON_REGION_START_ID+5)
-#define CCCI_ERR_INVALID_PARAM \
-	(CCCI_ERR_COMMON_REGION_START_ID+6)
-#define CCCI_ERR_LARGE_THAN_BUF_SIZE \
-	(CCCI_ERR_COMMON_REGION_START_ID+7)
-#define CCCI_ERR_GET_MEM_LAYOUT_FAIL \
-	(CCCI_ERR_COMMON_REGION_START_ID+8)
-#define CCCI_ERR_MEM_CHECK_FAIL \
-	(CCCI_ERR_COMMON_REGION_START_ID+9)
-#define CCCI_IPO_H_RESTORE_FAIL \
-	(CCCI_ERR_COMMON_REGION_START_ID+10)
+#define CCCI_ERR_FATAL_ERR			100
+#define CCCI_ERR_ASSERT_ERR			101
+#define CCCI_ERR_MD_IN_RESET			102
+#define CCCI_ERR_RESET_NOT_READY		103
+#define CCCI_ERR_GET_MEM_FAIL			104
+#define CCCI_ERR_GET_SMEM_SETTING_FAIL		105
+#define CCCI_ERR_INVALID_PARAM			106
+#define CCCI_ERR_LARGE_THAN_BUF_SIZE		107
+#define CCCI_ERR_GET_MEM_LAYOUT_FAIL		108
+#define CCCI_ERR_MEM_CHECK_FAIL			109
+#define CCCI_IPO_H_RESTORE_FAIL			110
 
 /* ---- CCIF */
-#define CCCI_ERR_CCIF_NOT_READY \
-	(CCCI_ERR_CCIF_REGION_START_ID+0)
-#define CCCI_ERR_CCIF_CALL_BACK_HAS_REGISTERED \
-	(CCCI_ERR_CCIF_REGION_START_ID+1)
-#define CCCI_ERR_CCIF_GET_NULL_POINTER \
-	(CCCI_ERR_CCIF_REGION_START_ID+2)
-#define CCCI_ERR_CCIF_UN_SUPPORT \
-	(CCCI_ERR_CCIF_REGION_START_ID+3)
-#define CCCI_ERR_CCIF_NO_PHYSICAL_CHANNEL \
-	(CCCI_ERR_CCIF_REGION_START_ID+4)
-#define CCCI_ERR_CCIF_INVALID_RUNTIME_LEN \
-	(CCCI_ERR_CCIF_REGION_START_ID+5)
-#define CCCI_ERR_CCIF_INVALID_MD_SYS_ID \
-	(CCCI_ERR_CCIF_REGION_START_ID+6)
-#define CCCI_ERR_CCIF_GET_HW_INFO_FAIL \
-	(CCCI_ERR_CCIF_REGION_START_ID+9)
+#define CCCI_ERR_CCIF_NOT_READY			200
+#define CCCI_ERR_CCIF_CALL_BACK_HAS_REGISTERED	201
+#define CCCI_ERR_CCIF_GET_NULL_POINTER		202
+#define CCCI_ERR_CCIF_UN_SUPPORT		203
+#define CCCI_ERR_CCIF_NO_PHYSICAL_CHANNEL	204
+#define CCCI_ERR_CCIF_INVALID_RUNTIME_LEN	205
+#define CCCI_ERR_CCIF_INVALID_MD_SYS_ID		206
+#define CCCI_ERR_CCIF_GET_HW_INFO_FAIL		209
 
 /* ---- CCCI */
-#define CCCI_ERR_INVALID_LOGIC_CHANNEL_ID \
-	(CCCI_ERR_CCCI_REGION_START_ID+0)
-#define CCCI_ERR_PUSH_RX_DATA_TO_TX_CHANNEL \
-	(CCCI_ERR_CCCI_REGION_START_ID+1)
-#define CCCI_ERR_REG_CALL_BACK_FOR_TX_CHANNEL \
-	(CCCI_ERR_CCCI_REGION_START_ID+2)
-#define CCCI_ERR_LOGIC_CH_HAS_REGISTERED \
-	(CCCI_ERR_CCCI_REGION_START_ID+3)
-#define CCCI_ERR_MD_NOT_READY \
-	(CCCI_ERR_CCCI_REGION_START_ID+4)
-#define CCCI_ERR_ALLOCATE_MEMORY_FAIL \
-	(CCCI_ERR_CCCI_REGION_START_ID+5)
-#define CCCI_ERR_CREATE_CCIF_INSTANCE_FAIL \
-	(CCCI_ERR_CCCI_REGION_START_ID+6)
-#define CCCI_ERR_REPEAT_CHANNEL_ID \
-	(CCCI_ERR_CCCI_REGION_START_ID+7)
-#define CCCI_ERR_KFIFO_IS_NOT_READY \
-	(CCCI_ERR_CCCI_REGION_START_ID+8)
-#define CCCI_ERR_GET_NULL_POINTER \
-	(CCCI_ERR_CCCI_REGION_START_ID+9)
-#define CCCI_ERR_GET_RX_DATA_FROM_TX_CHANNEL \
-	(CCCI_ERR_CCCI_REGION_START_ID+10)
-#define CCCI_ERR_CHANNEL_NUM_MIS_MATCH \
-	(CCCI_ERR_CCCI_REGION_START_ID+11)
-#define CCCI_ERR_START_ADDR_NOT_4BYTES_ALIGN \
-	(CCCI_ERR_CCCI_REGION_START_ID+12)
-#define CCCI_ERR_NOT_DIVISIBLE_BY_4 \
-	(CCCI_ERR_CCCI_REGION_START_ID+13)
-#define CCCI_ERR_MD_AT_EXCEPTION \
-	(CCCI_ERR_CCCI_REGION_START_ID+14)
-#define CCCI_ERR_MD_CB_HAS_REGISTER \
-	(CCCI_ERR_CCCI_REGION_START_ID+15)
-#define CCCI_ERR_MD_INDEX_NOT_FOUND \
-	(CCCI_ERR_CCCI_REGION_START_ID+16)
-#define CCCI_ERR_DROP_PACKET \
-	(CCCI_ERR_CCCI_REGION_START_ID+17)
-#define CCCI_ERR_PORT_RX_FULL \
-	(CCCI_ERR_CCCI_REGION_START_ID+18)
-#define CCCI_ERR_SYSFS_NOT_READY \
-	(CCCI_ERR_CCCI_REGION_START_ID+19)
-#define CCCI_ERR_IPC_ID_ERROR \
-	(CCCI_ERR_CCCI_REGION_START_ID+20)
-#define CCCI_ERR_FUNC_ID_ERROR \
-	(CCCI_ERR_CCCI_REGION_START_ID+21)
-#define CCCI_ERR_INVALID_QUEUE_INDEX \
-	(CCCI_ERR_CCCI_REGION_START_ID+21)
-#define CCCI_ERR_HIF_NOT_POWER_ON \
-	(CCCI_ERR_CCCI_REGION_START_ID+22)
+#define CCCI_ERR_INVALID_LOGIC_CHANNEL_ID	300
+#define CCCI_ERR_PUSH_RX_DATA_TO_TX_CHANNEL	301
+#define CCCI_ERR_REG_CALL_BACK_FOR_TX_CHANNEL	302
+#define CCCI_ERR_LOGIC_CH_HAS_REGISTERED	303
+#define CCCI_ERR_MD_NOT_READY			304
+#define CCCI_ERR_ALLOCATE_MEMORY_FAIL		305
+#define CCCI_ERR_CREATE_CCIF_INSTANCE_FAIL	306
+#define CCCI_ERR_REPEAT_CHANNEL_ID		307
+#define CCCI_ERR_KFIFO_IS_NOT_READY		308
+#define CCCI_ERR_GET_NULL_POINTER		309
+#define CCCI_ERR_GET_RX_DATA_FROM_TX_CHANNEL	310
+#define CCCI_ERR_CHANNEL_NUM_MIS_MATCH		311
+#define CCCI_ERR_START_ADDR_NOT_4BYTES_ALIGN	312
+#define CCCI_ERR_NOT_DIVISIBLE_BY_4		313
+#define CCCI_ERR_MD_AT_EXCEPTION		314
+#define CCCI_ERR_MD_CB_HAS_REGISTER		315
+#define CCCI_ERR_MD_INDEX_NOT_FOUND		316
+#define CCCI_ERR_DROP_PACKET			317
+#define CCCI_ERR_PORT_RX_FULL			318
+#define CCCI_ERR_SYSFS_NOT_READY		319
+#define CCCI_ERR_IPC_ID_ERROR			320
+#define CCCI_ERR_FUNC_ID_ERROR			321
+#define CCCI_ERR_INVALID_QUEUE_INDEX		322
+#define CCCI_ERR_HIF_NOT_POWER_ON		323
 
 /* ---- Load image error */
-#define CCCI_ERR_LOAD_IMG_NOMEM \
-	(CCCI_ERR_LOAD_IMG_START_ID+0)
-#define CCCI_ERR_LOAD_IMG_FILE_OPEN \
-	(CCCI_ERR_LOAD_IMG_START_ID+1)
-#define CCCI_ERR_LOAD_IMG_FILE_READ \
-	(CCCI_ERR_LOAD_IMG_START_ID+2)
-#define CCCI_ERR_LOAD_IMG_KERN_READ \
-	(CCCI_ERR_LOAD_IMG_START_ID+3)
-#define CCCI_ERR_LOAD_IMG_NO_ADDR \
-	(CCCI_ERR_LOAD_IMG_START_ID+4)
-#define CCCI_ERR_LOAD_IMG_NO_FIRST_BOOT \
-	(CCCI_ERR_LOAD_IMG_START_ID+5)
-#define CCCI_ERR_LOAD_IMG_LOAD_FIRM \
-	(CCCI_ERR_LOAD_IMG_START_ID+6)
-#define CCCI_ERR_LOAD_IMG_FIRM_NULL \
-	(CCCI_ERR_LOAD_IMG_START_ID+7)
-#define CCCI_ERR_LOAD_IMG_CHECK_HEAD \
-	(CCCI_ERR_LOAD_IMG_START_ID+8)
-#define CCCI_ERR_LOAD_IMG_SIGN_FAIL \
-	(CCCI_ERR_LOAD_IMG_START_ID+9)
-#define CCCI_ERR_LOAD_IMG_CIPHER_FAIL \
-	(CCCI_ERR_LOAD_IMG_START_ID+10)
-#define CCCI_ERR_LOAD_IMG_MD_CHECK \
-	(CCCI_ERR_LOAD_IMG_START_ID+11)
-#define CCCI_ERR_LOAD_IMG_DSP_CHECK \
-	(CCCI_ERR_LOAD_IMG_START_ID+12)
-#define CCCI_ERR_LOAD_IMG_ABNORAL_SIZE \
-	(CCCI_ERR_LOAD_IMG_START_ID+13)
-#define CCCI_ERR_LOAD_IMG_NOT_FOUND \
-	(CCCI_ERR_LOAD_IMG_START_ID+13)
+#define CCCI_ERR_LOAD_IMG_NOMEM			400
+#define CCCI_ERR_LOAD_IMG_FILE_OPEN		401
+#define CCCI_ERR_LOAD_IMG_FILE_READ		402
+#define CCCI_ERR_LOAD_IMG_KERN_READ		403
+#define CCCI_ERR_LOAD_IMG_NO_ADDR		404
+#define CCCI_ERR_LOAD_IMG_NO_FIRST_BOOT		405
+#define CCCI_ERR_LOAD_IMG_LOAD_FIRM		406
+#define CCCI_ERR_LOAD_IMG_FIRM_NULL		407
+#define CCCI_ERR_LOAD_IMG_CHECK_HEAD		408
+#define CCCI_ERR_LOAD_IMG_SIGN_FAIL		409
+#define CCCI_ERR_LOAD_IMG_CIPHER_FAIL		410
+#define CCCI_ERR_LOAD_IMG_MD_CHECK		411
+#define CCCI_ERR_LOAD_IMG_DSP_CHECK		412
+#define CCCI_ERR_LOAD_IMG_ABNORAL_SIZE		413
+#define CCCI_ERR_LOAD_IMG_NOT_FOUND		414
 
 /* export to other kernel modules, */
 /*better not let other module include ECCCI header directly (except IPC...) */
@@ -337,11 +251,14 @@ enum KERN_FUNC_ID {
 	/* for PMIC to notify MD buck over current, */
 	/*called from kernel thread context */
 	ID_PMIC_INTR,
-	ID_FORCE_MD_ASSERT,	/* for EMI MPU */
+	ID_FORCE_MD_ASSERT,	/* for user */
 	ID_MD_MPU_ASSERT,	/* for EMI MPU */
 	ID_LWA_CONTROL_MSG,	/* for Wi-Fi driver */
 	ID_UPDATE_TX_POWER,	/* for SWTP */
 	ID_AP2MD_LOWPWR,	/* for AP2MD LOWPWR*/
+	ID_GET_MD_BOOT_CNT,	/* for thermal */
+	ID_SPMI_FORCE_MD_ASSERT,	/* for SPMI */
+	ID_PMIF_FORCE_MD_ASSERT,	/* for PMIF: let MD call MD MMRF API to assert*/
 };
 
 /* AP<->MD messages on control or system channel */
@@ -398,7 +315,12 @@ enum {
 	C2K_PPP_LINE_STATUS = 0x11F,	/*usb bypass for 93 and later*/
 	MD_DISPLAY_DYNAMIC_MIPI = 0x120, /* MIPI for TC16 */
 	MD_RF_HOPPING_NOTIFY = 0x121,
+	/* 0x125 for CCMSG_ID_SYSMSGSVC_RF_HOPPING_NOTIFY */
+	MD_CAMERA_FRE_HOPPING = 0x125,
+	MD_CARKIT_STATUS = 0x126,
 	CCMSG_ID_SYSMSGSVC_LOWPWR_APSTS_NOTIFY = 0x128,
+	MD_NR_BAND_ACTIVATE_INFO = 0x12A,
+	MD_DRAM_SLC = 0x12B,
 
 	/*c2k ctrl msg start from 0x200*/
 	C2K_STATUS_IND_MSG = 0x201, /* for usb bypass */
@@ -424,6 +346,11 @@ enum {
 	MODEM_CAP_TXBUSY_STOP = (1<<1),
 	MODEM_CAP_SGIO = (1<<2),
 	MODEM_CAP_HWTXCSUM = (1<<3),
+	MODEM_CAP_LRO = (1 << 4),
+	MODEM_CAP_2RXQ = (1 << 5),
+	MODEM_CAP_USE_RESV_MEM = (1 << 6),
+	MODEM_CAP_USE_MAX_BAT = (1 << 7),
+	MODEM_CAP_LIM_UDP_GRO = (1 << 8),
 	/*bit16-bit31:
 	 *for modem capability only
 	 *related with ccmni driver
@@ -435,7 +362,6 @@ enum {
 	MODEM_CAP_WORLD_PHONE = (1<<20),
 	/* it must depend on DATA ACK DEVIDE feature */
 	MODEM_CAP_CCMNI_MQ = (1<<21),
-	MODEM_CAP_DIRECT_TETHERING = (1<<22),
 };
 
 enum MD_STATE {
@@ -456,6 +382,26 @@ enum HIF_STATE {
 	TX_FULL, /* broadcast by HIF, only for network! */
 };
 
+/* DATA Q priority channel
+ * high:Q1
+ * normal:Q0
+ * medium:Q2 -->gen97/98:PDCP VRB, Dujac:QOS VRB
+ * IMS:Q3
+ */
+enum QUEUE_PRIORITY {
+	PRIORITY_0 = 0, /* lowest priority -> MD_HW_NORMAL_Q(Q0)*/
+	PRIORITY_1 = 1, /* medium priority -> MD_HW_MEDIUM_Q(Q2)*/
+	PRIORITY_2 = 2, /* highest priority-> MD_HW_HIGH_Q(Q1)*/
+	PRIORITY_NUM,
+};
+
+enum QUEUE_NUM {
+	MD_HW_HIGH_Q = 1,
+	MD_HW_NORMAL_Q = 0,
+	MD_HW_MEDIUM_Q = 2,
+	MD_HW_IMS_Q = 3,
+	MD_HW_Q_MAX = 4,
+};
 /* ============================================================== */
 /* Image type and header defination part */
 /* ============================================================== */
@@ -515,8 +461,8 @@ struct ccci_image_info {
 	struct IMG_REGION_INFO rmpu_info;  /* refion pinfo for RMPU setting */
 };
 
-typedef int (*get_status_func_t)(int, char*, int);
-typedef int (*boot_md_func_t)(int);
+typedef int (*get_status_func_t)(char*, int);
+typedef int (*boot_md_func_t)(void);
 
 enum SMEM_USER_ID {
 	/* this should remain to be 0 for backward compatibility */
@@ -561,14 +507,30 @@ enum SMEM_USER_ID {
 	SMEM_USER_MD_NVRAM_CACHE, /* 32 */
 	SMEM_USER_LOW_POWER,
 	SMEM_USER_SECURITY_SMEM,
-	SMEM_USER_SAP_EX_DBG,
-	SMEM_USER_SAP_DFD_DBG, // 36
+	SMEM_USER_SAP_EX_DBG, /*35*/
+	SMEM_USER_SAP_DFD_DBG,
 	SMEM_USER_32K_LOW_POWER,
 	SMEM_USER_USB_DATA,
 	SMEM_USER_MD_CDMR, /* CDMR:Crash Dump Memory Region/MIDR:Modem Internals Dump Region */
-	SMEM_USER_RESERVED, //40
-	SMEM_USER_MD_DRDI, //41
+	SMEM_USER_RESERVED, /*40*/
+	SMEM_USER_MD_DRDI,
+	SMEM_USER_MD_DATA,
+	SMEM_USER_MD_BIGDATA = 43,
+	SMEM_USER_MD_IPCA_BIGDATA = 44,
+	SMEM_USER_MD_POST_DUMP = 46, //46
 	SMEM_USER_MAX,
+};
+
+enum KERNEL_MD_STATE_RECEIVER {
+	KERN_MD_STAT_RCV_NONE,
+	/* ../ccci_fsm_scp_c.c */
+	KERN_MD_STAT_RCV_SCP = 1,
+	/*/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m/mgmt/*/
+	KERN_MD_STAT_RCV_MDDP,
+	KERN_MD_KERN_INTF,
+	/* drivers/misc/mediatek/lpm: check if MDEE is related to low power */
+	KERN_MD_LPM_DUMP,
+	KERN_MD_STAT_RCV_MAX, /* <32 for static unsigned int kern_reg_cb_bitmap */
 };
 
 enum SYS_CB_ID {
@@ -576,7 +538,7 @@ enum SYS_CB_ID {
 	ID_GET_TDD_THERMAL_DATA,
 };
 
-typedef int (*ccci_sys_cb_func_t)(int, int);
+typedef int (*ccci_sys_cb_func_t)(int);
 struct ccci_sys_cb_func_info {
 	enum SYS_CB_ID		id;
 	ccci_sys_cb_func_t	func;
@@ -599,45 +561,40 @@ enum MD_WAKEUP_SOURCE {
 /* for getting modem info, Export by ccci util */
 int ccci_get_fo_setting(char item[], unsigned int *val);
 void ccci_md_mem_reserve(void);
-unsigned int get_modem_is_enabled(int md_id);
+unsigned int get_modem_is_enabled(void);
 unsigned int ccci_get_modem_nr(void);
-int ccci_init_security(void);
-int ccci_sysfs_add_modem(int md_id, void *kobj, void *ktype,
+int ccci_sysfs_add_modem(void *kobj, void *ktype,
 	get_status_func_t get_sta_func, boot_md_func_t boot_func);
-int get_modem_support_cap(int md_id); /* Export by ccci util */
-int set_modem_support_cap(int md_id, int new_val);
-char *ccci_get_md_info_str(int md_id);
-void get_md_postfix(int md_id, const char k[], char buf[], char buf_ex[]);
+int get_modem_support_cap(void); /* Export by ccci util */
+int set_modem_support_cap(int new_val);
+char *ccci_get_md_info_str(void);
+void get_md_postfix(const char k[], char buf[], char buf_ex[]);
 void update_ccci_port_ver(unsigned int new_ver);
-int ccci_load_firmware(int md_id, void *img_inf, char img_err_str[],
+int ccci_load_firmware(void *img_inf, char img_err_str[],
 	char post_fix[], struct device *dev);
-int get_md_resv_mem_info(int md_id, phys_addr_t *r_rw_base,
+int get_md_resv_mem_info(phys_addr_t *r_rw_base,
 	unsigned int *r_rw_size, phys_addr_t *srw_base, unsigned int *srw_size);
 int get_md_sib_mem_info(phys_addr_t *rw_base, unsigned int *rw_size);
-int get_md_resv_ccb_info(int md_id, phys_addr_t *ccb_data_base,
+int get_md_resv_ccb_info(phys_addr_t *ccb_data_base,
 	unsigned int *ccb_data_size);
-int get_md_resv_udc_info(int md_id, unsigned int *udc_noncache_size,
+int get_md_resv_udc_info(unsigned int *udc_noncache_size,
 	unsigned int *udc_cache_size);
-int get_md1_md3_resv_smem_info(int md_id, phys_addr_t *rw_base,
-	unsigned int *rw_size);
-unsigned int get_md_resv_phy_cap_size(int md_id);
-unsigned int get_md_resv_sib_size(int md_id);
-int get_smem_amms_pos_size(int md_id);
-int get_smem_align_padding_size(int md_id);
-int get_md_smem_dfd_size(int md_id);
-unsigned int get_md_smem_cachable_offset(int md_id);
-phys_addr_t get_smem_phy_start_addr(int md_id,
-	enum SMEM_USER_ID user_id, int *size_o);
+unsigned int get_md_resv_phy_cap_size(void);
+unsigned int get_md_resv_sib_size(void);
+int get_smem_amms_pos_size(void);
+int get_smem_align_padding_size(void);
+int get_md_smem_dfd_size(void);
+unsigned int get_md_smem_cachable_offset(void);
+phys_addr_t get_smem_phy_start_addr(int id, enum SMEM_USER_ID user_id, int *size_o);
 
-unsigned long ccci_get_md_boot_count(int md_id); /* Export by ccci fsm */
-int exec_ccci_kern_func_by_md_id(int md_id, unsigned int id, char *buf,
+unsigned long ccci_get_md_boot_count(void); /* Export by ccci fsm */
+int exec_ccci_kern_func(unsigned int id, char *buf,
 	unsigned int len); /* Export by ccci core */
-int register_ccci_sys_call_back(int md_id, unsigned int id,
+int register_ccci_sys_call_back(unsigned int id,
 	ccci_sys_cb_func_t func); /* Export by ccci port */
-void __iomem *get_smem_start_addr(int md_id, enum SMEM_USER_ID user_id,
+void __iomem *get_smem_start_addr(enum SMEM_USER_ID user_id,
 	int *size_o); /* Export by ccci port */
-int switch_sim_mode(int id, char *buf,
-	unsigned int len); /* Export by SIM switch */
+int switch_sim_mode(char *buf, unsigned int len); /* Export by SIM switch */
 unsigned int get_sim_switch_type(void); /* Export by SIM switch */
 
 #if IS_ENABLED(CONFIG_MTK_ECCCI_C2K_USB)
@@ -656,17 +613,17 @@ int wait_time_update_notify(void);
 /* callback for system power off*/
 void ccci_power_off(void);
 /* LK load modem, Export by ccci util */
-int modem_run_env_ready(int md_id);
+int modem_run_env_ready(void);
 int get_lk_load_md_info(char buf[], int size);
-int get_md_type_from_lk(int md_id);
-int get_raw_check_hdr(int md_id, char buf[], int size);
-int ccci_get_md_check_hdr_inf(int md_id, void *img_inf, char post_fix[]);
-int get_md_img_raw_size(int md_id);
-void clear_meta_1st_boot_arg(int md_id);
+int get_md_type_from_lk(void);
+int get_raw_check_hdr(char buf[], int size);
+int ccci_get_md_check_hdr_inf(void *img_inf, char post_fix[]);
+int get_md_img_raw_size(void);
+void clear_meta_1st_boot_arg(void);
 
 /* CCCI dump */
 #define CCCI_DUMP_TIME_FLAG		(1<<0)
-#define CCCI_DUMP_CLR_BUF_FLAG		(1<<1)
+#define CCCI_DUMP_CLR_BUF_FLAG	(1<<1)
 #define CCCI_DUMP_CURR_FLAG		(1<<2)
 #define CCCI_DUMP_ANDROID_TIME_FLAG	(1<<3)
 
@@ -682,17 +639,15 @@ enum {
 	CCCI_DUMP_DPMAIF,
 	CCCI_DUMP_MAX,
 };
-void ccci_util_mem_dump(int md_id, int buf_type, void *start_addr, int len);
-void ccci_util_cmpt_mem_dump(int md_id, int buf_type, void *start_addr,
+void ccci_util_mem_dump(int buf_type, void *start_addr, int len);
+void ccci_util_cmpt_mem_dump(int buf_type, void *start_addr,
 	int len);
-int ccci_dump_write(int md_id, int buf_type, unsigned int flag,
+int ccci_dump_write(unsigned int buf_type, unsigned int flag,
 	const char *fmt, ...);
 int ccci_log_write(const char *fmt, ...);
 int ccci_log_write_raw(unsigned int flags, const char *fmt, ...);
 int ccci_event_log_cpy(char buf[], int size);
 int ccci_event_log(const char *fmt, ...);
-int ccmni_send_mbim_skb(int md_id, struct sk_buff *skb);
-void ccmni_update_mbim_interface(int md_id, int id);
 
 /* MPU setting */
 struct _mpu_cfg {
@@ -706,18 +661,18 @@ struct _mpu_cfg *get_mpu_region_cfg_info(int region_id);
 int ccci_get_opt_val(char *opt_name);
 
 /* RAT configure relate */
-int get_md_img_type(int md_id);
-int check_rat_at_md_img(int md_id, char str[]);
-unsigned int get_md_bin_capability(int md_id);
-int set_soc_md_rt_rat_str(int md_id, char str[]);
-unsigned int get_soc_md_rt_rat(int md_id);
-int check_rat_at_rt_setting(int md_id, char str[]);
-unsigned int get_soc_md_rt_rat_idx(int md_id);
-int set_soc_md_rt_rat_by_idx(int md_id, unsigned int wm_idx);
+int get_md_img_type(void);
+int check_rat_at_md_img(char str[]);
+unsigned int get_md_bin_capability(void);
+int set_soc_md_rt_rat_str(char str[]);
+unsigned int get_soc_md_rt_rat(void);
+int check_rat_at_rt_setting(char str[]);
+unsigned int get_soc_md_rt_rat_idx(void);
+int set_soc_md_rt_rat_by_idx(unsigned int wm_idx);
 
 int get_nc_smem_region_info(unsigned int id, unsigned int *ap_off,
 				unsigned int *md_off, unsigned int *size);
-int get_md_resv_csmem_info(int md_id, phys_addr_t *buf_base,
+int get_md_resv_csmem_info(phys_addr_t *buf_base,
 	unsigned int *buf_size);
 int get_md_cache_region_info(int region_id, unsigned int *buf_base,
 	unsigned int *buf_size);
@@ -736,5 +691,27 @@ int mtk_ccci_register_md_state_cb(
 			enum MD_STATE old_state,
 			enum MD_STATE new_state));
 
+/*
+ * SRIL feature
+ */
+//#define MTK_TC10_FEATURE_SRIL
+
+/*
+ * Get a fixed and continuous block of memory
+ * from the dts to store dump info.
+ */
+//#define MTK_TC10_FEATURE_DUMP_BUF_FROM_DT
+
+
+/*
+ * When phone enter upload mode, md ee info message
+ * will save this memory, for big data analysis.
+ */
+// #define MTK_TC10_FEATURE_BIG_DATA
+
+/*
+ * Allocate a block of safe memory to the MD and allow only MD to read.
+ */
+// #define MTK_TC10_FEATURE_MD1_SEC
 
 #endif

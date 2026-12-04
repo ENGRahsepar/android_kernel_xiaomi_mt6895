@@ -4,7 +4,8 @@
  * Copyright (C) 2020 XiaoMi, Inc.
  */
 
-#define pr_fmt(fmt)	"mi-disp-debugfs:[%s:%d] " fmt, __func__, __LINE__
+//#define pr_fmt(fmt)	"mi-disp-debugfs:[%s:%d] " fmt, __func__, __LINE__
+#define pr_fmt(fmt) "[mi-disp-debugfs]" fmt
 #include <linux/slab.h>
 #include <linux/fs.h>
 #include <linux/types.h>
@@ -16,6 +17,7 @@
 #include "mi_disp_core.h"
 #include "mi_disp_feature.h"
 #include "mi_disp_print.h"
+#include "mtk_dsi.h"
 
 #define DEBUG_LOG_DEBUGFS_NAME  "debug_log"
 
@@ -55,16 +57,10 @@ static int mi_disp_debugfs_debug_log_init(void)
 		return 0;
 	}
 
-	disp_debugfs.debug_log = debugfs_create_bool(DEBUG_LOG_DEBUGFS_NAME,
+	debugfs_create_bool(DEBUG_LOG_DEBUGFS_NAME,
 		S_IRUGO | S_IWUSR, disp_core->debugfs_dir,
 		&disp_debugfs.enable_debug_log);
-	if (!disp_debugfs.debug_log) {
-		DISP_ERROR("create debugfs entry failed for %s\n", DEBUG_LOG_DEBUGFS_NAME);
-		ret = -ENODEV;
-	} else {
-		DISP_INFO("create debugfs %s success!\n", DEBUG_LOG_DEBUGFS_NAME);
-		ret = 0;
-	}
+	DISP_INFO("create debugfs %s success!\n", DEBUG_LOG_DEBUGFS_NAME);
 
 	return ret;
 }
@@ -217,3 +213,5 @@ int mi_disp_debugfs_deinit(void *d_display, int disp_id)
 
 	return ret;
 }
+
+

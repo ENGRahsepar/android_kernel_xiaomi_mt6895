@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_platform.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/usb/typec.h>
 #include <linux/usb/typec_mux.h>
 
@@ -17,7 +18,7 @@
 
 struct ptn36241g {
 	struct device *dev;
-	struct typec_switch *sw;
+	struct typec_switch_dev *sw;
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *c1_active;
 	struct pinctrl_state *c1_sleep;
@@ -26,7 +27,7 @@ struct ptn36241g {
 	struct mutex lock;
 };
 
-static int ptn36241g_switch_set(struct typec_switch *sw,
+static int ptn36241g_switch_set(struct typec_switch_dev *sw,
 			      enum typec_orientation orientation)
 {
 	struct ptn36241g *ptn = typec_switch_get_drvdata(sw);
@@ -113,7 +114,7 @@ static int ptn36241g_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct ptn36241g *ptn;
-	struct typec_switch_desc sw_desc;
+	struct typec_switch_desc sw_desc = {};
 	int ret = 0;
 
 	ptn = devm_kzalloc(&pdev->dev, sizeof(*ptn), GFP_KERNEL);
@@ -152,12 +153,11 @@ static int ptn36241g_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int ptn36241g_remove(struct platform_device *pdev)
+static void ptn36241g_remove(struct platform_device *pdev)
 {
 	struct ptn36241g *ptn = platform_get_drvdata(pdev);
 
 	mtk_typec_switch_unregister(ptn->sw);
-	return 0;
 }
 
 static const struct of_device_id ptn36241g_ids[] = {

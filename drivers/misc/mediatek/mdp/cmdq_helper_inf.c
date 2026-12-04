@@ -28,7 +28,7 @@ static struct cmdqMDPFuncStruct *cmdq_mdp_get_func_priv(void)
 static bool cmdq_core_is_valid_group_priv(u32 engGroup)
 {
 	/* check range */
-	if (engGroup < 0 || engGroup >= cmdq_mdp_get_func_priv()->getGroupMax())
+	if (engGroup >= cmdq_mdp_get_func_priv()->getGroupMax())
 		return false;
 
 	return true;
@@ -63,6 +63,11 @@ s32 cmdqCoreRegisterCB(u32 engGroup,
 	if (!cmdq_core_is_valid_group_priv(engGroup))
 		return -EFAULT;
 
+	if (!cmdq_group_cb) {
+		CMDQ_ERR("%s callback group not ready\n", __func__);
+		return -EFAULT;
+	}
+
 	CMDQ_MSG("Register %d group engines' callback\n", engGroup);
 	CMDQ_MSG("clockOn:%ps dumpInfo:%ps resetEng:%ps clockOff:%ps\n",
 		clockOn, dumpInfo, resetEng, clockOff);
@@ -91,9 +96,10 @@ EXPORT_SYMBOL(cmdqCoreRegisterDebugRegDumpCB);
 s32 cmdq_core_save_first_dump(const char *format, ...)
 {
 	va_list args;
+	u8 hwid = 0;
 
 	va_start(args, format);
-	cmdq_util_error_save_lst(format, args);
+	cmdq_util_error_save_lst(format, args, hwid);
 	va_end(args);
 	return 0;
 }
@@ -110,5 +116,15 @@ const char *cmdq_core_query_first_err_mod(void)
 	return NULL;
 }
 EXPORT_SYMBOL(cmdq_core_query_first_err_mod);
+
+void mdp_set_resource_callback(enum cmdq_event res_event,
+	CmdqResourceAvailableCB res_available,
+	CmdqResourceReleaseCB res_release)
+{
+	if (cmdq_mdp_get_func_priv()->cmdqMdpSetResourceCallback)
+		cmdq_mdp_get_func_priv()->cmdqMdpSetResourceCallback(res_event,
+				res_available, res_release);
+}
+EXPORT_SYMBOL(mdp_set_resource_callback);
 
 MODULE_LICENSE("GPL");

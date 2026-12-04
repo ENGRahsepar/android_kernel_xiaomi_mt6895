@@ -6,7 +6,6 @@
 #include <linux/module.h>
 #include <linux/regulator/consumer.h>
 #include <linux/pinctrl/consumer.h>
-#include <linux/pm_runtime.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-subdev.h>
@@ -14,11 +13,7 @@
 #define DRIVER_NAME "dw9800v"
 #define DW9800V_I2C_SLAVE_ADDR 0x18
 #define AK7314_I2C_SLAVE_ADDR  0x18
-#if defined(ARISTOTLE_CAM)
-#define EEPROM_I2C_SLAVE_ADDR	0xA8
-#else
 #define EEPROM_I2C_SLAVE_ADDR  0xA2
-#endif
 
 
 #define LOG_INF(format, args...)                                               \
@@ -26,7 +21,6 @@
 
 #define DW9800V_NAME				"dw9800v"
 #define DW9800V_MAX_FOCUS_POS			1023
-#define DW9800V_INIT_FOCUS_POS			512
 /*
  * This sets the minimum granularity for the focus positions.
  * A value of 1 gives maximum accuracy for a desired focus position
@@ -60,7 +54,7 @@ struct dw9800v_device {
 	struct pinctrl_state *vcamaf_off;
 };
 
-static int g_vendor_id = 0;
+static int g_vendor_id;
 
 static int read_vendor_id(struct i2c_client *client, u16 a_u2Addr)
 {
@@ -109,45 +103,18 @@ struct regval_list {
 static int dw9800v_set_position(struct dw9800v_device *dw9800v, u16 val)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9800v->sd);
-	int dac_addr   = DW9800V_SET_POSITION_ADDR;
-	int data_shift = 0;
-#if (defined (MATISSE_CAM) || defined (PLATO_CAM) || defined (XAGA_CAM))
-	dac_addr   = (g_vendor_id == 0x03/*semco*/) ?\
+	int dac_addr   = (g_vendor_id == 0x03/*semco*/) ?
 		AK7314_SET_POSITION_ADDR : DW9800V_SET_POSITION_ADDR;
-	data_shift = (g_vendor_id == 0x03/*semco*/) ? 6 : 0;
-#endif
+	int data_shift = (g_vendor_id == 0x03/*semco*/) ? 6 : 0;
+
 	return i2c_smbus_write_word_data(client, dac_addr, swab16(val << data_shift));
 }
 
 static int dw9800v_release(struct dw9800v_device *dw9800v)
 {
-#if (defined(XAGA_CAM) || defined(PEARL_CAM))
-	int timeout;
-#endif
 	int ret, val;
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9800v->sd);
 
-#if (defined(XAGA_CAM) || defined(PEARL_CAM))
-	timeout = 0;
-	val = round_down(dw9800v->focus->val, DW9800V_MOVE_STEPS);
-	while (val != DW9800V_INIT_FOCUS_POS ) {
-		(val > DW9800V_INIT_FOCUS_POS)?(val -= DW9800V_MOVE_STEPS ):(val += DW9800V_MOVE_STEPS);
-		ret = dw9800v_set_position(dw9800v, val);
-		if (ret) {
-			LOG_INF("%s I2C failure: %d",
-				__func__, ret);
-			return ret;
-		}
-		usleep_range(DW9800V_MOVE_DELAY_US,
-			     DW9800V_MOVE_DELAY_US + 1000);
-
-		if (timeout > DW9800V_INIT_FOCUS_POS/DW9800V_MOVE_STEPS) {
-			break;
-                } else {
-			timeout++;
-                }
-	}
-#else
 	for (val = round_down(dw9800v->focus->val, DW9800V_MOVE_STEPS);
 	     val >= 0; val -= DW9800V_MOVE_STEPS) {
 		ret = dw9800v_set_position(dw9800v, val);
@@ -159,7 +126,6 @@ static int dw9800v_release(struct dw9800v_device *dw9800v)
 		usleep_range(DW9800V_MOVE_DELAY_US,
 			     DW9800V_MOVE_DELAY_US + 1000);
 	}
-#endif
 
 	i2c_smbus_write_byte_data(client, 0x02, 0x20);
 	msleep(20);
@@ -189,34 +155,7 @@ static int dw9800v_init(struct dw9800v_device *dw9800v)
 #elif defined(RUBENS_CAM)
 	char puSendCmdArray[7][2] = {
 	{0x02, 0x01}, {0x02, 0x00}, {0xFE, 0xFE},
-	{0x02, 0x02}, {0x06, 0x40}, {0x07, 0x01}, {0xFE, 0xFE},
-	};
-#elif (defined(XAGA_CAM) || defined(PEARL_CAM))
-	char puSendCmdArray[8][2] = {
-	{0x02, 0x01}, {0x02, 0x00}, {0xFE, 0xFE},
-	{0x02, 0x02}, {0x06, 0x40}, {0x07, 0x07}, {0x10, 0x00}, {0xFE, 0xFE},
-	};
-	cmd_number = 8;
-#elif defined(PLATO_CAM)
-	char puSendCmdArray[7][2] = {
-	{0x02, 0x01}, {0x02, 0x00}, {0xFE, 0xFE},
-	{0x02, 0x02}, {0x06, 0x40}, {0x07, 0x06}, {0xFE, 0xFE},
-	};
-	cmd_number = 7;
-#elif defined(DAUMIER_CAM)
-	char puSendCmdArray[7][2] = {
-	{0x02, 0x01}, {0x02, 0x00}, {0xFE, 0xFE},
-	{0x02, 0x02}, {0x06, 0x40}, {0x07, 0x02}, {0xFE, 0xFE},
-	};
-#elif defined(YUECHU_CAM)
-	char puSendCmdArray[7][2] = {
-	{0x02, 0x01}, {0x02, 0x00}, {0xFE, 0xFE},
-	{0x02, 0x02}, {0x06, 0x80}, {0x07, 0x60}, {0xFE, 0xFE},
-	};
-#elif defined(ARISTOTLE_CAM)
-	char puSendCmdArray[7][2] = {
-	{0x02, 0x01}, {0x02, 0x00}, {0xFE, 0xFE},
-	{0x02, 0x02}, {0x06, 0x80}, {0x07, 0x03}, {0xFE, 0xFE},
+	{0x02, 0x02}, {0x06, 0x80}, {0x07, 0x7C}, {0xFE, 0xFE},
 	};
 #else
 	char puSendCmdArray[7][2] = {
@@ -228,7 +167,7 @@ static int dw9800v_init(struct dw9800v_device *dw9800v)
 	LOG_INF("+\n");
 
 	client->addr = DW9800V_I2C_SLAVE_ADDR >> 1;
-	ret = i2c_smbus_read_byte_data(client, 0x00);
+	//ret = i2c_smbus_read_byte_data(client, 0x02);
 
 	LOG_INF("Check HW version: %x\n", ret);
 
@@ -252,7 +191,7 @@ static int dw9800v_init(struct dw9800v_device *dw9800v)
 	return ret;
 }
 
-#if (defined (MATISSE_CAM) || defined (PLATO_CAM))
+#ifdef MATISSE_CAM
 static int ak7314_init(struct dw9800v_device *dw9800v)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9800v->sd);
@@ -261,7 +200,7 @@ static int ak7314_init(struct dw9800v_device *dw9800v)
 	LOG_INF("+\n");
 
 	client->addr = AK7314_I2C_SLAVE_ADDR >> 1;
-	ret = i2c_smbus_read_byte_data(client, 0x02);
+	//ret = i2c_smbus_read_byte_data(client, 0x02);
 
 	LOG_INF("Check HW version: %x\n", ret);
 
@@ -279,7 +218,7 @@ static int dw9800v_power_off(struct dw9800v_device *dw9800v)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = dw9800v_release(dw9800v);
 	if (ret)
@@ -297,6 +236,8 @@ static int dw9800v_power_off(struct dw9800v_device *dw9800v)
 		ret = pinctrl_select_state(dw9800v->vcamaf_pinctrl,
 					dw9800v->vcamaf_off);
 
+	LOG_INF("-\n");
+
 	return ret;
 }
 
@@ -305,7 +246,7 @@ static int dw9800v_power_on(struct dw9800v_device *dw9800v)
 	int ret;
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9800v->sd);
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = regulator_enable(dw9800v->vin);
 	if (ret < 0)
@@ -331,16 +272,7 @@ static int dw9800v_power_on(struct dw9800v_device *dw9800v)
 	g_vendor_id = read_vendor_id(client, 0x01);
 	LOG_INF("vendor id: %x\n", g_vendor_id);
 
-#if (defined (MATISSE_CAM) || defined (PLATO_CAM))
-	client->addr = DW9800V_I2C_SLAVE_ADDR >> 1;
-	ret = i2c_smbus_read_byte_data(client, 0x00);
-
-	if (ret != 0xEB /* semco */) {
-		g_vendor_id = 0x03;
-	}
-
-	LOG_INF("Check HW version: %x\n", ret);
-
+#ifdef MATISSE_CAM
 	if (g_vendor_id == 0x03 /* semco */) {
 		ret = ak7314_init(dw9800v);
 	} else { /* ofilm */
@@ -352,10 +284,11 @@ static int dw9800v_power_on(struct dw9800v_device *dw9800v)
 	if (ret < 0)
 		goto fail;
 
+	LOG_INF("-\n");
+
 	return 0;
 
 fail:
-	LOG_INF("dw9800v power on failed!\n");
 	regulator_disable(dw9800v->vin);
 	regulator_disable(dw9800v->vdd);
 	if (dw9800v->vcamaf_pinctrl && dw9800v->vcamaf_off) {
@@ -368,16 +301,11 @@ fail:
 
 static int dw9800v_set_ctrl(struct v4l2_ctrl *ctrl)
 {
-	int ret = 0;
 	struct dw9800v_device *dw9800v = to_dw9800v_vcm(ctrl);
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE) {
-		LOG_INF("vendor id(0x%x), pos(%d)\n", g_vendor_id, ctrl->val);
-		ret = dw9800v_set_position(dw9800v, ctrl->val);
-		if (ret) {
-			LOG_INF("I2C failure: %d", ret);
-			return ret;
-		}
+		LOG_INF("pos(%d)\n", ctrl->val);
+		return dw9800v_set_position(dw9800v, ctrl->val);
 	}
 	return 0;
 }
@@ -388,24 +316,22 @@ static const struct v4l2_ctrl_ops dw9800v_vcm_ctrl_ops = {
 
 static int dw9800v_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	int ret;
+	struct dw9800v_device *dw9800v = sd_to_dw9800v_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
-
-	ret = pm_runtime_get_sync(sd->dev);
-	if (ret < 0) {
-		pm_runtime_put_noidle(sd->dev);
-		return ret;
-	}
+	LOG_INF("+\n");
+	dw9800v_power_on(dw9800v);
+	LOG_INF("-\n");
 
 	return 0;
 }
 
 static int dw9800v_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	LOG_INF("%s\n", __func__);
+	struct dw9800v_device *dw9800v = sd_to_dw9800v_vcm(sd);
 
-	pm_runtime_put(sd->dev);
+	LOG_INF("+\n");
+	dw9800v_power_off(dw9800v);
+	LOG_INF("-\n");
 
 	return 0;
 }
@@ -450,7 +376,7 @@ static int dw9800v_probe(struct i2c_client *client)
 	struct dw9800v_device *dw9800v;
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	dw9800v = devm_kzalloc(dev, sizeof(*dw9800v), GFP_KERNEL);
 	if (!dw9800v)
@@ -464,11 +390,7 @@ static int dw9800v_probe(struct i2c_client *client)
 		return ret;
 	}
 
-#if (defined(XAGA_CAM) || defined(PEARL_CAM))
-	dw9800v->vdd = devm_regulator_get(dev, "fan53870-l6");
-#else
 	dw9800v->vdd = devm_regulator_get(dev, "vdd");
-#endif
 	if (IS_ERR(dw9800v->vdd)) {
 		ret = PTR_ERR(dw9800v->vdd);
 		if (ret != -EPROBE_DEFER)
@@ -521,7 +443,7 @@ static int dw9800v_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto err_cleanup;
 
-	pm_runtime_enable(dev);
+	LOG_INF("-\n");
 
 	return 0;
 
@@ -530,38 +452,16 @@ err_cleanup:
 	return ret;
 }
 
-static int dw9800v_remove(struct i2c_client *client)
+static void dw9800v_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct dw9800v_device *dw9800v = sd_to_dw9800v_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	dw9800v_subdev_cleanup(dw9800v);
-	pm_runtime_disable(&client->dev);
-	if (!pm_runtime_status_suspended(&client->dev))
-		dw9800v_power_off(dw9800v);
-	pm_runtime_set_suspended(&client->dev);
 
-	return 0;
-}
-
-static int __maybe_unused dw9800v_vcm_suspend(struct device *dev)
-{
-	struct i2c_client *client = to_i2c_client(dev);
-	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-	struct dw9800v_device *dw9800v = sd_to_dw9800v_vcm(sd);
-
-	return dw9800v_power_off(dw9800v);
-}
-
-static int __maybe_unused dw9800v_vcm_resume(struct device *dev)
-{
-	struct i2c_client *client = to_i2c_client(dev);
-	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-	struct dw9800v_device *dw9800v = sd_to_dw9800v_vcm(sd);
-
-	return dw9800v_power_on(dw9800v);
+	LOG_INF("-\n");
 }
 
 static const struct i2c_device_id dw9800v_id_table[] = {
@@ -576,19 +476,12 @@ static const struct of_device_id dw9800v_of_table[] = {
 };
 MODULE_DEVICE_TABLE(of, dw9800v_of_table);
 
-static const struct dev_pm_ops dw9800v_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
-				pm_runtime_force_resume)
-	SET_RUNTIME_PM_OPS(dw9800v_vcm_suspend, dw9800v_vcm_resume, NULL)
-};
-
 static struct i2c_driver dw9800v_i2c_driver = {
 	.driver = {
 		.name = DW9800V_NAME,
-		.pm = &dw9800v_pm_ops,
 		.of_match_table = dw9800v_of_table,
 	},
-	.probe_new  = dw9800v_probe,
+	.probe  = dw9800v_probe,
 	.remove = dw9800v_remove,
 	.id_table = dw9800v_id_table,
 };

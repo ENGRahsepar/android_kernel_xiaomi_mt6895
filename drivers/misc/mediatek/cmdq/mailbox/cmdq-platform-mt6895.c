@@ -8,6 +8,8 @@
 
 #include "cmdq-util.h"
 
+#define MDP_THRD_MIN	20
+
 #define GCE_D_PA	0x1e980000
 #define GCE_M_PA	0x1e990000
 
@@ -57,6 +59,8 @@ const char *cmdq_event_module_dispatch(phys_addr_t gce_pa, const u16 event,
 		... CMDQ_SYNC_TOKEN_IMGSYS_POOL_100:
 	case CMDQ_SYNC_TOKEN_IMGSYS_WPE_EIS
 		... CMDQ_SYNC_TOKEN_IPESYS_ME:
+	case CMDQ_SYNC_TOKEN_IMGSYS_POOL_101
+		... CMDQ_SYNC_TOKEN_IMGSYS_POOL_140:
 		return "IMGSYS";
 
 	case CMDQ_EVENT_GPR_TIMER ... CMDQ_EVENT_GPR_TIMER + 32:
@@ -174,6 +178,11 @@ void cmdq_test_set_ostd(void)
 	/* 1. set mdp_smi_common outstanding to 1 : 0x1E80F120 = 0x01014000 */
 	pa_base = 0x1E80F120;
 	va_base = ioremap(pa_base, 0x1000);
+	if (!va_base) {
+		cmdq_err("va_base is NULL");
+		return;
+	}
+
 	preval = readl(va_base);
 	writel(val, va_base);
 	newval = readl(va_base);
@@ -182,6 +191,10 @@ void cmdq_test_set_ostd(void)
 	/* 2. set mdp_sub_common outstanding to 1 : 0x1E818120 = 0x01014000 */
 	pa_base = 0x1E818120;
 	va_base = ioremap(pa_base, 0x1000);
+	if (!va_base) {
+		cmdq_err("va_base is NULL");
+		return;
+	}
 	preval = readl(va_base);
 	writel(val, va_base);
 	newval = readl(va_base);
@@ -213,6 +226,11 @@ bool cmdq_thread_ddr_module(const s32 thread)
 	}
 }
 
+uint cmdq_get_mdp_min_thread(void)
+{
+	return MDP_THRD_MIN;
+}
+
 struct cmdq_util_platform_fp platform_fp = {
 	.thread_module_dispatch = cmdq_thread_module_dispatch,
 	.event_module_dispatch = cmdq_event_module_dispatch,
@@ -221,6 +239,7 @@ struct cmdq_util_platform_fp platform_fp = {
 	.test_set_ostd = cmdq_test_set_ostd,
 	.util_hw_name = cmdq_util_hw_name,
 	.thread_ddr_module = cmdq_thread_ddr_module,
+	.get_mdp_min_thread = cmdq_get_mdp_min_thread,
 };
 
 static int __init cmdq_platform_init(void)
@@ -230,4 +249,4 @@ static int __init cmdq_platform_init(void)
 }
 module_init(cmdq_platform_init);
 
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");

@@ -8,11 +8,11 @@
 #include <linux/module.h>
 
 #include "mtk-sp-pcm-ops.h"
-#include "mtk-afe-platform-driver.h"
-#include "mtk-base-afe.h"
+#include "mtk-afe-platform-driver-mtk.h"
+#include "mtk-base-afe-mtk.h"
 
 /* clean buffer that have already been play to HW, to minimize pop when xrun */
-#define CLEAR_BUFFER_US 600
+#define CLEAR_BUFFER_US 600ULL
 int mtk_sp_clean_written_buffer_ack(struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
@@ -53,3 +53,4 @@ EXPORT_SYMBOL_GPL(mtk_sp_clean_written_buffer_ack);
 MODULE_DESCRIPTION("Mediatek Smart Phone PCM Operation");
 MODULE_AUTHOR("Kai Chieh Chuang <kaichieh.chuang@mediatek.com>");
 MODULE_LICENSE("GPL v2");
+

@@ -10,10 +10,8 @@
 #include <linux/videodev2.h>
 #include <linux/pinctrl/consumer.h>
 #include <media/v4l2-subdev.h>
-// #include <lm3644.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
-#include <linux/pm_runtime.h>
 #include <linux/thermal.h>
 
 #if IS_ENABLED(CONFIG_MTK_FLASHLIGHT)
@@ -21,6 +19,8 @@
 
 #include <linux/power_supply.h>
 #endif
+
+#include "lm3644.h"
 
 #define LM3644_NAME	"lm3644"
 #define LM3644_I2C_ADDR	(0x63)
@@ -56,34 +56,31 @@
 /*  FLASH TIMEOUT DURATION
  *	min 32ms, step 32ms, max 1024ms
  */
-#define LM3644_FLASH_TOUT_MIN 100
-#define LM3644_FLASH_TOUT_STEP_1 10
-#define LM3644_FLASH_TOUT_STEP_2 50
-#define LM3644_FLASH_TOUT_STEP 50
-#define LM3644_FLASH_TOUT_MAX 400
+#define LM3644_FLASH_TOUT_MIN 200
+#define LM3644_FLASH_TOUT_STEP 200
+#define LM3644_FLASH_TOUT_MAX 1600
 
 /*  TORCH BRT
- *	min 977uA, step1400uA, max 179000uA
+ *	min 1954uA, step 2800uA, max 357554uA
  */
-#define LM3644_TORCH_BRT_MIN 977
-#define LM3644_TORCH_BRT_STEP 1400
-#define LM3644_TORCH_BRT_MAX 179000
+#define LM3644_TORCH_BRT_MIN 1964
+#define LM3644_TORCH_BRT_STEP 2800
+#define LM3644_TORCH_BRT_MAX 357554
 #define LM3644_TORCH_BRT_uA_TO_REG(a)	\
 	((a) < LM3644_TORCH_BRT_MIN ? 0 :	\
 	 (((a) - LM3644_TORCH_BRT_MIN) / LM3644_TORCH_BRT_STEP))
 #define LM3644_TORCH_BRT_REG_TO_uA(a)		\
 	((a) * LM3644_TORCH_BRT_STEP + LM3644_TORCH_BRT_MIN)
 
-#define LM3644_COOLER_MAX_STATE 5
-static const int flash_state_to_current_limit[LM3644_COOLER_MAX_STATE] = {
-	200000, 150000, 100000, 50000, 25000
+#if !IS_ENABLED(CONFIG_MTK_FLASHLIGHT_THERMAL)
+#define FLASHLIGHT_COOLER_MAX_STATE 4
+#endif
+static int flash_state_to_current_limit[FLASHLIGHT_COOLER_MAX_STATE] = {
+	200000, 150000, 100000, 25000
 };
 
-enum lm3644_led_id {
-	LM3644_LED0 = 0,
-	LM3644_LED1,
-	LM3644_LED_MAX
-};
+/* define mutex and work queue */
+static DEFINE_MUTEX(lm3644_mutex);
 
 /* struct lm3644_platform_data
  *
@@ -104,41 +101,6 @@ enum led_enable {
 	MODE_FLASH = 0x0C,
 };
 
-/**
- * struct lm3644_flash
- *
- * @dev: pointer to &struct device
- * @pdata: platform data
- * @regmap: reg. map for i2c
- * @lock: muxtex for serial access.
- * @led_mode: V4L2 LED mode
- * @ctrls_led: V4L2 controls
- * @subdev_led: V4L2 subdev
- */
-struct lm3644_flash {
-	struct device *dev;
-	struct lm3644_platform_data *pdata;
-	struct regmap *regmap;
-	struct mutex lock;
-
-	enum v4l2_flash_led_mode led_mode;
-	struct v4l2_ctrl_handler ctrls_led[LM3644_LED_MAX];
-	struct v4l2_subdev subdev_led[LM3644_LED_MAX];
-	struct device_node *dnode[LM3644_LED_MAX];
-	struct pinctrl *lm3644_hwen_pinctrl;
-	struct pinctrl_state *lm3644_hwen_high;
-	struct pinctrl_state *lm3644_hwen_low;
-#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT)
-	struct flashlight_device_id flash_dev_id[LM3644_LED_MAX];
-#endif
-	struct thermal_cooling_device *cdev;
-	int need_cooler;
-	unsigned long max_state;
-	unsigned long target_state;
-	unsigned long target_current;
-	unsigned long ori_current;
-};
-
 /* define usage count */
 static int use_count;
 
@@ -147,12 +109,14 @@ static struct lm3644_flash *lm3644_flash_data;
 #define to_lm3644_flash(_ctrl, _no)	\
 	container_of(_ctrl->handler, struct lm3644_flash, ctrls_led[_no])
 
+static int lm3644_set_driver(int set);
+
 /* define pinctrl */
 #define LM3644_PINCTRL_PIN_HWEN 0
 #define LM3644_PINCTRL_PINSTATE_LOW 0
 #define LM3644_PINCTRL_PINSTATE_HIGH 1
-#define LM3644_PINCTRL_STATE_HWEN_HIGH "hwen_high"
-#define LM3644_PINCTRL_STATE_HWEN_LOW  "hwen_low"
+#define LM3644_PINCTRL_STATE_HWEN_HIGH "hwen-high"
+#define LM3644_PINCTRL_STATE_HWEN_LOW  "hwen-low"
 /******************************************************************************
  * Pinctrl configuration
  *****************************************************************************/
@@ -191,7 +155,6 @@ static int lm3644_pinctrl_init(struct lm3644_flash *flash)
 static int lm3644_pinctrl_set(struct lm3644_flash *flash, int pin, int state)
 {
 	int ret = 0;
-	pr_info("%s", __func__);
 
 	if (IS_ERR(flash->lm3644_hwen_pinctrl)) {
 		pr_info("pinctrl is not available\n");
@@ -224,7 +187,6 @@ static int lm3644_mode_ctrl(struct lm3644_flash *flash)
 {
 	int rval = -EINVAL;
 
-	pr_info("%s mode:%d", __func__, flash->led_mode);
 	switch (flash->led_mode) {
 	case V4L2_FLASH_LED_MODE_NONE:
 		rval = regmap_update_bits(flash->regmap,
@@ -248,37 +210,17 @@ static int lm3644_enable_ctrl(struct lm3644_flash *flash,
 {
 	int rval;
 
-	pr_info("%s led:%d enable:%d", __func__, led_no, on);
-
-	flashlight_kicker_pbm(on);
-	if (flashlight_pt_is_low()) {
-		pr_info("pt is low\n");
-		return 0;
+	if (led_no < 0 || led_no >= LM3644_LED_MAX) {
+		pr_info("led_no error\n");
+		return -1;
 	}
 
-	if (on)
-		rval = regmap_update_bits(flash->regmap,
-					  REG_ENABLE, 0x03, 0x03);
-	else
-		rval = regmap_update_bits(flash->regmap,
-					  REG_ENABLE, 0x03, 0x00);
-
-	return rval;
-}
-
-/* led1/2 enable/disable */
-static int lm3644_single_enable_ctrl(struct lm3644_flash *flash,
-			      enum lm3644_led_id led_no, bool on)
-{
-	int rval;
-
-	pr_info("%s led:%d enable:%d", __func__, led_no, on);
-
-	flashlight_kicker_pbm(on);
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_PT)
 	if (flashlight_pt_is_low()) {
-		pr_info("pt is low\n");
+		pr_info_ratelimited("pt is low\n");
 		return 0;
 	}
+#endif
 	if (led_no == LM3644_LED0) {
 		if (on)
 			rval = regmap_update_bits(flash->regmap,
@@ -286,7 +228,7 @@ static int lm3644_single_enable_ctrl(struct lm3644_flash *flash,
 		else
 			rval = regmap_update_bits(flash->regmap,
 						  REG_ENABLE, 0x01, 0x00);
-	}else{
+	} else {
 		if (on)
 			rval = regmap_update_bits(flash->regmap,
 						  REG_ENABLE, 0x02, 0x02);
@@ -294,7 +236,6 @@ static int lm3644_single_enable_ctrl(struct lm3644_flash *flash,
 			rval = regmap_update_bits(flash->regmap,
 						  REG_ENABLE, 0x02, 0x00);
 	}
-
 	return rval;
 }
 
@@ -304,60 +245,30 @@ static int lm3644_torch_brt_ctrl(struct lm3644_flash *flash,
 {
 	int rval;
 	u8 br_bits;
-	int torch_cur_avg = 0;
-	pr_info("%s %d brt:%u\n", __func__, led_no, brt);
-	torch_cur_avg = brt / 2;
+
+	if (led_no < 0 || led_no >= LM3644_LED_MAX) {
+		pr_info("led_no error\n");
+		return -1;
+	}
+	if (brt < LM3644_TORCH_BRT_MIN)
+		return lm3644_enable_ctrl(flash, led_no, false);
 
 	if (flash->need_cooler == 0) {
-		flash->ori_current = brt;
+		flash->ori_current[led_no] = brt;
 	} else {
-		if (brt > flash->target_current) {
-			brt = flash->target_current;
+		if (brt > flash->target_current[led_no]) {
+			brt = flash->target_current[led_no];
 			pr_info("thermal limit current:%d\n", brt);
 		}
 	}
 
-	br_bits = LM3644_TORCH_BRT_uA_TO_REG(torch_cur_avg);
-	pr_info("%s avg_brt:%u brt_bit :%x", __func__, torch_cur_avg ,br_bits);
-
-	rval = regmap_update_bits(flash->regmap,
-				  REG_LED0_TORCH_BR, 0x7f, br_bits);
-
-	rval = regmap_update_bits(flash->regmap,
-				  REG_LED1_TORCH_BR, 0x7f, br_bits);
-
-
-	return rval;
-}
-
-/* torch1/2 brightness control */
-static int lm3644_single_torch_brt_ctrl(struct lm3644_flash *flash,
-				 enum lm3644_led_id led_no, unsigned int brt)
-{
-	int rval;
-	u8 br_bits;
-	int torch_cur_avg = 0;
-	pr_info("%s %d brt:%u\n", __func__, led_no, brt);
-	torch_cur_avg = brt;
-
-	if (flash->need_cooler == 0) {
-		flash->ori_current = brt;
-	} else {
-		if (brt > flash->target_current) {
-			brt = flash->target_current;
-			pr_info("thermal limit current:%d\n", brt);
-		}
-	}
-
-	br_bits = LM3644_TORCH_BRT_uA_TO_REG(torch_cur_avg);
-	pr_info("%s avg_brt:%u brt_bit :%x", __func__, torch_cur_avg ,br_bits);
-	if(led_no == LM3644_LED0)
+	br_bits = LM3644_TORCH_BRT_uA_TO_REG(brt);
+	if (led_no == LM3644_LED0)
 		rval = regmap_update_bits(flash->regmap,
 					  REG_LED0_TORCH_BR, 0x7f, br_bits);
 	else
 		rval = regmap_update_bits(flash->regmap,
 					  REG_LED1_TORCH_BR, 0x7f, br_bits);
-
 
 	return rval;
 }
@@ -368,48 +279,21 @@ static int lm3644_flash_brt_ctrl(struct lm3644_flash *flash,
 {
 	int rval;
 	u8 br_bits;
-	int flash_cur_avg = 0;
 
-	pr_info("%s %d brt:%u", __func__, led_no, brt);
-	flash_cur_avg = brt / 2;
+	if (led_no < 0 || led_no >= LM3644_LED_MAX) {
+		pr_info("led_no error\n");
+		return -1;
+	}
+	if (brt < LM3644_FLASH_BRT_MIN)
+		return lm3644_enable_ctrl(flash, led_no, false);
 
-	if (flash->need_cooler == 1 && brt > flash->target_current) {
-		brt = flash->target_current;
+	if (flash->need_cooler == 1 && brt > flash->target_current[led_no]) {
+		brt = flash->target_current[led_no];
 		pr_info("thermal limit current:%d\n", brt);
 	}
 
-	br_bits = LM3644_FLASH_BRT_uA_TO_REG(flash_cur_avg);
-	pr_info("%s avg_brt:%u brt_bit :%x", __func__, flash_cur_avg ,br_bits);
-
-	rval = regmap_update_bits(flash->regmap,
-				  REG_LED0_FLASH_BR, 0x7f, br_bits);
-
-	rval = regmap_update_bits(flash->regmap,
-				  REG_LED1_FLASH_BR, 0x7f, br_bits);
-
-	return rval;
-}
-
-/* flash1/2 brightness control */
-static int lm3644_single_flash_brt_ctrl(struct lm3644_flash *flash,
-				 enum lm3644_led_id led_no, unsigned int brt)
-{
-	int rval;
-	u8 br_bits;
-	int flash_cur_avg = 0;
-
-	pr_info("%s %d brt:%u", __func__, led_no, brt);
-	flash_cur_avg = brt;
-
-	if (flash->need_cooler == 1 && brt > flash->target_current) {
-		brt = flash->target_current;
-		pr_info("thermal limit current:%d\n", brt);
-	}
-
-	br_bits = LM3644_FLASH_BRT_uA_TO_REG(flash_cur_avg);
-	pr_info("%s avg_brt:%u brt_bit :%x", __func__, flash_cur_avg ,br_bits);
-
-	if(led_no == LM3644_LED0)
+	br_bits = LM3644_FLASH_BRT_uA_TO_REG(brt);
+	if (led_no == LM3644_LED0)
 		rval = regmap_update_bits(flash->regmap,
 					  REG_LED0_FLASH_BR, 0x7f, br_bits);
 	else
@@ -419,7 +303,6 @@ static int lm3644_single_flash_brt_ctrl(struct lm3644_flash *flash,
 	return rval;
 }
 
-
 /* flash1/2 timeout control */
 static int lm3644_flash_tout_ctrl(struct lm3644_flash *flash,
 				unsigned int tout)
@@ -427,20 +310,13 @@ static int lm3644_flash_tout_ctrl(struct lm3644_flash *flash,
 	int rval;
 	u8 tout_bits;
 
-	pr_info("%s flash tout:%d", __func__, tout);
-
-	if (tout < 10 || tout > 400) {
-			pr_info("Error arguments tout(%d)\n", tout);
-			return -1;
-	}
-
-	if (tout <= 100)
-		tout_bits = 0x00 + (tout / LM3644_FLASH_TOUT_STEP_1 - 1);
+	if (tout == 200)
+		tout_bits = 0x04;
 	else
-		tout_bits = 0x09 + (tout / LM3644_FLASH_TOUT_STEP_2 - 2);
+		tout_bits = 0x07 + (tout / LM3644_FLASH_TOUT_STEP);
 
 	rval = regmap_update_bits(flash->regmap,
-			  REG_FLASH_TOUT, 0x1f, tout_bits);
+				  REG_FLASH_TOUT, 0x1f, tout_bits);
 
 	return rval;
 }
@@ -637,6 +513,11 @@ static int lm3644_init_controls(struct lm3644_flash *flash,
 	if (hdl->error)
 		return hdl->error;
 
+	if (led_no < 0 || led_no >= LM3644_LED_MAX) {
+		pr_info("led_no error\n");
+		return -1;
+	}
+
 	flash->subdev_led[led_no].ctrl_handler = hdl;
 	return 0;
 }
@@ -656,6 +537,8 @@ static void lm3644_v4l2_i2c_subdev_init(struct v4l2_subdev *sd,
 		struct i2c_client *client,
 		const struct v4l2_subdev_ops *ops)
 {
+	int ret = 0;
+
 	v4l2_subdev_init(sd, ops);
 	sd->flags |= V4L2_SUBDEV_FL_IS_I2C;
 	/* the owner is the same as the i2c_client's driver owner */
@@ -665,31 +548,23 @@ static void lm3644_v4l2_i2c_subdev_init(struct v4l2_subdev *sd,
 	v4l2_set_subdevdata(sd, client);
 	i2c_set_clientdata(client, sd);
 	/* initialize name */
-	snprintf(sd->name, sizeof(sd->name), "%s %d-%04x",
+	ret = snprintf(sd->name, sizeof(sd->name), "%s %d-%04x",
 		client->dev.driver->name, i2c_adapter_id(client->adapter),
 		client->addr);
+	if (ret < 0)
+		pr_info("snprintf failed\n");
 }
 
 static int lm3644_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	int ret;
-
-	pr_info("%s\n", __func__);
-
-	ret = pm_runtime_get_sync(sd->dev);
-	if (ret < 0) {
-		pm_runtime_put_noidle(sd->dev);
-		return ret;
-	}
+	lm3644_set_driver(1);
 
 	return 0;
 }
 
 static int lm3644_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pr_info("%s\n", __func__);
-
-	pm_runtime_put(sd->dev);
+	lm3644_set_driver(0);
 
 	return 0;
 }
@@ -708,6 +583,10 @@ static int lm3644_subdev_init(struct lm3644_flash *flash,
 	int rval;
 
 	// pr_info("%s %d", __func__, led_no);
+	if (led_no < 0 || led_no >= LM3644_LED_MAX) {
+		pr_info("led_no error\n");
+		return -1;
+	}
 
 	lm3644_v4l2_i2c_subdev_init(&flash->subdev_led[led_no],
 				client, &lm3644_ops);
@@ -757,27 +636,32 @@ static int lm3644_init(struct lm3644_flash *flash)
 	int rval = 0;
 	unsigned int reg_val;
 
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_DLPT)
+	flashlight_kicker_pbm_by_device_id(
+				&flash->flash_dev_id[LM3644_LED0],
+				flash->torch_power);
+	mdelay(1);
+#endif
 	lm3644_pinctrl_set(flash, LM3644_PINCTRL_PIN_HWEN, LM3644_PINCTRL_PINSTATE_HIGH);
 
 	/* set timeout */
 	rval = lm3644_flash_tout_ctrl(flash, 400);
 	if (rval < 0)
 		return rval;
+
 	/* output disable */
 	flash->led_mode = V4L2_FLASH_LED_MODE_NONE;
 	rval = lm3644_mode_ctrl(flash);
-	if (rval < 0)
-		return rval;
 
-	rval = regmap_update_bits(flash->regmap,
-				  REG_LED0_TORCH_BR, 0x80, 0x00);
-	if (rval < 0)
-		return rval;
-	rval = regmap_update_bits(flash->regmap,
-				  REG_LED0_FLASH_BR, 0x80, 0x00);
-	if (rval < 0)
-		return rval;
-	use_count = 1;
+	lm3644_torch_brt_ctrl(flash, LM3644_LED0,
+				flash->ori_current[LM3644_LED0]);
+	lm3644_torch_brt_ctrl(flash, LM3644_LED1,
+				flash->ori_current[LM3644_LED1]);
+	lm3644_flash_brt_ctrl(flash, LM3644_LED0,
+				flash->ori_current[LM3644_LED0]);
+	lm3644_flash_brt_ctrl(flash, LM3644_LED1,
+				flash->ori_current[LM3644_LED1]);
+
 	/* reset faults */
 	rval = regmap_read(flash->regmap, REG_FLAG1, &reg_val);
 	return rval;
@@ -786,10 +670,13 @@ static int lm3644_init(struct lm3644_flash *flash)
 /* flashlight uninit */
 static int lm3644_uninit(struct lm3644_flash *flash)
 {
-	pr_info("%s", __func__);
 	lm3644_pinctrl_set(flash,
 			LM3644_PINCTRL_PIN_HWEN, LM3644_PINCTRL_PINSTATE_LOW);
-	use_count = 0;
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_DLPT)
+	flashlight_kicker_pbm_by_device_id(
+				&flash->flash_dev_id[LM3644_LED0],
+				0);
+#endif
 	return 0;
 }
 
@@ -803,17 +690,49 @@ static int lm3644_flash_release(void)
 	return 0;
 }
 
+static int lm3644_cooling_set_cur_state(int channel, unsigned long state)
+{
+	struct lm3644_flash *flash = lm3644_flash_data;
+	int ret = 0;
+
+	/* Request state should be less than max_state */
+	if (state > FLASHLIGHT_COOLER_MAX_STATE)
+		return -EINVAL;
+
+	if (channel < 0 || channel >= LM3644_LED_MAX) {
+		pr_info("channel error\n");
+		return -EINVAL;
+	}
+
+	pr_info("set thermal current:%lu\n", state);
+
+	if (state == 0) {
+		flash->need_cooler = 0;
+		flash->target_current[channel] = LM3644_FLASH_BRT_MAX;
+		ret = lm3644_torch_brt_ctrl(flash, channel,
+					LM3644_TORCH_BRT_MAX);
+	} else {
+		flash->need_cooler = 1;
+		flash->target_current[channel] =
+			flash_state_to_current_limit[state - 1];
+		ret = lm3644_torch_brt_ctrl(flash, channel,
+					flash->target_current[channel]);
+	}
+
+	return ret;
+}
+
 static int lm3644_ioctl(unsigned int cmd, unsigned long arg)
 {
 	struct flashlight_dev_arg *fl_arg;
-	int channel;
+	int channel, scenario;
 
 	fl_arg = (struct flashlight_dev_arg *)arg;
 	channel = fl_arg->channel;
 
 	switch (cmd) {
 	case FLASH_IOC_SET_ONOFF:
-		pr_info("FLASH_IOC_SET_ONOFF(%d): %d\n",
+		pr_info_ratelimited("FLASH_IOC_SET_ONOFF(%d): %d\n",
 				channel, (int)fl_arg->arg);
 		if ((int)fl_arg->arg) {
 			lm3644_torch_brt_ctrl(lm3644_flash_data, channel, 25000);
@@ -828,54 +747,24 @@ static int lm3644_ioctl(unsigned int cmd, unsigned long arg)
 			}
 		}
 		break;
-	case XIAOMI_IOC_SET_ONOFF:
-		pr_info("XIAOMI_IOC_SET_ONOFF(%d): %d\n",
-				channel, (int)fl_arg->arg);
-		if ((int)fl_arg->arg) {
-			lm3644_enable_ctrl(lm3644_flash_data, channel, true);
+	case FLASH_IOC_SET_SCENARIO:
+		scenario = (int)fl_arg->arg;
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_DLPT)
+		if (scenario & FLASHLIGHT_SCENARIO_CAMERA_MASK) {
+			flashlight_kicker_pbm_by_device_id(
+				&lm3644_flash_data->flash_dev_id[LM3644_LED0],
+				lm3644_flash_data->camera_power);
 		} else {
-			lm3644_enable_ctrl(lm3644_flash_data, channel, false);
+			flashlight_kicker_pbm_by_device_id(
+				&lm3644_flash_data->flash_dev_id[LM3644_LED0],
+				lm3644_flash_data->torch_power);
 		}
+#endif
 		break;
-	case XIAOMI_IOC_SET_SINGLE_ONOFF:
-		pr_info("XIAOMI_IOC_SET_SINGLE_ONOFF(%d): %d\n",
+	case FLASH_IOC_SET_THERMAL_CUR_STATE:
+		pr_info_ratelimited("FLASH_IOC_SET_THERMAL_CUR_STATE(%d): %d\n",
 				channel, (int)fl_arg->arg);
-		if ((int)fl_arg->arg) {
-			lm3644_single_enable_ctrl(lm3644_flash_data, channel, true);
-		} else {
-			lm3644_single_enable_ctrl(lm3644_flash_data, channel, false);
-		}
-		break;
-	case XIAOMI_IOC_SET_FLASH_CUR:
-		pr_info("XIAOMI_IOC_SET_FLASH_CUR(%d): %d\n",
-				channel, (int)fl_arg->arg);
-		lm3644_flash_brt_ctrl(lm3644_flash_data, channel, fl_arg->arg);
-		break;
-	case XIAOMI_IOC_SET_SINGLE_FLASH_CUR:
-		pr_info("XIAOMI_IOC_SET_SINGLE_FLASH_CUR(%d): %d\n",
-				channel, (int)fl_arg->arg);
-		lm3644_single_flash_brt_ctrl(lm3644_flash_data, channel, fl_arg->arg);
-		break;
-	case XIAOMI_IOC_SET_TORCH_CUR:
-		pr_info("XIAOMI_IOC_SET_TORCH_CUR(%d): %d\n",
-				channel, (int)fl_arg->arg);
-		lm3644_torch_brt_ctrl(lm3644_flash_data, channel, fl_arg->arg);
-		break;
-	case XIAOMI_IOC_SET_SINGLE_TORCH_CUR:
-		pr_info("XIAOMI_IOC_SET_SINGLE_TORCH_CUR(%d): %d\n",
-				channel, (int)fl_arg->arg);
-		lm3644_single_torch_brt_ctrl(lm3644_flash_data, channel, fl_arg->arg);
-		break;
-	case XIAOMI_IOC_SET_MODE:
-		pr_info("XIAOMI_IOC_SET_MODE(%d): %d\n",
-				channel, (int)fl_arg->arg);
-		lm3644_flash_data->led_mode = fl_arg->arg;
-		lm3644_mode_ctrl(lm3644_flash_data);
-		break;
-	case XIAOMI_IOC_SET_HW_TIMEOUT:
-		pr_info("XIAOMI_IOC_SET_HW_TIMEOUT(%d): %d\n",
-				channel, (int)fl_arg->arg);
-		lm3644_flash_tout_ctrl(lm3644_flash_data, fl_arg->arg);
+		lm3644_cooling_set_cur_state(channel, fl_arg->arg);
 		break;
 	default:
 		pr_info("No such command and arg(%d): (%d, %d)\n",
@@ -891,22 +780,23 @@ static int lm3644_set_driver(int set)
 	int ret = 0;
 
 	/* set chip and usage count */
-	//mutex_lock(&lm3644_mutex);
+	mutex_lock(&lm3644_mutex);
 	if (set) {
 		if (!use_count)
 			ret = lm3644_init(lm3644_flash_data);
-		pr_debug("Set driver: %d\n", use_count);
+		use_count++;
+		pr_info_ratelimited("Set driver: %d\n", use_count);
 	} else {
 		use_count--;
 		if (!use_count)
 			ret = lm3644_uninit(lm3644_flash_data);
 		if (use_count < 0)
 			use_count = 0;
-		pr_debug("Unset driver: %d\n", use_count);
+		pr_info_ratelimited("Unset driver: %d\n", use_count);
 	}
-	//mutex_unlock(&lm3644_mutex);
+	mutex_unlock(&lm3644_mutex);
 
-	return 0;
+	return ret;
 }
 
 static ssize_t lm3644_strobe_store(struct flashlight_arg arg)
@@ -929,69 +819,6 @@ static ssize_t lm3644_strobe_store(struct flashlight_arg arg)
 	return 0;
 }
 
-static int lm3644_cooling_get_max_state(struct thermal_cooling_device *cdev,
-					unsigned long *state)
-{
-	struct lm3644_flash *flash = cdev->devdata;
-
-	*state = flash->max_state;
-
-	return 0;
-}
-
-static int lm3644_cooling_get_cur_state(struct thermal_cooling_device *cdev,
-					unsigned long *state)
-{
-	struct lm3644_flash *flash = cdev->devdata;
-
-	*state = flash->target_state;
-
-	return 0;
-}
-
-static int lm3644_cooling_set_cur_state(struct thermal_cooling_device *cdev,
-					unsigned long state)
-{
-	struct lm3644_flash *flash = cdev->devdata;
-	int ret = 0;
-
-	/* Request state should be less than max_state */
-	if (state > flash->max_state)
-		state = flash->max_state;
-	if (state < 0)
-		state = 0;
-
-	if (flash->target_state == state)
-		return 0;
-
-	flash->target_state = state;
-	pr_info("set thermal current:%d\n", flash->target_state);
-
-	if (flash->target_state == 0) {
-		flash->need_cooler = 0;
-		flash->target_current = LM3644_FLASH_BRT_MAX;
-		ret = lm3644_torch_brt_ctrl(flash, LM3644_LED0,
-						flash->ori_current);
-		ret = lm3644_torch_brt_ctrl(flash, LM3644_LED1,
-						flash->ori_current);
-	} else {
-		flash->need_cooler = 1;
-		flash->target_current =
-			flash_state_to_current_limit[flash->target_state - 1];
-		ret = lm3644_torch_brt_ctrl(flash, LM3644_LED0,
-						flash->target_current);
-		ret = lm3644_torch_brt_ctrl(flash, LM3644_LED1,
-						flash->target_current);
-	}
-	return ret;
-}
-
-static struct thermal_cooling_device_ops lm3644_cooling_ops = {
-	.get_max_state		= lm3644_cooling_get_max_state,
-	.get_cur_state		= lm3644_cooling_get_cur_state,
-	.set_cur_state		= lm3644_cooling_set_cur_state,
-};
-
 static struct flashlight_operations lm3644_flash_ops = {
 	lm3644_flash_open,
 	lm3644_flash_release,
@@ -1004,13 +831,28 @@ static int lm3644_parse_dt(struct lm3644_flash *flash)
 {
 	struct device_node *np, *cnp;
 	struct device *dev = flash->dev;
-	u32 decouple = 0;
-	int i = 0;
+	u32 decouple = 0, vin = 3600;
+	int i = 0, ret = 0;
+	double power = 0;
 
 	if (!dev || !dev->of_node)
 		return -ENODEV;
 
 	np = dev->of_node;
+	if (of_property_read_u32(np, "vin", &vin))
+		pr_info("Parse no dt, vin.\n");
+
+	power = LM3644_TORCH_BRT_MAX / 1000 * vin / 1000 * 2;
+	flash->torch_power = (unsigned int) power;
+	power = LM3644_FLASH_BRT_MAX / 1000 * vin / 1000;
+	flash->camera_power = (unsigned int) power;
+
+	if (of_property_read_u32_array(np, "state-current",
+			flash_state_to_current_limit,
+			FLASHLIGHT_COOLER_MAX_STATE)){
+		pr_info("Parse no dt, state-current use default.\n");
+	}
+
 	for_each_child_of_node(np, cnp) {
 		if (of_property_read_u32(cnp, "type",
 					&flash->flash_dev_id[i].type))
@@ -1021,8 +863,11 @@ static int lm3644_parse_dt(struct lm3644_flash *flash)
 		if (of_property_read_u32(cnp,
 					"part", &flash->flash_dev_id[i].part))
 			goto err_node_put;
-		snprintf(flash->flash_dev_id[i].name, FLASHLIGHT_NAME_SIZE,
+		ret = snprintf(flash->flash_dev_id[i].name,
+				FLASHLIGHT_NAME_SIZE, "%s",
 				flash->subdev_led[i].name);
+		if (ret < 0)
+			pr_info("snprintf failed\n");
 		flash->flash_dev_id[i].channel = i;
 		flash->flash_dev_id[i].decouple = decouple;
 
@@ -1046,8 +891,7 @@ err_node_put:
 	return -EINVAL;
 }
 
-static int lm3644_probe(struct i2c_client *client,
-			const struct i2c_device_id *devid)
+static int lm3644_probe(struct i2c_client *client)
 {
 	struct lm3644_flash *flash;
 	struct lm3644_platform_data *pdata = dev_get_platdata(&client->dev);
@@ -1095,62 +939,31 @@ static int lm3644_probe(struct i2c_client *client,
 	if (rval < 0)
 		return rval;
 
-	pm_runtime_enable(flash->dev);
-
 	rval = lm3644_parse_dt(flash);
 
 	i2c_set_clientdata(client, flash);
 
-	flash->max_state = LM3644_COOLER_MAX_STATE;
-	flash->target_state = 0;
 	flash->need_cooler = 0;
-	flash->target_current = LM3644_FLASH_BRT_MAX;
-	flash->ori_current = 0;
-	flash->cdev = thermal_of_cooling_device_register(client->dev.of_node,
-			"flashlight_cooler", flash, &lm3644_cooling_ops);
-	if (IS_ERR(flash->cdev))
-		pr_info("register thermal failed\n");
+	flash->target_current[LM3644_LED0] = LM3644_FLASH_BRT_MAX;
+	flash->target_current[LM3644_LED1] = LM3644_FLASH_BRT_MAX;
+	flash->ori_current[LM3644_LED0] = LM3644_TORCH_BRT_MIN;
+	flash->ori_current[LM3644_LED1] = LM3644_TORCH_BRT_MIN;
 
 	pr_info("%s:%d", __func__, __LINE__);
 	return 0;
 }
 
-static int lm3644_remove(struct i2c_client *client)
+static void lm3644_remove(struct i2c_client *client)
 {
 	struct lm3644_flash *flash = i2c_get_clientdata(client);
 	unsigned int i;
 
-	thermal_cooling_device_unregister(flash->cdev);
 	for (i = LM3644_LED0; i < LM3644_LED_MAX; i++) {
 		v4l2_device_unregister_subdev(&flash->subdev_led[i]);
 		v4l2_ctrl_handler_free(&flash->ctrls_led[i]);
 		media_entity_cleanup(&flash->subdev_led[i].entity);
 	}
 
-	pm_runtime_disable(&client->dev);
-
-	pm_runtime_set_suspended(&client->dev);
-	return 0;
-}
-
-static int __maybe_unused lm3644_suspend(struct device *dev)
-{
-	struct i2c_client *client = to_i2c_client(dev);
-	struct lm3644_flash *flash = i2c_get_clientdata(client);
-
-	pr_info("%s %d", __func__, __LINE__);
-
-	return lm3644_uninit(flash);
-}
-
-static int __maybe_unused lm3644_resume(struct device *dev)
-{
-	struct i2c_client *client = to_i2c_client(dev);
-	struct lm3644_flash *flash = i2c_get_clientdata(client);
-
-	pr_info("%s %d", __func__, __LINE__);
-
-	return lm3644_init(flash);
 }
 
 static const struct i2c_device_id lm3644_id_table[] = {
@@ -1166,14 +979,9 @@ static const struct of_device_id lm3644_of_table[] = {
 };
 MODULE_DEVICE_TABLE(of, lm3644_of_table);
 
-static const struct dev_pm_ops lm3644_pm_ops = {
-	SET_RUNTIME_PM_OPS(lm3644_suspend, lm3644_resume, NULL)
-};
-
 static struct i2c_driver lm3644_i2c_driver = {
 	.driver = {
 		   .name = LM3644_NAME,
-		   .pm = &lm3644_pm_ops,
 		   .of_match_table = lm3644_of_table,
 		   },
 	.probe = lm3644_probe,

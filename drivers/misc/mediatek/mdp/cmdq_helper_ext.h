@@ -10,6 +10,11 @@
 #include <linux/printk.h>
 #include <linux/soc/mediatek/mtk-cmdq-ext.h>
 #include <linux/trace_events.h>
+#include <linux/kref.h>
+
+#if IS_ENABLED(CONFIG_MTK_MME_SUPPORT)
+#include "mmevent_function.h"
+#endif
 
 #include "mdp_def.h"
 
@@ -43,6 +48,7 @@ enum TASK_STATE_ENUM {
 #define CMDQ_THREAD_SEC_SUB_DISP	(CMDQ_MIN_SECURE_THREAD_ID + 1)
 #define CMDQ_THREAD_SEC_MDP		(CMDQ_MIN_SECURE_THREAD_ID + 2)
 #define CMDQ_THREAD_SEC_ISP		(CMDQ_MIN_SECURE_THREAD_ID + 3)
+#define CMDQ_THREAD_SEC_ISP_2		(CMDQ_MIN_SECURE_THREAD_ID + 4)
 
 /* max count of input */
 #define CMDQ_MAX_COMMAND_SIZE		(0x80000000)
@@ -51,16 +57,30 @@ enum TASK_STATE_ENUM {
 #define CMDQ_MAX_WRITE_ADDR_COUNT	(PAGE_SIZE / sizeof(u32))
 #define CMDQ_MAX_DBG_STR_LEN		(1024)
 #define CMDQ_MAX_USER_PROP_SIZE		(1024)
+#define MDP_LOG_SIZE			(160 * 1024)
 
 extern struct cmdq_client *cmdq_clients[CMDQ_MAX_THREAD_COUNT];
 extern struct ContextStruct cmdq_ctx; /* cmdq driver context */
 extern struct CmdqCBkStruct *cmdq_group_cb;
 extern struct CmdqDebugCBkStruct cmdq_debug_cb;
 
+#if IS_ENABLED(CONFIG_MTK_CMDQ_DEBUG) && IS_ENABLED(CONFIG_MTK_MME_SUPPORT)
+#define CMDQ_MME_MSG(fmt, args...) MME_INFO(MME_MODULE_MMSYS, MME_BUFFER_INDEX_0, fmt, ##args)
+#else
+#define CMDQ_MME_MSG(fmt, args...)
+#endif
+
 #define CMDQ_LOG_PQ(string, args...) \
 do { \
 	if (cmdq_core_should_pqrb_log()) { \
 		pr_notice("[MDP][PQ]"string, ##args); \
+	} \
+} while (0)
+
+#define CMDQ_LOG_CLOCK(string, args...) \
+do { \
+	if (cmdq_core_should_clock_log()) { \
+		pr_notice("[MDP]"string, ##args); \
 	} \
 } while (0)
 
@@ -102,8 +122,11 @@ if (status < 0)		\
 {		\
 do {			\
 	char dispatchedTag[50]; \
-	snprintf(dispatchedTag, 50, "CRDISPATCH_KEY:%s", tag); \
-	pr_notice("[MDP][AEE]"string, ##args); \
+	int ret = snprintf(dispatchedTag, 50, "CRDISPATCH_KEY:%s", tag); \
+	if (unlikely(ret < 0)) \
+		pr_notice("CMDQ_AEE snprintf fail"); \
+	else \
+		pr_notice("[MDP][AEE]"string, ##args); \
 	cmdq_core_save_first_dump("[MDP][AEE]"string, ##args); \
 	aee_kernel_warning_api(__FILE__, __LINE__, \
 		DB_OPT_DEFAULT | DB_OPT_PROC_CMDQ_INFO | \
@@ -123,7 +146,9 @@ do { \
 {		\
 do {			\
 	char dispatchedTag[50]; \
-	snprintf(dispatchedTag, 50, "CRDISPATCH_KEY:%s", tag); \
+	int ret = snprintf(dispatchedTag, 50, "CRDISPATCH_KEY:%s", tag); \
+	if (unlikely(ret < 0)) \
+		pr_notice("CMDQ_AEE snprintf fail"); \
 	pr_debug("[MDP][AEE] AEE not READY!!!"); \
 	pr_debug("[MDP][AEE]"string, ##args); \
 	cmdq_core_save_first_dump("[MDP][AEE]"string, ##args); \
@@ -175,19 +200,20 @@ do {if (1) mmprofile_log_ex(args); } while (0);	\
 #endif
 
 /* CMDQ FTRACE */
-#define CMDQ_TRACE_FORCE_BEGIN(fmt, args...) do { \
-	preempt_disable(); \
-	/*event_trace_printk(cmdq_get_tracing_mark(),*/ \
-	/*	"B|%d|"fmt, current->tgid, ##args);*/ \
-	preempt_enable();\
-} while (0)
+#if IS_ENABLED(CONFIG_ARCH_DMA_ADDR_T_64BIT)
+#define TRACE_MDP_MSG_LEN 1024
+#else
+#define TRACE_MDP_MSG_LEN 896
+#endif
 
-#define CMDQ_TRACE_FORCE_END() do { \
-	preempt_disable(); \
-	/*event_trace_printk(cmdq_get_tracing_mark(), "E\n");*/ \
-	preempt_enable(); \
-} while (0)
+#define CMDQ_TRACE_FORCE_BEGIN_TID(tid, fmt, args...) \
+	tracing_mark_write_cmdq("B|%d|" fmt "\n", tid, ##args)
 
+#define CMDQ_TRACE_FORCE_BEGIN(fmt, args...) \
+	CMDQ_TRACE_FORCE_BEGIN_TID(current->tgid, fmt, ##args)
+
+#define CMDQ_TRACE_FORCE_END() \
+	tracing_mark_write_cmdq("E\n")
 
 #define CMDQ_SYSTRACE_BEGIN(fmt, args...) do { \
 	if (cmdq_core_ftrace_enabled()) { \
@@ -311,11 +337,6 @@ enum CMDQ_CLT_ENUM {
 	CMDQ_CLT_MAX	/* ALWAYS keep at the end */
 };
 
-/* sync with request in atf */
-enum cmdq_smc_request {
-	CMDQ_ENABLE_DEBUG,
-};
-
 /* handle to gce life cycle callback */
 typedef void (*cmdq_core_handle_cb)(struct cmdqRecStruct *handle);
 
@@ -329,6 +350,7 @@ enum CMDQ_LOG_LEVEL_ENUM {
 	CMDQ_LOG_LEVEL_PMQOS = 4,
 	CMDQ_LOG_LEVEL_SECURE = 5,
 	CMDQ_LOG_LEVEL_PQ_READBACK = 6,
+	CMDQ_LOG_LEVEL_CLOCK = 7,
 
 	CMDQ_LOG_LEVEL_MAX	/* ALWAYS keep at the end */
 };
@@ -568,6 +590,8 @@ struct cmdqSecSharedMemoryStruct {
 struct ContextStruct {
 	/* handle information */
 	struct list_head handle_active;
+	struct cmdq_pkt *pkt_sec;
+	atomic_t secure_cnt;
 
 	/* Write Address management */
 	struct list_head writeAddrList;
@@ -636,15 +660,6 @@ enum CMDQ_SPM_MODE {
 	CMDQ_PD_MODE,
 };
 
-/* secure world wsm metadata type in message ex,
- * must sync with cmdq_sec_meta_type in cmdq_sec_iwc_common.h
- */
-enum cmdq_sec_rec_meta_type {
-	CMDQ_SEC_METAEX_NONE,
-	CMDQ_SEC_METAEX_FD,
-	CMDQ_SEC_METAEX_CQ,
-};
-
 struct mdp_readback_engine {
 	u32 engine;
 	u32 start;
@@ -655,6 +670,8 @@ struct mdp_readback_engine {
 struct cmdqRecStruct {
 	struct list_head list_entry;
 	struct cmdq_pkt *pkt;
+	struct cmdq_pkt *pkt_rb; /* pkt for readback command */
+	struct cmdq_pkt *pkt_sec; /* pkt for secure routines */
 	u32 *cmd_end;
 	u64 engineFlag;
 	s32 scenario;
@@ -672,6 +689,7 @@ struct cmdqRecStruct {
 	u32 mdp_extension;
 	struct mdp_readback_engine readback_engs[CMDQ_MAX_READBACK_ENG];
 	u32 readback_cnt;
+	u16 use_gpr;
 
 	struct cmdqSecDataStruct secData;	/* secure execution data */
 	void *sec_isp_msg1;
@@ -690,9 +708,12 @@ struct cmdqRecStruct {
 	atomic_t exec;
 	enum TASK_STATE_ENUM state;	/* task life cycle */
 	s32 thread;
+	s32 thread_rb; /* pkt for readback command */
 	enum cmdq_thread_dispatch thd_dispatch;
 	/* work item when auto release is used */
 	struct work_struct auto_release_work;
+	bool auto_released;
+	struct kref use_cnt;
 
 	/* register backup at end of task */
 	u32 reg_count;
@@ -739,13 +760,6 @@ struct cmdqRecStruct {
 	/* PMQoS information */
 	void *prop_addr;
 	u32 prop_size;
-
-	/* secure world */
-	struct iwcCmdqSecStatus_t *secStatus;
-	u32 irq;
-	void *sec_client_meta;
-	enum cmdq_sec_rec_meta_type sec_meta_type;
-	u32 sec_meta_size;
 };
 
 /* TODO: add controller support */
@@ -809,6 +823,7 @@ bool cmdq_core_should_full_error(void);
 bool cmdq_core_should_pmqos_log(void);
 bool cmdq_core_should_secure_log(void);
 bool cmdq_core_should_pqrb_log(void);
+bool cmdq_core_should_clock_log(void);
 bool cmdq_core_aee_enable(void);
 void cmdq_core_set_aee(bool enable);
 
@@ -920,6 +935,9 @@ s32 cmdq_core_suspend_hw_thread(s32 thread);
 u64 cmdq_core_get_gpr64(const enum cmdq_gpr_reg regID);
 void cmdq_core_set_gpr64(const enum cmdq_gpr_reg regID, const u64 value);
 
+s32 cmdq_config_secure_routine(struct cmdqRecStruct *handle);
+
+void cmdq_remove_handle_from_handle_active(struct cmdqRecStruct *handle);
 void cmdq_core_release_handle_by_file_node(void *file_node);
 s32 cmdq_core_remove(void);
 s32 cmdq_core_suspend(void);
@@ -993,10 +1011,14 @@ void cmdq_core_initialize(void);
 void cmdq_core_late_init(void);
 void cmdq_core_deinitialize(void);
 unsigned long cmdq_get_tracing_mark(void);
+int tracing_mark_write_cmdq(char *fmt, ...);
 void cmdq_helper_ext_deinit(void);
 
 struct cmdqSecSharedMemoryStruct *cmdq_core_get_secure_shared_memory(void);
 void cmdq_core_attach_error_handle(const struct cmdqRecStruct *handle,
 	s32 thread);
+void mdp_set_resource_callback(enum cmdq_event res_event,
+	CmdqResourceAvailableCB res_available,
+	CmdqResourceReleaseCB res_release);
 
 #endif

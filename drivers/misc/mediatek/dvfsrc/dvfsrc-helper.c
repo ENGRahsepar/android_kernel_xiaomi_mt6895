@@ -27,6 +27,7 @@
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 #include <aee.h>
 #endif
+#include <mtk-mmdvfs-debug.h>
 
 static struct mtk_dvfsrc *dvfsrc_drv;
 static struct regmap *dvfsrc_regmap;
@@ -54,6 +55,21 @@ int mtk_dvfsrc_query_opp_info(u32 id)
 	return 0;
 }
 EXPORT_SYMBOL(mtk_dvfsrc_query_opp_info);
+
+int (*apudvfs_debug_force_vcore_handle)(u32 vcore_opp);
+void register_apudvfs_debug_force_vcore_notify(int (*handler)(u32 vcore_opp))
+{
+	apudvfs_debug_force_vcore_handle = handler;
+}
+EXPORT_SYMBOL(register_apudvfs_debug_force_vcore_notify);
+
+int mtk_apudvfs_debug_force_vcore_notify(u32 vcore_opp)
+{
+	if (apudvfs_debug_force_vcore_handle != NULL)
+		return apudvfs_debug_force_vcore_handle(vcore_opp);
+
+	return 0;
+}
 
 int mtk_dvfsrc_vcore_uv_table(u32 opp)
 {
@@ -87,26 +103,29 @@ static void dvfsrc_setup_opp_table(struct mtk_dvfsrc *dvfsrc)
 			dvfsrc->vopp_uv_tlb[i] = ares.a1;
 	}
 
+	for (i = 0; i < dvfsrc->opp_desc->num_dram_opp; i++) {
+		arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL,
+			MTK_SIP_VCOREFS_GET_DRAM_FREQ,
+			i, 0, 0, 0, 0, 0,
+			&ares);
+
+		if (!ares.a0)
+			dvfsrc->dopp_kbps_tlb[i] = ares.a1;
+	}
+
 	for (i = 0; i < dvfsrc->opp_desc->num_vcore_opp; i++)
 		dev_info(dvfsrc->dev, "dvfsrc vopp[%d] = %d\n",
 			i, dvfsrc->vopp_uv_tlb[i]);
 
+	for (i = 0; i < dvfsrc->opp_desc->num_dram_opp; i++)
+		dev_info(dvfsrc->dev, "dvfsrc dopp[%d] = %d\n",
+			i, dvfsrc->dopp_kbps_tlb[i]);
+
 	for (i = 0; i < dvfsrc->opp_desc->num_opp; i++) {
 		opp = &dvfsrc->opp_desc->opps[i];
-		arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL,
-			MTK_SIP_VCOREFS_GET_VCORE_UV,
-			opp->vcore_opp, 0, 0, 0, 0, 0,
-			&ares);
-
-		if (!ares.a0)
-			opp->vcore_uv = ares.a1;
-
-		arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL,
-			MTK_SIP_VCOREFS_GET_DRAM_FREQ,
-			opp->dram_opp, 0, 0, 0, 0, 0,
-			&ares);
-		if (!ares.a0)
-			opp->dram_khz = ares.a1;
+		opp->vcore_uv = dvfsrc->vopp_uv_tlb[opp->vcore_opp];
+		opp->emi_mbps = opp->emi_opp;
+		opp->dram_kbps = dvfsrc->dopp_kbps_tlb[opp->dram_opp];
 	}
 }
 
@@ -125,10 +144,6 @@ static int dvfsrc_query_sw_req_vcore_opp(struct mtk_dvfsrc *dvfsrc, int vcore_op
 				      &scp_req);
 		sw_req_opp = (sw_req > scp_req) ? sw_req : scp_req;
 		sw_req_opp = dvfsrc->opp_desc->num_vcore_opp - (sw_req_opp + 1);
-		if (vcore_opp > sw_req_opp) {
-			pr_info("Error vcore request = %d %d %d\n", sw_req, vcore_opp,
-				dvfsrc->force_opp_idx);
-		}
 		return sw_req_opp;
 	}
 
@@ -183,7 +198,7 @@ static int dvfsrc_query_info(u32 id)
 		ret = level;
 		break;
 	case MTK_DVFSRC_CURR_DRAM_KHZ:
-		ret = opp->dram_khz;
+		ret = opp->dram_kbps;
 		break;
 	case MTK_DVFSRC_CURR_VCORE_UV:
 		ret = opp->vcore_uv;
@@ -192,13 +207,70 @@ static int dvfsrc_query_info(u32 id)
 		ret = dvfsrc->opp_desc->num_vcore_opp - (opp->vcore_opp + 1);
 		ret = dvfsrc_query_sw_req_vcore_opp(dvfsrc, ret);
 		break;
+	case MTK_DVFSRC_CURR_EMI_OPP:
+		ret = dvfsrc->opp_desc->num_emi_opp - (opp->emi_opp + 1);
+		break;
 	}
 
 	return ret;
 }
+
+static int mtk_dvfsrc_opp_setting_v4(struct mtk_dvfsrc *dvfsrc)
+{
+	const struct dvfsrc_config *config;
+	int i;
+	u32 max_opp, info;
+
+	config = dvfsrc->dvd->config;
+	max_opp = config->query_opp_count(dvfsrc);
+	dev_info(dvfsrc->dev, "max_opp = %d\n", max_opp);
+	if (max_opp == 0)
+		return -EINVAL;
+
+	dvfsrc->opp_desc = &dvfsrc->dvd->opps_desc[0];
+	dvfsrc->opp_desc->num_opp = max_opp + 1;
+	info = config->query_opp_gear_info(dvfsrc, 0);
+	dev_info(dvfsrc->dev, "info = %x, index = %d\n", info, 0);
+	dvfsrc->opp_desc->num_vcore_opp = (info & 0x7) + 1;
+	dvfsrc->opp_desc->num_emi_opp = ((info >> 4) & 0xF) + 1;
+	dvfsrc->opp_desc->num_dram_opp = ((info >> 12) & 0xF) + 1;
+	dev_info(dvfsrc->dev, "num_vcore_opp = %d\n", dvfsrc->opp_desc->num_vcore_opp);
+	dev_info(dvfsrc->dev, "num_emi_opp = %d\n", dvfsrc->opp_desc->num_emi_opp);
+	dev_info(dvfsrc->dev, "num_dram_opp = %d\n", dvfsrc->opp_desc->num_dram_opp);
+
+	dvfsrc->opp_desc->opps = devm_kzalloc(dvfsrc->dev,
+				dvfsrc->opp_desc->num_opp * sizeof(struct dvfsrc_opp),
+				GFP_KERNEL);
+
+	for (i = 0; i < dvfsrc->opp_desc->num_opp; i++) {
+		info = config->query_opp_gear_info(dvfsrc, max_opp - i);
+		dvfsrc->opp_desc->opps[i].vcore_opp = info & 0x7;
+		dvfsrc->opp_desc->opps[i].emi_opp = (info >> 4) & 0xF;
+		dvfsrc->opp_desc->opps[i].dram_opp = (info >> 12) & 0xF;
+	}
+
+	dvfsrc->vopp_uv_tlb = devm_kzalloc(dvfsrc->dev,
+				dvfsrc->opp_desc->num_vcore_opp * sizeof(u32),
+				GFP_KERNEL);
+	dvfsrc->dopp_kbps_tlb = devm_kzalloc(dvfsrc->dev,
+				dvfsrc->opp_desc->num_dram_opp * sizeof(u32),
+				GFP_KERNEL);
+	if ((!dvfsrc->vopp_uv_tlb) || (!dvfsrc->dopp_kbps_tlb))
+		return -ENOMEM;
+
+	dvfsrc_setup_opp_table(dvfsrc);
+	dvfsrc->force_opp_idx = 0xFF;
+	dvfsrc->force_ddr_idx = 0xFF;
+
+	return 0;
+}
+
 static int mtk_dvfsrc_opp_setting(struct mtk_dvfsrc *dvfsrc)
 {
 	struct arm_smccc_res ares;
+
+	if (dvfsrc->dvd->num_opp_desc == 0)
+		return mtk_dvfsrc_opp_setting_v4(dvfsrc);
 
 	arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL, MTK_SIP_VCOREFS_GET_OPP_TYPE,
 		0, 0, 0, 0, 0, 0,
@@ -230,11 +302,15 @@ static int mtk_dvfsrc_opp_setting(struct mtk_dvfsrc *dvfsrc)
 	dvfsrc->vopp_uv_tlb = devm_kzalloc(dvfsrc->dev,
 				dvfsrc->opp_desc->num_vcore_opp * sizeof(u32),
 				GFP_KERNEL);
-	if (!dvfsrc->vopp_uv_tlb)
+	dvfsrc->dopp_kbps_tlb = devm_kzalloc(dvfsrc->dev,
+				dvfsrc->opp_desc->num_dram_opp * sizeof(u32),
+				GFP_KERNEL);
+	if ((!dvfsrc->vopp_uv_tlb) || (!dvfsrc->dopp_kbps_tlb))
 		return -ENOMEM;
 
 	dvfsrc_setup_opp_table(dvfsrc);
 	dvfsrc->force_opp_idx = 0xFF;
+	dvfsrc->force_ddr_idx = 0xFF;
 
 	return 0;
 }
@@ -257,6 +333,43 @@ int mtk_dvfsrc_query_debug_info(u32 id)
 }
 EXPORT_SYMBOL(mtk_dvfsrc_query_debug_info);
 
+/* Ceiling OPP */
+int (*set_ceiling_opp_handle)(u8 user, u8 freq_opp);
+void register_dvfsrc_ceiling_opp_handler(int (*handler)(u8 user, u8 freq_opp))
+{
+	set_ceiling_opp_handle = handler;
+}
+
+int mtk_dvfsrc_set_ceiling_freq(u8 user, u8 freq_opp)
+{
+	if (set_ceiling_opp_handle != NULL)
+		return set_ceiling_opp_handle(user, freq_opp);
+
+	return 0;
+}
+
+static void dvfsrc_periodic_work_handler(struct work_struct *work)
+{
+	struct mtk_dvfsrc *dvfsrc =
+		container_of(work, struct mtk_dvfsrc, thm_defer_work.work);
+	char *p;
+	const struct dvfsrc_config *config;
+	ssize_t dump_size = DUMP_BUF_SIZE - 1;
+
+
+	config = dvfsrc->dvd->config;
+	if (config->dump_therm_info) {
+		mutex_lock(&dvfsrc->dump_lock);
+		p = dvfsrc->dump_buf;
+		config->dump_therm_info(dvfsrc, p, dump_size);
+		pr_info("[%s][core]%s", "thermal", dvfsrc->dump_buf);
+		mutex_unlock(&dvfsrc->dump_lock);
+	}
+
+	queue_delayed_work(dvfsrc->dvfsrc_wq, &dvfsrc->thm_defer_work,
+		msecs_to_jiffies(dvfsrc->thm_delay_ms));
+}
+
 static int dvfsrc_query_debug_info(u32 id)
 {
 	struct mtk_dvfsrc *dvfsrc = dvfsrc_drv;
@@ -269,6 +382,52 @@ static int dvfsrc_query_debug_info(u32 id)
 	return ret;
 }
 
+static DEFINE_MUTEX(ddr_ceil_mutex);
+static bool dvfsrc_ddr_force_en;
+int mtk_dvfsrc_ceiling_opp(u8 user, u8 ddr_opp)
+{
+	int i;
+	u8 max_freq_opp = 0, max_freq_gear, force_opp;
+	struct mtk_dvfsrc *dvfsrc = dvfsrc_drv;
+	const struct dvfsrc_config *config;
+
+	if (user >= CEILING_ITEM_MAX){
+		pr_info("ceiling wrong type user = %d\n", user);
+		return -EINVAL;
+	}
+
+	force_opp = ddr_opp;
+	if (ddr_opp >= dvfsrc->opp_desc->num_dram_opp)
+		ddr_opp = 0;
+
+	mutex_lock(&ddr_ceil_mutex);
+	dvfsrc->ceil_ddr_opp[user] = ddr_opp;
+	for (i = 0; i < CEILING_FORCE_MODE; i++)
+		max_freq_opp = max_t(u8, dvfsrc->ceil_ddr_opp[i], max_freq_opp);
+
+/* For force ddr opp */
+	if (user == CEILING_FORCE_MODE) {
+		dvfsrc->force_ddr_idx = force_opp;
+		if (force_opp >= dvfsrc->opp_desc->num_dram_opp)
+			dvfsrc_ddr_force_en = false;
+		else
+			dvfsrc_ddr_force_en = true;
+	}
+	if (dvfsrc_ddr_force_en)
+		max_freq_opp = force_opp;
+/* For force ddr opp End*/
+
+	max_freq_gear = dvfsrc->opp_desc->num_dram_opp - max_freq_opp - 1;
+	config = dvfsrc_drv->dvd->config;
+	if (max_freq_opp == 0)
+		config->set_ddr_ceiling(dvfsrc, 0xFF, dvfsrc_ddr_force_en);
+	else
+		config->set_ddr_ceiling(dvfsrc, max_freq_gear, dvfsrc_ddr_force_en);
+
+	mutex_unlock(&ddr_ceil_mutex);
+
+	return 0;
+}
 
 #define DVFSRC_DEBUG_DUMP 0
 #define DVFSRC_DEBUG_AEE 1
@@ -277,6 +436,7 @@ static int dvfsrc_query_debug_info(u32 id)
 #define DVFSRC_AEE_LEVEL_ERROR 0
 #define DVFSRC_AEE_FORCE_ERROR 1
 #define DVFSRC_AEE_VCORE_CHK_ERROR 2
+#define DVFSRC_AEE_TIMEOUT_ERROR 3
 
 static char *dvfsrc_dump_info(struct mtk_dvfsrc *dvfsrc,
 	char *p, u32 size)
@@ -290,12 +450,13 @@ static char *dvfsrc_dump_info(struct mtk_dvfsrc *dvfsrc,
 	p += snprintf(p, buff_end - p, "%-10s: %-8u uv\n",
 			"Vcore", vcore_uv);
 #if IS_ENABLED(CONFIG_MTK_DRAMC)
-	p += snprintf(p, buff_end - p, "%-10s: %-8u khz\n",
-			"DDR", mtk_dramc_get_data_rate() * 1000);
+	p += snprintf(p, buff_end - p, "%-10s: %-8u Mbps\n",
+			"DDR", mtk_dramc_get_data_rate());
 #endif
-	p += snprintf(p, buff_end - p, "%-15s: %d\n",
+	p += snprintf(p, buff_end - p, "%-15s: %d, %d\n",
 			"FORCE_OPP_IDX",
-			dvfsrc->force_opp_idx);
+			dvfsrc->force_opp_idx,
+			dvfsrc->force_ddr_idx);
 	p += snprintf(p, buff_end - p, "%-15s: %d\n",
 			"CURR_DVFS_OPP",
 			mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_DVFS_OPP));
@@ -305,6 +466,11 @@ static char *dvfsrc_dump_info(struct mtk_dvfsrc *dvfsrc,
 	p += snprintf(p, buff_end - p, "%-15s: %d\n",
 			"CURR_DRAM_OPP",
 			mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_DRAM_OPP));
+	if (dvfsrc->dvd->dump_flag & DVFSRC_EMI_DUMP_FLAG) {
+		p += snprintf(p, buff_end - p, "%-15s: %d\n",
+			"CURR_EMI_OPP",
+			mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_EMI_OPP));
+	}
 	p += snprintf(p, buff_end - p, "\n");
 
 	return p;
@@ -315,13 +481,16 @@ static int dvfsrc_aee_trigger(struct mtk_dvfsrc *dvfsrc, u32 aee_type)
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 	switch (aee_type) {
 	case DVFSRC_AEE_LEVEL_ERROR:
-		aee_kernel_warning("DVFSRC", "LEVEL Change fail");
+		aee_kernel_warning("DVFSRC", "\nCRDISPATCH_KEY:DVFSRC\nLEVEL Change fail");
 	break;
 	case DVFSRC_AEE_FORCE_ERROR:
-		aee_kernel_warning("DVFSRC", "Force opp fail");
+		aee_kernel_warning("DVFSRC", "\nCRDISPATCH_KEY:DVFSRC\nForce opp fail");
 	break;
 	case DVFSRC_AEE_VCORE_CHK_ERROR:
-		aee_kernel_warning("DVFSRC", "vcore check fail");
+		aee_kernel_warning("DVFSRC", "\nCRDISPATCH_KEY:DVFSRC\nvcore check fail");
+	break;
+	case DVFSRC_AEE_TIMEOUT_ERROR:
+		aee_kernel_warning("DVFSRC", "\nCRDISPATCH_KEY:DVFSRC\ntimeout fail");
 	break;
 	default:
 		dev_info(dvfsrc->dev, "unknown aee type\n");
@@ -386,12 +555,6 @@ static void dvfsrc_dump(struct mtk_dvfsrc *dvfsrc)
 
 	config = dvfsrc->dvd->config;
 	mutex_lock(&dvfsrc->dump_lock);
-	p = dvfsrc->dump_buf;
-	config->dump_reg(dvfsrc, p, dump_size);
-	pr_info("%s", dvfsrc->dump_buf);
-	p = dvfsrc->dump_buf;
-	config->dump_record(dvfsrc, p, dump_size);
-	pr_info("%s", dvfsrc->dump_buf);
 
 	if (config->dump_spm_info && dvfsrc->spm_regs) {
 		p = dvfsrc->dump_buf;
@@ -404,6 +567,13 @@ static void dvfsrc_dump(struct mtk_dvfsrc *dvfsrc)
 		config->dump_spm_timer_latch(dvfsrc, p, dump_size);
 		pr_info("%s", dvfsrc->dump_buf);
 	}
+
+	p = dvfsrc->dump_buf;
+	config->dump_reg(dvfsrc, p, dump_size);
+	pr_info("%s", dvfsrc->dump_buf);
+	p = dvfsrc->dump_buf;
+	config->dump_record(dvfsrc, p, dump_size);
+	pr_info("%s", dvfsrc->dump_buf);
 
 	mutex_unlock(&dvfsrc->dump_lock);
 }
@@ -440,15 +610,118 @@ static void dvfsrc_debug_notifier_register(struct mtk_dvfsrc *dvfsrc)
 	register_dvfsrc_debug_notifier(&dvfsrc->debug_notifier);
 }
 
+static BLOCKING_NOTIFIER_HEAD(dvfsrc_thermal_notifier);
+#define DVFSRC_THERMAL_ON 1
+#define DVFSRC_THERMAL_OFF 0
+int register_dvfsrc_thermal_notifier(struct notifier_block *nb)
+{
+	return blocking_notifier_chain_register(&dvfsrc_thermal_notifier, nb);
+}
+
+int unregister_dvfsrc_thermal_notifier(struct notifier_block *nb)
+{
+	return blocking_notifier_chain_unregister(&dvfsrc_thermal_notifier, nb);
+}
+
+static int dvfsrc_thermal_notifier_handler(struct notifier_block *b,
+					 unsigned long l, void *v)
+{
+	int ret = NOTIFY_DONE;
+	struct mtk_dvfsrc *dvfsrc;
+
+	dvfsrc = container_of(b, struct mtk_dvfsrc, thermal_notifier);
+	switch (l) {
+	case DVFSRC_THERMAL_OFF:
+		dvfsrc->therma_hint_val = l;
+		mtk_dvfsrc_send_request(dvfsrc->dev->parent,
+			MTK_DVFSRC_CMD_DRAM_REQUEST, 0xFFFFFFFF);
+		mtk_dvfsrc_send_request(dvfsrc->dev->parent,
+			MTK_DVFSRC_CMD_EMICLK_REQUEST, 0xFFFFFFFF);
+	break;
+	case DVFSRC_THERMAL_ON:
+		dvfsrc->therma_hint_val = l;
+		mtk_dvfsrc_send_request(dvfsrc->dev->parent,
+			MTK_DVFSRC_CMD_DRAM_REQUEST, 0xFFFF0000);
+		mtk_dvfsrc_send_request(dvfsrc->dev->parent,
+			MTK_DVFSRC_CMD_EMICLK_REQUEST, 0xFFFF0000);
+	break;
+	default:
+		dev_notice(dvfsrc->dev, "unknown notify type\n");
+	break;
+	}
+
+	return ret;
+}
+
+void mtk_dvfsrc_thernal_notify(u32 state)
+{
+	blocking_notifier_call_chain(&dvfsrc_thermal_notifier,
+			state, NULL);
+}
+EXPORT_SYMBOL_GPL(mtk_dvfsrc_thernal_notify);
+
+
+static struct ratelimit_state dvfsrc_ratelimit_force =
+	RATELIMIT_STATE_INIT_FLAGS("dvfsrc_force", HZ, 2, RATELIMIT_MSG_ON_RELEASE);
 static void dvfsrc_force_opp(struct mtk_dvfsrc *dvfsrc, u32 opp)
 {
+	unsigned int max_opp = dvfsrc->opp_desc->num_opp - 1;
+
 	if (dvfsrc->force_opp_idx != opp) {
+		if (opp > max_opp)
+			opp = 0xFF;
+
+		if (__ratelimit(&dvfsrc_ratelimit_force))
+			pr_info("dvfsrc_force_opp\n");
+
+		if (opp != 0xFF) {
+			if (dvfsrc->force_opp_idx == 0xFF) {
+				if (dvfsrc->dvd->mmdvfs_notify)
+					mtk_mmdvfs_debug_force_vcore_notify(
+						dvfsrc->opp_desc->opps[0].vcore_opp);
+				if (dvfsrc->dvd->apudvfs_notify)
+					mtk_apudvfs_debug_force_vcore_notify(
+						dvfsrc->opp_desc->opps[0].vcore_opp);
+			} else if (dvfsrc->opp_desc->opps[max_opp - opp].vcore_opp
+					< dvfsrc->opp_desc->opps[max_opp - dvfsrc->force_opp_idx].vcore_opp) {
+				if (dvfsrc->dvd->mmdvfs_notify)
+					mtk_mmdvfs_debug_force_vcore_notify(
+						dvfsrc->opp_desc->opps[max_opp - opp].vcore_opp);
+				if (dvfsrc->dvd->apudvfs_notify)
+					mtk_apudvfs_debug_force_vcore_notify(
+						dvfsrc->opp_desc->opps[max_opp - opp].vcore_opp);
+			}
+		}
+
 		mtk_dvfsrc_send_request(dvfsrc->dev->parent,
-			MTK_DVFSRC_CMD_FORCEOPP_REQUEST,
-			opp);
+			MTK_DVFSRC_CMD_FORCEOPP_REQUEST, opp);
+
+		if (dvfsrc->force_opp_idx != 0xFF) {
+			if (opp == 0xFF) {
+				if (dvfsrc->dvd->mmdvfs_notify)
+					mtk_mmdvfs_debug_force_vcore_notify(0xFF);
+				if (dvfsrc->dvd->apudvfs_notify)
+					mtk_apudvfs_debug_force_vcore_notify(0xFF);
+			} else if (dvfsrc->opp_desc->opps[max_opp - opp].vcore_opp
+					> dvfsrc->opp_desc->opps[max_opp - dvfsrc->force_opp_idx].vcore_opp) {
+				if (dvfsrc->dvd->mmdvfs_notify)
+					mtk_mmdvfs_debug_force_vcore_notify(
+						dvfsrc->opp_desc->opps[max_opp - opp].vcore_opp);
+				if (dvfsrc->dvd->apudvfs_notify)
+					mtk_apudvfs_debug_force_vcore_notify(
+						dvfsrc->opp_desc->opps[max_opp - opp].vcore_opp);
+			}
+		}
+		if (dvfsrc->dvd->apudvfs_notify && (dvfsrc->force_opp_idx == 0xFF) && (opp != 0xFF))
+			mtk_apudvfs_debug_force_vcore_notify(
+							dvfsrc->opp_desc->opps[max_opp - opp].vcore_opp);
 	}
+
+
+
 	dvfsrc->force_opp_idx = opp;
 }
+
 
 static void mtk_dvfsrc_get_perf_bw(struct mtk_dvfsrc *dvfsrc,
 	struct device_node *np)
@@ -460,6 +733,33 @@ static void mtk_dvfsrc_get_perf_bw(struct mtk_dvfsrc *dvfsrc,
 			dvfsrc_get_required_opp_peak_bw(np, i);
 	}
 }
+
+int mtk_dvfsrc_set_vcore_avs(int enable)
+{
+	struct mtk_dvfsrc *dvfsrc = dvfsrc_drv;
+	const struct dvfsrc_config *config;
+
+	if (!dvfsrc_drv)
+		return 0;
+
+	config = dvfsrc_drv->dvd->config;
+
+	switch (dvfsrc->dvd->version) {
+	case 0x6989:
+	case 0x6897:
+	case 0x6878:
+		config->set_vcore_avs(dvfsrc, enable, 3);
+	break;
+	default:
+	break;
+	}
+
+	if (!enable)
+		udelay(2000);
+
+	return 0;
+}
+EXPORT_SYMBOL(mtk_dvfsrc_set_vcore_avs);
 
 static int mtk_dvfsrc_debug_setting(struct mtk_dvfsrc *dvfsrc)
 {
@@ -482,7 +782,7 @@ static int mtk_dvfsrc_debug_setting(struct mtk_dvfsrc *dvfsrc)
 	}
 
 	dvfsrc->vcore_power =
-		regulator_get_optional(dvfsrc->dev, "vcore");
+		devm_regulator_get_optional(dvfsrc->dev, "vcore");
 	if (IS_ERR(dvfsrc->vcore_power)) {
 		dev_info(dvfsrc->dev, "get vcore failed = %ld\n",
 			PTR_ERR(dvfsrc->vcore_power));
@@ -490,29 +790,32 @@ static int mtk_dvfsrc_debug_setting(struct mtk_dvfsrc *dvfsrc)
 	}
 
 	dvfsrc->dvfsrc_vcore_power =
-		regulator_get_optional(dvfsrc->dev, "rc-vcore");
+		devm_regulator_get_optional(dvfsrc->dev, "rc-vcore");
 	if (IS_ERR(dvfsrc->dvfsrc_vcore_power)) {
 		dev_info(dvfsrc->dev, "get dvfsrc_vcore failed = %ld\n",
 			PTR_ERR(dvfsrc->dvfsrc_vcore_power));
 		dvfsrc->dvfsrc_vcore_power = NULL;
 	}
 
-	dvfsrc->bw_path = of_icc_get(dvfsrc->dev, "icc-bw");
+	dvfsrc->bw_path = devm_of_icc_get(dvfsrc->dev, "icc-bw");
 	if (IS_ERR(dvfsrc->bw_path)) {
-		dev_info(dvfsrc->dev, "get icc-bw fail\n");
+		dev_info(dvfsrc->dev, "get icc-bw failed = %ld\n",
+			PTR_ERR(dvfsrc->bw_path));
 		dvfsrc->bw_path = NULL;
 	}
 
-	dvfsrc->hrt_path = of_icc_get(dvfsrc->dev, "icc-hrt-bw");
+	dvfsrc->hrt_path = devm_of_icc_get(dvfsrc->dev, "icc-hrt-bw");
 	if (IS_ERR(dvfsrc->hrt_path)) {
-		dev_info(dvfsrc->dev, "get icc-hrt_bw fail\n");
+		dev_info(dvfsrc->dev, "get icc-hrt_bw failed = %ld\n",
+			PTR_ERR(dvfsrc->hrt_path));
 		dvfsrc->hrt_path = NULL;
 	}
 
-	dvfsrc->perf_path = of_icc_get(dvfsrc->dev, "icc-perf-bw");
-	if (IS_ERR(dvfsrc->hrt_path)) {
-		dev_info(dvfsrc->dev, "get icc-perf_bw fail\n");
-		dvfsrc->hrt_path = NULL;
+	dvfsrc->perf_path = devm_of_icc_get(dvfsrc->dev, "icc-perf-bw");
+	if (IS_ERR(dvfsrc->perf_path)) {
+		dev_info(dvfsrc->dev, "get icc-perf_bw failed = %ld\n",
+			PTR_ERR(dvfsrc->perf_path));
+		dvfsrc->perf_path = NULL;
 	}
 
 	dvfsrc->force_opp = dvfsrc_force_opp;
@@ -623,6 +926,13 @@ static const struct dvfsrc_debug_data mt6873_data = {
 
 static const struct dvfsrc_debug_data mt6853_data = {
 	.version = 0x6853,
+	.config = &mt6873_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6873_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6873_desc),
+};
+
+static const struct dvfsrc_debug_data mt6789_data = {
+	.version = 0x6789,
 	.config = &mt6873_dvfsrc_config,
 	.opps_desc = dvfsrc_opp_mt6873_desc,
 	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6873_desc),
@@ -739,6 +1049,33 @@ static const struct dvfsrc_debug_data mt6833_data = {
 	.config = &mt6873_dvfsrc_config,
 	.opps_desc = dvfsrc_opp_mt6833_desc,
 	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6833_desc),
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6781[] = {
+	{0, 0, 0, 0},
+	{0, 1, 0, 0},
+	{0, 2, 0, 0},
+	{0, 3, 0, 0},
+	{1, 1, 0, 0},
+	{1, 2, 0, 0},
+	{1, 3, 0, 0},
+	{1, 4, 0, 0},
+	{2, 1, 0, 0},
+	{2, 2, 0, 0},
+	{2, 3, 0, 0},
+	{2, 4, 0, 0},
+	{2, 5, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6781_desc[] = {
+	MT_DVFSRC_OPP(3, 6, dvfsrc_opp_mt6781),
+};
+
+static const struct dvfsrc_debug_data mt6781_data = {
+	.version = 0x6781,
+	.config = &mt6873_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6781_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6781_desc),
 };
 
 static struct dvfsrc_opp dvfsrc_opp_mt6877_lp4[] = {
@@ -921,8 +1258,393 @@ static const struct dvfsrc_debug_data mt6879_data = {
 	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6879_desc),
 };
 
+static struct dvfsrc_opp dvfsrc_opp_mt6985[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{3, 0, 0, 0},
+	{4, 0, 0, 0},
+	{0, 1, 0, 0},
+	{1, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{4, 1, 0, 0},
+	{0, 2, 0, 0},
+	{1, 2, 0, 0},
+	{2, 2, 0, 0},
+	{3, 2, 0, 0},
+	{4, 2, 0, 0},
+	{1, 3, 0, 0},
+	{2, 3, 0, 0},
+	{3, 3, 0, 0},
+	{4, 3, 0, 0},
+	{1, 4, 0, 0},
+	{2, 4, 0, 0},
+	{3, 4, 0, 0},
+	{4, 4, 0, 0},
+	{2, 5, 0, 0},
+	{3, 5, 0, 0},
+	{4, 5, 0, 0},
+	{3, 6, 0, 0},
+	{4, 6, 0, 0},
+	{4, 7, 0, 0},
+	{4, 8, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6985_desc[] = {
+	MT_DVFSRC_OPP(5, 9, dvfsrc_opp_mt6985),
+};
+
+static const struct dvfsrc_debug_data mt6985_data = {
+	.version = 0x6985,
+	.config = &mt6983_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6985_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6985_desc),
+	.spm_stamp_en = true,
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6886[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{3, 0, 0, 0},
+	{4, 0, 0, 0},
+	{0, 1, 0, 0},
+	{1, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{4, 1, 0, 0},
+	{0, 2, 0, 0},
+	{1, 2, 0, 0},
+	{2, 2, 0, 0},
+	{3, 2, 0, 0},
+	{4, 2, 0, 0},
+	{1, 3, 0, 0},
+	{2, 3, 0, 0},
+	{3, 3, 0, 0},
+	{4, 3, 0, 0},
+	{1, 4, 0, 0},
+	{2, 4, 0, 0},
+	{3, 4, 0, 0},
+	{4, 4, 0, 0},
+	{2, 5, 0, 0},
+	{3, 5, 0, 0},
+	{4, 5, 0, 0},
+	{3, 6, 0, 0},
+	{4, 6, 0, 0},
+	{4, 7, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6886_desc[] = {
+	MT_DVFSRC_OPP(5, 8, dvfsrc_opp_mt6886),
+};
+
+static const struct dvfsrc_debug_data mt6886_data = {
+	.version = 0x6886,
+	.config = &mt6983_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6886_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6886_desc),
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6897_lp5x[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{3, 0, 0, 0},
+	{4, 0, 0, 0},
+	{5, 0, 0, 0},
+	{0, 1, 0, 0},
+	{1, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{4, 1, 0, 0},
+	{5, 1, 0, 0},
+	{0, 2, 0, 0},
+	{1, 2, 0, 0},
+	{2, 2, 0, 0},
+	{3, 2, 0, 0},
+	{4, 2, 0, 0},
+	{5, 2, 0, 0},
+	{0, 3, 0, 0},
+	{1, 3, 0, 0},
+	{2, 3, 0, 0},
+	{3, 3, 0, 0},
+	{4, 3, 0, 0},
+	{5, 3, 0, 0},
+	{1, 4, 0, 0},
+	{2, 4, 0, 0},
+	{3, 4, 0, 0},
+	{4, 4, 0, 0},
+	{5, 4, 0, 0},
+	{2, 5, 0, 0},
+	{3, 5, 0, 0},
+	{4, 5, 0, 0},
+	{5, 5, 0, 0},
+	{3, 6, 0, 0},
+	{4, 6, 0, 0},
+	{5, 6, 0, 0},
+	{4, 7, 0, 0},
+	{5, 7, 0, 0},
+	{4, 7, 0, 0},
+	{5, 8, 0, 0},
+	{4, 7, 0, 0},
+	{5, 9, 0, 0},
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6897_lp5[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{3, 0, 0, 0},
+	{4, 0, 0, 0},
+	{5, 0, 0, 0},
+	{0, 1, 0, 0},
+	{1, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{4, 1, 0, 0},
+	{5, 1, 0, 0},
+	{0, 2, 0, 0},
+	{1, 2, 0, 0},
+	{2, 2, 0, 0},
+	{3, 2, 0, 0},
+	{4, 2, 0, 0},
+	{5, 2, 0, 0},
+	{0, 3, 0, 0},
+	{1, 3, 0, 0},
+	{2, 3, 0, 0},
+	{3, 3, 0, 0},
+	{4, 3, 0, 0},
+	{5, 3, 0, 0},
+	{1, 4, 0, 0},
+	{2, 4, 0, 0},
+	{3, 4, 0, 0},
+	{4, 4, 0, 0},
+	{5, 4, 0, 0},
+	{2, 5, 0, 0},
+	{3, 5, 0, 0},
+	{4, 5, 0, 0},
+	{5, 5, 0, 0},
+	{3, 6, 0, 0},
+	{4, 6, 0, 0},
+	{5, 6, 0, 0},
+	{4, 7, 0, 0},
+	{5, 7, 0, 0},
+	{4, 8, 0, 0},
+	{5, 8, 0, 0},
+	{4, 9, 0, 0},
+	{5, 9, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6897_desc[] = {
+	MT_DVFSRC_OPP(6, 10, dvfsrc_opp_mt6897_lp5x),
+	MT_DVFSRC_OPP(6, 10, dvfsrc_opp_mt6897_lp5),
+};
+
+static const struct dvfsrc_debug_data mt6897_data = {
+	.version = 0x6897,
+	.config = &mt6897_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6897_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6897_desc),
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_common_desc[1];
+
+static const struct dvfsrc_debug_data mt6989_data = {
+	.version = 0x6989,
+	.config = &mt6989_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_common_desc,
+	.num_opp_desc = 0,
+	.ceiling_support = true,
+};
+
+static const struct dvfsrc_debug_data mt6991_data = {
+	.version = 0x6991,
+	.config = &mt6989_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_common_desc,
+	.num_opp_desc = 0,
+	.ceiling_support = true,
+	.qos_mm_mode_en = true,
+	.emi_opp_req_enmode = 1,
+	.dump_flag = DVFSRC_EMI_DUMP_FLAG,
+};
+
+static const struct dvfsrc_debug_data mt6993_data = {
+	.version = 0x6993,
+	.config = &mt6993_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_common_desc,
+	.num_opp_desc = 0,
+	.ceiling_support = true,
+	.qos_mm_mode_en = true,
+	.qos_md_mode_en = true,
+	.therm_info_en = true,
+	.emi_opp_req_enmode = 1,
+	.dump_flag = DVFSRC_EMI_DUMP_FLAG,
+	.mmdvfs_notify = true,
+	.apudvfs_notify = true,
+};
+
+static const struct dvfsrc_debug_data mt6899_data = {
+	.version = 0x6899,
+	.config = &mt6989_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_common_desc,
+	.num_opp_desc = 0,
+	.ceiling_support = true,
+	.qos_mm_mode_en = true,
+	.dump_flag = DVFSRC_EMI_DUMP_FLAG,
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6768[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{2, 1, 0, 0},
+	{2, 0, 0, 0},
+	{2, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{3, 2, 0, 0},
+	{3, 1, 0, 0},
+	{3, 2, 0, 0},
+	{3, 1, 0, 0},
+	{3, 2, 0, 0},
+	{3, 2, 0, 0},
+	{3, 2, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6768_desc[] = {
+	MT_DVFSRC_OPP(4, 3, dvfsrc_opp_mt6768),
+};
+
+static const struct dvfsrc_debug_data mt6768_data = {
+	.version = 0x6768,
+	.config = &mt6768_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6768_desc,
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6768)
+	.qos = &mt6768_qos_config,
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6765)
+	.qos = &mt6765_qos_config,
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6761)
+	.qos = &mt6761_qos_config,
+#endif
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6768_desc),
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6878[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{3, 0, 0, 0},
+	{0, 1, 0, 0},
+	{1, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{0, 2, 0, 0},
+	{1, 2, 0, 0},
+	{2, 2, 0, 0},
+	{3, 2, 0, 0},
+	{1, 3, 0, 0},
+	{2, 3, 0, 0},
+	{3, 3, 0, 0},
+	{2, 4, 0, 0},
+	{3, 4, 0, 0},
+	{3, 5, 0, 0},
+	{3, 6, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6878_desc[] = {
+	MT_DVFSRC_OPP(4, 7, dvfsrc_opp_mt6878),
+};
+
+static const struct dvfsrc_debug_data mt6878_data = {
+	.version = 0x6878,
+	.config = &mt6897_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6878_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6878_desc),
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6858[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{3, 0, 0, 0},
+	{0, 1, 0, 0},
+	{1, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{0, 2, 0, 0},
+	{1, 2, 0, 0},
+	{2, 2, 0, 0},
+	{3, 2, 0, 0},
+	{1, 3, 0, 0},
+	{2, 3, 0, 0},
+	{3, 3, 0, 0},
+	{2, 4, 0, 0},
+	{3, 4, 0, 0},
+	{3, 5, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6858_desc[] = {
+	MT_DVFSRC_OPP(4, 6, dvfsrc_opp_mt6858),
+};
+
+static const struct dvfsrc_debug_data mt6858_data = {
+	.version = 0x6858,
+	.config = &mt6897_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6858_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6858_desc),
+	.mmdvfs_notify = true,
+};
+
+static struct dvfsrc_opp dvfsrc_opp_mt6881[] = {
+	{0, 0, 0, 0},
+	{1, 0, 0, 0},
+	{2, 0, 0, 0},
+	{3, 0, 0, 0},
+	{4, 0, 0, 0},
+	{0, 1, 0, 0},
+	{1, 1, 0, 0},
+	{2, 1, 0, 0},
+	{3, 1, 0, 0},
+	{4, 1, 0, 0},
+	{0, 2, 0, 0},
+	{1, 2, 0, 0},
+	{2, 2, 0, 0},
+	{3, 2, 0, 0},
+	{4, 2, 0, 0},
+	{1, 3, 0, 0},
+	{2, 3, 0, 0},
+	{3, 3, 0, 0},
+	{4, 3, 0, 0},
+	{2, 4, 0, 0},
+	{3, 4, 0, 0},
+	{4, 4, 0, 0},
+	{3, 5, 0, 0},
+	{4, 5, 0, 0},
+	{3, 6, 0, 0},
+	{4, 6, 0, 0},
+	{4, 7, 0, 0},
+};
+
+static struct dvfsrc_opp_desc dvfsrc_opp_mt6881_desc[] = {
+	MT_DVFSRC_OPP(5, 8, dvfsrc_opp_mt6881),
+};
+
+static const struct dvfsrc_debug_data mt6881_data = {
+	.version = 0x6881,
+	.config = &mt6897_dvfsrc_config,
+	.opps_desc = dvfsrc_opp_mt6881_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6881_desc),
+};
+
 static const struct of_device_id dvfsrc_helper_of_match[] = {
 	{
+		.compatible = "mediatek,mt6789-dvfsrc",
+		.data = &mt6789_data,
+	}, {
 		.compatible = "mediatek,mt6873-dvfsrc",
 		.data = &mt6873_data,
 	}, {
@@ -938,6 +1660,9 @@ static const struct of_device_id dvfsrc_helper_of_match[] = {
 		.compatible = "mediatek,mt6833-dvfsrc",
 		.data = &mt6833_data,
 	}, {
+		.compatible = "mediatek,mt6781-dvfsrc",
+		.data = &mt6781_data,
+	},{
 		.compatible = "mediatek,mt6877-dvfsrc",
 		.data = &mt6877_data,
 	}, {
@@ -953,6 +1678,48 @@ static const struct of_device_id dvfsrc_helper_of_match[] = {
 		.compatible = "mediatek,mt6855-dvfsrc",
 		.data = &mt6855_data,
 	}, {
+		.compatible = "mediatek,mt6985-dvfsrc",
+		.data = &mt6985_data,
+	}, {
+		.compatible = "mediatek,mt6886-dvfsrc",
+		.data = &mt6886_data,
+	}, {
+		.compatible = "mediatek,mt6897-dvfsrc",
+		.data = &mt6897_data,
+	}, {
+		.compatible = "mediatek,mt6989-dvfsrc",
+		.data = &mt6989_data,
+	}, {
+		.compatible = "mediatek,mt6768-dvfsrc",
+		.data = &mt6768_data,
+	}, {
+		.compatible = "mediatek,mt6765-dvfsrc",
+		.data = &mt6768_data,
+	}, {
+		.compatible = "mediatek,mt6878-dvfsrc",
+		.data = &mt6878_data,
+	}, {
+		.compatible = "mediatek,mt6991-dvfsrc",
+		.data = &mt6991_data,
+	}, {
+		.compatible = "mediatek,mt6761-dvfsrc",
+		.data = &mt6768_data,
+	}, {
+		.compatible = "mediatek,mt8678-dvfsrc",
+		.data = &mt6991_data,
+	}, {
+		.compatible = "mediatek,mt6899-dvfsrc",
+		.data = &mt6899_data,
+	}, {
+		.compatible = "mediatek,mt6993-dvfsrc",
+		.data = &mt6993_data,
+	}, {
+		.compatible = "mediatek,mt6858-dvfsrc",
+		.data = &mt6858_data,
+	}, {
+		.compatible = "mediatek,mt6881-dvfsrc",
+		.data = &mt6881_data,
+	}, {
 		/* sentinel */
 	},
 };
@@ -964,6 +1731,8 @@ static int mtk_dvfsrc_helper_probe(struct platform_device *pdev)
 	struct platform_device *parent_dev;
 	struct resource *res;
 	struct mtk_dvfsrc *dvfsrc;
+	struct device_node *np = pdev->dev.of_node;
+	struct device_node *node;
 	int ret;
 
 	match = of_match_node(dvfsrc_helper_of_match, dev->parent->of_node);
@@ -998,12 +1767,34 @@ static int mtk_dvfsrc_helper_probe(struct platform_device *pdev)
 			dvfsrc->spm_regs = NULL;
 	}
 
+	res = platform_get_resource_byname(parent_dev,
+			IORESOURCE_MEM, "hvs");
+	if (res) {
+		dvfsrc->hvs_regs = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+		if (IS_ERR(dvfsrc->hvs_regs))
+			dvfsrc->hvs_regs = NULL;
+	}
+
 	ret = mtk_dvfsrc_opp_setting(dvfsrc);
 	if (ret) {
 		dev_info(dev, "dvfsrc opp setting fail\n");
 		return ret;
 	}
 
+	node = of_find_node_by_name(NULL, "atf-logger");
+	if (node) {
+		dvfsrc->afl_fuzzer_en =
+			of_property_read_bool(node, "mediatek,afl-fuzzer-enabled");
+	} else {
+		dvfsrc->afl_fuzzer_en = false;
+	}
+
+	dev_info(dvfsrc->dev, "afl_fuzzer_en:%d\n", dvfsrc->afl_fuzzer_en);
+
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6768) || IS_ENABLED(CONFIG_MTK_DVFSRC_MET_MT6765)
+	if (dvfsrc->dvd->qos)
+		dvfsrc->dvd->qos->qos_dvfsrc_init(dvfsrc);
+#endif
 	ret = mtk_dvfsrc_debug_setting(dvfsrc);
 	if (ret) {
 		dev_info(dev, "dvfsrc debug setting fail\n");
@@ -1015,22 +1806,44 @@ static int mtk_dvfsrc_helper_probe(struct platform_device *pdev)
 	mtk_dvfsrc_regmap_debug_setting(dvfsrc);
 	register_dvfsrc_opp_handler(dvfsrc_query_info);
 	dvfsrc_debug_notifier_register(dvfsrc);
+	if (dvfsrc->dvd->ceiling_support) {
+		dvfsrc->ceil_ddr_support = of_property_read_bool(np, "ceil-ddr-support");
+		if (dvfsrc->ceil_ddr_support)
+			register_dvfsrc_ceiling_opp_handler(mtk_dvfsrc_ceiling_opp);
+	}
 	dvfsrc_register_sysfs(dev);
 	register_dvfsrc_debug_handler(dvfsrc_query_debug_info);
+	if (dvfsrc->dvd->therm_info_en) {
+		dvfsrc->thm_delay_ms = 10000;
+		dvfsrc->dvfsrc_wq = create_singlethread_workqueue("smap_wq");
+		INIT_DELAYED_WORK(&dvfsrc->thm_defer_work, dvfsrc_periodic_work_handler);
+		if (dvfsrc->dvfsrc_wq) {
+			queue_delayed_work(dvfsrc->dvfsrc_wq, &dvfsrc->thm_defer_work,
+				msecs_to_jiffies(1000));
+		}
+		dvfsrc->thermal_notifier.notifier_call = dvfsrc_thermal_notifier_handler;
+		register_dvfsrc_thermal_notifier(&dvfsrc->thermal_notifier);
+	}
 
 	return 0;
 }
 
-static int mtk_dvfsrc_helper_remove(struct platform_device *pdev)
+static void mtk_dvfsrc_helper_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_dvfsrc *dvfsrc = platform_get_drvdata(pdev);
 
 	unregister_dvfsrc_debug_notifier(&dvfsrc->debug_notifier);
+	if (dvfsrc->dvd->therm_info_en) {
+		unregister_dvfsrc_thermal_notifier(&dvfsrc->thermal_notifier);
+		if (dvfsrc->dvfsrc_wq) {
+			cancel_delayed_work_sync(&dvfsrc->thm_defer_work);
+			destroy_workqueue(dvfsrc->dvfsrc_wq);
+		}
+	}
 	dvfsrc_unregister_sysfs(dev);
 	platform_driver_unregister(&mtk_dvfsrc_mt6397_driver);
 	dvfsrc_drv = NULL;
-	return 0;
 }
 
 static const struct of_device_id mtk_dvfsrc_helper_of_match[] = {
@@ -1064,6 +1877,27 @@ static int __init mtk_dvfsrc_helper_init(void)
 		return ret;
 	}
 #endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MB)
+	ret = mtk_dvfsrc_mb_init();
+	if (ret) {
+		platform_driver_unregister(&mtk_dvfsrc_helper_driver);
+		return ret;
+	}
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_DEBUGFS)
+	ret = mtk_dvfsrc_debugfs_init();
+	if (ret) {
+		platform_driver_unregister(&mtk_dvfsrc_helper_driver);
+		return ret;
+	}
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_VSMR)
+	ret = mtk_dvfsrc_vsmr_init();
+	if (ret) {
+		platform_driver_unregister(&mtk_dvfsrc_helper_driver);
+		return ret;
+	}
+#endif
 	return 0;
 }
 late_initcall_sync(mtk_dvfsrc_helper_init)
@@ -1074,9 +1908,17 @@ static void __exit mtk_dvfsrc_helper_exit(void)
 #if IS_ENABLED(CONFIG_MTK_DVFSRC_MET)
 	mtk_dvfsrc_met_exit();
 #endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_MB)
+	mtk_dvfsrc_mb_exit();
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_DEBUGFS)
+	mtk_dvfsrc_debugfs_exit();
+#endif
+#if IS_ENABLED(CONFIG_MTK_DVFSRC_VSMR)
+	mtk_dvfsrc_vsmr_exit();
+#endif
 }
 module_exit(mtk_dvfsrc_helper_exit);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("MTK DVFSRC helper driver");
-

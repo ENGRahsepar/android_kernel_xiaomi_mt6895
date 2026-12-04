@@ -23,14 +23,13 @@
 #include <linux/of_fdt.h>
 #include <linux/ioport.h>
 #include <linux/io.h>
+#include <mtk-adspscp-external.h>
 
 #include <audio_ipi_queue.h>
 
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
 #include <scp_helper.h>
-#include <scp_ipi.h>
+#include <scp_audio_ipi.h>
 #include <scp_feature_define.h>
-#endif
 
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 #include <adsp_helper.h>
@@ -64,56 +63,17 @@
 #define pr_fmt(fmt) "[IPI][DRV] %s(), " fmt "\n", __func__
 
 
-
-/*
- * =============================================================================
- *                     MACRO
- * =============================================================================
- */
-
-#define AUDIO_IPI_DEVICE_NAME "audio_ipi"
-#define AUDIO_IPI_IOC_MAGIC 'i'
-
-#define AUDIO_IPI_IOCTL_SEND_MSG_ONLY _IOW(AUDIO_IPI_IOC_MAGIC, 0, unsigned int)
-#define AUDIO_IPI_IOCTL_SEND_PAYLOAD  _IOW(AUDIO_IPI_IOC_MAGIC, 1, unsigned int)
-#define AUDIO_IPI_IOCTL_SEND_DRAM     _IOW(AUDIO_IPI_IOC_MAGIC, 2, unsigned int)
-
-#define AUDIO_IPI_IOCTL_INIT_DSP     _IOW(AUDIO_IPI_IOC_MAGIC, 20, unsigned int)
-#define AUDIO_IPI_IOCTL_REG_DMA      _IOW(AUDIO_IPI_IOC_MAGIC, 21, unsigned int)
-
-
-
 /*
  * =============================================================================
  *                     struct
  * =============================================================================
  */
 
-struct audio_ipi_reg_dma_t {
-	uint32_t magic_header;
-	uint8_t task;
-	uint8_t reg_flag; /* 1: register, 0: unregister */
-	uint16_t __reserved;
-
-	uint32_t a2d_size;
-	uint32_t d2a_size;
-	uint32_t magic_footer;
-};
-
-
 struct audio_ipi_reg_feature_t {
 	uint16_t reg_flag;
 	uint16_t feature_id;
 };
 
-
-struct audio_task_info_t {
-	uint32_t dsp_id;            /* dsp_id_t */
-	uint8_t  is_dsp_support;    /* dsp_id supported or not */
-	uint8_t  is_adsp;           /* adsp(HiFi) or not */
-	uint8_t  is_scp;            /* scp(CM4) or not */
-	uint8_t  task_ctrl;         /* task controller scene # */
-};
 
 
 
@@ -122,11 +82,10 @@ struct audio_task_info_t {
  *                     global var
  * =============================================================================
  */
+struct audio_task_info_t g_audio_task_info[TASK_SCENE_SIZE];
+DEFINE_MUTEX(init_dsp_lock);
+DEFINE_MUTEX(reg_dma_lock);
 
-static struct audio_task_info_t g_audio_task_info[TASK_SCENE_SIZE];
-
-static DEFINE_MUTEX(init_dsp_lock);
-static DEFINE_MUTEX(reg_dma_lock);
 
 /*
  * =============================================================================
@@ -222,13 +181,14 @@ static int parsing_ipi_msg_from_user_space(
 			DUMP_IPI_MSG("hal_data_size error!!", &ipi_msg);
 			retval = -1;
 			goto parsing_exit;
-                }
+		}
 		hal_wb_buf_size = dma_info->hal_buf.memory_size;
 		if (hal_wb_buf_size > MAX_DSP_DMA_WRITE_SIZE) {
 			DUMP_IPI_MSG("hal_wb_buf_size error!!", &ipi_msg);
 			retval = -1;
 			goto parsing_exit;
 		}
+
 		/* get hal data & write hal data to DRAM */
 		copy_hal_data = vmalloc(hal_data_size);
 		if (copy_hal_data == NULL) {
@@ -256,7 +216,6 @@ static int parsing_ipi_msg_from_user_space(
 		}
 
 		/* write back result to hal later, like get parameter */
-
 		hal_wb_buf_addr = (void __user *)dma_info->hal_buf.addr;
 		ipi_dbg(
 			"write region copy_hal_data(%p), hal_data_size %d, hal_wb_buf_size %d"
@@ -272,8 +231,8 @@ static int parsing_ipi_msg_from_user_space(
 			wb_dram->data_size = 0;
 			wb_dram->addr_val = dram_buf;
 			ipi_dbg(
-				"hal_wb_buf_addr(%p), wb dram_buf(%u), hal_wb_buf_size(%d)"
-				, hal_wb_buf_addr, dram_buf, hal_wb_buf_size);
+				"hal_wb_buf_addr(%p), wb dram_buf(0x%x), hal_wb_buf_size(%d)"
+				, hal_wb_buf_addr, (uint32_t)dram_buf, hal_wb_buf_size);
 
 			/* force need ack to get dsp info */
 			if (ipi_msg.ack_type != AUDIO_IPI_MSG_NEED_ACK) {
@@ -344,9 +303,9 @@ parsing_exit:
 	}
 	if (dram_buf != 0) {
 		ipi_dbg(
-			"task %d msg 0x%x, free wb buffer %u, hal_wb_buf_size 0x%x"
+			"task %d msg 0x%x, free wb buffer 0x%x, hal_wb_buf_size 0x%x"
 			, ipi_msg.task_scene, ipi_msg.msg_id,
-			dram_buf, hal_wb_buf_size);
+			(uint32_t)dram_buf, hal_wb_buf_size);
 		audio_ipi_dma_free(ipi_msg.task_scene,
 				   dram_buf, hal_wb_buf_size);
 	}
@@ -371,7 +330,10 @@ static int audio_ctrl_event_receive(
 	switch (event) {
 	case ADSP_EVENT_STOP:
 		for (scene = 0; scene < TASK_SCENE_SIZE; scene++) {
-			if (is_audio_use_adsp(audio_get_dsp_id(scene))) {
+			dsp_id = audio_get_dsp_id(scene);
+			if (is_audio_use_adsp(dsp_id)) {
+				set_ipi_dma_flag(dsp_id, false);
+
 				handler = get_ipi_queue_handler(scene);
 				if (handler != NULL)
 					flush_ipi_queue_handler(handler);
@@ -398,7 +360,7 @@ static struct notifier_block audio_ctrl_notifier = {
 };
 
 /* HAL reboot */
-static int audio_ipi_init_dsp_hifi3(const uint32_t dsp_id)
+int audio_ipi_init_dsp_hifi3(const uint32_t dsp_id)
 {
 	static bool init_flag[NUM_OPENDSP_TYPE];
 
@@ -468,8 +430,7 @@ static int audio_ipi_init_dsp_hifi3(const uint32_t dsp_id)
 }
 #endif
 
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-/* CM4 reboot */
+/* SCP reboot */
 static int audio_ctrl_event_receive_scp(
 	struct notifier_block *this,
 	unsigned long event,
@@ -482,18 +443,18 @@ static int audio_ctrl_event_receive_scp(
 	case SCP_EVENT_STOP:
 		for (scene = 0; scene < TASK_SCENE_SIZE; scene++) {
 			if (audio_get_dsp_id(scene) ==
-			    AUDIO_OPENDSP_USE_CM4_A) {
+			    AUDIO_OPENDSP_USE_RV_A) {
+				set_ipi_dma_flag(AUDIO_OPENDSP_USE_RV_A, false);
+
 				handler = get_ipi_queue_handler(scene);
 				if (handler != NULL)
 					flush_ipi_queue_handler(handler);
 			}
 		}
 		break;
-#if defined(MTK_AUDIO_CM4_DMA_SUPPORT)
 	case SCP_EVENT_READY:
-		audio_ipi_dma_init_dsp(AUDIO_OPENDSP_USE_CM4_A);
+		audio_ipi_dma_init_dsp(AUDIO_OPENDSP_USE_RV_A);
 		break;
-#endif
 	default:
 		pr_info("event %lu err", event);
 	}
@@ -504,11 +465,10 @@ static struct notifier_block audio_ctrl_notifier_scp = {
 	.notifier_call = audio_ctrl_event_receive_scp,
 };
 
-static int audio_ipi_init_dsp_cm4(void)
+static int audio_ipi_init_dsp_rv(void)
 {
 	int ret = 0;
 
-#if defined(MTK_AUDIO_CM4_DMA_SUPPORT)
 	struct ipi_msg_t ipi_msg;
 	static bool init_flag;
 
@@ -516,7 +476,7 @@ static int audio_ipi_init_dsp_cm4(void)
 	if (init_flag == false) {
 		init_flag = true;
 		pr_info("phone init");
-		audio_ipi_dma_init_dsp(AUDIO_OPENDSP_USE_CM4_A);
+		audio_ipi_dma_init_dsp(AUDIO_OPENDSP_USE_RV_A);
 		return 0;
 	}
 
@@ -532,7 +492,7 @@ static int audio_ipi_init_dsp_cm4(void)
 	/* CM4 process hal reboot here */
 	ret = audio_send_ipi_msg(
 		      &ipi_msg,
-		      TASK_SCENE_AUDIO_CONTROLLER_CM4,
+		      TASK_SCENE_AUDIO_CONTROLLER_RV,
 		      AUDIO_IPI_LAYER_TO_DSP,
 		      AUDIO_IPI_MSG_ONLY,
 		      AUDIO_IPI_MSG_NEED_ACK,
@@ -542,12 +502,10 @@ static int audio_ipi_init_dsp_cm4(void)
 		      NULL);
 
 	/* release DMA */
-	audio_ipi_dma_free_region_all_task(AUDIO_OPENDSP_USE_CM4_A);
-#endif
+	audio_ipi_dma_free_region_all_task(AUDIO_OPENDSP_USE_RV_A);
 
 	return ret;
 }
-#endif /* end of CONFIG_MTK_AUDIO_CM4_SUPPORT */
 
 static long audio_ipi_ioctl(
 	struct file *file, unsigned int cmd, unsigned long arg)
@@ -588,9 +546,9 @@ static long audio_ipi_ioctl(
 
 		}
 #endif
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-		audio_ipi_init_dsp_cm4();
-#endif
+		if (is_audio_scp_support())
+			audio_ipi_init_dsp_rv();
+
 		/* copy g_audio_task_info to HAL */
 		if (((void __user *)arg) == NULL)
 			retval = -EINVAL;
@@ -627,7 +585,7 @@ static long audio_ipi_ioctl(
 			retval = -1;
 			break;
 		}
-		
+
 		mutex_lock(&reg_dma_lock);
 		if (dma_reg.reg_flag)
 			retval = audio_ipi_dma_alloc_region(dma_reg.task,
@@ -705,9 +663,8 @@ static int __init audio_ipi_init(void)
 	adsp_register_notify(&audio_ctrl_notifier);
 #endif
 
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-	scp_A_register_notify(&audio_ctrl_notifier_scp);
-#endif
+	if (is_audio_scp_support())
+		scp_A_register_notify_wrap(&audio_ctrl_notifier_scp);
 
 	for (task_id = 0; task_id < TASK_SCENE_SIZE; task_id++) {
 		task_info = &g_audio_task_info[task_id];
@@ -733,13 +690,14 @@ static int __init audio_ipi_init(void)
 
 static void __exit audio_ipi_exit(void)
 {
-
+	ipi_queue_deinit();
 	audio_task_manager_deinit();
 	deinit_audio_ipi_dma();
 
 	misc_deregister(&audio_ipi_device);
 }
 
+MODULE_SOFTDEP("pre: adsp-v2");
 
 module_init(audio_ipi_init);
 module_exit(audio_ipi_exit);

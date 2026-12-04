@@ -23,11 +23,8 @@
 
 #define TIMESYNC_TAG	"[SSPM_TS]"
 
-#define TIMESYNC_MAX_VER           (0x7)
 #define TIMESYNC_HEADER_FREEZE_OFS (31)
 #define TIMESYNC_HEADER_FREEZE     (1 << TIMESYNC_HEADER_FREEZE_OFS)
-#define TIMESYNC_HEADER_VER_OFS    (28)
-#define TIMESYNC_HEADER_VER_MASK   (TIMESYNC_MAX_VER << TIMESYNC_HEADER_VER_OFS)
 
 #define TIMESYNC_FLAG_SYNC         (1 << 0)
 #define TIMESYNC_FLAG_ASYNC        (1 << 1)
@@ -53,18 +50,29 @@ static struct timesync_context_t timesync_ctx;
 static struct timecounter timesync_counter;
 static struct hrtimer timesync_refresh_timer;
 static u8 sspm_base_ver;
+static u32 timesync_max_ver;
+static u32 timesync_header_ver_ofs;
+static u32 timesync_header_ver_mask;
+
+static int arch_counter_get_width(void)
+{
+	u64 min_cycles = (40ULL * 365 * 24 * 3600) * arch_timer_get_cntfrq();
+
+	/* guarantee the returned width is within the valid range */
+	return clamp_val(ilog2(min_cycles - 1) + 1, 56, 64);
+}
 
 static void sspm_ts_update(int suspended, u64 tick, u64 ts)
 {
 	u32 header, val;
 
-	sspm_base_ver = (sspm_base_ver + 1)%(TIMESYNC_MAX_VER+1);
+	sspm_base_ver = (sspm_base_ver + 1)%(timesync_max_ver+1);
 
 	/* make header: freeze and version */
 	header = suspended ? TIMESYNC_HEADER_FREEZE : 0;
 
-	header |= ((sspm_base_ver << TIMESYNC_HEADER_VER_OFS) &
-		TIMESYNC_HEADER_VER_MASK);
+	header |= ((sspm_base_ver << timesync_header_ver_ofs) &
+		timesync_header_ver_mask);
 
 	/* update tick, h -> l */
 	val = (tick >> 32) & 0xFFFFFFFF;
@@ -100,16 +108,16 @@ static u64 timesync_tick_read(const struct cyclecounter *cc)
 	return arch_timer_read_counter();
 }
 
-static struct cyclecounter timesync_cc __ro_after_init = {
+static struct cyclecounter timesync_cc = {
 	.read	= timesync_tick_read,
-	.mask	= CLOCKSOURCE_MASK(56),
 };
 
 static void timesync_sync_base_internal(unsigned int flag)
 {
 	u64 tick, ts;
 	unsigned long irq_flags = 0;
-	int freeze, unfreeze;
+	int freeze;
+	//int unfreeze;
 
 	spin_lock_irqsave(&timesync_ctx.lock, irq_flags);
 
@@ -120,7 +128,7 @@ static void timesync_sync_base_internal(unsigned int flag)
 	timesync_ctx.base_ts = ts;
 
 	freeze = (flag & TIMESYNC_FLAG_FREEZE) ? 1 : 0;
-	unfreeze = (flag & TIMESYNC_FLAG_UNFREEZE) ? 1 : 0;
+	//unfreeze = (flag & TIMESYNC_FLAG_UNFREEZE) ? 1 : 0;
 
 	/* sync with sspm */
 	sspm_ts_update(freeze, tick, ts);
@@ -156,7 +164,7 @@ static void timesync_ws(struct work_struct *ws)
 	timesync_sync_base(TIMESYNC_FLAG_SYNC);
 }
 
-unsigned int __init sspm_timesync_init(void)
+unsigned int sspm_timesync_init(void)
 {
 	timesync_workqueue = create_workqueue("sspm_ts_wq");
 	if (!timesync_workqueue) {
@@ -168,6 +176,22 @@ unsigned int __init sspm_timesync_init(void)
 	INIT_WORK(&(timesync_ctx.work), timesync_ws);
 
 	spin_lock_init(&timesync_ctx.lock);
+
+	if (arch_timer_get_cntfrq() == 1000000000) {
+		/* Counter frequency: 1,000,000,000 (1GHz)
+		 * A 1GHz counter requires a 61-bit mask. To prevent losing a bit in the counter,
+		 * we need to adjust the max version and version offset.
+		 */
+		timesync_max_ver = 0x3;
+		timesync_header_ver_ofs = 29;
+	} else {
+		/* Legacy counter frequency: 13,000,000 */
+		timesync_max_ver = 0x7;
+		timesync_header_ver_ofs = 28;
+	}
+	timesync_header_ver_mask = timesync_max_ver << timesync_header_ver_ofs;
+
+	timesync_cc.mask = CLOCKSOURCE_MASK(arch_counter_get_width());
 
 	/* init cyclecounter mult and shift as sched_clock */
 	clocks_calc_mult_shift(&timesync_cc.mult, &timesync_cc.shift,
@@ -187,9 +211,9 @@ unsigned int __init sspm_timesync_init(void)
 	hrtimer_start(&timesync_refresh_timer,
 		timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
 
-	pr_info("%s ts: cycle_last %lld, time_base:%lld, wrap:%lld\n",
+	pr_info("%s ts: cycle_last %lld, time_base:%lld, wrap:%lld, mask:0x%llx, max_ver:%d\n",
 		TIMESYNC_TAG, timesync_counter.cycle_last,
-		timesync_counter.nsec, timesync_ctx.wrap_kt);
+		timesync_counter.nsec, timesync_ctx.wrap_kt, timesync_cc.mask, timesync_max_ver);
 
 	timesync_ctx.enabled = 1;
 

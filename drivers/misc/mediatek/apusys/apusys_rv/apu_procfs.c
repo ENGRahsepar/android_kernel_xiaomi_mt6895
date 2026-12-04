@@ -10,12 +10,16 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 #include <mt-plat/mrdump.h>
+#endif
 
 #include "apu.h"
 #include "apu_regdump.h"
+#include "apu_ce_excep.h"
 
 #define PT_MAGIC (0x58901690)
+#define PROC_WRITE_TEMP_BUFF_SIZE (16)
 
 static struct platform_device *g_apu_pdev;
 static struct proc_dir_entry *procfs_root;
@@ -100,6 +104,122 @@ static int regdump_sqopen(struct inode *inode, struct file *file)
 	return single_open(file, regdump_seq_show, NULL);
 }
 
+static ssize_t debug_ctrl_write(struct file *file,
+		const char __user *buffer, size_t count, loff_t *pos)
+{
+	char tmp[PROC_WRITE_TEMP_BUFF_SIZE] = {0};
+	int ret;
+	unsigned int input = 0;
+	struct mtk_apu *apu = (struct mtk_apu *)platform_get_drvdata(g_apu_pdev);
+
+	if (count >= PROC_WRITE_TEMP_BUFF_SIZE - 1)
+		return -ENOMEM;
+
+	ret = copy_from_user(tmp, buffer, count);
+	if (ret) {
+		dev_info(&g_apu_pdev->dev, "%s: copy_from_user failed (%d)\n", __func__, ret);
+		goto out;
+	}
+
+	tmp[count] = '\0';
+	ret = kstrtouint(tmp, PROC_WRITE_TEMP_BUFF_SIZE, &input);
+	if (ret) {
+		dev_info(&g_apu_pdev->dev, "%s: kstrtouint failed (%d)\n", __func__, ret);
+		goto out;
+	}
+
+	dev_info(&g_apu_pdev->dev, "%s: user input (0x%x)\n", __func__, input);
+
+	if (input & 0x1)
+		apu->disable_ke = true;
+	else
+		apu->disable_ke = false;
+out:
+	return count;
+}
+
+static int debug_ctrl_seq_show(struct seq_file *s, void *v)
+{
+	struct mtk_apu *apu = (struct mtk_apu *)platform_get_drvdata(g_apu_pdev);
+
+	seq_printf(s, "disable_ke: 0x%x\n", apu->disable_ke);
+	return 0;
+}
+
+static int debug_ctrl_sqopen(struct inode *inode, struct file *file)
+{
+	return single_open(file, debug_ctrl_seq_show, NULL);
+}
+
+static int debug_info_dump_seq_show(struct seq_file *s, void *v)
+{
+	struct mtk_apu *apu = NULL;
+	struct mtk_apu_hw_ops *hw_ops;
+
+	apu = (struct mtk_apu *) platform_get_drvdata(g_apu_pdev);
+	if (!apu)
+		return -EINVAL;
+	hw_ops = &apu->platdata->ops;
+
+	if (hw_ops->debug_info_dump)
+		hw_ops->debug_info_dump(apu, s);
+	else
+		seq_puts(s, "debug_info_dump not support\n");
+
+	return 0;
+}
+
+static int debug_info_dump_sqopen(struct inode *inode, struct file *file)
+{
+	return single_open(file, debug_info_dump_seq_show, NULL);
+}
+
+static ssize_t ipi_boost_write(struct file *file,
+		const char __user *buffer, size_t count, loff_t *pos)
+{
+	char tmp[PROC_WRITE_TEMP_BUFF_SIZE] = {0};
+	int ret;
+	unsigned int input = 0;
+	struct mtk_apu *apu = (struct mtk_apu *)platform_get_drvdata(g_apu_pdev);
+
+	if (count >= PROC_WRITE_TEMP_BUFF_SIZE - 1)
+		return -ENOMEM;
+
+	ret = copy_from_user(tmp, buffer, count);
+	if (ret) {
+		dev_info(&g_apu_pdev->dev, "%s: copy_from_user failed (%d)\n", __func__, ret);
+		goto out;
+	}
+
+	tmp[count] = '\0';
+	ret = kstrtouint(tmp, PROC_WRITE_TEMP_BUFF_SIZE, &input);
+	if (ret) {
+		dev_info(&g_apu_pdev->dev, "%s: kstrtouint failed (%d)\n", __func__, ret);
+		goto out;
+	}
+
+	dev_info(&g_apu_pdev->dev, "%s: user input (0x%x)\n", __func__, input);
+
+	if (input <= 0x400)
+		apu->ipi_boost_value = input;
+
+out:
+	return count;
+}
+
+static int ipi_boost_seq_show(struct seq_file *s, void *v)
+{
+	struct mtk_apu *apu = (struct mtk_apu *)platform_get_drvdata(g_apu_pdev);
+
+	seq_printf(s, "ipi_boost_value: 0x%x\n", apu->ipi_boost_value);
+	return 0;
+}
+
+static int ipi_boost_sqopen(struct inode *inode, struct file *file)
+{
+	return single_open(file, ipi_boost_seq_show, NULL);
+}
+
 static const struct proc_ops coredump_file_ops = {
 	.proc_open		= coredump_sqopen,
 	.proc_read		= seq_read,
@@ -121,6 +241,30 @@ static const struct proc_ops regdump_file_ops = {
 	.proc_release	= single_release
 };
 
+static const struct proc_ops debug_info_dump_file_ops = {
+	.proc_open		= debug_info_dump_sqopen,
+	.proc_read		= seq_read,
+	.proc_lseek		= seq_lseek,
+	.proc_release	= single_release
+};
+
+static const struct proc_ops debug_ctrl_file_ops = {
+	.proc_open		= debug_ctrl_sqopen,
+	.proc_write		= debug_ctrl_write,
+	.proc_read		= seq_read,
+	.proc_lseek		= seq_lseek,
+	.proc_release	= single_release
+};
+
+static const struct proc_ops ipi_boost_file_ops = {
+	.proc_open		= ipi_boost_sqopen,
+	.proc_write		= ipi_boost_write,
+	.proc_read		= seq_read,
+	.proc_lseek		= seq_lseek,
+	.proc_release	= single_release
+};
+
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 static void apu_mrdump_register(struct mtk_apu *apu)
 {
 	struct device *dev = apu->dev;
@@ -129,22 +273,33 @@ static void apu_mrdump_register(struct mtk_apu *apu)
 	unsigned long base_va = 0;
 	unsigned long base_pa = 0;
 	unsigned long size = 0;
+	uint32_t coredump_size;
+
+	if (!apu->coredump_buf_sz)
+		coredump_size = apu->up_code_buf_sz + REG_SIZE + TBUF_SIZE + CACHE_DUMP_SIZE;
+	else
+		coredump_size = apu->coredump_buf_sz;
 
 	if (apu->platdata->flags & F_SECURE_COREDUMP) {
 		base_pa = apu->apusys_aee_coredump_mem_start +
 			apu->apusys_aee_coredump_info->up_coredump_ofs;
 		base_va = (unsigned long) apu->apu_aee_coredump_mem_base +
 			apu->apusys_aee_coredump_info->up_coredump_ofs;
-		size = sizeof(struct apu_coredump);
+		size = coredump_size;
 	} else {
-		base_pa = __pa_nodebug(apu->coredump_buf);
+		base_pa = apu->coredump_buf_pa;
 		base_va = (unsigned long) apu->coredump_buf;
-		size = sizeof(struct apu_coredump);
+		size = coredump_size;
+
+		dev_info(dev, "%s: base_va = 0x%lx, base_pa = 0x%lx\n",
+			__func__, base_va, base_pa);
 	}
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 	ret = mrdump_mini_add_extra_file(base_va, base_pa, size,
-		"APUSYS_RV_COREDUMP");
+		"APUSYS_COREDUMP");
+#endif
 	if (ret)
-		dev_info(dev, "%s: APUSYS_RV_COREDUMP add fail(%d)\n",
+		dev_info(dev, "%s: APUSYS_COREDUMP add fail(%d)\n",
 			__func__, ret);
 	coredump_len = (size_t) size;
 	coredump_base = (void *) base_va;
@@ -159,15 +314,20 @@ static void apu_mrdump_register(struct mtk_apu *apu)
 			size = 0;
 		} else {
 			size = apu->apusys_aee_coredump_info->up_xfile_sz;
-			dev_info(dev, "%s: up_xfile_sz = 0x%x\n", __func__, size);
+			dev_info(dev, "%s: up_xfile_sz = 0x%lx\n", __func__, size);
 		}
-
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 		ret = mrdump_mini_add_extra_file(base_va, base_pa, size,
 			"APUSYS_RV_XFILE");
+#endif
 		if (ret)
 			dev_info(dev, "%s: APUSYS_RV_XFILE add fail(%d)\n",
 				__func__, ret);
+	} else {
+		/* not F_PRELOAD_FIRMWARE just return */
+		return;
 	}
+
 	xfile_len = (size_t) size;
 	xfile_base = (void *) base_va;
 
@@ -179,13 +339,30 @@ static void apu_mrdump_register(struct mtk_apu *apu)
 	size = apu->apusys_aee_coredump_info->regdump_sz;
 
 	if (info != NULL) {
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 		ret = mrdump_mini_add_extra_file(base_va, base_pa, size,
 			"APUSYS_REGDUMP");
+#endif
 		if (ret)
 			dev_info(dev, "%s: APUSYS_REGDUMP add fail(%d)\n",
 				__func__, ret);
 	}
+
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
+	ret = mrdump_mini_add_extra_file((unsigned long)apu, __pa_nodebug(apu),
+		sizeof(struct mtk_apu), "APUSYS_RV_INFO");
+	if (ret)
+		dev_info(dev, "%s: APUSYS_RV_DEBUG_INFO_DUMP add fail(%d)\n",
+			__func__, ret);
+#endif
+
+	apu_ce_mrdump_register(apu);
 }
+#else
+static void apu_mrdump_register(struct mtk_apu *apu)
+{
+}
+#endif
 
 int apu_procfs_init(struct platform_device *pdev)
 {
@@ -193,6 +370,10 @@ int apu_procfs_init(struct platform_device *pdev)
 	struct proc_dir_entry *coredump_seqlog;
 	struct proc_dir_entry *xfile_seqlog;
 	struct proc_dir_entry *regdump_seqlog;
+	struct proc_dir_entry *debug_ctrl_seqlog;
+	struct proc_dir_entry *debug_info_dump_seqlog;
+	struct proc_dir_entry *ipi_boost_seqlog;
+
 	struct mtk_apu *apu = (struct mtk_apu *) platform_get_drvdata(pdev);
 
 	g_apu_pdev = pdev;
@@ -204,7 +385,7 @@ int apu_procfs_init(struct platform_device *pdev)
 		goto out;
 	}
 
-	coredump_seqlog = proc_create("apusys_rv_coredump", 0444,
+	coredump_seqlog = proc_create("apusys_rv_coredump", 0440,
 		procfs_root, &coredump_file_ops);
 	ret = IS_ERR_OR_NULL(coredump_seqlog);
 	if (ret) {
@@ -213,7 +394,7 @@ int apu_procfs_init(struct platform_device *pdev)
 		goto out;
 	}
 
-	xfile_seqlog = proc_create("apusys_rv_xfile", 0444,
+	xfile_seqlog = proc_create("apusys_rv_xfile", 0440,
 		procfs_root, &xfile_file_ops);
 	ret = IS_ERR_OR_NULL(xfile_seqlog);
 	if (ret) {
@@ -222,23 +403,59 @@ int apu_procfs_init(struct platform_device *pdev)
 		goto out;
 	}
 
-	regdump_seqlog = proc_create("apusys_regdump", 0444,
-		procfs_root, &regdump_file_ops);
-	ret = IS_ERR_OR_NULL(regdump_seqlog);
+	if ((apu->platdata->flags & F_BRINGUP) == 0) {
+		regdump_seqlog = proc_create("apusys_regdump", 0440,
+			procfs_root, &regdump_file_ops);
+		ret = IS_ERR_OR_NULL(regdump_seqlog);
+		if (ret) {
+			dev_info(&pdev->dev, "(%d)failed to create apusys_rv node(apusys_regdump)\n",
+				ret);
+			goto out;
+		}
+	}
+
+	debug_ctrl_seqlog = proc_create("apusys_debug_ctrl", 0440,
+		procfs_root, &debug_ctrl_file_ops);
+	ret = IS_ERR_OR_NULL(debug_ctrl_seqlog);
 	if (ret) {
-		dev_info(&pdev->dev, "(%d)failed to create apusys_rv node(apusys_regdump)\n",
+		dev_info(&pdev->dev, "(%d)failed to create apusys_rv node(apusys_debug_ctrl)\n",
 			ret);
 		goto out;
 	}
+
 	apu_regdump_init(pdev);
 
+	debug_info_dump_seqlog = proc_create("apusys_rv_debug_info_dump", 0440,
+		procfs_root, &debug_info_dump_file_ops);
+	ret = IS_ERR_OR_NULL(debug_info_dump_seqlog);
+	if (ret) {
+		dev_info(&pdev->dev, "(%d)failed to create apusys_rv node(apusys_rv_debug_info_dump)\n",
+			ret);
+		goto out;
+	}
+
+	apu_ce_procfs_init(pdev, procfs_root);
+
 	apu_mrdump_register(apu);
+
+	ipi_boost_seqlog = proc_create("apusys_ipi_boost", 0440,
+		procfs_root, &ipi_boost_file_ops);
+	ret = IS_ERR_OR_NULL(ipi_boost_seqlog);
+	if (ret) {
+		dev_info(&pdev->dev, "(%d)failed to create apusys_rv node(ipi_boost)\n",
+			ret);
+		goto out;
+	}
 out:
 	return ret;
 }
 
 void apu_procfs_remove(struct platform_device *pdev)
 {
+	apu_ce_procfs_remove(pdev, procfs_root);
+	remove_proc_entry("apusys_ipi_boost", procfs_root);
+	remove_proc_entry("apusys_debug_ctrl", procfs_root);
+	remove_proc_entry("apusys_rv_debug_info_dump", procfs_root);
 	remove_proc_entry("apusys_regdump", procfs_root);
 	remove_proc_entry("apusys_rv_xfile", procfs_root);
 	remove_proc_entry("apusys_rv_coredump", procfs_root);

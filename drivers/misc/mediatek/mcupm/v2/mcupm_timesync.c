@@ -10,8 +10,10 @@
 #include <linux/types.h>
 #include <asm/arch_timer.h>
 #include <asm/timex.h>
-#include "mcupm_driver.h"
-#include "mcupm_timesync.h"
+
+
+#include "include/mcupm_internal_driver.h"
+#include "include/mcupm_timesync.h"
 
 #define mcupm_ts_write(id, val) \
 	mcupm_mbox_write(MCUPM_TS_MBOX, id, (void *)&val, 1)
@@ -51,7 +53,7 @@ static void mcupm_ts_update(int suspended, u64 tick, u64 ts)
 	mcupm_base_ver = (mcupm_base_ver + 1)%(TIMESYNC_MAX_VER+1);
 
 	/* make header: freeze and version */
-	header = suspended ? TIMESYNC_HEADER_FREEZE : 0;
+	header = suspended ? (u32)TIMESYNC_HEADER_FREEZE : 0;
 
 	header |= ((mcupm_base_ver << TIMESYNC_HEADER_VER_OFS) &
 		TIMESYNC_HEADER_VER_MASK);
@@ -99,7 +101,7 @@ static void timesync_sync_base_internal(unsigned int flag)
 {
 	u64 tick, ts;
 	unsigned long irq_flags = 0;
-	int freeze, unfreeze;
+	int freeze;
 
 	spin_lock_irqsave(&timesync_ctx.lock, irq_flags);
 
@@ -110,7 +112,6 @@ static void timesync_sync_base_internal(unsigned int flag)
 	timesync_ctx.base_ts = ts;
 
 	freeze = (flag & TIMESYNC_FLAG_FREEZE) ? 1 : 0;
-	unfreeze = (flag & TIMESYNC_FLAG_UNFREEZE) ? 1 : 0;
 
 	/* sync with mcupm */
 	mcupm_ts_update(freeze, tick, ts);

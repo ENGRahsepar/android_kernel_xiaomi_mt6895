@@ -40,6 +40,7 @@ extern unsigned int g_lock_state;
 extern unsigned int g_random_id[NUM_RID];
 extern unsigned char g_crypto_seed[NUM_CRYPTO_SEED];
 extern unsigned int g_sbc_pubk_hash[NUM_SBC_PUBK_HASH];
+extern unsigned char g_soc_id[NUM_SOC_ID_IN_BYTES];
 extern unsigned int lks;
 
 /**************************************************************************
@@ -51,8 +52,5 @@ extern int sec_usbdl_enabled(void);
 extern int sec_modem_auth_enabled(void);
 extern int sec_schip_enabled(void);
 extern int sec_get_random_id(unsigned int *rid);
-
-/* HACC HW init */
-extern unsigned int sec_boot_hacc_init(void);
 
 #endif				/* SEC_BOOT_LIB_H */

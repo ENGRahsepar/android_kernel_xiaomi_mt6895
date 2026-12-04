@@ -13,9 +13,9 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
-#include "clk-mtk.h"
-#include "clk-mux.h"
-#include "clk-gate.h"
+#include "clk-mtk-mtk.h"
+#include "clk-mux-mtk.h"
+#include "clk-gate-mtk.h"
 
 #include <dt-bindings/clock/mt6853-clk.h>
 
@@ -1196,11 +1196,10 @@ static const char * const apll_i2s9_mck_parents[] = {
 
 static const struct mtk_mux top_muxes[] = {
 	/* CLK_CFG_0 */
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_AXI_SEL/* dts */, "axi_sel",
+	MUX_CLR_SET_UPD(CLK_TOP_AXI_SEL/* dts */, "axi_sel",
 		axi_parents/* parent */, CLK_CFG_0, CLK_CFG_0_SET,
 		CLK_CFG_0_CLR/* set parent */, 0/* lsb */, 3/* width */,
-		INV_BIT/* pdn */, CLK_CFG_UPDATE/* upd ofs */,
-		TOP_MUX_AXI_SHIFT/* upd shift */),
+		CLK_CFG_UPDATE/* upd ofs */,TOP_MUX_AXI_SHIFT/* upd shift */),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_SPM_SEL/* dts */, "spm_sel",
 		spm_parents/* parent */, CLK_CFG_0, CLK_CFG_0_SET,
 		CLK_CFG_0_CLR/* set parent */, 8/* lsb */, 2/* width */,
@@ -1496,11 +1495,10 @@ static const struct mtk_mux top_muxes[] = {
 		CLK_CFG_15_CLR/* set parent */, 0/* lsb */, 2/* width */,
 		7/* pdn */, CLK_CFG_UPDATE1/* upd ofs */,
 		TOP_MUX_AUDIO_H_SHIFT/* upd shift */),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_SPMI_MST_SEL/* dts */, "spmi_mst_sel",
+	MUX_CLR_SET_UPD(CLK_TOP_SPMI_MST_SEL/* dts */, "spmi_mst_sel",
 		spmi_mst_parents/* parent */, CLK_CFG_15, CLK_CFG_15_SET,
 		CLK_CFG_15_CLR/* set parent */, 8/* lsb */, 3/* width */,
-		INV_BIT/* pdn */, CLK_CFG_UPDATE2/* upd ofs */,
-		TOP_MUX_SPMI_MST_SHIFT/* upd shift */),
+		CLK_CFG_UPDATE2/* upd ofs */, TOP_MUX_SPMI_MST_SHIFT/* upd shift */),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_DVFSRC_SEL/* dts */, "dvfsrc_sel",
 		dvfsrc_parents/* parent */, CLK_CFG_15, CLK_CFG_15_SET,
 		CLK_CFG_15_CLR/* set parent */, 16/* lsb */, 1/* width */,
@@ -2217,3 +2215,4 @@ static void __exit clk_mt6853_exit(void)
 arch_initcall(clk_mt6853_init);
 module_exit(clk_mt6853_exit);
 MODULE_LICENSE("GPL");
+

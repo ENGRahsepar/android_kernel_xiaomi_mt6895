@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-//
-// Copyright (c) 2021 MediaTek Inc.
-// Author: Ren-Ting Wang <ren-ting.wang@mediatek.com>
+/*
+ * Copyright (c) 2022 MediaTek Inc.
+ * Author: Owen Chen <owen.chen@mediatek.com>
+ */
 
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
@@ -12,8 +13,8 @@
 
 #include <dt-bindings/power/mt6895-power.h>
 
-#if IS_ENABLED(CONFIG_MTK_DEVAPC)
-#include <devapc_public.h>
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC)
+#include <linux/soc/mediatek/devapc_public.h>
 #endif
 
 #if IS_ENABLED(CONFIG_MTK_DVFSRC_HELPER)
@@ -46,6 +47,7 @@
 #define HWV_PLL_DONE			(0x140C)
 #define HWV_PLL_SET_STA			(0x1464)
 #define HWV_PLL_CLR_STA			(0x1468)
+
 
 /*
  * clkchk dump_regs
@@ -411,8 +413,6 @@ static struct regname rn[] = {
 	REGNAME(cam_yc, 0x0, CAMSYS_CG),
 	/* CAMSYS_MRAW register */
 	REGNAME(cam_mr, 0x0, CAMSYS_CG),
-	/* CCU_MAIN register */
-	REGNAME(ccu, 0x0, CCUSYS_CG),
 	/* AFE register */
 	REGNAME(afe, 0x0, AUDIO_TOP_0),
 	REGNAME(afe, 0x4, AUDIO_TOP_1),
@@ -541,98 +541,7 @@ static struct pvd_msk *get_pvd_pwr_mask(void)
  * clkchk vf table
  */
 
-/*
- * Opp0 : 0p75v
- * Opp1 : 0p725v
- * Opp2 : 0p65v
- * Opp3 : 0p60v
- * Opp4 : 0p55v
- */
-#if CHECK_VCORE_FREQ
-static struct mtk_vf vf_table[] = {
-	/* Opp0, Opp1, Opp2, Opp3, Opp4 */
-	MTK_VF_TABLE("axi_sel", 156000, 156000, 156000, 156000, 156000),
-	MTK_VF_TABLE("peri_axi_sel", 156000, 156000, 156000, 156000, 156000),
-	MTK_VF_TABLE("ufs_haxi_sel", 78000, 78000, 78000, 78000, 78000),
-	MTK_VF_TABLE("bus_aximem_sel", 364000, 364000, 273000, 273000, 273000),
-	MTK_VF_TABLE("disp0_sel", 624000, 624000, 436800, 249600, 208000),
-	MTK_VF_TABLE("disp1_sel", 624000, 624000, 436800, 249600, 208000),
-	MTK_VF_TABLE("mdp0_sel", 624000, 624000, 436800, 273000, 229167),
-	MTK_VF_TABLE("mdp1_sel", 624000, 624000, 436800, 273000, 229167),
-	MTK_VF_TABLE("mminfra_sel", 687500, 624000, 436800, 273000, 229167),
-	MTK_VF_TABLE("mmup_sel", 728000, 728000, 728000, 728000),
-	MTK_VF_TABLE("dsp_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("dsp1_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("dsp2_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("dsp3_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("dsp4_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("dsp5_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("dsp6_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("dsp7_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("mfg_ref_sel", 416000, 416000, 416000, 416000, 218400),
-	MTK_VF_TABLE("camtg_sel", 52000, 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg2_sel", 52000, 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg3_sel", 52000, 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg4_sel", 52000, 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg5_sel", 52000, 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg6_sel", 52000, 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg7_sel", 52000, 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("spi_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("msdc_macro_sel", 384000, 384000, 384000, 384000, 384000),
-	MTK_VF_TABLE("msdc30_1_sel", 192000, 192000, 192000, 192000, 192000),
-	MTK_VF_TABLE("msdc30_2_sel", 192000, 192000, 192000, 192000),
-	MTK_VF_TABLE("audio_sel", 54600, 54600, 54600, 54600, 54600),
-	MTK_VF_TABLE("aud_intbus_sel", 136500, 136500, 136500, 136500, 136500),
-	MTK_VF_TABLE("atb_sel", 273000, 273000, 273000, 273000, 273000),
-	MTK_VF_TABLE("dp_sel", 148500, 148500, 148500, 148500, 148500),
-	MTK_VF_TABLE("disp_pwm_sel", 130000, 130000, 130000, 130000, 130000),
-	MTK_VF_TABLE("usb_sel", 124800, 124800, 124800, 124800),
-	MTK_VF_TABLE("ssusb_xhci_sel", 124800, 124800, 124800, 124800),
-	MTK_VF_TABLE("usb_1p_sel", 124800, 124800, 124800, 124800),
-	MTK_VF_TABLE("ssusb_xhci_1p_sel", 124800, 124800, 124800, 124800),
-	MTK_VF_TABLE("i2c_sel", 136500, 136500, 136500, 136500, 136500),
-	MTK_VF_TABLE("seninf_sel", 499200, 499200, 356571, 312000, 273000),
-	MTK_VF_TABLE("seninf1_sel", 499200, 499200, 356571, 312000, 273000),
-	MTK_VF_TABLE("seninf2_sel", 499200, 499200, 356571, 312000, 273000),
-	MTK_VF_TABLE("seninf3_sel", 499200, 499200, 356571, 312000, 273000),
-	MTK_VF_TABLE("seninf4_sel", 499200, 499200, 356571, 312000, 273000),
-	MTK_VF_TABLE("dxcc_sel", 273000, 273000, 273000, 273000, 273000),
-	MTK_VF_TABLE("aud_engen1_sel", 45158, 45158, 45158, 45158, 45158),
-	MTK_VF_TABLE("aud_engen2_sel", 49152, 49152, 49152, 49152, 49152),
-	MTK_VF_TABLE("aes_ufsfde_sel", 546000, 546000, 546000, 546000, 416000),
-	MTK_VF_TABLE("ufs_sel", 208000, 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("ufs_mbist_sel", 297000, 297000, 297000, 297000, 297000),
-	MTK_VF_TABLE("pextp_mbist_sel", 249600, 249600, 249600, 249600, 249600),
-	MTK_VF_TABLE("aud_1_sel", 180634, 180634, 180634, 180634, 180634),
-	MTK_VF_TABLE("aud_2_sel", 196608, 196608, 196608, 196608, 196608),
-	MTK_VF_TABLE("adsp_sel", 800000, 800000, 800000, 800000),
-	MTK_VF_TABLE("dpmaif_main_sel", 416000, 416000, 364000, 273000, 273000),
-	MTK_VF_TABLE("venc_sel", 624000, 624000, 458333, 312000, 249600),
-	MTK_VF_TABLE("vdec_sel", 660000, 594000, 416000, 249600, 218400),
-	MTK_VF_TABLE("pwm_sel", 78000, 78000, 78000, 78000),
-	MTK_VF_TABLE("audio_h_sel", 196608, 196608, 196608, 196608, 196608),
-	MTK_VF_TABLE("mcupm_sel", 218400, 218400, 218400, 218400),
-	MTK_VF_TABLE("mem_sub_sel", 546000, 499200, 436800, 273000, 218400),
-	MTK_VF_TABLE("peri_mem_sel", 546000, 499200, 416000, 273000, 218400),
-	MTK_VF_TABLE("ufs_mem_sel", 546000, 499200, 416000, 273000, 218400),
-	MTK_VF_TABLE("emi_n_sel", 182000, 182000, 182000, 182000, 182000),
-	MTK_VF_TABLE("emi_s_sel", 182000, 182000, 182000, 182000, 182000),
-	MTK_VF_TABLE("dsi_occ_sel", 312000, 312000, 312000, 249600, 182000),
-	MTK_VF_TABLE("ccu_ahb_sel", 273000, 273000, 273000, 273000, 273000),
-	MTK_VF_TABLE("ap2conn_host_sel", 78000, 78000, 78000, 78000, 78000),
-	MTK_VF_TABLE("mcu_acp_sel", 546000, 499200, 416000, 273000, 156000),
-	{},
-};
-#endif
 
-static struct mtk_vf *get_vf_table(void)
-{
-#if CHECK_VCORE_FREQ
-	return vf_table;
-#else
-	return NULL;
-#endif
-}
 
 static int get_vcore_opp(void)
 {
@@ -649,10 +558,7 @@ void print_subsys_reg_mt6895(enum chk_sys_id id)
 	const struct regname *rns = &rn[0];
 	int i;
 
-	if (rns == NULL)
-		return;
-
-	if (id >= chk_sys_num || id < 0) {
+	if (id >= chk_sys_num) {
 		pr_info("wrong id:%d\n", id);
 		return;
 	}
@@ -673,7 +579,7 @@ void print_subsys_reg_mt6895(enum chk_sys_id id)
 }
 EXPORT_SYMBOL(print_subsys_reg_mt6895);
 
-#if IS_ENABLED(CONFIG_MTK_DEVAPC)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC)
 static void devapc_dump(void)
 {
 	print_subsys_reg_mt6895(spm);
@@ -735,39 +641,6 @@ static bool is_pll_chk_bug_on(void)
 	return false;
 }
 
-static void dump_hwv_history(struct regmap *regmap, u32 id)
-{
-	u32 addr[16], val[16];
-	u32 idx, set, sta, set_sta, clr_sta, en, done;
-	int i;
-
-	regmap_write(regmap, HWV_DOMAIN_KEY, HWV_SECURE_KEY);
-	regmap_read(regmap, HWV_CG_SET(id), &set);
-	regmap_read(regmap, HWV_CG_STA(id), &sta);
-	regmap_read(regmap, HWV_CG_SET_STA(id), &set_sta);
-	regmap_read(regmap, HWV_CG_CLR_STA(id), &clr_sta);
-	regmap_read(regmap, HWV_CG_EN(id), &en);
-	regmap_read(regmap, HWV_CG_DONE(id), &done);
-
-	for (i = 0; i < 16; i++) {
-		regmap_read(regmap, HWV_ADDR_HISTORY_0 + (0x4 * i), addr + i);
-		regmap_read(regmap, HWV_DATA_HISTORY_0 + (0x4 * i), val + i);
-	}
-	regmap_read(regmap, HWV_IDX_POINTER, &idx);
-	pr_notice("idx: 0x%x\n", val);
-	pr_notice("[%d](%x)%x, (%x)%x, (%x)%x, (%x)%x, (%x)%x, (%x)%x\n",
-			id, HWV_CG_SET(id), set, HWV_CG_STA(id), sta,
-			HWV_CG_SET_STA(id), set_sta, HWV_CG_CLR_STA(id), clr_sta,
-			HWV_CG_EN(id), en, HWV_CG_DONE(id), done);
-
-	for (i = 0; i < 16; i++)
-		pr_notice("[%d]addr: 0x%x, data: 0x%x\n", i, addr[i], val[i]);
-
-	/* sspm need some time to run isr */
-	mdelay(1000);
-
-	BUG_ON(1);
-}
 
 static bool is_cg_chk_pwr_on(void)
 {
@@ -777,30 +650,7 @@ static bool is_cg_chk_pwr_on(void)
 	return false;
 }
 
-static void dump_hwv_pll_reg(struct regmap *regmap, u32 shift)
-{
-	u32 val[7];
 
-	regmap_write(regmap, HWV_DOMAIN_KEY, HWV_SECURE_KEY);
-	regmap_read(regmap, HWV_PLL_SET, &val[0]);
-	regmap_read(regmap, HWV_PLL_CLR, &val[1]);
-	regmap_read(regmap, HWV_PLL_STA, &val[2]);
-	regmap_read(regmap, HWV_PLL_EN, &val[3]);
-	regmap_read(regmap, HWV_PLL_DONE, &val[4]);
-	regmap_read(regmap, HWV_PLL_SET_STA, &val[5]);
-	regmap_read(regmap, HWV_PLL_CLR_STA, &val[6]);
-	pr_notice("[%x]%x, [%x]%x, [%x]%x, [%x]%x, [%x]%x, [%x]%x, [%x]%x\n",
-			HWV_PLL_SET, val[0],
-			HWV_PLL_CLR, val[1],
-			HWV_PLL_STA, val[2],
-			HWV_PLL_EN, val[3],
-			HWV_PLL_DONE, val[4],
-			HWV_PLL_SET_STA, val[5],
-			HWV_PLL_CLR_STA, val[6]);
-	print_subsys_reg_mt6895(apmixed);
-
-	BUG_ON(1);
-}
 
 /*
  * init functions
@@ -813,28 +663,40 @@ static struct clkchk_ops clkchk_mt6895_ops = {
 	.get_off_pll_names = get_off_pll_names,
 	.get_notice_pll_names = get_notice_pll_names,
 	.is_pll_chk_bug_on = is_pll_chk_bug_on,
-	.get_vf_table = get_vf_table,
+	//.get_vf_table = get_vf_table,
 	.get_vcore_opp = get_vcore_opp,
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC)
 	.devapc_dump = devapc_dump,
-	.dump_hwv_history = dump_hwv_history,
+#endif
+	//.dump_hwv_history = dump_hwv_history,
 	.is_cg_chk_pwr_on = is_cg_chk_pwr_on,
-	.dump_hwv_pll_reg = dump_hwv_pll_reg,
+	//.dump_hwv_pll_reg = dump_hwv_pll_reg,
+	//.suspend_retry = suspend_retry,
 };
 
 static int clk_chk_mt6895_probe(struct platform_device *pdev)
 {
+
 	init_regbase();
 
 	set_clkchk_notify();
 
 	set_clkchk_ops(&clkchk_mt6895_ops);
 
-#if IS_ENABLED(CONFIG_MTK_DEVAPC)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC)
 	register_devapc_vio_callback(&devapc_vio_handle);
 #endif
 
 	return 0;
 }
+
+static const struct of_device_id of_match_clkchk_mt6895[] = {
+	{
+		.compatible = "mediatek,mt6895-clkchk",
+	}, {
+		/* sentinel */
+	}
+};
 
 static struct platform_driver clk_chk_mt6895_drv = {
 	.probe = clk_chk_mt6895_probe,
@@ -842,6 +704,7 @@ static struct platform_driver clk_chk_mt6895_drv = {
 		.name = "clk-chk-mt6895",
 		.owner = THIS_MODULE,
 		.pm = &clk_chk_dev_pm_ops,
+		.of_match_table = of_match_clkchk_mt6895,
 	},
 };
 
@@ -851,12 +714,6 @@ static struct platform_driver clk_chk_mt6895_drv = {
 
 static int __init clkchk_mt6895_init(void)
 {
-	static struct platform_device *clk_chk_dev;
-
-	clk_chk_dev = platform_device_register_simple("clk-chk-mt6895", -1, NULL, 0);
-	if (IS_ERR(clk_chk_dev))
-		pr_warn("unable to register clk-chk device");
-
 	return platform_driver_register(&clk_chk_mt6895_drv);
 }
 

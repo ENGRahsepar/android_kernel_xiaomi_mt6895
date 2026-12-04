@@ -33,6 +33,10 @@
 #include "../mediatek/mediatek_v2/mtk_corner_pattern/mtk_data_hw_roundedpattern.h"
 #endif
 
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+#include "../../../misc/mediatek/gate_ic/gate_i2c.h"
+#endif
+
 struct lcm {
 	struct device *dev;
 	struct drm_panel panel;
@@ -117,7 +121,8 @@ static void lcm_panel_get_data(struct lcm *ctx)
 }
 #endif
 
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
+#if !IS_ENABLED(CONFIG_RT4831A_I2C)
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
 static struct regulator *disp_bias_pos;
 static struct regulator *disp_bias_neg;
 
@@ -201,6 +206,7 @@ static int lcm_panel_bias_disable(void)
 
 	return retval;
 }
+#endif
 #endif
 
 static void lcm_panel_init(struct lcm *ctx)
@@ -467,7 +473,11 @@ static int lcm_unprepare(struct drm_panel *panel)
 	ctx->error = 0;
 	ctx->prepared = false;
 
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	/*this is rt4831a*/
+	_gate_ic_i2c_panel_bias_enable(0);
+	_gate_ic_Power_off();
+#elif IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
 	lcm_panel_bias_disable();
 #else
 	ctx->reset_gpio =
@@ -517,7 +527,11 @@ static int lcm_prepare(struct drm_panel *panel)
 	if (ctx->prepared)
 		return 0;
 
-#if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
+#if IS_ENABLED(CONFIG_RT4831A_I2C)
+	_gate_ic_Power_on();
+	/*rt4831a co-work with leds_i2c*/
+	_gate_ic_i2c_panel_bias_enable(1);
+#elif IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
 	lcm_panel_bias_enable();
 #else
 	if (ctx->gate_ic == 0) {
@@ -656,7 +670,7 @@ static int lcm_setbacklight_cmdq(void *dsi, dcs_write_gce cb,
 static struct mtk_panel_params ext_params = {
 	.pll_clk = 525,
 	.vfp_low_power = 750,
-	.cust_esd_check = 0,
+	.cust_esd_check = 1,
 	.esd_check_enable = 1,
 	.lcm_esd_check_table[0] = {
 		.cmd = 0x0a,
@@ -729,7 +743,9 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	struct lcm *ctx;
 	struct device_node *backlight;
 	unsigned int value;
-	int ret;
+	unsigned int lane_swap[6] = {0};
+	unsigned int pn_swap[6] = {0};
+	int ret, i;
 
 	pr_info("%s+\n", __func__);
 
@@ -759,7 +775,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	ctx->dev = dev;
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 			 | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ret = of_property_read_u32(dev->of_node, "gate-ic", &value);
@@ -777,6 +793,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 			return -EPROBE_DEFER;
 	}
 
+#ifdef IF_ZERO
 	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio)) {
 		dev_err(dev, "%s: cannot get reset-gpios %ld\n",
@@ -784,7 +801,12 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx->reset_gpio);
 	}
 	devm_gpiod_put(dev, ctx->reset_gpio);
+#endif
 
+#if !IS_ENABLED(CONFIG_RT4831A_I2C)
+#if IS_ENABLED(CONFIG_RT5081_PMU_DSV) || IS_ENABLED(CONFIG_DEVICE_MODULES_REGULATOR_MT6370)
+	lcm_panel_bias_enable();
+#else
 	if (ctx->gate_ic == 0) {
 		ctx->bias_pos = devm_gpiod_get_index(dev, "bias", 0, GPIOD_OUT_HIGH);
 		if (IS_ERR(ctx->bias_pos)) {
@@ -802,9 +824,41 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 		}
 		devm_gpiod_put(dev, ctx->bias_neg);
 	}
-
+#endif
+#endif
 	ctx->prepared = true;
 	ctx->enabled = true;
+
+	if (dsi_node) {
+		if (of_property_read_bool(dsi_node, "init-panel-off")) {
+			ctx->prepared = false;
+			ctx->enabled = false;
+			pr_info("td4330 dsi_node:%s set prepared = enabled = false\n",
+						dsi_node->full_name);
+		}
+
+		if (of_property_read_bool(dev->of_node, "swap-from-dts")) {
+			ret = of_property_read_u32_array(dev->of_node, "lane-swap-setting", lane_swap, 6);
+			if (ret == 0) {
+				pr_info("td4330 dsi node:%s set Lane Swap from dts\n",
+							dsi_node->full_name);
+				ext_params.lane_swap_en = 1;
+				for (i = 0; i < 6; i++) {
+					ext_params.lane_swap[0][i] = lane_swap[i];
+					ext_params.lane_swap[1][i] = lane_swap[i];
+				}
+			}
+			ret = of_property_read_u32_array(dev->of_node, "pn-swap-setting", pn_swap, 6);
+			if (ret == 0) {
+				pr_info("td4330 dsi node:%s set PN Swap from dts\n",
+							dsi_node->full_name);
+				for (i = 0; i < 6; i++) {
+					ext_params.pn_swap[0][i] = pn_swap[i];
+					ext_params.pn_swap[1][i] = pn_swap[i];
+				}
+			}
+		}
+	}
 
 	drm_panel_init(&ctx->panel, dev, &lcm_drm_funcs, DRM_MODE_CONNECTOR_DSI);
 
@@ -826,7 +880,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -841,7 +895,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id lcm_of_match[] = {

@@ -116,7 +116,7 @@ static unsigned int adda_dl_rate_transform(struct mtk_base_afe *afe,
 	case 192000:
 		return MTK_AFE_ADDA_DL_RATE_192K;
 	default:
-		dev_warn(afe->dev, "%s(), rate %d invalid, use 48kHz!!!\n",
+		dev_info(afe->dev, "%s(), rate %d invalid, use 48kHz!!!\n",
 			 __func__, rate);
 		return MTK_AFE_ADDA_DL_RATE_48K;
 	}
@@ -139,7 +139,7 @@ static unsigned int adda_ul_rate_transform(struct mtk_base_afe *afe,
 	case 192000:
 		return MTK_AFE_ADDA_UL_RATE_192K;
 	default:
-		dev_warn(afe->dev, "%s(), rate %d invalid, use 48kHz!!!\n",
+		dev_info(afe->dev, "%s(), rate %d invalid, use 48kHz!!!\n",
 			 __func__, rate);
 		return MTK_AFE_ADDA_UL_RATE_48K;
 	}
@@ -499,7 +499,7 @@ static int mtk_adda_mtkaif_cfg_event(struct snd_soc_dapm_widget *w,
 		/* If only 1 miso is used, there is no need to do phase delay. */
 		if (strcmp(w->name, "ADDA_MTKAIF_CFG") == 0 &&
 		    !is_adda_mtkaif_need_phase_delay(afe_priv)) {
-			dev_warn(afe->dev,
+			dev_info(afe->dev,
 				 "%s(), check adda mtkaif_chosen_phase[0/1]:%d/%d\n",
 				 __func__,
 				 afe_priv->mtkaif_chosen_phase[0],
@@ -508,7 +508,7 @@ static int mtk_adda_mtkaif_cfg_event(struct snd_soc_dapm_widget *w,
 		} else if (strcmp(w->name, "ADDA6_MTKAIF_CFG") == 0 &&
 			   afe_priv->mtkaif_chosen_phase[2] < 0) {
 			AUDIO_AEE("adda6 mtkaif calib fail");
-			dev_warn(afe->dev,
+			dev_info(afe->dev,
 				 "%s(), check adda6 mtkaif_chosen_phase[2]:%d\n",
 				 __func__,
 				 afe_priv->mtkaif_chosen_phase[2]);
@@ -658,7 +658,7 @@ static int stf_positive_gain_set(struct snd_kcontrol *kcontrol,
 				   POSITIVE_GAIN_MASK_SFT,
 				   (gain_db / 6) << POSITIVE_GAIN_SFT);
 	} else {
-		dev_warn(afe->dev, "%s(), gain_db %d invalid\n",
+		dev_info(afe->dev, "%s(), gain_db %d invalid\n",
 			 __func__, gain_db);
 	}
 	return 0;
@@ -805,12 +805,24 @@ static int mtk_stf_event(struct snd_soc_dapm_widget *w,
 	if (ul_rate == MTK_AFE_ADDA_UL_RATE_48K) {
 		half_tap_num = ARRAY_SIZE(stf_coeff_table_48k);
 		stf_coeff_table = stf_coeff_table_48k;
+		regmap_update_bits(afe->regmap,
+				   AFE_SIDETONE_DEBUG,
+				   STF_EN_SEL_MASK_SFT,
+				   10 << STF_EN_SEL_SFT);
 	} else if (ul_rate == MTK_AFE_ADDA_UL_RATE_32K) {
 		half_tap_num = ARRAY_SIZE(stf_coeff_table_32k);
 		stf_coeff_table = stf_coeff_table_32k;
+		regmap_update_bits(afe->regmap,
+				   AFE_SIDETONE_DEBUG,
+				   STF_EN_SEL_MASK_SFT,
+				   8 << STF_EN_SEL_SFT);
 	} else {
 		half_tap_num = ARRAY_SIZE(stf_coeff_table_16k);
 		stf_coeff_table = stf_coeff_table_16k;
+		regmap_update_bits(afe->regmap,
+				   AFE_SIDETONE_DEBUG,
+				   STF_EN_SEL_MASK_SFT,
+				   4 << STF_EN_SEL_SFT);
 	}
 
 	regmap_read(afe->regmap, AFE_SIDETONE_CON1, &reg_value);
@@ -867,7 +879,7 @@ static int mtk_stf_event(struct snd_soc_dapm_widget *w,
 				if (new_w_ready == old_w_ready) {
 					udelay(3);
 					if (try_cnt == 9) {
-						dev_warn(afe->dev,
+						dev_info(afe->dev,
 							 "%s(), write coeff not ready",
 							 __func__);
 					}
@@ -897,6 +909,10 @@ static int mtk_stf_event(struct snd_soc_dapm_widget *w,
 				   AFE_SIDETONE_GAIN,
 				   POSITIVE_GAIN_MASK_SFT,
 				   0);
+		regmap_update_bits(afe->regmap,
+				   AFE_SIDETONE_DEBUG,
+				   STF_EN_SEL_MASK_SFT,
+				   0 << STF_EN_SEL_SFT);
 		break;
 	default:
 		break;
@@ -1189,6 +1205,8 @@ static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
 	{"AP DMIC CH34 Capture", NULL, "AP_DMIC_CH34_INPUT"},
 
 	/* sidetone filter */
+	{"STF_CH1", "ADDA_UL_CH1", "ADDA_UL_Mux"},
+	{"STF_CH2", "ADDA_UL_CH2", "ADDA_UL_Mux"},
 	{"Sidetone Filter", "Switch", "STF_CH1"},
 	{"Sidetone Filter", "Switch", "STF_CH2"},
 
@@ -1531,7 +1549,7 @@ int mt6895_dai_adda_register(struct mtk_base_afe *afe)
 	struct mt6895_afe_private *afe_priv = afe->platform_priv;
 	int ret;
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info(afe->dev, "%s() successfully start\n", __func__);
 
 	dai = devm_kzalloc(afe->dev, sizeof(*dai), GFP_KERNEL);
 	if (!dai)

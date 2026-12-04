@@ -4,17 +4,23 @@
  */
 
 #include <linux/kernel.h>
-#include <mt-plat/mtk_gpu_utility.h>
+#include <mtk_gpu_utility.h>
 
 #include "ged_base.h"
 #include "ged_bridge.h"
 #include "ged_log.h"
+#include "ged_tracepoint.h"
 #include "ged_monitor_3D_fence.h"
 #include "ged_notify_sw_vsync.h"
 #include "ged_dvfs.h"
 #include <linux/module.h>
 #include "ged_kpi.h"
 #include "ged.h"
+
+#ifndef CONFIG_MTK_GPU_LEGACY
+#include <gpufreq_v2.h>
+#endif /* CONFIG_MTK_GPU_LEGACY */
+
 
 static unsigned int ged_boost_enable = 1;
 //-----------------------------------------------------------------------------
@@ -68,9 +74,6 @@ int ged_bridge_monitor_3D_fence(
 			psMonitor3DFenceINT->eType,
 			psMonitor3DFenceINT->timeouts);
 		psMonitor3DFenceOUT->eError = GED_OK;
-	} else {
-		psMonitor3DFenceOUT->eError =
-			ged_monitor_3D_fence_add(psMonitor3DFenceINT->fd);
 	}
 	return 0;
 }
@@ -142,6 +145,12 @@ int ged_bridge_gpu_timestamp(
 					psGpuBeginINT->i32FrameID,
 					psGpuBeginINT->fence_fd,
 					psGpuBeginINT->isSF);
+		} else if (psGpuBeginINT->fence_fd == -1 &&
+				   psGpuBeginINT->i32FrameID == -1 &&
+				   psGpuBeginINT->isSF == -3 &&
+				   psGpuBeginINT->pid == -1 ) {
+			psGpuBeginOUT->eError =
+				ged_kpi_target_fps_hint(psGpuBeginINT->ullWnd, psGpuBeginINT->QedBuffer_length);
 		} else if (psGpuBeginINT->QedBuffer_length != -1) {
 			psGpuBeginOUT->eError =
 				ged_kpi_queue_buffer_ts(psGpuBeginINT->pid,
@@ -169,9 +178,22 @@ int ged_bridge_gpu_hint_to_cpu(
 		struct GED_BRIDGE_OUT_GPU_HINT_TO_CPU *out)
 {
 	int ret = 0;
+	trace_GPU_DVFS__Policy__Common__Sync_Api(in->hint);
+	trace_tracing_mark_write(5566, "Sync_Api", in->hint);
 	out->eError = GED_OK;
 	out->boost_flag = ret;
-	out->boost_value = ged_dvfs_boost_value();
+
+#ifndef CONFIG_MTK_GPU_LEGACY
+	if (in->hint == 10)
+		out->boost_flag = gpufreq_get_cur_temperature();
+#endif /* CONFIG_MTK_GPU_LEGACY */
+
+	if (in->hint <= 1)
+		out->boost_value = ged_dvfs_boost_value();
+	else
+		out->boost_value = -1;
+
+	set_api_sync_flag(in->hint);
 
 	return 0;
 }
@@ -237,6 +259,26 @@ int ged_bridge_query_gpu_dvfs_info(
 	}
 	QueryGPUDVFSInfoOut->eError = ged_kpi_query_gpu_dvfs_info(
 		QueryGPUDVFSInfoOut);
+
+	return 0;
+}
+
+//-----------------------------------------------------------------------------
+int ged_bridge_hint_frame_info(
+	struct GED_BRIDGE_IN_HINT_FRAME_INFO *HintFrameInfoIn,
+	struct GED_BRIDGE_OUT_HINT_FRAME_INFO *HintFrameInfoOut)
+{
+	GED_LOGD("HintFrameInfoIn %llu,%d,%d,%d--%u,%d,%d--%llu,%d--%d,%d,%d,%d",
+			(unsigned long long)HintFrameInfoIn->BBQ_id, HintFrameInfoIn->target_fps,
+			HintFrameInfoIn->target_fps_margin, HintFrameInfoIn->enable, HintFrameInfoIn->cmd,
+			HintFrameInfoIn->pid, HintFrameInfoIn->tid, (unsigned long long)HintFrameInfoIn->core,
+			HintFrameInfoIn->by_mask, HintFrameInfoIn->reserved1, HintFrameInfoIn->reserved2,
+			HintFrameInfoIn->reserved3, HintFrameInfoIn->reserved4);
+
+	if (HintFrameInfoIn->cmd == GED_FRAME_INFO_TARGET_FPS && HintFrameInfoIn->target_fps)
+		ged_kpi_set_target_FPS_api(HintFrameInfoIn->BBQ_id, HintFrameInfoIn->target_fps,
+			HintFrameInfoIn->target_fps_margin);
+	HintFrameInfoOut->eError = ged_kpi_hint_frame_info(HintFrameInfoOut);
 
 	return 0;
 }

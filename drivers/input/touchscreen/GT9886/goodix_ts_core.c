@@ -21,6 +21,9 @@
 #include <uapi/linux/sched/types.h>
 #define TAG_CORE ""
 #include "goodix_ts_core.h"
+#include <linux/pinctrl/consumer.h>
+#include <linux/gpio.h>
+
 
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 38)
 #include <linux/input/mt.h>
@@ -1170,7 +1173,7 @@ static int goodix_ts_power_init(struct goodix_ts_core *core_data)
 			core_data->avdd = NULL;
 			return r;
 		}
-		r = regulator_set_voltage(core_data->avdd, 3000000, 3000000);
+		r = regulator_set_voltage(core_data->avdd, 2800000, 2800000);
 		if (r) {
 			ts_err("regulator_set_voltage failed %d\n", r);
 			return r;
@@ -1370,7 +1373,7 @@ err_resume_pinctrl:
  *	reset_gpio and irq_gpio number are obtained from goodix_ts_device
  *  which created in hardware layer driver. e.g.goodix_xx_i2c.c
  *	A goodix_ts_device should set those two fileds to right value
- *	before registed to touch core driver.
+ *	before registered to touch core driver.
  * @core_data: pointer to touch core data
  * return: 0 ok, <0 failed
  */
@@ -1733,7 +1736,7 @@ int goodix_ts_esd_init(struct goodix_ts_core *core)
 	}
 	return 0;
 }
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 static int goodix_ts_power_on_reinit(void)
 {
 	struct goodix_ts_core *core_data = resume_core_data;
@@ -1941,7 +1944,7 @@ static void resume_workqueue_callback(struct work_struct *work)
 	goodix_ts_resume(resume_core_data);
 }
 
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 /**
  * goodix_ts_disp_notifier_callback - Framebuffer notifier callback
  * Called by kernel during framebuffer blanck/unblank phrase
@@ -1985,7 +1988,7 @@ int goodix_ts_disp_notifier_callback(struct notifier_block *nb,
 #endif
 
 #ifdef CONFIG_PM
-#if !IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if !IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 /**
  * goodix_ts_pm_suspend - PM suspend function
  * Called by kernel during system suspend phrase
@@ -2070,7 +2073,7 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	struct goodix_ts_device *ts_device;
 	struct goodix_ts_board_data *ts_bdata;
 	int r;
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	void **ret = NULL;
 #endif
 	ts_info("%s IN", __func__);
@@ -2159,7 +2162,7 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	if (r)
 		ts_err("tpd_misc_device register failed! ret = %d!\n", r);
 
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	ts_info("TP power_on reset!\n");
 	if (mtk_panel_tch_handle_init()) {
 		ret = mtk_panel_tch_handle_init();
@@ -2172,6 +2175,14 @@ static int goodix_ts_probe(struct platform_device *pdev)
 		ts_info("fw_module thread failed!");
 
 	ts_info("%s OUT, r:%d", __func__, r);
+
+#if (IS_ENABLED(CONFIG_TRUSTONIC_TRUSTED_UI) && IS_ENABLED(CONFIG_TOUCHSCREEN_MTK_TUI_COMMON_API))
+	if (r >= 0) {
+		ts_info("%s set tui function, r:%d", __func__, r);
+		register_tpd_tui_request(gt9886_tpd_enter_tui, gt9886_tpd_exit_tui);
+	}
+#endif
+
 	return r;
 
 err:
@@ -2188,7 +2199,7 @@ out:
 	return r;
 }
 
-static int goodix_ts_remove(struct platform_device *pdev)
+static void goodix_ts_remove(struct platform_device *pdev)
 {
 	struct goodix_ts_core *core_data =
 		platform_get_drvdata(pdev);
@@ -2196,12 +2207,11 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	goodix_ts_power_off(core_data);
 	goodix_debugfs_exit();
 	goodix_ts_sysfs_exit(core_data);
-	return 0;
 }
 
 #ifdef CONFIG_PM
 static const struct dev_pm_ops dev_pm_ops = {
-#if !IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if !IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	.suspend = goodix_ts_pm_suspend,
 	.resume = goodix_ts_pm_resume,
 #endif
@@ -2248,4 +2258,3 @@ void goodix_ts_core_exit(void)
 	ts_info("Core layer exit");
 	platform_driver_unregister(&goodix_ts_driver);
 }
-

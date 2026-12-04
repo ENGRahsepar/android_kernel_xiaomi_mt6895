@@ -397,6 +397,9 @@ unsigned int _U3Read_Reg(unsigned int address)
 	unsigned int ret;
 
 	pu1Buf = kmalloc(1, GFP_NOIO);
+	if (!pu1Buf)
+		return -ENOMEM;
+
 	ret = I2cReadReg(U3_PHY_I2C_DEV, address, pu1Buf);
 	if (ret == PHY_FALSE) {
 		pr_info("Read failed\n");
@@ -552,7 +555,7 @@ static int a60931_u3phy_init(struct fpga_u3phy *u3phy,
 #ifdef CONFIG_U3_PHY_GPIO_SUPPORT
 	void __iomem *i2c = instance->i2c_base;
 
-	dev_info(u3phy->dev, "%s\n", __func__);
+	dev_info(u3phy->dev, "a60931 u3phy init\n");
 
 	/* 0xFC[31:24], Change bank address to 0 */
 	phy_writeb(i2c, 0x60, 0xff, 0x0);
@@ -621,7 +624,7 @@ static int a60931_u3phy_init(struct fpga_u3phy *u3phy,
 	/* 0x04[23:19],  RG_USB20_INTR_CAL, Set Iext R selection */
 	phy_writelmsk(i2c, 0x60, 0x04, 19, GENMASK(23, 19), 0x14);
 #else
-	dev_info(u3phy->dev, "%s\n", __func__);
+	dev_info(u3phy->dev, "a60931 u3phy init\n");
 
 	/*
 	 * U2PHY initial
@@ -846,7 +849,7 @@ static int a60810_u3phy_init(struct fpga_u3phy *u3phy,
 #ifdef CONFIG_U3_PHY_GPIO_SUPPORT
 	void __iomem *i2c = instance->i2c_base;
 
-	dev_info(u3phy->dev, "%s\n", __func__);
+	dev_info(u3phy->dev, "a60810 u3phy init\n");
 
 	phy_writeb(i2c, 0x60, 0xFF, 0x00);
 	phy_writeb(i2c, 0x60, 0x05, 0x55);
@@ -874,7 +877,7 @@ static int a60810_u3phy_init(struct fpga_u3phy *u3phy,
 	phy_writeb(i2c, 0x60, 0x6C, 0x26);
 	phy_writeb(i2c, 0x60, 0x6D, 0x36);
 #else
-	dev_info(u3phy->dev, "%s\n", __func__);
+	dev_info(u3phy->dev, "a60810 u3phy init\n");
 
 	/* BANK 0x00 */
 	/* for U2 hS eye diagram */
@@ -1055,7 +1058,7 @@ int fpga_phy_set_pclk(struct phy *phy, int pclk)
 }
 
 static struct phy *fpga_phy_xlate(struct device *dev,
-		struct of_phandle_args *args)
+		const struct of_phandle_args *args)
 {
 	struct fpga_u3phy *u3phy = dev_get_drvdata(dev);
 	struct fpga_phy_instance *instance = NULL;
@@ -1110,6 +1113,11 @@ static void dbg_write_reg(struct fpga_phy_instance *instance, const char *buf)
 	u32 param;
 
 	param = sscanf(buf, "%*s 0x%x 0x%x 0x%x", &i2c_addr, &addr, &value);
+	if (param != 3) {
+		dev_info(dev, "buf invalid\n");
+		return;
+	}
+
 	dev_info(dev, "params-%d (i2c_addr:%#x, addr:%#x, value:%#x)\n",
 			param, i2c_addr, addr, value);
 #ifdef CONFIG_U3_PHY_GPIO_SUPPORT
@@ -1135,6 +1143,11 @@ static void dbg_read_reg(struct fpga_phy_instance *instance, const char *buf)
 	u32 param;
 
 	param = sscanf(buf, "%*s 0x%x 0x%x", &i2c_addr, &addr);
+	if (param != 2) {
+		dev_info(dev, "buf invalid\n");
+		return;
+	}
+
 	dev_info(dev, "params-%d (i2c_addr: %#x, addr: %#x)\n",
 			param, i2c_addr, addr);
 
@@ -1153,6 +1166,11 @@ static void dbg_set_pclk(struct fpga_phy_instance *instance, const char *buf)
 	u32 param;
 
 	param = sscanf(buf, "%*s 0x%x", &pclk);
+	if (param != 1) {
+		dev_info(dev, "buf invalid\n");
+		return;
+	}
+
 	dev_info(dev, "params-%d (pclk: %#x)\n", param, pclk);
 	fpga_phy_set_pclk(instance->phy, pclk);
 }
@@ -1178,7 +1196,7 @@ static ssize_t phy_reg_write(struct file *file,
 {
 	struct seq_file *sf = file->private_data;
 	struct fpga_phy_instance *instance = sf->private;
-	char buf[128];
+	char buf[128] = {};
 
 	if (copy_from_user(&buf, ubuf, min_t(size_t, sizeof(buf) - 1, count)))
 		return -EFAULT;
@@ -1231,10 +1249,12 @@ static int fpga_u3phy_probe(struct platform_device *pdev)
 	struct phy_provider *provider;
 	struct fpga_u3phy *u3phy;
 	u32 ippc;
+	u32 addr = 0;
+	u32 mask = 0;
 	int index;
 	int ret;
 
-	dev_info(dev, "%s\n", __func__);
+	dev_info(dev, "u3phy prob\n");
 	u3phy = devm_kzalloc(dev, sizeof(*u3phy), GFP_KERNEL);
 	if (!u3phy)
 		return -ENOMEM;
@@ -1269,6 +1289,10 @@ static int fpga_u3phy_probe(struct platform_device *pdev)
 			(u32 *) &i2c_physical_base))
 		dev_info(dev, "%s, i2c_physical_base:%x (dtsi)\n"
 			,  __func__, i2c_physical_base);
+	else if (!of_property_read_u32(np, "fpga-i2c-physical-base",
+			(u32 *) &i2c_physical_base))
+		dev_info(dev, "%s, i2c_physical_base:%x (dtsi)\n"
+			,  __func__, i2c_physical_base);
 	else {
 		dev_info(dev, "no fpga_i2c_physical_base defined in dts.\n");
 		return -ENODEV;
@@ -1278,6 +1302,23 @@ static int fpga_u3phy_probe(struct platform_device *pdev)
 		dev_info(dev, "Can't remap I2C BASE\n");
 
 	dev_info(dev, "I2C BASE=0x%lx, %x\n", (uintptr_t) (i2c_base), i2c_physical_base);
+
+	if (of_property_read_u32_index(np, "fpga-i2c-clock", 0, &addr))
+		goto no_clock;
+
+	if (of_property_read_u32_index(np, "fpga-i2c-clock", 1, &mask))
+		goto no_clock;
+
+	i2c_clock_base = ioremap(addr, 0x10);
+	if (i2c_clock_base) {
+		if (readl(i2c_clock_base) & mask)
+			writel(mask, i2c_clock_base + 0x4);
+		iounmap(i2c_clock_base);
+		dev_info(dev, "enable I2C clock\n");
+	} else {
+no_clock:
+		dev_info(dev, "no I2C clock\n");
+	}
 #endif
 
 	index = 0;

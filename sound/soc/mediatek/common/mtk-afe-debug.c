@@ -13,7 +13,7 @@
 
 #include "mtk-afe-debug.h"
 
-#include "mtk-base-afe.h"
+#include "mtk-base-afe-mtk.h"
 
 #define MAX_DEBUG_WRITE_INPUT 256
 
@@ -47,9 +47,17 @@ ssize_t mtk_afe_debugfs_write(struct file *f, const char __user *buf,
 
 	memset((void *)input, 0, MAX_DEBUG_WRITE_INPUT);
 
-	if (copy_from_user(input, buf, count))
+	if (copy_from_user(input, buf, count)) {
 		dev_warn(afe->dev, "%s(), copy_from_user fail, count = %zu\n",
 			 __func__, count);
+		goto exit;
+	}
+
+	if (count > 0)
+		input[count - 1] = '\0';
+	else
+		input[0] = '\0';
+
 
 	str_begin = kstrndup(input, MAX_DEBUG_WRITE_INPUT - 1,
 			     GFP_KERNEL);
@@ -99,8 +107,8 @@ void mtk_afe_write_reg(struct mtk_base_afe *afe, void *arg)
 	if ((token1 != NULL) && (token2 != NULL)) {
 		ret = kstrtoul(token1, 16, &reg_addr);
 		ret = kstrtoul(token2, 16, &reg_value);
-		dev_info(afe->dev, "%s(), reg_addr 0x%lx, reg_value 0x%lx\n",
-			 __func__, reg_addr, reg_value);
+		dev_info(afe->dev, "%s(), reg_addr 0x%lx, reg_value 0x%lx, ret %d\n",
+			 __func__, reg_addr, reg_value, ret);
 
 		regmap_write(afe->regmap, reg_addr, reg_value);
 		regmap_read(afe->regmap, reg_addr, &reg_value_after);
@@ -126,3 +134,4 @@ EXPORT_SYMBOL_GPL(mtk_afe_debug_write_reg);
 MODULE_DESCRIPTION("Mediatek AFE Debug");
 MODULE_AUTHOR("Kai Chieh Chuang <kaichieh.chuang@mediatek.com>");
 MODULE_LICENSE("GPL v2");
+

@@ -165,7 +165,8 @@ static const struct file_operations lock_debug_fops = {
 	.write = lock_debug_write,
 };
 
-int generic_debugfs_init(struct dbg_info *di)
+#if IS_ENABLED(CONFIG_MTK_SUBPMIC_DEBUGFS)
+int generic_debugfs_register(struct dbg_info *di)
 {
 	struct dbg_internal *d = &di->internal;
 
@@ -211,9 +212,9 @@ err_cleanup_rt:
 	kfree(d->data_buffer);
 	return -ENODEV;
 }
-EXPORT_SYMBOL_GPL(generic_debugfs_init);
+EXPORT_SYMBOL_GPL(generic_debugfs_register);
 
-void generic_debugfs_exit(struct dbg_info *di)
+void generic_debugfs_unregister(struct dbg_info *di)
 {
 	struct dbg_internal *d = &di->internal;
 
@@ -223,17 +224,17 @@ void generic_debugfs_exit(struct dbg_info *di)
 		debugfs_remove_recursive(d->rt_root);
 	kfree(d->data_buffer);
 }
-EXPORT_SYMBOL_GPL(generic_debugfs_exit);
+EXPORT_SYMBOL_GPL(generic_debugfs_unregister);
+#endif /* CONFIG_DEBUG_FS */
 
 static int __init generic_debugfs_init(void)
 {
-	return 0;
+        return 0;
 }
 
 static void __exit generic_debugfs_exit(void)
 {
 }
-
 subsys_initcall(generic_debugfs_init);
 module_exit(generic_debugfs_exit);
 

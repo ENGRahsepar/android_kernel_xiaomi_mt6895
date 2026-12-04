@@ -4,7 +4,8 @@
  * Copyright (C) 2020 XiaoMi, Inc.
  */
 
-#define pr_fmt(fmt) "mi_disp_core:[%s:%d] " fmt, __func__, __LINE__
+//#define pr_fmt(fmt) "mi_disp_core:[%s:%d] " fmt, __func__, __LINE__
+#define pr_fmt(fmt) "[mi_disp_core]" fmt
 
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -97,8 +98,7 @@ struct disp_core * mi_get_disp_core(void)
 
 	return g_disp_core;
 }
-
-static char *mi_disp_devnode(struct device *dev, umode_t *mode)
+static char *mi_disp_devnode(const struct device *dev, umode_t  *mode)
 {
 	return kasprintf(GFP_KERNEL, "%s/%s", MI_DISPLAY_CLASS, dev_name(dev));
 }
@@ -120,7 +120,7 @@ int mi_disp_core_init(void)
 		goto err_exit;
 	}
 
-	disp_core->class = class_create(THIS_MODULE, MI_DISPLAY_CLASS);
+	disp_core->class = class_create(MI_DISPLAY_CLASS);
 	if (IS_ERR(disp_core->class)) {
 		pr_err("class_create failed for %s\n", MI_DISPLAY_CLASS);
 		ret = PTR_ERR(disp_core->class);
@@ -158,6 +158,7 @@ err_free_mem:
 err_exit:
 	return ret;
 }
+EXPORT_SYMBOL_GPL(mi_disp_core_init);
 
 void mi_disp_core_deinit(void)
 {
@@ -169,3 +170,7 @@ void mi_disp_core_deinit(void)
 	kfree(g_disp_core);
 	g_disp_core = NULL;
 }
+
+MODULE_AUTHOR("XM");
+MODULE_DESCRIPTION("mi display");
+MODULE_LICENSE("GPL v2");

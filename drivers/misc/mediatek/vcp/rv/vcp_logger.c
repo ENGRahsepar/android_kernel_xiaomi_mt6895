@@ -15,13 +15,13 @@
 #include <linux/spinlock.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/sched/clock.h>
 //#include <mt-plat/sync_write.h>
 #include "vcp_helper.h"
 #include "vcp_ipi_pin.h"
 #include "vcp_mbox_layout.h"
 #include "vcp.h"
 
-#define DRAM_BUF_LEN			(1 * 1024 * 1024)
 #define VCP_TIMER_TIMEOUT	        (1 * HZ) /* 1 seconds*/
 #define ROUNDUP(a, b)		        (((a) + ((b)-1)) & ~((b)-1))
 #define PLT_LOG_ENABLE              0x504C5402 /*magic*/
@@ -93,6 +93,7 @@ struct vcp_logger_ctrl_msg {
 #define VCP_LOGGER_IPI_ENABLE     0x4C4F4702
 #define VCP_LOGGER_IPI_WAKEUP     0x4C4F4703
 #define VCP_LOGGER_IPI_SET_FILTER 0x4C4F4704
+#define VCP_LOGGER_IPI_FLUSH     0x4C4F4705
 
 static unsigned int vcp_A_logger_inited;
 static unsigned int vcp_A_logger_wakeup_ap;
@@ -105,14 +106,13 @@ static DEFINE_SPINLOCK(vcp_A_log_buf_spinlock);
 static struct vcp_work_struct vcp_logger_notify_work[VCP_CORE_TOTAL];
 
 /*vcp last log info*/
-#define LAST_LOG_BUF_SIZE  4095
+#define LAST_LOG_BUF_SIZE  15360
 static struct VCP_LOG_INFO last_log_info;
 
 static char *vcp_A_last_log;
 static wait_queue_head_t vcp_A_logwait;
 
 static DEFINE_MUTEX(vcp_logger_mutex);
-static char *vcp_last_logger;
 /*global value*/
 unsigned int r_pos_debug;
 unsigned int log_ctl_debug;
@@ -121,6 +121,12 @@ static struct mutex vcp_logger_mutex;
 /* ipi message buffer */
 struct vcp_logger_ctrl_msg msg_vcp_logger_ctrl;
 
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
+static char *vcp_last_logger;
+/* vsi buffer */
+static unsigned int vsi_r_pos;
+#endif
+
 /*
  * get log from vcp when received a buf full notify
  * @param id:   IPI id
@@ -128,14 +134,26 @@ struct vcp_logger_ctrl_msg msg_vcp_logger_ctrl;
  * @param data: IPI data
  * @param len:  IPI data length
  */
-static int vcp_logger_wakeup_handler(unsigned int id, void *prdata, void *data,
+int vcp_logger_wakeup_handler(unsigned int id, void *prdata, void *data,
 				      unsigned int len)
 {
-	pr_debug("[VCP]wakeup by VCP logger\n");
+
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
+	if (!driver_init_done || !VCP_A_log_ctl->enable)
+		return 0;
+
+	/* wake up the process if wait queue is active */
+	if (waitqueue_active(&vcp_A_logwait)) {
+		wake_up_interruptible(&vcp_A_logwait);
+		pr_debug("[VCP] wakeup vcp_A_logwait\n");
+	}
+#endif
 
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
+#if VCP_LOGGER_ENABLE
 /*
  * get log from vcp to last_log_buf
  * @param len:  data length
@@ -226,13 +244,20 @@ exit:
 	mutex_unlock(&vcp_logger_mutex);
 	return ret;
 }
+#endif
 
 ssize_t vcp_A_log_read(char __user *data, size_t len)
 {
 	unsigned int w_pos, r_pos, datalen;
 	char *buf;
+	unsigned int retrytimes = VCP_IPI_RETRY_TIMES;
+	struct vcp_logger_ctrl_msg msg;
+	char *vsi_buf;
+	unsigned int vsi_len;
+	int ret;
+	int i;
 
-	if (!vcp_A_logger_inited)
+	if (!driver_init_done || !VCP_A_log_ctl->enable)
 		return 0;
 
 	datalen = 0;
@@ -242,11 +267,99 @@ ssize_t vcp_A_log_read(char __user *data, size_t len)
 	r_pos = VCP_A_buf_info->r_pos;
 	w_pos = VCP_A_buf_info->w_pos;
 
-	if (r_pos == w_pos)
+	pr_debug("[VCP] r %x w %x read log buff size:%d get size: %zu vsi_r_pos:%u\n",
+		r_pos, w_pos, VCP_A_log_ctl->buff_size, len, vsi_r_pos);
+
+	if (strcmp(current->comm, "mobile_log_d.rd") != 0) {
+
+		vsi_buf = (char *)vcp_get_reserve_mem_virt(VDEC_MEM_ID);
+		vsi_len = (unsigned int)vcp_get_reserve_mem_size(VDEC_MEM_ID) +
+				  (unsigned int)vcp_get_reserve_mem_size(VENC_MEM_ID);
+
+		if (vsi_r_pos < vsi_len) {
+			if (vsi_r_pos + len > vsi_len)
+				datalen = vsi_len - vsi_r_pos;
+			else
+				datalen = len;
+
+			buf = vsi_buf + vsi_r_pos;
+
+			if (copy_to_user(data, buf, datalen))
+				pr_debug("[VCP] vsi copy to user buf failed..\n");
+
+			vsi_r_pos += datalen;
+			goto error;
+		}
+
+		if (!log_ctl_debug) {
+			i = 0;
+			while (!mutex_trylock(&vcp_pw_clk_mutex)) {
+				i += 5;
+				mdelay(5);
+				if (i > VCP_SYNC_TIMEOUT_MS) {
+					pr_notice("[VCP] %s lock fail\n", __func__);
+					goto error;
+				}
+			}
+
+			if (is_vcp_ready_by_coreid(VCP_A_ID)) {
+				msg.cmd = VCP_LOGGER_IPI_FLUSH;
+				ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_LOGGER_CTRL_0,
+					0, &msg, sizeof(msg)/MBOX_SLOT_SIZE, 0);
+				mutex_unlock(&vcp_pw_clk_mutex);
+
+				if (ret == IPI_ACTION_DONE) {
+					/* wait w_ptr updated or sync 10ms  */
+					while (w_pos == VCP_A_buf_info->w_pos && retrytimes > 0) {
+						retrytimes--;
+						udelay(100);
+					}
+					w_pos = VCP_A_buf_info->w_pos;
+				}
+			} else {
+				mutex_unlock(&vcp_pw_clk_mutex);
+				pr_notice("[VCP] %s not ready\n", __func__);
+			}
+			/* dump full logger buffer start from w_pos + 1 */
+			r_pos_debug = (w_pos >= DRAM_LOG_BUF_LEN) ?  0 : (w_pos+1);
+			log_ctl_debug = 1;
+		}
+
+		pr_debug("[VCP] %s r_pos_debug:%x\n", __func__, r_pos_debug);
+
+		/* log read done, reset vsi_r_pos and log_ctl_debug for next read */
+		if (r_pos_debug == w_pos) {
+			vsi_r_pos = 0;
+			log_ctl_debug = 0;
+			goto error;
+		}
+
+		if (r_pos_debug > w_pos)
+			datalen = DRAM_LOG_BUF_LEN - r_pos_debug; /* not wrap */
+		else
+			datalen = w_pos - r_pos_debug;
+
+		if (datalen > len)
+			datalen = len;
+
+		buf = ((char *) VCP_A_log_ctl) + VCP_A_log_ctl->buff_ofs + r_pos_debug;
+
+		len = datalen;
+		if (copy_to_user(data, buf, len))
+			pr_debug("[VCP] copy to user buf failed..\n");
+
+		r_pos_debug += datalen;
+		if (r_pos_debug >= DRAM_LOG_BUF_LEN)
+			r_pos_debug -= DRAM_LOG_BUF_LEN;
+
+		goto error;
+	}
+
+	if (r_pos == w_pos || (r_pos == 0 && w_pos == DRAM_LOG_BUF_LEN))
 		goto error;
 
 	if (r_pos > w_pos)
-		datalen = DRAM_BUF_LEN - r_pos; /* not wrap */
+		datalen = DRAM_LOG_BUF_LEN - r_pos; /* not wrap */
 	else
 		datalen = w_pos - r_pos;
 
@@ -254,11 +367,9 @@ ssize_t vcp_A_log_read(char __user *data, size_t len)
 		datalen = len;
 
 	/*debug for logger pos fail*/
-	r_pos_debug = r_pos;
-	log_ctl_debug = VCP_A_log_ctl->buff_ofs;
-	if (r_pos >= DRAM_BUF_LEN) {
-		pr_notice("[VCP] %s(): r_pos >= DRAM_BUF_LEN,%x,%x\n",
-			__func__, r_pos_debug, log_ctl_debug);
+	if (r_pos >= DRAM_LOG_BUF_LEN) {
+		pr_notice("[VCP] %s(): r_pos >= DRAM_LOG_BUF_LEN,%x,%x\n",
+			__func__, r_pos, DRAM_LOG_BUF_LEN);
 		datalen = 0;
 		goto error;
 	}
@@ -268,11 +379,11 @@ ssize_t vcp_A_log_read(char __user *data, size_t len)
 	len = datalen;
 	/*memory copy from log buf*/
 	if (copy_to_user(data, buf, len))
-		pr_debug("[VCP]copy to user buf failed..\n");
+		pr_debug("[VCP] copy to user buf failed..\n");
 
 	r_pos += datalen;
-	if (r_pos >= DRAM_BUF_LEN)
-		r_pos -= DRAM_BUF_LEN;
+	if (r_pos >= DRAM_LOG_BUF_LEN)
+		r_pos -= DRAM_LOG_BUF_LEN;
 
 	VCP_A_buf_info->r_pos = r_pos;
 
@@ -284,11 +395,11 @@ error:
 
 unsigned int vcp_A_log_poll(void)
 {
-	if (!vcp_A_logger_inited)
-		return 0;
-
-	if (VCP_A_buf_info->r_pos != VCP_A_buf_info->w_pos)
+	if (VCP_A_buf_info->r_pos != VCP_A_buf_info->w_pos) {
+		if (VCP_A_buf_info->r_pos == 0 && VCP_A_buf_info->w_pos == DRAM_LOG_BUF_LEN)
+			return 0;
 		return POLLIN | POLLRDNORM;
+	}
 
 	/*vcp_log_timer_add();*/
 
@@ -322,28 +433,43 @@ static unsigned int vcp_A_log_if_poll(struct file *file, poll_table *wait)
 	unsigned int ret = 0;
 
 	/* pr_debug("[VCP A] vcp_A_log_if_poll\n"); */
-	if (!vcp_A_logger_inited)
+	if (!driver_init_done || !VCP_A_log_ctl->enable)
 		return 0;
 
 	if (!(file->f_mode & FMODE_READ))
 		return ret;
 
-	/*poll_wait(file, &vcp_A_logwait, wait);*/
-
 	ret = vcp_A_log_poll();
+
+	if (ret == 0) {
+		poll_wait(file, &vcp_A_logwait, wait);
+		pr_debug("[VCP] logger in poll_wait\n");
+	}
 
 	return ret;
 }
 /*
  * ipi send to enable vcp logger flag
  */
-static unsigned int vcp_A_log_enable_set(unsigned int enable)
+static unsigned int vcp_A_log_enable_set(unsigned int enable, unsigned int locked)
 {
-	int ret;
+	int ret, i = 0;
 	unsigned int retrytimes;
 	struct vcp_logger_ctrl_msg msg;
 
 	if (vcp_A_logger_inited) {
+
+		mutex_lock(&vcp_logger_mutex);
+		if (!vcp_A_last_log) {
+			/* Allocate one more byte for the NULL character. */
+			vcp_A_last_log = vmalloc(last_log_info.vcp_log_buf_maxlen + 1);
+		}
+		mutex_unlock(&vcp_logger_mutex);
+
+		/* reset vsi read position */
+		vsi_r_pos = 0;
+		log_ctl_debug = 0;
+
 		/*
 		 *send ipi to invoke vcp logger
 		 */
@@ -353,12 +479,29 @@ static unsigned int vcp_A_log_enable_set(unsigned int enable)
 		do {
 			msg.cmd = VCP_LOGGER_IPI_ENABLE;
 			msg.u.flag.enable = enable;
-			if (is_vcp_ready(VCP_A_ID)) {
-				ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_LOGGER_CTRL,
+			i = 0;
+			if (locked) {
+				while (!mutex_trylock(&vcp_pw_clk_mutex)) {
+					i += 5;
+					mdelay(5);
+					if (i > VCP_SYNC_TIMEOUT_MS) {
+						pr_notice("[VCP] %s lock fail\n", __func__);
+						goto error;
+					}
+				}
+			}
+			if (is_vcp_ready_by_coreid(VCP_A_ID)) {
+				ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_LOGGER_CTRL_0,
 					0, &msg, sizeof(msg)/MBOX_SLOT_SIZE, 0);
+				if (locked)
+					mutex_unlock(&vcp_pw_clk_mutex);
 
 				if (ret == IPI_ACTION_DONE)
 					break;
+			} else {
+				if (locked)
+					mutex_unlock(&vcp_pw_clk_mutex);
+				pr_notice("[VCP] %s not ready\n", __func__);
 			}
 			retrytimes--;
 			udelay(1000);
@@ -410,8 +553,8 @@ static unsigned int vcp_A_log_wakeup_set(unsigned int enable)
 		do {
 			msg.cmd = VCP_LOGGER_IPI_WAKEUP;
 			msg.u.flag.enable = enable;
-			if (is_vcp_ready(VCP_A_ID)) {
-				ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_LOGGER_CTRL,
+			if (is_vcp_ready_by_coreid(VCP_A_ID)) {
+				ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_LOGGER_CTRL_0,
 					0, &msg, sizeof(msg)/MBOX_SLOT_SIZE, 0);
 
 				if (ret == IPI_ACTION_DONE)
@@ -449,7 +592,7 @@ static ssize_t vcp_mobile_log_show(struct device *kobj,
 
 	stat = (vcp_A_logger_inited && VCP_A_log_ctl->enable) ? 1 : 0;
 
-	return sprintf(buf, "[VCP A] mobile log is %s\n",
+	return snprintf(buf, PAGE_SIZE, "[VCP A] mobile log is %s\n",
 			(stat == 0x1) ? "enabled" : "disabled");
 }
 
@@ -462,7 +605,7 @@ static ssize_t vcp_mobile_log_store(struct device *kobj,
 		return -EINVAL;
 
 	mutex_lock(&vcp_A_log_mutex);
-	vcp_A_log_enable_set(enable);
+	vcp_A_log_enable_set(enable, 1);
 	mutex_unlock(&vcp_A_log_mutex);
 
 	return n;
@@ -480,7 +623,7 @@ static ssize_t vcp_A_logger_wakeup_AP_show(struct device *kobj,
 
 	stat = (vcp_A_logger_inited && vcp_A_logger_wakeup_ap) ? 1 : 0;
 
-	return sprintf(buf, "[VCP A] logger wakeup AP is %s\n",
+	return snprintf(buf, PAGE_SIZE, "[VCP A] logger wakeup AP is %s\n",
 			(stat == 0x1) ? "enabled" : "disabled");
 }
 
@@ -507,8 +650,14 @@ DEVICE_ATTR_RW(vcp_A_logger_wakeup_AP);
 static ssize_t vcp_A_get_last_log_show(struct device *kobj,
 		struct device_attribute *attr, char *buf)
 {
-	vcp_A_get_last_log(last_log_info.vcp_log_buf_maxlen);
-	return sprintf(buf, "vcp_log_buf_maxlen=%u, log=%s\n",
+	int ret = 0;
+
+	ret = vcp_turn_mminfra_on();
+	if (ret < 0)
+		return 0;
+	vcp_A_get_last_log(PAGE_SIZE - 32);
+	vcp_turn_mminfra_off();
+	return snprintf(buf, PAGE_SIZE, "vcp_log_buf_maxlen=%u, log=%s\n",
 			last_log_info.vcp_log_buf_maxlen,
 			vcp_A_last_log ? vcp_A_last_log : "");
 }
@@ -541,7 +690,7 @@ static ssize_t vcp_A_mobile_log_UT_show(struct device *kobj,
 		goto error;
 
 	if (r_pos > w_pos)
-		datalen = DRAM_BUF_LEN - r_pos; /* not wrap */
+		datalen = DRAM_LOG_BUF_LEN - r_pos; /* not wrap */
 	else
 		datalen = w_pos - r_pos;
 
@@ -556,8 +705,8 @@ static ssize_t vcp_A_mobile_log_UT_show(struct device *kobj,
 	memcpy_fromio(buf, logger_buf, len);
 
 	r_pos += datalen;
-	if (r_pos >= DRAM_BUF_LEN)
-		r_pos -= DRAM_BUF_LEN;
+	if (r_pos >= DRAM_LOG_BUF_LEN)
+		r_pos -= DRAM_LOG_BUF_LEN;
 
 	VCP_A_buf_info->r_pos = r_pos;
 
@@ -576,7 +725,7 @@ static ssize_t vcp_A_mobile_log_UT_store(struct device *kobj,
 		return -EINVAL;
 
 	mutex_lock(&vcp_A_log_mutex);
-	vcp_A_log_enable_set(enable);
+	vcp_A_log_enable_set(enable, 1);
 	mutex_unlock(&vcp_A_log_mutex);
 
 	return n;
@@ -597,7 +746,7 @@ static ssize_t log_filter_store(struct device *dev,
 
 	msg.cmd = VCP_LOGGER_IPI_SET_FILTER;
 	msg.u.flag.enable = filter;
-	ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_LOGGER_CTRL, 0, &msg,
+	ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_LOGGER_CTRL_0, 0, &msg,
 			   sizeof(msg)/MBOX_SLOT_SIZE, 0);
 	switch (ret) {
 	case IPI_ACTION_DONE:
@@ -614,7 +763,7 @@ static ssize_t log_filter_store(struct device *dev,
 	}
 }
 DEVICE_ATTR_WO(log_filter);
-
+#endif  // CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT
 
 /*
  * IPI for logger init
@@ -623,6 +772,8 @@ static int vcp_logger_init_handler(struct VCP_LOG_INFO *log_info)
 {
 	unsigned long flags;
 	phys_addr_t dma_addr;
+
+	struct arm_smccc_res res;
 
 	dma_addr = vcp_get_reserve_mem_phys(VCP_A_LOGGER_MEM_ID);
 	pr_debug("[VCP] vcp_get_reserve_mem_phys=%llx\n", (uint64_t)dma_addr);
@@ -651,6 +802,13 @@ static int vcp_logger_init_handler(struct VCP_LOG_INFO *log_info)
 		pr_debug("[VCP]  end of last_log_info.vcp_last_log_buf %x is over tcm_size %x\n",
 			last_log_info.vcp_log_buf_addr + last_log_info.vcp_log_buf_maxlen,
 				vcpreg.total_tcmsize);
+
+	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL,
+			MTK_TINYSYS_VCP_KERNEL_OP_SET_SRAMLOGBUF_INFO,
+			last_log_info.vcp_log_buf_addr,
+			last_log_info.vcp_log_end_addr,
+			last_log_info.vcp_log_buf_maxlen,
+			0, 0, 0, &res);
 
 	/* setting dram ctrl config to vcp*/
 	/* vcp side get wakelock, AP to write info to vcp sram*/
@@ -714,37 +872,46 @@ static void vcp_logger_notify_ws(struct work_struct *ws)
 	struct vcp_work_struct *sws =
 		container_of(ws, struct vcp_work_struct, work);
 
-	vcp_ipi_id = IPI_OUT_LOGGER_CTRL;
+	vcp_ipi_id = IPI_OUT_LOGGER_CTRL_0;
 	msg.cmd = VCP_LOGGER_IPI_INIT;
 	dma_addr = vcp_get_reserve_mem_phys(VCP_A_LOGGER_MEM_ID);
 	msg.u.init.addr = (uint32_t)(VCP_PACK_IOVA(dma_addr));
 	msg.u.init.size = vcp_get_reserve_mem_size(VCP_A_LOGGER_MEM_ID);
-	ap_time = (unsigned long long)ktime_to_ns(ktime_get());
-	msg.u.init.ap_time_l = (unsigned int)(ap_time & 0xFFFFFFFF);
-	msg.u.init.ap_time_h = (unsigned int)((ap_time >> 32) & 0xFFFFFFFF);
 
-	pr_debug("[VCP] %s: id=%u, ap_time %llu flag %x\n",
-		__func__, vcp_ipi_id, ap_time, sws->flags);
 	/*
 	 *send ipi to invoke vcp logger
 	 */
 	retrytimes = VCP_IPI_RETRY_TIMES;
 	do {
-		if (is_vcp_ready(VCP_A_ID)) {
+		if (is_vcp_ready_by_coreid(VCP_A_ID)) {
+			ap_time = local_clock();
+			msg.u.init.ap_time_l = (unsigned int)(ap_time & 0xFFFFFFFF);
+			msg.u.init.ap_time_h = (unsigned int)((ap_time >> 32) & 0xFFFFFFFF);
 			ret = mtk_ipi_send(&vcp_ipidev, vcp_ipi_id, 0, &msg,
 					   sizeof(msg)/MBOX_SLOT_SIZE, 0);
 
 			if ((retrytimes % 500) == 0)
 				pr_debug("[VCP] %s: ipi ret=%d\n", __func__, ret);
-			if (ret == IPI_ACTION_DONE)
+			if (ret == IPI_ACTION_DONE) {
+				pr_debug("[VCP] %s: id=%u, ap_time %llu flag %x\n",
+					 __func__, vcp_ipi_id, ap_time, sws->flags);
 				break;
+			}
 		}
 		retrytimes--;
 		udelay(1000);
 	} while (retrytimes > 0 && vcp_A_logger_inited);
 
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
 	udelay(1000);
-	vcp_A_log_enable_set(VCP_A_log_ctl->enable);
+	/*
+	 * Use locked=0 here because this work is already synchronized
+	 * by flush_workqueue(vcp_logger_workqueue) in suspend/power-down paths.
+	 * The flush ensures this work completes before vcp_ready is cleared,
+	 * so there is no race condition with VCP reset or power transitions.
+	 */
+	vcp_A_log_enable_set(VCP_A_log_ctl->enable, 0);
+#endif  // CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT
 }
 
 /******************************************************************************
@@ -780,7 +947,7 @@ int vcp_logger_init(phys_addr_t start, phys_addr_t limit)
 	last_ofs += sizeof(*VCP_A_buf_info);
 	last_ofs = ROUNDUP(last_ofs, 4);
 	VCP_A_log_ctl->buff_ofs = last_ofs;
-	VCP_A_log_ctl->buff_size = DRAM_BUF_LEN;
+	VCP_A_log_ctl->buff_size = DRAM_LOG_BUF_LEN;
 
 	VCP_A_buf_info = (struct buffer_info_s *)
 		(((unsigned char *) VCP_A_log_ctl) + VCP_A_log_ctl->info_ofs);
@@ -797,13 +964,9 @@ int vcp_logger_init(phys_addr_t start, phys_addr_t limit)
 
 	/* init last log buffer*/
 	last_log_info.vcp_log_buf_maxlen = LAST_LOG_BUF_SIZE;
-	if (!vcp_A_last_log) {
-		/* Allocate one more byte for the NULL character. */
-		vcp_A_last_log = vmalloc(last_log_info.vcp_log_buf_maxlen + 1);
-	}
 
 	/* register logger ctrl IPI */
-	mtk_ipi_register(&vcp_ipidev, IPI_IN_LOGGER_CTRL,
+	mtk_ipi_register(&vcp_ipidev, IPI_IN_LOGGER_CTRL_0,
 			(void *)vcp_logger_ctrl_handler, NULL,
 			&msg_vcp_logger_ctrl);
 
@@ -818,21 +981,22 @@ error:
 
 void vcp_logger_uninit(void)
 {
-	char *tmp = vcp_A_last_log;
-
+	vcp_logger_wakeup_handler(0, NULL, NULL, 0);
 	vcp_A_logger_inited = 0;
+	mutex_lock(&vcp_logger_mutex);
+	if (vcp_A_last_log)
+		vfree(vcp_A_last_log);
 	vcp_A_last_log = NULL;
-	if (tmp)
-		vfree(tmp);
+	mutex_unlock(&vcp_logger_mutex);
 }
 
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT)
 const struct file_operations vcp_A_log_file_ops = {
 	.owner = THIS_MODULE,
 	.read = vcp_A_log_if_read,
 	.open = vcp_A_log_if_open,
 	.poll = vcp_A_log_if_poll,
 };
-
 
 /*
  * move vcp last log from sram to dram
@@ -851,7 +1015,6 @@ void vcp_crash_log_move_to_buf(enum vcp_core_id vcp_id)
 	char *dram_logger_limit = /* VCP log reserve limitation */
 		(char *)(vcp_get_reserve_mem_virt(VCP_A_LOGGER_MEM_ID)
 		+ vcp_get_reserve_mem_size(VCP_A_LOGGER_MEM_ID));
-	char *pre_vcp_logger_buf = NULL;
 	char *dram_logger_buf;       /* dram buffer */
 	int vcp_awake_flag;
 
@@ -859,6 +1022,7 @@ void vcp_crash_log_move_to_buf(enum vcp_core_id vcp_id)
 	unsigned char *vcp_logger_buf = (unsigned char *)(VCP_TCM +
 					last_log_info.vcp_log_buf_addr);
 
+	vcp_last_logger = NULL;
 	if (!vcp_A_logger_inited && vcp_id == VCP_A_ID) {
 		pr_notice("[VCP] %s(): logger has not been init\n", __func__);
 		return;
@@ -925,7 +1089,6 @@ void vcp_crash_log_move_to_buf(enum vcp_core_id vcp_id)
 		length = last_log_info.vcp_log_buf_maxlen;
 	}
 
-	pre_vcp_logger_buf = vcp_last_logger;
 	vcp_last_logger = vmalloc(length + strlen(crash_message) + 1);
 	if (log_start_idx > last_log_info.vcp_log_buf_maxlen) {
 		pr_debug("[VCP] %s: vcp_logger_buf +log_start_idx %x is over tcm_size %x\n",
@@ -936,8 +1099,7 @@ void vcp_crash_log_move_to_buf(enum vcp_core_id vcp_id)
 	/* read log from vcp buffer */
 	ret = 0;
 	if (vcp_last_logger) {
-		ret += snprintf(vcp_last_logger, strlen(crash_message),
-			crash_message);
+		ret += snprintf(vcp_last_logger, strlen(crash_message), "%s", crash_message);
 		ret--;
 		while ((log_start_idx != log_end_idx) &&
 			ret <= (length + strlen(crash_message))) {
@@ -959,10 +1121,10 @@ void vcp_crash_log_move_to_buf(enum vcp_core_id vcp_id)
 		/* get buffer w pos */
 		w_pos = VCP_A_buf_info->w_pos;
 
-		if (w_pos >= DRAM_BUF_LEN) {
-			pr_notice("[VCP] %s(): w_pos >= DRAM_BUF_LEN, w_pos=%u",
+		if (w_pos >= DRAM_LOG_BUF_LEN) {
+			pr_notice("[VCP] %s(): w_pos >= DRAM_LOG_BUF_LEN, w_pos=%u",
 				__func__, w_pos);
-			return;
+			goto exit;
 		}
 
 		/* copy to dram buffer */
@@ -970,9 +1132,10 @@ void vcp_crash_log_move_to_buf(enum vcp_core_id vcp_id)
 		    VCP_A_log_ctl->buff_ofs + w_pos;
 		/* check write address don't over logger reserve memory */
 		if (dram_logger_buf > dram_logger_limit) {
-			pr_debug("[VCP] %s: dram_logger_buf %x oversize reserve mem %x\n",
-			__func__, dram_logger_buf, dram_logger_limit);
-		goto exit;
+			pr_debug("[VCP] %s: dram_logger_buf %lx oversize reserve mem %lx\n",
+				__func__, (unsigned long)dram_logger_buf,
+				(unsigned long)dram_logger_limit);
+			goto exit;
 		}
 
 		/* memory copy from log buf */
@@ -982,7 +1145,7 @@ void vcp_crash_log_move_to_buf(enum vcp_core_id vcp_id)
 			pos++;
 			w_pos++;
 			dram_logger_buf++;
-			if (w_pos >= DRAM_BUF_LEN) {
+			if (w_pos >= DRAM_LOG_BUF_LEN) {
 				/* warp */
 				pr_notice("[VCP] %s: dram warp\n", __func__);
 				w_pos = 0;
@@ -1002,8 +1165,8 @@ exit:
 	}
 
 	mutex_unlock(&vcp_logger_mutex);
-	if (pre_vcp_logger_buf != NULL)
-		vfree(pre_vcp_logger_buf);
+	if (vcp_last_logger != NULL)
+		vfree(vcp_last_logger);
 }
 
 
@@ -1031,9 +1194,11 @@ void vcp_get_log(enum vcp_core_id vcp_id)
 char *vcp_pickup_log_for_aee(void)
 {
 	char *last_log;
-	int i;
+	int i, j;
 	char keyword1[] = "coredump";
 	char keyword2[] = "exception";
+	char *halt_message = "trigger halt from ap task: ";
+	unsigned int halt_len = 0;
 
 	if (vcp_A_last_log == NULL)
 		return NULL;
@@ -1057,6 +1222,18 @@ char *vcp_pickup_log_for_aee(void)
 		if (vcp_A_last_log[i-7] != keyword1[0])
 			continue;
 		last_log = &vcp_A_last_log[i-CMP_SAFT_RANGE];
+
+		if (halt_user) {
+			halt_len = strlen(halt_message) + strlen(halt_user);
+			if (halt_len < CMP_SAFT_RANGE) {
+				for (i = 0; i < strlen(halt_message); i++)
+					last_log[i] = halt_message[i];
+				j = i;
+				for (i = 0; i < strlen(halt_user); i++)
+					last_log[j + i] = halt_user[i];
+				last_log[j + i] = '\n';
+			}
+		}
 		return last_log;
 	}
 
@@ -1080,10 +1257,36 @@ char *vcp_pickup_log_for_aee(void)
 		if (vcp_A_last_log[i-8] != keyword2[0])
 			continue;
 		last_log = &vcp_A_last_log[i-CMP_SAFT_RANGE];
+
+		if (halt_user) {
+			halt_len = strlen(halt_message) + strlen(halt_user);
+			if (halt_len < CMP_SAFT_RANGE) {
+				for (i = 0; i < strlen(halt_message); i++)
+					last_log[i] = halt_message[i];
+				j = i;
+				for (i = 0; i < strlen(halt_user); i++)
+					last_log[j + i] = halt_user[i];
+				last_log[j + i] = '\n';
+			}
+		}
 		return last_log;
 	}
+
+	if (halt_user) {
+		halt_len = strlen(halt_message) + strlen(halt_user);
+		if (halt_len < CMP_SAFT_RANGE) {
+			for (i = 0; i < strlen(halt_message); i++)
+				last_log[i] = halt_message[i];
+			j = i;
+			for (i = 0; i < strlen(halt_user); i++)
+				last_log[j + i] = halt_user[i];
+			last_log[j + i] = '\n';
+		}
+	}
+
 	return last_log;
 }
+#endif  // CONFIG_MTK_TINYSYS_VCP_DEBUG_SUPPORT
 
 /*
  * set vcp_A_logger_inited

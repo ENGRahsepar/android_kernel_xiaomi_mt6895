@@ -12,6 +12,7 @@
 #include <drm/drm_panel.h>
 #include <drm/drm_device.h>
 #include <drm/drm_connector.h>
+#include <video/mipi_display.h>
 #include "mtk_drm_gateic.h"
 #include "../mediatek/mediatek_v2/mtk_log.h"
 #include "../mediatek/mediatek_v2/mtk_panel_ext.h"
@@ -20,8 +21,9 @@
 
 extern unsigned long long mtk_lcm_total_size;
 
-#define MTK_LCM_MODE_UNIT (4)
-#define MTK_LCM_DEBUG_DUMP (0)
+#define MTK_LCM_MODE_UNIT   (4)
+#define MTK_LCM_DEBUG_DUMP  (0)
+#define MTK_LCM_DATA_OFFSET (2)
 
 /* mtk_lcm_ops_table
  * used to store the lcm operation commands
@@ -31,13 +33,6 @@ extern unsigned long long mtk_lcm_total_size;
 struct mtk_lcm_ops_table {
 	struct list_head list;
 	unsigned int size;
-};
-
-struct mtk_lcm_msync_min_fps_switch {
-	struct list_head list;
-	unsigned int fps;
-	unsigned int count;
-	u8 *data;
 };
 
 struct mtk_lcm_params_dbi {
@@ -55,16 +50,18 @@ struct mtk_lcm_mode_dsi {
 	unsigned int height;
 	unsigned int fps;
 	unsigned int voltage;
+	unsigned int fake;
 	struct list_head list;
 /* params */
 	struct drm_display_mode mode;
 	struct mtk_panel_params ext_param;
-	struct list_head msync_min_fps_switch;
-	unsigned int msync_min_fps_count;
+	int msync_set_min_fps_list_length;
+	unsigned int *msync_set_min_fps_list;
+	struct mtk_lcm_ops_table msync_set_min_fps;
 /* ops */
+	struct mtk_lcm_ops_table msync_switch_mte;
 	struct mtk_lcm_ops_table fps_switch_bfoff;
 	struct mtk_lcm_ops_table fps_switch_afon;
-	struct mtk_lcm_ops_table msync_switch_mte;
 };
 
 struct mtk_lcm_params_dsi {
@@ -96,18 +93,34 @@ struct mtk_lcm_params {
 	struct mtk_lcm_params_dsi dsi_params;
 };
 
+/* mtk_lcm_buf_data
+ * used to MTK_LCM_CMD_TYPE_WRITE_BUFFER
+ * data: the write data buffer
+ * data_len: the data buffer length for write
+ * flag: write operation customization flag
+ */
+struct mtk_lcm_buf_data {
+	u8 *data;
+	size_t data_len;
+	u32 flag;
+};
+
 /* mtk_lcm_dcs_cmd_data
- * used to MTK_LCM_CMD_TYPE_WRITE_BUFFER, MTK_LCM_CMD_TYPE_READ_BUFFER
+ * used to MTK_LCM_CMD_TYPE_WRITE_CMD, MTK_LCM_CMD_TYPE_READ_BUFFER/CMD
  * cmd: the read/write command or address
  * data: the write data buffer, or returned read buffer
- * data_len: the data buffer length
+ * data_len: the data buffer length of tx
+ * rx_len: the data buffer length of rx
  * start_id: for read command the returned data will be saved at which index of out buffer
+ * flag: read/write operation customization flag
  */
 struct mtk_lcm_dcs_cmd_data {
 	u8 cmd;
-	u8 *data;
-	size_t data_len;
-	unsigned int start_id;
+	u8 *tx_data;
+	size_t tx_len;
+	size_t rx_len;
+	unsigned int rx_off;
+	u32 flag;
 };
 
 /* mtk_lcm_gpio_data
@@ -120,53 +133,46 @@ struct mtk_lcm_gpio_data {
 	u8 data;
 };
 
-/* mtk_lcm_cb_id_data
- * used to MTK_LCM_CB_TYPE_xx
- * id: the input parameter index
- * buffer_data: the ddic command data
- */
-struct mtk_lcm_cb_id_data {
-	unsigned int id_count;
-	u8 *id;
-	unsigned int data_count;
-	u8 *buffer_data;
-};
-
 /* mtk_lcm_buf_con_data
  * used to MTK_LCM_CMD_TYPE_WRITE_BUFFER_CONDITION
  * condition: the execution condition
  * name: the input data name
  * data: the ddic command data
  * data_len: the ddic command data count
+ * flag: write operation customization flag
  */
 struct mtk_lcm_buf_con_data {
 	u8 name;
 	u8 condition;
 	u8 *data;
 	size_t data_len;
+	u32 flag;
 };
 
 /* mtk_lcm_buf_runtime_data
  * used to MTK_LCM_CMD_TYPE_WRITE_BUFFER_RUNTIME_INPUT
  * id: the parameter index of runtime input
+ * id_len: the parameter count of runtime input
  * name: the input data name
  * data: the ddic command data
  * data_len: the ddic command data count
+ * flag: write operation customization flag
  */
 struct mtk_lcm_buf_runtime_data {
 	u8 name;
-	u8 id;
+	u8 *id;
+	size_t id_len;
 	u8 *data;
 	size_t data_len;
+	u32 flag;
 };
 
 /* the union of lcm operation data*/
 union mtk_lcm_ops_data_params {
-	u8 *buffer_data;
 	unsigned int util_data;
-	struct mtk_lcm_dcs_cmd_data cmd_data;
 	struct mtk_lcm_gpio_data gpio_data;
-	struct mtk_lcm_cb_id_data cb_id_data;
+	struct mtk_lcm_dcs_cmd_data cmd_data;
+	struct mtk_lcm_buf_data buf_data;
 	struct mtk_lcm_buf_con_data buf_con_data;
 	struct mtk_lcm_buf_runtime_data buf_runtime_data;
 	void *cust_data;
@@ -191,6 +197,7 @@ struct mtk_lcm_ops_data {
  * used to save the dbi operation list
  */
 struct mtk_lcm_ops_dbi {
+	unsigned int flag_len;
 	unsigned int dbi_private_data;
 };
 
@@ -198,6 +205,7 @@ struct mtk_lcm_ops_dbi {
  * used to save the dpi operation list
  */
 struct mtk_lcm_ops_dpi {
+	unsigned int flag_len;
 	unsigned int dpi_private_data;
 };
 
@@ -206,6 +214,7 @@ struct mtk_lcm_ops_dpi {
  * xx: the operation data list of xx function
  */
 struct mtk_lcm_ops_dsi {
+	unsigned int flag_len;
 	/* panel init & deinit */
 	struct mtk_lcm_ops_table prepare;
 	struct mtk_lcm_ops_table unprepare;
@@ -215,14 +224,21 @@ struct mtk_lcm_ops_dsi {
 	/* panel backlight update*/
 	unsigned int set_backlight_mask;
 	struct mtk_lcm_ops_table set_backlight_cmdq;
+	struct mtk_lcm_ops_table set_elvss_cmdq;
+	struct mtk_lcm_ops_table set_backlight_elvss_cmdq;
 
 	unsigned int set_aod_light_mask;
 	struct mtk_lcm_ops_table set_aod_light;
 
-	/* panel aod check*/
+	/* panel ata check*/
 	unsigned int ata_id_value_length;
 	u8 *ata_id_value_data;
 	struct mtk_lcm_ops_table ata_check;
+
+	/* panel aod mode check*/
+	unsigned int aod_mode_value_length;
+	u8 *aod_mode_value_data;
+	struct mtk_lcm_ops_table aod_mode_check;
 
 #ifdef MTK_PANEL_SUPPORT_COMPARE_ID
 	/* panel compare id check*/
@@ -244,9 +260,24 @@ struct mtk_lcm_ops_dsi {
 	struct mtk_lcm_ops_table hbm_set_cmdq;
 
 	/* msync set min fps support*/
-	struct mtk_lcm_ops_table msync_set_min_fps;
 	struct mtk_lcm_ops_table msync_default_mte;
-	struct mtk_lcm_ops_table msync_close_mte;
+	struct mtk_lcm_ops_table msync_request_mte;
+	struct mtk_lcm_ops_table default_msync_close_mte;
+
+	unsigned int read_panelid_len;
+	struct mtk_lcm_ops_table read_panelid;
+
+	unsigned int msync_switch_mte_mode_count;
+	u8 *msync_switch_mte_mode;
+	struct mtk_lcm_ops_table default_msync_switch_mte;
+
+	unsigned int fps_switch_afon_mode_count;
+	u8 *fps_switch_afon_mode;
+	struct mtk_lcm_ops_table default_fps_switch_afon;
+
+	unsigned int fps_switch_bfoff_mode_count;
+	u8 *fps_switch_bfoff_mode;
+	struct mtk_lcm_ops_table default_fps_switch_bfoff;
 
 #if MTK_LCM_DEBUG_DUMP
 	struct mtk_lcm_ops_table gpio_test;
@@ -273,88 +304,150 @@ struct mtk_lcm_ops_input_packet {
 };
 
 /* customization callback of private panel operation
+ * funcs:
+ *      the private drm panel funcs used to replace common drm funcs
+ * ext_funcs:
+ *      the private ext panel funcs used to replace common ext funcs
+ * cust_funcs:
+ *      the private panel funcs customized by customer
  * parse_params:
  *      used to save panel parameters parsed from dtsi
  * parse_ops:
  *      used to save panel operation cmd list parsed from dtsi
- * func:
+ * execute_ops:
  *      used to execute the customized operation cmd
- * dump:
- *      used to dump the customized settings in params (optional)
- * free:
- *      used to deallocate the memory buffer of panel parsing result
+ * dump_params:
+ *      used to dump the customized settings in customer params
+ * dump_ops:
+ *      used to dump the customized settings in customer ops
+ * free_params:
+ *      used to deallocate the memory buffer of customer params
+ * free_ops:
+ *      used to deallocate the memory buffer of customer ops
  */
 struct mtk_panel_cust {
-	atomic_t cust_enabled;
+	struct drm_panel_funcs funcs;
+	struct mtk_panel_funcs ext_funcs;
+	int (*cust_funcs)(struct drm_panel *panel,
+		int cmd, void *params, void *handle, void **output);
 	int (*parse_params)(struct device_node *np);
-	int (*parse_ops)(unsigned int func,
-		int type, u8 *data_in, size_t size_in,
-		void *cust_data);
-	int (*func)(struct mtk_lcm_ops_data *op,
+	int (*parse_ops_table)(struct device_node *np,
+		unsigned int flag_len);
+	int (*parse_ops)(struct mtk_lcm_ops_data *lcm_op,
+		u8 *dts, unsigned int flag_len);
+	int (*execute_ops)(struct mtk_lcm_ops_data *op,
 		struct mtk_lcm_ops_input_packet *input);
 	void (*dump_params)(void);
+	void (*dump_ops_table)(const char *owner, char func);
 	void (*dump_ops)(struct mtk_lcm_ops_data *op,
 		const char *owner, unsigned int id);
-	void (*free_ops)(unsigned int func);
 	void (*free_params)(unsigned int func);
+	void (*free_ops_table)(void);
+	void (*free_ops)(struct mtk_lcm_ops_data *op);
 };
 
 struct mtk_panel_resource {
 	unsigned int version;
 	struct mtk_lcm_params params;
 	struct mtk_lcm_ops ops;
-	struct mtk_panel_cust cust;
+	const struct mtk_panel_cust *cust;
 };
 
 int load_panel_resource_from_dts(struct device_node *lcm_np,
 		struct mtk_panel_resource *data);
 
+/* function: parse lcm operation table in dts settings
+ * input: np: the dts node
+ *        table: lcm operation list
+ *        func: lcm operation name
+ *        flag_len: the ddic flag length
+ *        panel_type: lcm type of DSI/DPI/DBI
+ *        cust: customized operation
+ *        phase: parsing phase of KERNEL/LK
+ * output: lcm operation count
+ */
 int parse_lcm_ops_func(struct device_node *np,
 		struct mtk_lcm_ops_table *table, char *func,
-		unsigned int panel_type,
-		struct mtk_panel_cust *cust, unsigned int phase);
+		unsigned int flag_len, unsigned int panel_type,
+		const struct mtk_panel_cust *cust, unsigned int phase);
+
+/* function: parse the common lcm operation table
+ *        shared by different conditions in dts settings,
+ *        u8/u32 is the data type of list array.
+ * input: np: the dts node
+ *        list: the condition list
+ *        list_len: the condition count
+ *        list_name: the condition list name
+ *        table: lcm operation list
+ *        func: lcm operation name
+ *        flag_len: the ddic flag length
+ *        panel_type: lcm type of DSI/DPI/DBI
+ *        cust: customized operation
+ *        phase: parsing phase of KERNEL/LK
+ * output: 0 for pass, else failed
+ */
+int parse_lcm_common_ops_func_u8(struct device_node *np,
+		u8 **list, unsigned int *list_len, char *list_name,
+		struct mtk_lcm_ops_table *table, char *func,
+		unsigned int flag_len, unsigned int panel_type,
+		const struct mtk_panel_cust *cust, unsigned int phase);
+
+int parse_lcm_common_ops_func_u32(struct device_node *np,
+		u32 **list, unsigned int *list_len, char *list_name,
+		struct mtk_lcm_ops_table *table, char *func,
+		unsigned int flag_len, unsigned int panel_type,
+		const struct mtk_panel_cust *cust, unsigned int phase);
 
 /* function: execute lcm operations
- * input: table: lcm operation list
+ * input: dev: the target dsi device
+ *        table: lcm operation list
  *        panel_resource: lcm parameters
- *        data: the private data buffer of lcm operation
- *        size: the private data buffer size of lcm operation
+ *        input: the runtime input data or read back data buffer
+ *        handler: the cmdq handler
+ *        handler_cb: you can customize the ddic callback function
+ *                 or just use the default callback function with NULL
  *        owner: the owner description
  * output: 0 for success, else of failed
  */
-int mtk_panel_execute_operation(void *dev,
+int mtk_panel_execute_operation(struct mipi_dsi_device *dev,
 		struct mtk_lcm_ops_table *table,
 		const struct mtk_panel_resource *panel_resource,
-		struct mtk_lcm_ops_input_packet *input, const char *owner);
+		struct mtk_lcm_ops_input_packet *input,
+		void *handle, mtk_dsi_ddic_handler_cb handler_cb,
+		unsigned int prop, const char *owner);
 
 /* function: execute lcm operations with callback
  * input: dsi: the dsi structure of callback function
  *        cb: callback function
  *        handle: cmdq handler
- *        input_data: the runtime input data buffer
- *        input_count: the runtime input data count
- *        owner: the owner description
  *        table: lcm operation list
+ *        input: the runtime input data package
+ *        master: the owner description
  * output: 0 for success, else of failed
  */
 int mtk_panel_execute_callback(void *dsi, dcs_write_gce cb,
-	void *handle, u8 *input_data, unsigned int input_count,
-	struct mtk_lcm_ops_table *table, const char *owner);
+	void *handle, struct mtk_lcm_ops_table *table,
+	struct mtk_lcm_ops_input_packet *input, const char *master);
 
 /* function: execute lcm operations with group callback
  * input: dsi: the dsi structure of callback function
  *        cb: callback function
  *        handle: cmdq handler
- *        input_data: the runtime input data buffer
- *        input_count: the runtime input data count
- *        owner: the owner description
  *        table: lcm operation list
+ *        input: the runtime input data package
+ *        master: the owner description
  * output: 0 for success, else of failed
  */
 int mtk_panel_execute_callback_group(void *dsi, dcs_grp_write_gce cb,
-	void *handle, u8 *input_data, unsigned int input_count,
-	struct mtk_lcm_ops_table *table, const char *owner);
+	void *handle, struct mtk_lcm_ops_table *table,
+	struct mtk_lcm_ops_input_packet *input, const char *master);
 
+/* function: parse lcm parameters
+ * input: np: dts node,
+ *        prop: parameter name
+ *        out: the output result
+ * output: output length, <0 for error
+ */
 void mtk_lcm_dts_read_u32(struct device_node *np, char *prop,
 		u32 *out);
 int mtk_lcm_dts_read_u32_array(struct device_node *np, char *prop,
@@ -363,6 +456,20 @@ void mtk_lcm_dts_read_u8(struct device_node *np, char *prop,
 		u8 *out);
 int mtk_lcm_dts_read_u8_array(struct device_node *np, char *prop,
 		u8 *out, int min_len, int max_len);
+int mtk_lcm_dts_read_u8_array_from_u32(struct device_node *np, char *prop,
+		u8 *out, int min_len, int max_len);
+
+/* function: runtime allocate buffer and
+ *           parse lcm parameters into the buffer
+ * input: np: dts node,
+ *        prop: parameter name
+ *        out: the output result
+ * output: output length, <0 for error
+ */
+int mtk_lcm_dts_read_u32_pointer(struct device_node *np, char *prop,
+	u32 **out);
+int mtk_lcm_dts_read_u8_pointer(struct device_node *np, char *prop,
+	u8 **out);
 
 /* function: parse lcm parameters
  * input: fdt: dts, nodeoffset: dts node,
@@ -385,46 +492,58 @@ int parse_lcm_params_dsi(struct device_node *np,
 int parse_lcm_ops_dbi(struct device_node *np,
 		struct mtk_lcm_ops_dbi *ops,
 		struct mtk_lcm_params_dbi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 int parse_lcm_ops_dpi(struct device_node *np,
 		struct mtk_lcm_ops_dpi *ops,
 		struct mtk_lcm_params_dpi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 int parse_lcm_ops_dsi(struct device_node *np,
 		struct mtk_lcm_ops_dsi *ops,
 		struct mtk_lcm_params_dsi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 
-void free_lcm_params_dbi(struct mtk_lcm_params_dbi *params);
-void free_lcm_params_dpi(struct mtk_lcm_params_dpi *params);
-void free_lcm_params_dsi(struct mtk_lcm_params_dsi *params);
-void free_lcm_ops_dbi(struct mtk_lcm_ops_dbi *ops);
-void free_lcm_ops_dpi(struct mtk_lcm_ops_dpi *ops);
-void free_lcm_ops_dsi(struct mtk_lcm_ops_dsi *ops);
+void free_lcm_params_dbi(struct mtk_lcm_params_dbi *params,
+	const struct mtk_panel_cust *cust);
+void free_lcm_params_dpi(struct mtk_lcm_params_dpi *params,
+	const struct mtk_panel_cust *cust);
+void free_lcm_params_dsi(struct mtk_lcm_params_dsi *params,
+	const struct mtk_panel_cust *cust);
+void free_lcm_ops_dbi(struct mtk_lcm_ops_dbi *ops,
+	const struct mtk_panel_cust *cust);
+void free_lcm_ops_dpi(struct mtk_lcm_ops_dpi *ops,
+	const struct mtk_panel_cust *cust);
+void free_lcm_ops_dsi(struct mtk_lcm_ops_dsi *ops,
+	const struct mtk_panel_cust *cust);
 
-/* function: dump dts settings of lcm driver*/
-void dump_lcm_ops_func(struct mtk_lcm_ops_table *table,
-		struct mtk_panel_cust *cust,
+void mtk_lcm_dump_u8_array(u8 *buf, unsigned int size, const char *name);
+void mtk_lcm_dump_u32_array(u32 *buf, unsigned int size, const char *name);
+
+/* function: dump ops data*/
+int dump_lcm_ops_func(struct mtk_lcm_ops_data *lcm_op,
+		const struct mtk_panel_cust *cust, unsigned int id, const char *owner);
+
+/* function: dump ops table*/
+void dump_lcm_ops_table(struct mtk_lcm_ops_table *table,
+		const struct mtk_panel_cust *cust,
 		const char *owner);
 void dump_lcm_dsi_fps_settings(struct mtk_lcm_mode_dsi *mode);
 void dump_lcm_params_basic(struct mtk_lcm_params *params);
 void dump_lcm_params_dsi(struct mtk_lcm_params_dsi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 void dump_lcm_ops_dsi(struct mtk_lcm_ops_dsi *ops,
 		struct mtk_lcm_params_dsi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 void dump_lcm_params_dbi(struct mtk_lcm_params_dbi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 void dump_lcm_ops_dbi(struct mtk_lcm_ops_dbi *ops,
 		struct mtk_lcm_params_dbi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 void dump_lcm_params_dpi(struct mtk_lcm_params_dpi *params,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
 void dump_lcm_ops_dpi(struct mtk_lcm_ops_dpi *ops,
 		struct mtk_lcm_params_dpi *params,
-		struct mtk_panel_cust *cust);
-void mtk_lcm_dump_all(char func, struct mtk_panel_resource *resource,
-		struct mtk_panel_cust *cust);
+		const struct mtk_panel_cust *cust);
+void mtk_lcm_dump_all(char func, struct mtk_panel_resource *resource);
 
 /* function: dsi ddic write
  * input: data: the data buffer
@@ -448,7 +567,8 @@ int mtk_panel_dsi_dcs_read_buffer(struct mipi_dsi_device *dsi,
 /* function: free lcm operation data
  * input: operation cmd list, and size
  */
-void free_lcm_ops_table(struct mtk_lcm_ops_table *table);
+void free_lcm_ops_table(struct mtk_lcm_ops_table *table,
+	const struct mtk_panel_cust *cust);
 void free_lcm_resource(char func, struct mtk_panel_resource *data);
 
 /* function: create an input package
@@ -475,4 +595,9 @@ int mtk_lcm_create_input(struct mtk_lcm_ops_input *input,
  * input: the input package address and data length
  */
 void mtk_lcm_destroy_input(struct mtk_lcm_ops_input *input);
+
+/* function: destroy a ddic cmd packet
+ * input: the ddic packet address
+ */
+void mtk_lcm_destroy_ddic_packet(struct mtk_lcm_dsi_cmd_packet *packet);
 #endif

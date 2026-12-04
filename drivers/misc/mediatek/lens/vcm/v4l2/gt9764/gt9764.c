@@ -36,10 +36,6 @@
  */
 #define GT9764_MOVE_STEPS			100
 #define GT9764_MOVE_DELAY_US			5000
-#if defined(PEARL_CAM)
-#define GT9764_POWERMOVE_STEPS		50
-static unsigned long g_u4setinitpos;
-#endif
 
 /* gt9764 device structure */
 struct gt9764_device {
@@ -93,6 +89,7 @@ static int gt9764_release(struct gt9764_device *gt9764)
 
 	for (i = 0; i < nStep_count; ++i) {
 		val += (diff_dac < 0 ? (GT9764_MOVE_STEPS*(-1)) : GT9764_MOVE_STEPS);
+
 		ret = gt9764_set_position(gt9764, val);
 		if (ret) {
 			LOG_INF("%s I2C failure: %d",
@@ -139,7 +136,7 @@ static int gt9764_power_off(struct gt9764_device *gt9764)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = gt9764_release(gt9764);
 	if (ret)
@@ -157,6 +154,8 @@ static int gt9764_power_off(struct gt9764_device *gt9764)
 		ret = pinctrl_select_state(gt9764->vcamaf_pinctrl,
 					gt9764->vcamaf_off);
 
+	LOG_INF("-\n");
+
 	return ret;
 }
 
@@ -164,7 +163,7 @@ static int gt9764_power_on(struct gt9764_device *gt9764)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = regulator_enable(gt9764->vin);
 	if (ret < 0)
@@ -191,6 +190,8 @@ static int gt9764_power_on(struct gt9764_device *gt9764)
 	if (ret < 0)
 		goto fail;
 
+	LOG_INF("-\n");
+
 	return 0;
 
 fail:
@@ -206,47 +207,6 @@ fail:
 
 static int gt9764_set_ctrl(struct v4l2_ctrl *ctrl)
 {
-#if defined(PEARL_CAM)
-	int ret, val,last_val;
-	int diff_dac= 0;
-	int nStep_count = 0;
-
-	struct gt9764_device *gt9764 = to_gt9764_vcm(ctrl);
-	diff_dac = GT9764_ORIGIN_FOCUS_POS - gt9764->focus->val;
-	nStep_count = (diff_dac < 0 ? (diff_dac*(-1)) : diff_dac) /GT9764_POWERMOVE_STEPS;
-	last_val = gt9764->focus->val;
-	if (g_u4setinitpos > 0 ){
-		LOG_INF("current diff_dac:%d,nStep_count:%d,val:%d,last_val:%d,g_u4setinitpos:%d",diff_dac,nStep_count,val,last_val,g_u4setinitpos);
-		for (int i = 0; i < nStep_count; ++i) {
-			val = GT9764_ORIGIN_FOCUS_POS + (i+1)*(diff_dac < 0 ? GT9764_POWERMOVE_STEPS :(GT9764_POWERMOVE_STEPS*(-1)));
-			ret = gt9764_set_position(gt9764, val);
-			if (ret) {
-				LOG_INF("%s I2C failure: %d",
-					__func__, ret);
-				return ret;
-			}
-			mdelay(5);
-		}
-		usleep_range(GT9764_MOVE_DELAY_US,
-					GT9764_MOVE_DELAY_US + 1000);
-		// move to last pos
-		ret = gt9764_set_position(gt9764, last_val);
-		if (ret) {
-			LOG_INF("%s I2C failure: %d",
-				__func__, ret);
-			return ret;
-		}
-		g_u4setinitpos--;
-	}else
-	{
-		ret = gt9764_set_position(gt9764, ctrl->val);
-		if (ret) {
-				LOG_INF("%s I2C failure: %d",
-					__func__, ret);
-				return ret;
-			}
-	}
-#else
 	int ret = 0;
 	struct gt9764_device *gt9764 = to_gt9764_vcm(ctrl);
 
@@ -259,7 +219,6 @@ static int gt9764_set_ctrl(struct v4l2_ctrl *ctrl)
 			return ret;
 		}
 	}
-#endif
 	return 0;
 }
 
@@ -271,11 +230,6 @@ static int gt9764_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	int ret;
 	struct gt9764_device *gt9764 = sd_to_gt9764_vcm(sd);
-#if defined(PEARL_CAM)
-	g_u4setinitpos = 2;
-#endif
-
-	LOG_INF("%s\n", __func__);
 
 	ret = gt9764_power_on(gt9764);
 	if (ret < 0) {
@@ -289,8 +243,6 @@ static int gt9764_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 static int gt9764_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct gt9764_device *gt9764 = sd_to_gt9764_vcm(sd);
-
-	LOG_INF("%s\n", __func__);
 
 	gt9764_power_off(gt9764);
 
@@ -337,7 +289,7 @@ static int gt9764_probe(struct i2c_client *client)
 	struct gt9764_device *gt9764;
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	gt9764 = devm_kzalloc(dev, sizeof(*gt9764), GFP_KERNEL);
 	if (!gt9764)
@@ -352,7 +304,6 @@ static int gt9764_probe(struct i2c_client *client)
 	}
 
 	gt9764->vdd = devm_regulator_get(dev, "vdd");
-
 	if (IS_ERR(gt9764->vdd)) {
 		ret = PTR_ERR(gt9764->vdd);
 		if (ret != -EPROBE_DEFER)
@@ -405,6 +356,8 @@ static int gt9764_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto err_cleanup;
 
+	LOG_INF("-\n");
+
 	return 0;
 
 err_cleanup:
@@ -412,16 +365,16 @@ err_cleanup:
 	return ret;
 }
 
-static int gt9764_remove(struct i2c_client *client)
+static void gt9764_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct gt9764_device *gt9764 = sd_to_gt9764_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	gt9764_subdev_cleanup(gt9764);
 
-	return 0;
+	LOG_INF("-\n");
 }
 
 static const struct i2c_device_id gt9764_id_table[] = {
@@ -441,7 +394,7 @@ static struct i2c_driver gt9764_i2c_driver = {
 		.name = GT9764_NAME,
 		.of_match_table = gt9764_of_table,
 	},
-	.probe_new  = gt9764_probe,
+	.probe  = gt9764_probe,
 	.remove = gt9764_remove,
 	.id_table = gt9764_id_table,
 };

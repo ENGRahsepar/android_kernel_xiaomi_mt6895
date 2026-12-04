@@ -39,6 +39,7 @@
 #define MODE_2_FPS (90)
 #define MODE_3_FPS (120)
 #define MTE_OFF (0xFFFF)
+static int current_fps = 120;
 
 struct lcm {
 	struct device *dev;
@@ -1381,7 +1382,7 @@ static int lcm_enable(struct drm_panel *panel)
 #define VSA (8)
 #define VBP (8)
 #define VACT (3216)
-#define PLL_CLOCK (686)
+#define PLL_CLOCK (834)
 
 #define HACT_FHD (1080)
 #define VACT_FHD (2412)
@@ -1534,6 +1535,11 @@ static struct mtk_panel_params ext_params = {
 		.count = 1,
 		.para_list[0] = 0x9c,
 	},
+
+	.dyn = {
+		.switch_en = 1,
+		.data_rate = (PLL_CLOCK + 1) * 2,
+	},
 	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
 	.dsc_params = {
 		.enable = 1,
@@ -1619,6 +1625,11 @@ static struct mtk_panel_params ext_params_wqhd = {
 		.count = 1,
 		.para_list[0] = 0x9c,
 	},
+
+	.dyn = {
+		.switch_en = 1,
+		.data_rate = (PLL_CLOCK + 1) * 2,
+	},
 	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
 	.dsc_params = {
 		.enable = 1,
@@ -1703,6 +1714,10 @@ static struct mtk_panel_params ext_params_fhd_120 = {
 		.para_list[0] = 0x9c,
 	},
 
+	.dyn = {
+		.switch_en = 1,
+		.data_rate = (PLL_CLOCK_FHD + 1) * 2,
+	},
 	.dyn_fps = {
 		.switch_en = 1,
 		.vact_timing_fps = 120,
@@ -1756,6 +1771,10 @@ static struct mtk_panel_params ext_params_fhd_60 = {
 		.para_list[0] = 0x9c,
 	},
 
+	.dyn = {
+		.switch_en = 1,
+		.data_rate = (PLL_CLOCK_FHD + 1) * 2,
+	},
 	.dyn_fps = {
 		.switch_en = 1,
 		.vact_timing_fps = 60,
@@ -1826,12 +1845,27 @@ int convert_mode_id_to_pmode_id(struct drm_panel *panel,
 	return -1;
 }
 
+struct drm_display_mode *get_mode_by_id(struct drm_connector *connector,
+	unsigned int mode)
+{
+	struct drm_display_mode *m;
+	unsigned int i = 0;
+
+	list_for_each_entry(m, &connector->modes, head) {
+		if (i == mode)
+			return m;
+		i++;
+	}
+	return NULL;
+}
+
 static int mtk_panel_ext_param_set(struct drm_panel *panel,
 			struct drm_connector *connector, unsigned int mode)
 {
 	struct mtk_panel_ext *ext = find_panel_ext(panel);
 	int ret = 0;
 	int pmode_id = convert_mode_id_to_pmode_id(panel, connector, mode);
+	struct drm_display_mode *m = get_mode_by_id(connector, mode);
 
 	DDPMSG("%s mode:%d, pmode_id:%d\n", __func__, mode, pmode_id);
 
@@ -1857,6 +1891,9 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 	default:
 		ret = 1;
 	}
+
+	if (!ret)
+		current_fps = drm_mode_vrefresh(m);
 
 	return ret;
 }
@@ -3039,27 +3076,56 @@ static int msync_te_level_switch(void *dsi, dcs_write_gce cb,
 }
 
 static int msync_te_level_switch_grp(void *dsi, dcs_grp_write_gce cb,
-		void *handle, unsigned int fps_level)
+		void *handle, struct drm_panel *panel, unsigned int fps_level)
 {
 	int ret = 0;
+	struct mtk_panel_ext *ext = find_panel_ext(panel);
 
 	DDPMSG("%s:%d fps_level:%d\n", __func__, __LINE__, fps_level);
 	if (fps_level <= MODE_0_FPS) { /*switch to 60 */
 		DDPMSG("%s:%d switch to 60fps\n", __func__, __LINE__);
 		cb(dsi, handle, msync_level_60, ARRAY_SIZE(msync_level_60));
+		ext->params->pll_clk = ext_params.pll_clk;
+		ext->params->data_rate = ext_params.data_rate;
 
 	} else if (fps_level <= MODE_1_FPS) { /*switch to 72 */
 		DDPMSG("%s:%d switch to 72fps\n", __func__, __LINE__);
 		cb(dsi, handle, msync_level_72, ARRAY_SIZE(msync_level_72));
+		ext->params->pll_clk = ext_params_wqhd.pll_clk;
+		ext->params->data_rate = ext_params_wqhd.data_rate;
 
 	} else if (fps_level <= MODE_2_FPS) { /*switch to 90 */
 		DDPMSG("%s:%d switch to 90fps\n", __func__, __LINE__);
 		cb(dsi, handle, msync_level_90, ARRAY_SIZE(msync_level_90));
+		ext->params->pll_clk = ext_params_wqhd.pll_clk;
+		ext->params->data_rate = ext_params_wqhd.data_rate;
+
 	} else if (fps_level <= MODE_3_FPS) { /*switch to 120 */
 		DDPMSG("%s:%d switch to 120fps\n", __func__, __LINE__);
 		cb(dsi, handle, msync_level_120, ARRAY_SIZE(msync_level_120));
+		ext->params->pll_clk = ext_params_wqhd.pll_clk;
+		ext->params->data_rate = ext_params_wqhd.data_rate;
+
 	} else if (fps_level == MTE_OFF) { /*close multi te */
 		DDPMSG("%s:%d Close MTE done\n", __func__, __LINE__);
+
+		if (current_fps == MODE_0_FPS) {
+			ext->params->pll_clk = ext_params.pll_clk;
+			ext->params->data_rate = ext_params.data_rate;
+
+		} else if (current_fps ==  MODE_1_FPS) {
+			ext->params->pll_clk = ext_params_wqhd.pll_clk;
+			ext->params->data_rate = ext_params_wqhd.data_rate;
+
+		} else if (current_fps == MODE_2_FPS) {
+			ext->params->pll_clk = ext_params_wqhd.pll_clk;
+			ext->params->data_rate = ext_params_wqhd.data_rate;
+
+		} else {
+			ext->params->pll_clk = ext_params_wqhd.pll_clk;
+			ext->params->data_rate = ext_params_wqhd.data_rate;
+		}
+
 		/*cb(dsi, handle, msync_close_mte, ARRAY_SIZE(msync_close_mte));*/
 		/*cb(dsi, handle, msync_default, ARRAY_SIZE(msync_default));*/
 	} else
@@ -3508,7 +3574,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	ctx->dev = dev;
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 			 | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
@@ -3558,7 +3624,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -3572,7 +3638,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id lcm_of_match[] = {
@@ -3597,3 +3662,4 @@ module_mipi_dsi_driver(lcm_driver);
 MODULE_AUTHOR("MEDIATEK");
 MODULE_DESCRIPTION("Samsung ANA6705 AMOLED CMD LCD Panel Driver");
 MODULE_LICENSE("GPL v2");
+

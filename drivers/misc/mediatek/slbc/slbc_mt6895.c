@@ -16,28 +16,27 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
-
-#include <slbc.h>
-#include <slbc_ops.h>
-#include <slbc_ipi.h>
-#include <mtk_slbc_sram.h>
-
-/* #define CREATE_TRACE_POINTS */
-/* #include <slbc_events.h> */
-#define trace_slbc_api(f, id)
-#define trace_slbc_data(f, data)
-
 #include <linux/kthread.h>
 #include <linux/pm_qos.h>
 #include <linux/cpuidle.h>
 
+#include "mtk_slbc_sram.h"
+#include "slbc.h"
+#include "slbc_ops.h"
+#include "slbc_ipi.h"
+
+#if IS_ENABLED(CONFIG_MTK_L3C_PART)
+#include "l3c_part.h"
+#endif /* CONFIG_MTK_L3C_PART */
+
+/* #define CREATE_TRACE_POINTS */
+/* #include "slbc_events.h" */
+#define trace_slbc_api(f, id)
+#define trace_slbc_data(f, data)
+
 static struct pm_qos_request slbc_qos_request;
 
 #define SLBC_WAY_SIZE			0x80000
-
-#if IS_ENABLED(CONFIG_MTK_L3C_PART)
-#include <l3c_part.h>
-#endif /* CONFIG_MTK_L3C_PART */
 
 /* #define SLBC_TRACE */
 #define ENABLE_SLBC
@@ -48,7 +47,7 @@ static int slb_disable;
 static int slc_disable;
 static int slbc_sram_enable;
 static u32 slbc_force;
-static u32 buffer_ref;
+static int buffer_ref;
 static u32 acp_ref;
 static u32 slbc_ref;
 static u32 slbc_sta;
@@ -70,8 +69,8 @@ static int slbc_mic_num = 3;
 static int slbc_inner = 5;
 static int slbc_outer = 5;
 
-static int req_val_count;
-static int rel_val_count;
+static u64 req_val_count;
+static u64 rel_val_count;
 static u64 req_val_min;
 static u64 req_val_max;
 static u64 req_val_total;
@@ -83,6 +82,7 @@ static struct slbc_data test_d;
 
 static LIST_HEAD(slbc_ops_list);
 static DEFINE_MUTEX(slbc_ops_lock);
+static DEFINE_MUTEX(slbc_sram_lock);
 
 /* 1 in bit is from request done to relase done */
 static unsigned long slbc_uid_used;
@@ -105,34 +105,40 @@ static struct slbc_config p_config[] = {
 
 u32 slbc_sram_read(u32 offset)
 {
-	if (!slbc_enable)
-		return 0;
+	u32 ret = 0;
 
 	if (!slbc_sram_enable)
 		return 0;
 
-	if (!slbc->sram_vaddr || offset >= slbc->regsize)
+	if (!slbc || !slbc->sram_vaddr || slbc->regsize < sizeof(u32) ||
+	    !IS_ALIGNED(offset, sizeof(u32)) ||
+	    offset > slbc->regsize - sizeof(u32))
 		return 0;
 
 	/* pr_info("#@# %s(%d) regs 0x%x 0%x\n", __func__, __LINE__, slbc->regs, offset); */
 
-	return readl(slbc->sram_vaddr + offset);
+	mutex_lock(&slbc_sram_lock);
+	ret = readl(slbc->sram_vaddr + offset);
+	mutex_unlock(&slbc_sram_lock);
+
+	return ret;
 }
 
 void slbc_sram_write(u32 offset, u32 val)
 {
-	if (!slbc_enable)
-		return;
-
 	if (!slbc_sram_enable)
 		return;
 
-	if (!slbc->sram_vaddr || offset >= slbc->regsize)
+	if (!slbc || !slbc->sram_vaddr || slbc->regsize < sizeof(u32) ||
+	    !IS_ALIGNED(offset, sizeof(u32)) ||
+	    offset > slbc->regsize - sizeof(u32))
 		return;
 
 	/* pr_info("#@# %s(%d) regs 0x%x 0%x\n", __func__, __LINE__, slbc->regs, offset); */
 
+	mutex_lock(&slbc_sram_lock);
 	writel(val, slbc->sram_vaddr + offset);
+	mutex_unlock(&slbc_sram_lock);
 }
 
 void slbc_sram_init(struct mtk_slbc *slbc)
@@ -147,6 +153,13 @@ void slbc_sram_init(struct mtk_slbc *slbc)
 
 	for (i = 0; i < slbc->regsize; i += 4)
 		writel(0x0, slbc->sram_vaddr + i);
+}
+
+static int slbc_test_bit(unsigned long nr , unsigned long *_addr)
+{
+	unsigned long addr[1] = {*_addr};
+
+	return test_bit(nr, addr);
 }
 
 static void slbc_set_sram_data(struct slbc_data *d)
@@ -189,6 +202,17 @@ static int slbc_get_sid_by_uid(enum slbc_uid uid)
 	return SID_NOT_FOUND;
 }
 
+static u32 slbc_read_debug_sram(int sid)
+{
+	if (sid < 0 || sid >= ARRAY_SIZE(p_config) || sid >= 16)
+		return SID_NOT_FOUND;
+
+	if (sid < 8)
+		return slbc_sram_read(SLBC_DEBUG_0 + sid * 4);
+	else
+		return slbc_sram_read(SLBC_DEBUG_8 + (sid - 8) * 4);
+}
+
 void slbc_force_cmd(unsigned int force)
 {
 	if ((force & 0xffff) < FR_MAX) {
@@ -213,18 +237,16 @@ static int slbc_request_buffer(struct slbc_data *d)
 	int ret = 0;
 	int uid = d->uid;
 	int sid;
-	struct slbc_config *config;
 
 	/* slbc_debug_log("%s: TP_BUFFER\n", __func__); */
 
-	if (uid <= UID_ZERO || uid > UID_MAX)
+	if (uid <= UID_ZERO || uid >= UID_MAX)
 		d->config = NULL;
 	else {
 		sid = slbc_get_sid_by_uid((enum slbc_uid)uid);
 		if (sid != SID_NOT_FOUND) {
 			d->sid = sid;
 			d->config = &p_config[sid];
-			config = (struct slbc_config *)d->config;
 		}
 	}
 
@@ -291,21 +313,36 @@ static int slbc_request_acp(void *ptr)
 int slbc_request(struct slbc_data *d)
 {
 	int ret = 0;
+	int sid;
 	u64 begin, val;
+
+	if (!d || d->uid <= UID_ZERO || d->uid >= UID_MAX ||
+	    d->type < TP_BUFFER || d->type > TP_ACP)
+		return -EINVAL;
+	if (!slbc_enable)
+		return -ENODEV;
+	if (d->type == TP_BUFFER &&
+	    slbc_get_sid_by_uid(d->uid) == SID_NOT_FOUND)
+		return -EID_WRONG;
+#if !IS_ENABLED(CONFIG_MTK_L3C_PART)
+	if (d->type == TP_ACP)
+		return -EOPNOTSUPP;
+#endif
 
 	begin = ktime_get_ns();
 
 	if ((d->type) == TP_BUFFER) {
 		ret = slbc_request_buffer(d);
-		d->size = SLBC_WAY_SIZE * popcount(d->slot_used);
+
+		sid = slbc_get_sid_by_uid((enum slbc_uid)d->uid);
+		if (sid != SID_NOT_FOUND)
+			d->slot_used = p_config[sid].res_slot;
+
 		if (!d->paddr)
 			ret = -1;
-	}
-
-	if ((d->type) == TP_CACHE)
+	} else if ((d->type) == TP_CACHE)
 		ret = slbc_request_cache(d);
-
-	if ((d->type) == TP_ACP)
+	else if ((d->type) == TP_ACP)
 		ret = slbc_request_acp(d);
 
 	pr_info("#@# %s(%d) uid 0x%x ret %d d->ret %d pa 0x%lx size 0x%lx\n",
@@ -409,17 +446,27 @@ int slbc_release(struct slbc_data *d)
 	int ret = 0;
 	u64 begin, val;
 
+	if (!d || d->uid <= UID_ZERO || d->uid >= UID_MAX ||
+	    d->type < TP_BUFFER || d->type > TP_ACP)
+		return -EINVAL;
+	if (!slbc_enable)
+		return -ENODEV;
+	if (d->type == TP_BUFFER &&
+	    slbc_get_sid_by_uid(d->uid) == SID_NOT_FOUND)
+		return -EID_WRONG;
+#if !IS_ENABLED(CONFIG_MTK_L3C_PART)
+	if (d->type == TP_ACP)
+		return -EOPNOTSUPP;
+#endif
+
 	begin = ktime_get_ns();
 
 	if ((d->type) == TP_BUFFER) {
 		ret = slbc_release_buffer(d);
 		d->size = 0;
-	}
-
-	if ((d->type) == TP_CACHE)
+	} else if ((d->type) == TP_CACHE)
 		ret = slbc_release_cache(d);
-
-	if ((d->type) == TP_ACP)
+	else if ((d->type) == TP_ACP)
 		ret = slbc_release_acp(d);
 
 	pr_info("#@# %s(%d) uid 0x%x ret %d d->ret %d pa 0x%lx size 0x%lx\n",
@@ -565,9 +612,14 @@ void slbc_update_mm_bw(unsigned int bw)
 void slbc_update_mic_num(unsigned int num)
 {
 	int i;
+	int sid;
 
 	slbc_mic_num = num;
 	slbc_mic_num_cmd(num);
+
+	sid = slbc_get_sid_by_uid(UID_HIFI3);
+	if (sid != SID_NOT_FOUND)
+		uid_ref[UID_HIFI3] = slbc_read_debug_sram(sid);
 
 	if (!uid_ref[UID_HIFI3]) {
 		for (i = 0; i < ARRAY_SIZE(p_config); i++) {
@@ -599,7 +651,7 @@ static void slbc_dump_data(struct seq_file *m, struct slbc_data *d)
 
 	seq_printf(m, "ID %s\t", slbc_uid_str[uid]);
 
-	if (test_bit(uid, &slbc_uid_used))
+	if (slbc_test_bit(uid, &slbc_uid_used))
 		seq_puts(m, " activate\n");
 	else
 		seq_puts(m, " deactivate\n");
@@ -652,11 +704,11 @@ static int dbg_slbc_proc_show(struct seq_file *m, void *v)
 	}
 #endif /* CONFIG_MTK_SLBC_IPI */
 
+	seq_puts(m, "slbc_transport: SLBC_CTRL\n");
 	seq_printf(m, "slbc_enable %x\n", slbc_enable);
 	seq_printf(m, "slb_disable %x\n", slb_disable);
 	seq_printf(m, "slc_disable %x\n", slc_disable);
 	seq_printf(m, "slbc_sram_enable %x\n", slbc_sram_enable);
-	seq_printf(m, "slbc_scmi_enable %x\n", slbc_get_scmi_enable());
 	seq_printf(m, "slbc_uid_used 0x%lx\n", slbc_uid_used);
 	seq_printf(m, "slbc_sid_mask 0x%lx\n", slbc_sid_mask);
 	seq_printf(m, "slbc_sid_req_q 0x%lx\n", slbc_sid_req_q);
@@ -700,10 +752,10 @@ static int dbg_slbc_proc_show(struct seq_file *m, void *v)
 	mutex_unlock(&slbc_ops_lock);
 
 	if (req_val_count) {
-		seq_printf(m, "stat req count:%ld min:%lld avg:%lld max:%lld\n",
+		seq_printf(m, "stat req count:%lld min:%lld avg:%lld max:%lld\n",
 				req_val_count, req_val_min,
 				req_val_total / req_val_count, req_val_max);
-		seq_printf(m, "stat rel count:%ld min:%lld avg:%lld max:%lld\n",
+		seq_printf(m, "stat rel count:%lld min:%lld avg:%lld max:%lld\n",
 				rel_val_count, rel_val_min,
 				rel_val_total / rel_val_count, rel_val_max);
 	}
@@ -753,21 +805,21 @@ static ssize_t dbg_slbc_proc_write(struct file *file,
 				struct slbc_data *d = ops->data;
 				unsigned int uid = d->uid;
 
-				if (test_bit(uid, &slbc_uid_used))
+				if (slbc_test_bit(uid, &slbc_uid_used))
 					ops->deactivate(d);
 			}
 			mutex_unlock(&slbc_ops_lock);
 		}
 	} else if (!strcmp(cmd, "slb_disable")) {
-		pr_info("slb disable %d\n", val_1);
+		pr_info("slb disable %ld\n", val_1);
 		slb_disable = val_1;
 		slbc_sspm_slb_disable((int)!!val_1);
 	} else if (!strcmp(cmd, "slc_disable")) {
-		pr_info("slc disable %d\n", val_1);
+		pr_info("slc disable %ld\n", val_1);
 		slc_disable = val_1;
 		slbc_sspm_slc_disable((int)!!val_1);
 	} else if (!strcmp(cmd, "slbc_scmi_enable")) {
-		pr_info("slbc scmi enable %d\n", val_1);
+		pr_info("slbc scmi enable %ld\n", val_1);
 		slbc_sspm_enable((int)!!val_1);
 	} else if (!strcmp(cmd, "slbc_uid_used")) {
 		slbc_uid_used = val_1;
@@ -821,7 +873,7 @@ static ssize_t dbg_slbc_proc_write(struct file *file,
 		print_hex_dump(KERN_INFO, "SLBC: ", DUMP_PREFIX_OFFSET,
 				16, 4, slbc->sram_vaddr, slbc->regsize, 1);
 	} else {
-		pr_info("#@# %s(%d) wrong cmd %s val %d\n",
+		pr_info("#@# %s(%d) wrong cmd %s val %ld\n",
 				__func__, __LINE__, cmd, val_1);
 	}
 
@@ -936,11 +988,16 @@ static int slbc_probe(struct platform_device *pdev)
 			slbc_enable);
 #endif /* ENABLE_SLBC */
 
+	if (!node)
+		return -ENODEV;
 	ret = of_property_read_u32_array(node, "reg", reg, 4);
+	of_node_put(node);
+	if (!ret && (reg[0] || reg[2] || reg[3] != 0x100))
+		ret = -EINVAL;
 	if (ret < 0) {
 		slbc_sram_enable = 0;
-
-		pr_info("slbc of_property_read_u32_array ERR : %d\n", ret);
+		slbc_enable = 0;
+		return ret;
 	} else {
 
 		slbc->regs = (void *)(long)reg[1];
@@ -948,10 +1005,11 @@ static int slbc_probe(struct platform_device *pdev)
 		slbc->sram_vaddr = (void __iomem *) devm_memremap(dev,
 				(resource_size_t)reg[1], slbc->regsize,
 				MEMREMAP_WT);
-		if (IS_ERR(slbc->sram_vaddr)) {
+		if (IS_ERR_OR_NULL(slbc->sram_vaddr)) {
 			slbc_sram_enable = 0;
 
-			dev_notice(dev, "slbc could not ioremap resource for memory\n");
+			slbc_enable = 0;
+			return -ENOMEM;
 		} else {
 			slbc_sram_enable = 1;
 
@@ -975,8 +1033,9 @@ static int slbc_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	if (drv)
-		slbc->slbc_qos_latency = drv->states[2].exit_latency - 10;
+	if (drv && drv->state_count > 2)
+		slbc->slbc_qos_latency =
+			max_t(unsigned int, drv->states[2].exit_latency, 10) - 10;
 	else
 		slbc->slbc_qos_latency = 300;
 	pr_info("slbc_qos_latency %dus\n", slbc->slbc_qos_latency);
@@ -984,24 +1043,27 @@ static int slbc_probe(struct platform_device *pdev)
 	cpu_latency_qos_add_request(&slbc_qos_request,
 			PM_QOS_DEFAULT_VALUE);
 
+	if (slbc_enable) {
+		ret = slbc_sspm_enable(slbc_enable);
+		if (ret) {
+			slbc_enable = 0;
+			cpu_latency_qos_remove_request(&slbc_qos_request);
+			return ret;
+		}
+	}
 	slbc_register_ipi_ops(&ipi_ops);
 	slbc_register_common_ops(&common_ops);
-
-	if (slbc_enable)
-		slbc_sspm_enable(slbc_enable);
 
 	return 0;
 }
 
-static int slbc_remove(struct platform_device *pdev)
+static void slbc_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 
 	slbc_unregister_ipi_ops(&ipi_ops);
 	slbc_unregister_common_ops(&common_ops);
 	devm_kfree(dev, slbc);
-
-	return 0;
 }
 
 static int slbc_suspend(struct platform_device *pdev, pm_message_t state)
@@ -1064,6 +1126,6 @@ int __init slbc_module_init(void)
 
 late_initcall(slbc_module_init);
 
-MODULE_SOFTDEP("pre: tinysys-scmi.ko");
-MODULE_DESCRIPTION("SLBC Driver mt6983 v0.1");
+MODULE_SOFTDEP("pre: tinysys-scmi.ko");
+MODULE_DESCRIPTION("SLBC Driver mt6895 v0.1");
 MODULE_LICENSE("GPL");

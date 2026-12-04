@@ -6,6 +6,7 @@
 #include <linux/mfd/mt6363/registers.h>
 #include <linux/module.h>
 #include <linux/of_device.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -15,6 +16,9 @@
 
 #define SET_OFFSET	0x1
 #define CLR_OFFSET	0x2
+#define OP_CFG_OFFSET	0x5
+#define NORMAL_OP_CFG	0x10
+#define NORMAL_OP_EN	0x800000
 
 #define MT6363_REGULATOR_MODE_NORMAL	0
 #define MT6363_REGULATOR_MODE_FCCM	1
@@ -29,16 +33,24 @@
 #define MT6363_TMA_UNLOCK_VALUE		0x9c9c
 #define MT6363_BUCK_TOP_UNLOCK_VALUE	0x5543
 
+#define MT6363_RG_BUCK_EFUSE_RSV1	0x1447
+#define MT6363_RG_BUCK_EFUSE_RSV1_MASK	0xf0
+#define MT6363_RG_BUCK_EFUSE_RSV1_SHIFT	4
+
 /*
  * MT6363 regulators' information
  *
  * @desc: standard fields of regulator description.
  * @lp_mode_reg: for operating NORMAL/IDLE mode register.
  * @lp_mode_mask: MASK for operating lp_mode register.
+ * @hw_lp_mode_reg: hardware NORMAL/IDLE mode status register.
+ * @hw_lp_mode_mask: MASK for hardware NORMAL/IDLE mode status register.
  * @modeset_reg: for operating AUTO/PWM mode register.
  * @modeset_mask: MASK for operating modeset register.
- * @modeset_reg: Calibrates output voltage register.
- * @modeset_mask: MASK of Calibrates output voltage register.
+ * @vocal_reg: Calibrates output voltage register.
+ * @vocal_mask: MASK of Calibrates output voltage register.
+ * @lp_imax_uA: Maximum load current in Low power mode.
+ * @op_en_reg: for HW control operating mode register.
  */
 struct mt6363_regulator_info {
 	int irq;
@@ -47,10 +59,16 @@ struct mt6363_regulator_info {
 	struct regulator_desc desc;
 	u32 lp_mode_reg;
 	u32 lp_mode_mask;
+	u32 hw_lp_mode_reg;
+	u32 hw_lp_mode_mask;
 	u32 modeset_reg;
 	u32 modeset_mask;
 	u32 vocal_reg;
 	u32 vocal_mask;
+	int lp_imax_uA;
+	u32 op_en_reg;
+	u32 orig_op_en;
+	u32 orig_op_cfg;
 };
 
 #define MT6363_BUCK(_name, min, max, step, volt_ranges,		\
@@ -78,8 +96,34 @@ struct mt6363_regulator_info {
 	},							\
 	.lp_mode_reg = _lp_mode_reg,				\
 	.lp_mode_mask = BIT(lp_bit),				\
+	.hw_lp_mode_reg = MT6363_BUCK_##_name##_HW_LP_MODE,	\
+	.hw_lp_mode_mask = 0xc,					\
 	.modeset_reg = _modeset_reg,				\
 	.modeset_mask = BIT(modeset_bit),			\
+	.lp_imax_uA = 100000,					\
+	.op_en_reg = MT6363_BUCK_##_name##_OP_EN_0,		\
+}
+
+#define MT6363_SSHUB(_name, min, max, step, volt_ranges,	\
+		     _enable_reg, _vsel_reg, _vsel_mask)	\
+[MT6363_ID_##_name] = {						\
+	.desc = {						\
+		.name = #_name,					\
+		.of_match = of_match_ptr(#_name),		\
+		.of_parse_cb = mt6363_of_parse_cb,		\
+		.regulators_node = "regulators",		\
+		.ops = &mt6363_sshub_ops,			\
+		.type = REGULATOR_VOLTAGE,			\
+		.id = MT6363_ID_##_name,			\
+		.owner = THIS_MODULE,				\
+		.n_voltages = ((max) - (min)) / (step) + 1,	\
+		.linear_ranges = volt_ranges,			\
+		.n_linear_ranges = ARRAY_SIZE(volt_ranges),	\
+		.enable_reg = _enable_reg,			\
+		.enable_mask = BIT(0),				\
+		.vsel_reg = _vsel_reg,				\
+		.vsel_mask = _vsel_mask,			\
+	},							\
 }
 
 #define MT6363_LDO_LINEAR1(_name, min, max, step, volt_ranges,	\
@@ -106,6 +150,8 @@ struct mt6363_regulator_info {
 	},							\
 	.lp_mode_reg = _lp_mode_reg,				\
 	.lp_mode_mask = BIT(lp_bit),				\
+	.hw_lp_mode_reg = MT6363_LDO_##_name##_HW_LP_MODE,	\
+	.hw_lp_mode_mask = 0x4,					\
 }
 
 #define MT6363_LDO_LINEAR2(_name, min, max, step, volt_ranges,	\
@@ -132,6 +178,8 @@ struct mt6363_regulator_info {
 	},							\
 	.lp_mode_reg = _lp_mode_reg,				\
 	.lp_mode_mask = BIT(lp_bit),				\
+	.hw_lp_mode_reg = MT6363_LDO_##_name##_HW_LP_MODE,	\
+	.hw_lp_mode_mask = 0x4,					\
 }
 
 #define MT6363_LDO(_name, _volt_table, _enable_reg, en_bit,	\
@@ -159,6 +207,10 @@ struct mt6363_regulator_info {
 	.vocal_mask = _vocal_mask,				\
 	.lp_mode_reg = _lp_mode_reg,				\
 	.lp_mode_mask = BIT(lp_bit),				\
+	.hw_lp_mode_reg = MT6363_LDO_##_name##_HW_LP_MODE,	\
+	.hw_lp_mode_mask = 0x4,					\
+	.lp_imax_uA = 10000,					\
+	.op_en_reg = MT6363_LDO_##_name##_OP_EN0,		\
 }
 
 #define MT6363_LDO_OPS(_name, _ops, _volt_table, _enable_reg, en_bit,	\
@@ -186,6 +238,10 @@ struct mt6363_regulator_info {
 	.vocal_mask = _vocal_mask,				\
 	.lp_mode_reg = _lp_mode_reg,				\
 	.lp_mode_mask = BIT(lp_bit),				\
+	.hw_lp_mode_reg = MT6363_LDO_##_name##_HW_LP_MODE,	\
+	.hw_lp_mode_mask = 0x4,					\
+	.lp_imax_uA = 10000,					\
+	.op_en_reg = MT6363_LDO_##_name##_OP_EN0,		\
 }
 
 static const struct linear_range mt_volt_range0[] = {
@@ -234,14 +290,46 @@ static const unsigned int ldo_volt_table5[] = {
 
 static int mt6363_buck_enable(struct regulator_dev *rdev)
 {
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only")) {
+		dev_info(&rdev->dev, "[%s]: set %s regulator-read-only, no enable\n",
+			 __func__, rdev->desc->name);
+		return 0;
+	}
 	return regmap_write(rdev->regmap, rdev->desc->enable_reg + SET_OFFSET,
 			    rdev->desc->enable_mask);
 }
 
 static int mt6363_buck_disable(struct regulator_dev *rdev)
 {
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only")) {
+		dev_info(&rdev->dev, "[%s]: set %s regulator-read-only, no disable\n",
+			 __func__, rdev->desc->name);
+		return 0;
+	}
 	return regmap_write(rdev->regmap, rdev->desc->enable_reg + CLR_OFFSET,
 			    rdev->desc->enable_mask);
+}
+
+static int mt6363_sram_ldo_enable(struct regulator_dev *rdev)
+{
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only")) {
+		dev_info(&rdev->dev, "[%s]: set %s regulator-read-only, no enable\n",
+			 __func__, rdev->desc->name);
+		return 0;
+	}
+	return regmap_update_bits(rdev->regmap, rdev->desc->enable_reg,
+				  rdev->desc->enable_mask, rdev->desc->enable_mask);
+}
+
+static int mt6363_sram_ldo_disable(struct regulator_dev *rdev)
+{
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only")) {
+		dev_info(&rdev->dev, "[%s]: set %s regulator-read-only, no disable\n",
+			 __func__, rdev->desc->name);
+		return 0;
+	}
+	return regmap_update_bits(rdev->regmap, rdev->desc->enable_reg,
+				  rdev->desc->enable_mask, 0);
 }
 
 static inline unsigned int mt6363_map_mode(unsigned int mode)
@@ -269,20 +357,26 @@ static unsigned int mt6363_regulator_get_mode(struct regulator_dev *rdev)
 	ret = regmap_read(rdev->regmap, info->modeset_reg, &val);
 	if (ret) {
 		dev_err(&rdev->dev, "Failed to get mt6363 mode: %d\n", ret);
-		return ret;
+		return 0;
 	}
 
 	if (val & info->modeset_mask)
 		return REGULATOR_MODE_FAST;
 
-	ret = regmap_read(rdev->regmap, info->lp_mode_reg, &val);
+	if (info->hw_lp_mode_reg) {
+		ret = regmap_read(rdev->regmap, info->hw_lp_mode_reg, &val);
+		val &= info->hw_lp_mode_mask;
+	} else {
+		ret = regmap_read(rdev->regmap, info->lp_mode_reg, &val);
+		val &= info->lp_mode_mask;
+	}
 	if (ret) {
 		dev_err(&rdev->dev,
 			"Failed to get mt6363 lp mode: %d\n", ret);
-		return ret;
+		return 0;
 	}
 
-	if (val & info->lp_mode_mask)
+	if (val)
 		return REGULATOR_MODE_IDLE;
 	else
 		return REGULATOR_MODE_NORMAL;
@@ -350,6 +444,36 @@ static int mt6363_regulator_set_mode(struct regulator_dev *rdev,
 	return ret;
 }
 
+static int mt6363_regulator_set_load(struct regulator_dev *rdev, int load_uA)
+{
+	int i, ret;
+	struct mt6363_regulator_info *info = rdev_get_drvdata(rdev);
+
+	/* not support */
+	if (!info->lp_imax_uA)
+		return 0;
+
+	if (load_uA >= info->lp_imax_uA) {
+		ret = mt6363_regulator_set_mode(rdev, REGULATOR_MODE_NORMAL);
+		if (ret)
+			return ret;
+		ret = regmap_write(rdev->regmap, info->op_en_reg + OP_CFG_OFFSET, NORMAL_OP_CFG);
+		for (i = 0; i < 3; i++) {
+			ret |= regmap_write(rdev->regmap, info->op_en_reg + i,
+					    (NORMAL_OP_EN >> (i * 8)) & 0xff);
+		}
+	} else {
+		ret = regmap_write(rdev->regmap, info->op_en_reg + OP_CFG_OFFSET,
+				   info->orig_op_cfg);
+		for (i = 0; i < 3; i++) {
+			ret |= regmap_write(rdev->regmap, info->op_en_reg + i,
+					    (info->orig_op_en >> (i * 8)) & 0xff);
+		}
+	}
+
+	return ret;
+}
+
 static int mt6363_vemc_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
 {
 	int ret;
@@ -410,9 +534,31 @@ static int mt6363_vemc_get_voltage_sel(struct regulator_dev *rdev)
 	default:
 		return -EINVAL;
 	}
+
+	return sel;
+}
+
+static int mt6363_va15_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
+{
+	int ret;
+
+	ret = mt6363_buck_unlock(rdev->regmap, true);
 	if (ret)
 		return ret;
-	return sel;
+
+	ret = regmap_update_bits(rdev->regmap, rdev->desc->vsel_reg, rdev->desc->vsel_mask, sel);
+	if (ret)
+		goto va15_unlock;
+	ret = regmap_update_bits(rdev->regmap,
+				 MT6363_RG_BUCK_EFUSE_RSV1,
+				 MT6363_RG_BUCK_EFUSE_RSV1_MASK,
+				 sel << MT6363_RG_BUCK_EFUSE_RSV1_SHIFT);
+	if (ret)
+		goto va15_unlock;
+
+va15_unlock:
+	ret |= mt6363_buck_unlock(rdev->regmap, false);
+	return ret;
 }
 
 static const struct regulator_ops mt6363_buck_ops = {
@@ -426,6 +572,19 @@ static const struct regulator_ops mt6363_buck_ops = {
 	.is_enabled = regulator_is_enabled_regmap,
 	.set_mode = mt6363_regulator_set_mode,
 	.get_mode = mt6363_regulator_get_mode,
+	.set_load = mt6363_regulator_set_load,
+};
+
+/* for sshub */
+static const struct regulator_ops mt6363_sshub_ops = {
+	.list_voltage = regulator_list_voltage_linear_range,
+	.map_voltage = regulator_map_voltage_linear_range,
+	.set_voltage_sel = regulator_set_voltage_sel_regmap,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+	.set_voltage_time_sel = regulator_set_voltage_time_sel,
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
 };
 
 static const struct regulator_ops mt6363_volt_range_ops = {
@@ -434,8 +593,8 @@ static const struct regulator_ops mt6363_volt_range_ops = {
 	.set_voltage_sel = regulator_set_voltage_sel_regmap,
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
 	.set_voltage_time_sel = regulator_set_voltage_time_sel,
-	.enable = regulator_enable_regmap,
-	.disable = regulator_disable_regmap,
+	.enable = mt6363_sram_ldo_enable,
+	.disable = mt6363_sram_ldo_disable,
 	.is_enabled = regulator_is_enabled_regmap,
 	.set_mode = mt6363_regulator_set_mode,
 	.get_mode = mt6363_regulator_get_mode,
@@ -452,6 +611,7 @@ static const struct regulator_ops mt6363_volt_table_ops = {
 	.is_enabled = regulator_is_enabled_regmap,
 	.set_mode = mt6363_regulator_set_mode,
 	.get_mode = mt6363_regulator_get_mode,
+	.set_load = mt6363_regulator_set_load,
 };
 
 static const struct regulator_ops mt6363_vemc_ops = {
@@ -465,6 +625,21 @@ static const struct regulator_ops mt6363_vemc_ops = {
 	.is_enabled = regulator_is_enabled_regmap,
 	.set_mode = mt6363_regulator_set_mode,
 	.get_mode = mt6363_regulator_get_mode,
+	.set_load = mt6363_regulator_set_load,
+};
+
+static const struct regulator_ops mt6363_va15_ops = {
+	.list_voltage = regulator_list_voltage_table,
+	.map_voltage = regulator_map_voltage_iterate,
+	.set_voltage_sel = mt6363_va15_set_voltage_sel,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+	.set_voltage_time_sel = regulator_set_voltage_time_sel,
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
+	.set_mode = mt6363_regulator_set_mode,
+	.get_mode = mt6363_regulator_get_mode,
+	.set_load = mt6363_regulator_set_load,
 };
 
 static int _isink_load_control(struct regulator_dev *rdev, bool enable)
@@ -630,6 +805,18 @@ static struct mt6363_regulator_info mt6363_regulators[] = {
 		    MT6363_RG_BUCK_VS3_LP_SHIFT,
 		    MT6363_RG_VS3_FCCM_ADDR,
 		    MT6363_RG_VS3_FCCM_SHIFT),
+	MT6363_SSHUB(VBUCK1_SSHUB, 0, 1193750, 6250, mt_volt_range1,
+		     MT6363_RG_BUCK_VBUCK1_SSHUB_EN_ADDR,
+		     MT6363_RG_BUCK_VBUCK1_SSHUB_VOSEL_ADDR,
+		     MT6363_RG_BUCK_VBUCK1_SSHUB_VOSEL_MASK),
+	MT6363_SSHUB(VBUCK2_SSHUB, 0, 1193750, 6250, mt_volt_range1,
+		     MT6363_RG_BUCK_VBUCK2_SSHUB_EN_ADDR,
+		     MT6363_RG_BUCK_VBUCK2_SSHUB_VOSEL_ADDR,
+		     MT6363_RG_BUCK_VBUCK2_SSHUB_VOSEL_MASK),
+	MT6363_SSHUB(VBUCK4_SSHUB, 0, 1193750, 6250, mt_volt_range1,
+		     MT6363_RG_BUCK_VBUCK4_SSHUB_EN_ADDR,
+		     MT6363_RG_BUCK_VBUCK4_SSHUB_VOSEL_ADDR,
+		     MT6363_RG_BUCK_VBUCK4_SSHUB_VOSEL_MASK),
 	MT6363_LDO_LINEAR1(VSRAM_DIGRF, 400000, 1193750, 6250, mt_volt_range3,
 			   MT6363_RG_LDO_VSRAM_DIGRF_EN_ADDR,
 			   MT6363_RG_LDO_VSRAM_DIGRF_EN_SHIFT,
@@ -743,14 +930,14 @@ static struct mt6363_regulator_info mt6363_regulators[] = {
 		   MT6363_RG_VM18_VOCAL_MASK,
 		   MT6363_RG_LDO_VM18_LP_ADDR,
 		   MT6363_RG_LDO_VM18_LP_SHIFT),
-	MT6363_LDO(VA15, ldo_volt_table3,
-		   MT6363_RG_LDO_VA15_EN_ADDR, MT6363_RG_LDO_VA15_EN_SHIFT,
-		   MT6363_RG_VA15_VOSEL_ADDR,
-		   MT6363_RG_VA15_VOSEL_MASK,
-		   MT6363_RG_VA15_VOCAL_ADDR,
-		   MT6363_RG_VA15_VOCAL_MASK,
-		   MT6363_RG_LDO_VA15_LP_ADDR,
-		   MT6363_RG_LDO_VA15_LP_SHIFT),
+	MT6363_LDO_OPS(VA15, mt6363_va15_ops, ldo_volt_table3,
+		       MT6363_RG_LDO_VA15_EN_ADDR, MT6363_RG_LDO_VA15_EN_SHIFT,
+		       MT6363_RG_VA15_VOSEL_ADDR,
+		       MT6363_RG_VA15_VOSEL_MASK,
+		       MT6363_RG_VA15_VOCAL_ADDR,
+		       MT6363_RG_VA15_VOCAL_MASK,
+		       MT6363_RG_LDO_VA15_LP_ADDR,
+		       MT6363_RG_LDO_VA15_LP_SHIFT),
 	MT6363_LDO(VRF18, ldo_volt_table3,
 		   MT6363_RG_LDO_VRF18_EN_ADDR, MT6363_RG_LDO_VRF18_EN_SHIFT,
 		   MT6363_RG_VRF18_VOSEL_ADDR,
@@ -878,6 +1065,41 @@ static int mt6363_of_parse_cb(struct device_node *np,
 	return 0;
 }
 
+static int mt6363_backup_op_setting(struct regmap *map, struct mt6363_regulator_info *info)
+{
+	int i, ret;
+	u32 val = 0;
+
+	ret = regmap_read(map, info->op_en_reg + OP_CFG_OFFSET, &info->orig_op_cfg);
+	for (i = 0; i < 3; i++) {
+		ret |= regmap_read(map, info->op_en_reg + i, &val);
+		info->orig_op_en |= val << (i * 8);
+	}
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+/* Clear UVLO info from LK2 */
+static void pmic_clear_uvlo_info(struct regulator_dev *rdev)
+{
+	unsigned int val = 0;
+
+	val = 0x29;
+	regmap_write(rdev->regmap, MT6363_CPSWKEY, val);
+	val = 0x47;
+	regmap_write(rdev->regmap, MT6363_CPSWKEY_H, val);
+
+	val = 0;
+	regmap_write(rdev->regmap, MT6363_CPSDSA31, val);
+	regmap_write(rdev->regmap, MT6363_CPSDSA32, val);
+	regmap_write(rdev->regmap, MT6363_CPSDSA33, val);
+
+	regmap_write(rdev->regmap, MT6363_CPSWKEY, val);
+	regmap_write(rdev->regmap, MT6363_CPSWKEY_H, val);
+}
+
 static int mt6363_regulator_probe(struct platform_device *pdev)
 {
 	struct regulator_config config = {};
@@ -899,6 +1121,14 @@ static int mt6363_regulator_probe(struct platform_device *pdev)
 				info->desc.name, ret);
 			continue;
 		}
+		if (info->lp_imax_uA) {
+			ret = mt6363_backup_op_setting(config.regmap, info);
+			if (ret) {
+				dev_notice(&pdev->dev, "failed to backup op_setting (%s)\n",
+					   info->desc.name);
+				info->lp_imax_uA = 0;
+			}
+		}
 
 		if (info->irq <= 0)
 			continue;
@@ -913,6 +1143,7 @@ static int mt6363_regulator_probe(struct platform_device *pdev)
 			continue;
 		}
 	}
+	pmic_clear_uvlo_info(rdev);
 
 	return 0;
 }

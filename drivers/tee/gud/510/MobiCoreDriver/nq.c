@@ -52,7 +52,7 @@
 #define DEFAULT_TIMEOUT_MS	20000	/* We do nothing on timeout anyway */
 
 #if !defined(NQ_TEE_WORKER_THREADS)
-#define NQ_TEE_WORKER_THREADS	1
+#define NQ_TEE_WORKER_THREADS	4
 #endif
 
 static struct {
@@ -239,7 +239,7 @@ static inline void nq_update_time(void)
 #if KERNEL_VERSION(5, 10, 0) <= LINUX_VERSION_CODE
 	struct timespec64 tm1, tm2;
 
-	ktime_get_ts64(&tm1);
+	ktime_get_real_ts64(&tm1);
 	ktime_get_raw_ts64(&tm2);
 #else
 	struct timespec tm1, tm2;
@@ -317,6 +317,8 @@ static int irq_bh_worker(void *arg)
 			 * Linux scheduler point of view.
 			 */
 			while (i < NQ_TEE_WORKER_THREADS) {
+				set_user_nice(l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - i],
+					MIN_NICE);
 				if (wake_up_process(
 				l_ctx.tee_worker[NQ_TEE_WORKER_THREADS
 								 - 1 - i]))
@@ -487,6 +489,8 @@ int nq_session_notify(struct nq_session *session, u32 id, u32 payload)
 		 * Linux scheduler point of view.
 		 */
 		while (i < NQ_TEE_WORKER_THREADS) {
+			set_user_nice(l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - i],
+				MIN_NICE);
 			if (wake_up_process(
 			l_ctx.tee_worker[NQ_TEE_WORKER_THREADS
 							 - 1 - i]))
@@ -1048,6 +1052,8 @@ static s32 tee_schedule(uintptr_t arg, unsigned int *timeout_ms)
 			 * Linux scheduler point of view.
 			 */
 			while (i < req_workers && j < NQ_TEE_WORKER_THREADS) {
+				set_user_nice(l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - j],
+					MIN_NICE);
 				if (wake_up_process(
 			    l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - j]))
 					i++;
@@ -1267,6 +1273,7 @@ int nq_start(void)
 			return ret;
 		}
 
+		set_user_nice(l_ctx.tee_worker[cnt], MIN_NICE);
 		wake_up_process(l_ctx.tee_worker[cnt]);
 	}
 
@@ -1455,7 +1462,7 @@ int nq_init(void)
 	#if defined(PLAT_DEFAULT_TEE_AFFINITY_MASK)
 	l_ctx.default_affinity_mask = PLAT_DEFAULT_TEE_AFFINITY_MASK;
 	#else
-	l_ctx.default_affinity_mask = (1UL << nr_cpu_ids) - 1;
+	l_ctx.default_affinity_mask = (1 << nr_cpu_ids) - 1;
 	#endif
 
 	mc_dev_devel("Default affinity : %lx", l_ctx.default_affinity_mask);

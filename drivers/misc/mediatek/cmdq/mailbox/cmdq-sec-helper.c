@@ -23,12 +23,12 @@ static s32 cmdq_sec_realloc_addr_list(struct cmdq_pkt *pkt, const u32 count)
 	if (count <= sec_data->addrMetadataMaxCount)
 		return 0;
 
-	curr = kcalloc(count, sizeof(*sec_data), GFP_KERNEL);
+	curr = kcalloc(count, sizeof(struct cmdq_sec_addr_meta), GFP_KERNEL);
 	if (!curr)
 		return -ENOMEM;
 	if (count && sec_data->addrMetadatas)
 		memcpy(curr, prev,
-			sizeof(*sec_data) * sec_data->addrMetadataMaxCount);
+			sizeof(struct cmdq_sec_addr_meta) * sec_data->addrMetadataMaxCount);
 	kfree(prev);
 
 	sec_data->addrMetadatas = (u64)curr;
@@ -53,7 +53,7 @@ static s32 cmdq_sec_check_sec(struct cmdq_pkt *pkt)
 
 static s32 cmdq_sec_append_metadata(
 	struct cmdq_pkt *pkt, const enum CMDQ_IWC_ADDR_METADATA_TYPE type,
-	const u64 base, const u32 offset, const u32 size, const u32 port)
+	const u64 base, const u32 offset, const u32 size, const u32 port, u32 sec_id)
 {
 	struct cmdq_sec_data *sec_data;
 	struct cmdq_sec_addr_meta *meta;
@@ -100,6 +100,8 @@ static s32 cmdq_sec_append_metadata(
 	meta[idx].offset = offset;
 	meta[idx].size = size;
 	meta[idx].port = port;
+	meta[idx].sec_id = sec_id;
+	meta[idx].useSecIdinMeta = (sec_id != U32_MAX) ? true : false;
 	sec_data->addrMetadataCount += 1;
 	return 0;
 }
@@ -129,21 +131,46 @@ s32 cmdq_sec_pkt_set_data(struct cmdq_pkt *pkt, const u64 dapc_engine,
 	sec_data->scenario = scenario;
 	sec_data->client_meta_type = meta_type;
 
+	if (is_protected_kvm_enabled())
+		sec_data->pkvm_iwc = true;
+
 	return 0;
 }
 EXPORT_SYMBOL(cmdq_sec_pkt_set_data);
+
+void cmdq_sec_pkvm_set_metadata(struct cmdq_pkt *pkt, const u32 meta_0, const u32 meta_1,
+	const u32 meta_2, const u32 meta_3, const u32 meta_4)
+{
+	struct cmdq_client *client = pkt->cl;
+	s32 thread_id = cmdq_sec_mbox_chan_id(client->chan);
+	u32	hwid_thrd = 0;
+
+	hwid_thrd = thread_id & 0x1F;
+
+	cmdq_sec_pkvm_send_metadata(hwid_thrd, meta_0, meta_1, meta_2, meta_3, meta_4);
+}
+EXPORT_SYMBOL(cmdq_sec_pkvm_set_metadata);
 
 void cmdq_sec_pkt_set_mtee(struct cmdq_pkt *pkt, const bool enable)
 {
 	struct cmdq_sec_data *sec_data =
 		(struct cmdq_sec_data *)pkt->sec_data;
 	sec_data->mtee = enable;
-	sec_data->sec_id = 0;
-	cmdq_msg("%s pkt:%p mtee:%d sec_id:%d\n",
-		__func__, pkt, ((struct cmdq_sec_data *)pkt->sec_data)->mtee,
-		((struct cmdq_sec_data *)pkt->sec_data)->sec_id);
+	cmdq_msg("%s pkt:%p mtee:%d\n",
+		__func__, pkt, ((struct cmdq_sec_data *)pkt->sec_data)->mtee);
 }
 EXPORT_SYMBOL(cmdq_sec_pkt_set_mtee);
+
+/* iommu_sec_id */
+void cmdq_sec_pkt_set_secid(struct cmdq_pkt *pkt, int32_t sec_id)
+{
+	struct cmdq_sec_data *sec_data =
+		(struct cmdq_sec_data *)pkt->sec_data;
+	sec_data->sec_id = sec_id;
+	cmdq_log("%s pkt:%p sec_id:%d\n",
+		__func__, pkt, ((struct cmdq_sec_data *)pkt->sec_data)->sec_id);
+}
+EXPORT_SYMBOL(cmdq_sec_pkt_set_secid);
 
 void cmdq_sec_pkt_free_data(struct cmdq_pkt *pkt)
 {
@@ -165,6 +192,11 @@ s32 cmdq_sec_pkt_set_payload(struct cmdq_pkt *pkt, u8 idx,
 		return -EINVAL;
 	}
 
+	if (idx > CMDQ_IWC_MSG2) {
+		cmdq_err("not allow to set reserved payload > 2");
+		return -EINVAL;
+	}
+
 	if (!meta_size || !meta) {
 		cmdq_err("not allow empty size or buffer");
 		return -EINVAL;
@@ -175,14 +207,14 @@ s32 cmdq_sec_pkt_set_payload(struct cmdq_pkt *pkt, u8 idx,
 		return ret;
 
 	if (idx == CMDQ_IWC_MSG1 &&
-		meta_size >= sizeof(struct iwcCmdqMessageEx_t)) {
+		meta_size > sizeof(struct iwcCmdqMessageEx_t)) {
 		cmdq_err("not enough size payload 1:%u msg size:%zu",
 			meta_size, sizeof(struct iwcCmdqMessageEx_t));
 		return -EINVAL;
 	}
 
 	if (idx == CMDQ_IWC_MSG2 &&
-		meta_size >= sizeof(struct iwcCmdqMessageEx2_t)) {
+		meta_size > sizeof(struct iwcCmdqMessageEx2_t)) {
 		cmdq_err("not enough size payload 2:%u msg size:%zu",
 			meta_size, sizeof(struct iwcCmdqMessageEx2_t));
 		return -EINVAL;
@@ -196,11 +228,13 @@ s32 cmdq_sec_pkt_set_payload(struct cmdq_pkt *pkt, u8 idx,
 }
 EXPORT_SYMBOL(cmdq_sec_pkt_set_payload);
 
-s32 cmdq_sec_pkt_write_reg(struct cmdq_pkt *pkt, u32 addr, u64 base,
+s32 cmdq_sec_pkt_write_reg_disp(struct cmdq_pkt *pkt, u32 addr, u64 base,
 	const enum CMDQ_IWC_ADDR_METADATA_TYPE type,
-	const u32 offset, const u32 size, const u32 port)
+	const u32 offset, const u32 size, const u32 port, u32 sec_id)
 {
 	s32 ret;
+
+	pkt->write_addr_high = 0;
 
 	ret = cmdq_pkt_assign_command(pkt, CMDQ_SPR_FOR_TEMP, addr);
 	if (ret)
@@ -213,7 +247,30 @@ s32 cmdq_sec_pkt_write_reg(struct cmdq_pkt *pkt, u32 addr, u64 base,
 	if (ret)
 		return ret;
 
-	return cmdq_sec_append_metadata(pkt, type, base, offset, size, port);
+	return cmdq_sec_append_metadata(pkt, type, base, offset, size, port, sec_id);
+}
+EXPORT_SYMBOL(cmdq_sec_pkt_write_reg_disp);
+
+s32 cmdq_sec_pkt_write_reg(struct cmdq_pkt *pkt, u32 addr, u64 base,
+	const enum CMDQ_IWC_ADDR_METADATA_TYPE type,
+	const u32 offset, const u32 size, const u32 port)
+{
+	s32 ret;
+
+	pkt->write_addr_high = 0;
+
+	ret = cmdq_pkt_assign_command(pkt, CMDQ_SPR_FOR_TEMP, addr);
+	if (ret)
+		return ret;
+
+	ret = cmdq_pkt_append_command(pkt,
+		base & 0xffff, base >> 16, CMDQ_SPR_FOR_TEMP, 0,
+		CMDQ_IMMEDIATE_VALUE, CMDQ_IMMEDIATE_VALUE, CMDQ_REG_TYPE,
+		CMDQ_CODE_WRITE_S);
+	if (ret)
+		return ret;
+
+	return cmdq_sec_append_metadata(pkt, type, base, offset, size, port, U32_MAX);
 }
 EXPORT_SYMBOL(cmdq_sec_pkt_write_reg);
 
@@ -289,9 +346,10 @@ int cmdq_sec_pkt_wait_complete(struct cmdq_pkt *pkt)
 	u8 cnt = 0;
 	s32 thread_id = cmdq_sec_mbox_chan_id(client->chan);
 	u32 timeout_ms = cmdq_mbox_get_thread_timeout((void *)client->chan);
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	cmdq_sec_mmp_wait(client->chan, pkt);
+#endif
 #endif
 
 	cmdq_sec_mbox_enable(client->chan);
@@ -299,7 +357,8 @@ int cmdq_sec_pkt_wait_complete(struct cmdq_pkt *pkt)
 	do {
 		if (timeout_ms == CMDQ_NO_TIMEOUT) {
 			cmdq_msg("%s: timeout:%u", __func__, timeout_ms);
-			wait_for_completion(&pkt->cmplt);
+			if(wait_for_completion_interruptible(&pkt->cmplt) < 0)
+				continue;
 			break;
 		}
 
@@ -313,7 +372,6 @@ int cmdq_sec_pkt_wait_complete(struct cmdq_pkt *pkt)
 		cmdq_msg("===== SW timeout Pre-dump %hhu =====", cnt);
 		cnt++;
 
-		cmdq_dump_core(client->chan);
 		cmdq_msg("thd:%d Hidden thread info since it's secure",
 			thread_id);
 		cmdq_sec_dump_operation(client->chan);
@@ -323,11 +381,12 @@ int cmdq_sec_pkt_wait_complete(struct cmdq_pkt *pkt)
 
 		cmdq_util_dump_unlock();
 	} while (1);
-
+	pkt->task_alloc = false;
 	cmdq_sec_mbox_disable(client->chan);
-
+#ifndef CMDQ_SKIP_BY_CMDQ_BUILT
 #if IS_ENABLED(CONFIG_MMPROFILE)
 	cmdq_sec_mmp_wait_done(client->chan, pkt);
+#endif
 #endif
 
 	return 0;

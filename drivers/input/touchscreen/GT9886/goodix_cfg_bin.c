@@ -75,7 +75,7 @@ int goodix_parse_cfg_bin(struct goodix_cfg_bin *cfg_bin)
 
 	if (checksum != cfg_bin->head.checksum) {
 		ts_err("cfg_bin checksum ERROR, checksum in cfg_bin:0x%02x,"
-			CFG_TAG "checksum caculate:0x%02x"
+			CFG_TAG "checksum calculate:0x%02x"
 			, cfg_bin->head.checksum, checksum);
 		r = -EINVAL;
 		goto exit;
@@ -292,7 +292,7 @@ int goodix_cfg_bin_proc(void *data)
 	goodix_modules.core_exit = false;
 	/*complete_all(&goodix_modules.core_comp);*/
 
-#if IS_ENABLED(CONFIG_DRM_MEDIATEK)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	core_data->disp_notifier.notifier_call = goodix_ts_disp_notifier_callback;
 	if (mtk_disp_notifier_register("Touch-gt9886", &core_data->disp_notifier))
 		ts_err("Failed to register disp notifier client:%d", r);
@@ -434,7 +434,8 @@ int goodix_get_reg_and_cfg(struct goodix_ts_device *ts_dev,
 			ts_err("read pid FAILED, I2C ERROR, pkg: %d,"
 				CFG_TAG "pid reg:0x%02x", i, addr);
 			goto exit;
-		} else if (strncmp(temp_pid,\
+		}
+		else if (strncmp(temp_pid,\
 		  cfg_bin->cfg_pkgs[i].cnst_info.hw_pid, read_len)) {
 				ts_err("pkg:%d, pid contrast FAILED,"
 					CFG_TAG "reg:0x%02x", i, addr);

@@ -20,12 +20,15 @@ enum ssmr_feature_type {
 	SSMR_FEAT_SDSP_FIRMWARE = TRUSTED_MEM_SDSP,
 	SSMR_FEAT_SDSP_TEE_SHAREDMEM = TRUSTED_MEM_SDSP_SHARED,
 	SSMR_FEAT_2D_FR = TRUSTED_MEM_2D_FR,
-	SSMR_FEAT_TUI = TRUSTED_MEM_TUI,
+	SSMR_FEAT_TUI = TRUSTED_MEM_TUI_REGION,
 	SSMR_FEAT_SVP_PAGE = TRUSTED_MEM_SVP_PAGE,
 	SSMR_FEAT_PROT_PAGE = TRUSTED_MEM_PROT_PAGE,
 	SSMR_FEAT_WFD_PAGE = TRUSTED_MEM_WFD_PAGE,
 	SSMR_FEAT_SAPU_DATA_SHM = TRUSTED_MEM_SAPU_DATA_SHM,
 	SSMR_FEAT_SAPU_ENGINE_SHM = TRUSTED_MEM_SAPU_ENGINE_SHM,
+	SSMR_FEAT_SAPU_PAGE = TRUSTED_MEM_SAPU_PAGE,
+	SSMR_FEAT_AP_MD_SHM = TRUSTED_MEM_AP_MD_SHM,
+	SSMR_FEAT_AP_SCP_SHM = TRUSTED_MEM_AP_SCP_SHM,
 
 	__MAX_NR_SSMR_FEATURES,
 };
@@ -35,10 +38,18 @@ int ssmr_offline(phys_addr_t *pa, unsigned long *size, bool is_64bit,
 int ssmr_online(unsigned int feat);
 int ssmr_query_total_sec_heap_count(void);
 int ssmr_query_heap_info(int heap_index, char *heap_name);
-int ssmr_init(struct platform_device *pdev);
+int sec_ssmr_init(struct platform_device *pdev);
+int apmd_ssmr_init(struct platform_device *pdev);
+int apscp_ssmr_init(struct platform_device *pdev);
 
 bool is_page_based_memory(enum TRUSTED_MEM_TYPE mem_type);
 bool is_svp_on_mtee(void);
 bool is_svp_enabled(void);
-
+bool is_pkvm_enabled(void);
+bool is_ffa_enabled(void);
+bool is_page_based_v2_enabled(void);
+bool is_tee_mmap_by_page_enabled(void);
+bool is_hf_bypass_cma_enabled(void);
+u64 get_pre_alloc_page_num(void);
+struct device *get_ssmr_dev(void);
 #endif

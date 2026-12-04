@@ -1007,16 +1007,16 @@ static int jdi_setbacklight_cmdq(void *dsi, dcs_write_gce cb, void *handle,
 		level = 255;
 	pr_info("%s backlight = -%d\n", __func__, level);
 	bl_tb0[1] = (u8)level;
-#if 0
-	char bl_tb0[] = {0x51, 0xf, 0xff};
-
-	if (level > 255)
-		level = 255;
-
-	level = level * 4095 / 255;
-	bl_tb0[1] = ((level >> 8) & 0xf);
-	bl_tb0[2] = (level & 0xff);
-#endif
+/*
+ *	char bl_tb0[] = {0x51, 0xf, 0xff};
+ *
+ *	if (level > 255)
+ *		level = 255;
+ *
+ *	level = level * 4095 / 255;
+ *	bl_tb0[1] = ((level >> 8) & 0xf);
+ *	bl_tb0[2] = (level & 0xff);
+ */
 	if (!cb)
 		return -1;
 
@@ -1049,7 +1049,7 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 #if HFP_SUPPORT
 		current_fps = 60;
 #endif
-	} else if (drm_mode_vrefresh(m)== 90) {
+	} else if (drm_mode_vrefresh(m) == 90) {
 		ext->params = &ext_params_90hz;
 #if HFP_SUPPORT
 		current_fps = 90;
@@ -1111,6 +1111,11 @@ static int mode_switch(struct drm_panel *panel,
 {
 	int ret = 0;
 	struct drm_display_mode *m = get_mode_by_id_hfp(connector, dst_mode);
+
+	if (!m) {
+		pr_info("ERROR!! drm_display_mode m is null\n");
+		return -ENOMEM;
+	}
 
 	pr_info("%s cur_mode = %d dst_mode %d\n", __func__, cur_mode, dst_mode);
 
@@ -1252,7 +1257,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 3;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
-			  MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET |
+			  MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET |
 			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
@@ -1309,7 +1314,7 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int jdi_remove(struct mipi_dsi_device *dsi)
+static void jdi_remove(struct mipi_dsi_device *dsi)
 {
 	struct jdi *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -1323,7 +1328,6 @@ static int jdi_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id jdi_of_match[] = {

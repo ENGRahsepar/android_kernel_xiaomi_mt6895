@@ -550,7 +550,7 @@ static unsigned int mt6895_get_subsys_freq(unsigned int ID)
 
 	id = FM_ID(ID);
 	subsys_idx = FM_SYS(ID) * 4 + id;
-	if (subsys_idx >= (SUBSYS_PLL_NUM * FM_SYS_NUM) || subsys_idx < 0) {
+	if (subsys_idx >= (SUBSYS_PLL_NUM * FM_SYS_NUM)) {
 		subsys_fmeter_unlock(flags);
 		return 0;
 	}
@@ -731,3 +731,4 @@ static void __exit clk_fmeter_exit(void)
 subsys_initcall(clk_fmeter_init);
 module_exit(clk_fmeter_exit);
 MODULE_LICENSE("GPL");
+

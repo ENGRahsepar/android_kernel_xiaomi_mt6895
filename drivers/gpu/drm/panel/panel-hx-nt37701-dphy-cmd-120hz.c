@@ -29,8 +29,25 @@
 #include "../mediatek/mediatek_v2/mtk_drm_graphics_base.h"
 #endif
 
-static char bl_tb0[] = { 0x51, 0xff };
+#include "include/panel-hx-nt37701-dphy-cmd-120hz.h"
+
+static atomic_t current_backlight;
+static int current_fps = 60;
 #define ENABLE_DSC 1
+
+static struct mtk_panel_para_table bl_tb0[] = {
+		{3, { 0x51, 0x0f, 0xff}},
+	};
+
+static struct mtk_panel_para_table bl_elvss_tb[] = {
+		{3, { 0x51, 0x0f, 0xff}},
+		{2, { 0x83, 0xff}},
+	};
+
+static struct mtk_panel_para_table elvss_tb[] = {
+		{2, { 0x83, 0xff}},
+	};
+
 struct lcm {
 	struct device *dev;
 	struct drm_panel panel;
@@ -120,6 +137,9 @@ static void lcm_dcs_write(struct lcm *ctx, const void *data, size_t len)
 
 static void lcm_panel_init(struct lcm *ctx)
 {
+	char bl_tb[] = {0x51, 0x0F, 0xFF};
+	unsigned int level = 0;
+
 	ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
 	gpiod_set_value(ctx->reset_gpio, 0);
 	usleep_range(10 * 1000, 15 * 1000);
@@ -215,7 +235,16 @@ static void lcm_panel_init(struct lcm *ctx)
 	lcm_dcs_write_seq_static(ctx, 0x2B, 0x00, 0x00, 0x09, 0x5F);
 
 	//FrameRate 60Hz:0x01  120HZ:0x02
-	lcm_dcs_write_seq_static(ctx, 0x2F, 0x01);
+	/* Frame Rate 60Hz*/
+	if (current_fps == 120)
+		lcm_dcs_write_seq_static(ctx, 0x2F, 0x02);
+	else
+		lcm_dcs_write_seq_static(ctx, 0x2F, 0x01);
+	//backlight
+	level = atomic_read(&current_backlight);
+	bl_tb[1] = (level >> 8) & 0xF;
+	bl_tb[2] = level & 0xFF;
+	lcm_dcs_write(ctx, bl_tb, ARRAY_SIZE(bl_tb));
 
 	/* Sleep Out */
 	lcm_dcs_write_seq_static(ctx, 0x11);
@@ -361,6 +390,9 @@ static struct mtk_panel_params ext_params = {
 		.count = 1,
 		.para_list[0] = 0x9c,
 	},
+	.is_support_od = true,
+	.is_support_dmr = true,
+	.lp_perline_en = 1,
 	.cm_params = {
 		.enable = 1,
 		.relay = 1,
@@ -383,30 +415,33 @@ static struct mtk_panel_params ext_params = {
 		.custom_header = 11,//0x2C for default set
 		.spr_format_type = MTK_PANEL_RGBG_BGRG_TYPE,
 		//.rg_xy_swap = 1,
+		.spr_ip_params = nt37701_spr_ip_cfg,
 		.spr_color_params[0] = {SPR_WEIGHT_SET, 36,
-			{0x0, 0x0, 0x88, 0x78, 0x48, 0xb8, 0x48, 0xb8,
-			0x88, 0x78, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x48, 0xb8,
-			0x88, 0x78, 0x0, 0x0, 0x0, 0x0, 0x88, 0x78, 0x48, 0xb8, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0}},
-		.spr_color_params[1] = {SPR_BORDER_SET, 80, {0x0, 0x1, 0x0, 0x0, 0x1, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x4, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x40, 0x80, 0x80, 0x80, 0x80, 0x80, 0x60, 0x80}},
-		.spr_color_params[2] = {SPR_SPE_SET, 60, {0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
-			0x0, 0x0, 0x0, 0x0, 0xa0, 0x11, 0xa0, 0x11,
-			0xa0, 0x11, 0xa0, 0x11, 0x98, 0x11, 0x98, 0x11,
-			0x98, 0x11, 0x98, 0x11}},
-
+			{64, 64, 128, 128, 0, 0, 0, 0,
+			128, 128, 64, 64, 0, 0, 0, 0,
+			0, 0, 0, 0, 128, 128, 64, 64,
+			64, 64, 128, 128, 0, 0, 0, 0,
+			0, 0, 0, 0}},
+		.spr_color_params[1] = {SPR_BORDER_SET, 80,
+			{0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+			0, 1, 0, 0, 0, 0, 0, 0,
+			0, 4, 0, 0, 0, 0, 0, 0,
+			64, 128, 64, 128, 64, 128, 64, 128}},
+		.spr_color_params[2] = {SPR_SPE_SET, 60,
+			{0x10, 101, 0x10, 157, 0x10, 229, 0x11, 121,
+			0x11, 121, 0x11, 121, 0x10, 5, 0x10, 5,
+			0x10, 120, 0x10, 120, 0x10, 5, 0x10, 157,
+			0x10, 101, 0x10, 229, 0x11, 29, 0x11, 121,
+			0x11, 121, 0x11, 121, 0x11, 121, 0x11, 121,
+			0x11, 121, 0x11, 121, 0x1, 121, 0, 0,
+			0, 0, 0, 0, 0x1, 121, 0, 0,
+			0, 0, 0, 0}},
 	},
 	.spr_output_mode = MTK_PANEL_PACKED_SPR_8_BITS,
 
@@ -417,7 +452,7 @@ static struct mtk_panel_params ext_params = {
 		.ver = 2,
 		.slice_mode = 0,
 		.rgb_swap = 0,
-		.dsc_cfg = 34,
+		.dsc_cfg = 0x0001d822,
 		.rct_on = 0,//spr enable no need convert rgb
 		.bit_per_channel = 8,
 		.dsc_line_buf_depth = 0,//9,//16
@@ -460,6 +495,9 @@ static struct mtk_panel_params ext_params_60hz = {
 		.count = 1,
 		.para_list[0] = 0x9c,
 	},
+	.is_support_od = true,
+	.is_support_dmr = true,
+	.lp_perline_en = 1,
 	.cm_params = {
 		.enable = 1,
 		.relay = 1,
@@ -482,6 +520,7 @@ static struct mtk_panel_params ext_params_60hz = {
 		.custom_header = 11,//0x2C for default set
 		.spr_format_type = MTK_PANEL_RGBG_BGRG_TYPE,
 		//.rg_xy_swap = 1,
+		.spr_ip_params = nt37701_spr_ip_cfg,
 		.spr_color_params[0] = {SPR_WEIGHT_SET, 36,
 			{0x0, 0x0, 0x88, 0x78, 0x48, 0xb8, 0x48, 0xb8,
 			0x88, 0x78, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x48, 0xb8,
@@ -516,7 +555,7 @@ static struct mtk_panel_params ext_params_60hz = {
 		.ver = 2,
 		.slice_mode = 0,
 		.rgb_swap = 0,
-		.dsc_cfg = 34,
+		.dsc_cfg = 0x0001d822,
 		.rct_on = 0,//spr enable no need convert rgb
 		.bit_per_channel = 8,
 		.dsc_line_buf_depth = 0,//9,//16
@@ -558,18 +597,55 @@ static int panel_ata_check(struct drm_panel *panel)
 static int lcm_setbacklight_cmdq(void *dsi, dcs_write_gce cb, void *handle,
 				 unsigned int level)
 {
+	char bl_tb[] = {0x51, 0x0F, 0xff};
 
-	if (level > 255)
-		level = 255;
-	pr_info("%s backlight = -%d\n", __func__, level);
-	bl_tb0[1] = (u8)level;
+	bl_tb[1] = (level >> 8) & 0xF;
+	bl_tb[2] = level & 0xFF;
+	if (!cb)
+		return -1;
+	cb(dsi, handle, bl_tb, ARRAY_SIZE(bl_tb));
+	atomic_set(&current_backlight, level);
+	return 0;
+}
+
+static int lcm_set_bl_elvss_cmdq(void *dsi, dcs_grp_write_gce cb, void *handle,
+				 struct mtk_bl_ext_config *bl_ext_config)
+{
+	int pulses;
 
 	if (!cb)
 		return -1;
 
-	cb(dsi, handle, bl_tb0, ARRAY_SIZE(bl_tb0));
+	pulses = bl_ext_config->elvss_pn;
+
+	if ((bl_ext_config->cfg_flag & (0x1<<SET_BACKLIGHT_LEVEL)) &&
+			(bl_ext_config->cfg_flag & (0x1<<SET_ELVSS_PN))) {
+		pr_info("%s backlight = -%d\n", __func__, bl_ext_config->backlight_level);
+		bl_elvss_tb[0].para_list[1] = (bl_ext_config->backlight_level >> 8) & 0xf;
+		bl_elvss_tb[0].para_list[2] = (bl_ext_config->backlight_level) & 0xFF;
+		atomic_set(&current_backlight, bl_ext_config->backlight_level);
+		pr_info("%s elvss = -%d\n", __func__, pulses);
+		bl_elvss_tb[1].para_list[1] = (u8)((1<<7)|pulses);
+
+		cb(dsi, handle, bl_elvss_tb, ARRAY_SIZE(bl_elvss_tb));
+	} else if ((bl_ext_config->cfg_flag & (0x1<<SET_BACKLIGHT_LEVEL))) {
+
+		pr_info("%s backlight = -%d\n", __func__, bl_ext_config->backlight_level);
+		bl_tb0[0].para_list[1] = (bl_ext_config->backlight_level >> 8) & 0xf;
+		bl_tb0[0].para_list[2] = (bl_ext_config->backlight_level) & 0xFF;
+		atomic_set(&current_backlight, bl_ext_config->backlight_level);
+		cb(dsi, handle, bl_tb0, ARRAY_SIZE(bl_tb0));
+	} else if ((bl_ext_config->cfg_flag & (0x1<<SET_ELVSS_PN))) {
+
+		pr_info("%s elvss = -%d\n", __func__, pulses);
+		elvss_tb[0].para_list[1] = (u8)((1<<7)|pulses);
+		cb(dsi, handle, elvss_tb, ARRAY_SIZE(elvss_tb));
+
+	}
+
 	return 0;
 }
+
 
 static int panel_ext_reset(struct drm_panel *panel, int on)
 {
@@ -610,6 +686,9 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 		ext->params = &ext_params_60hz;
 	else
 		ret = 1;
+
+	if (!ret)
+		current_fps = drm_mode_vrefresh(m);
 
 	return ret;
 }
@@ -657,6 +736,7 @@ static int mode_switch(struct drm_panel *panel,
 static struct mtk_panel_funcs ext_funcs = {
 	.reset = panel_ext_reset,
 	.set_backlight_cmdq = lcm_setbacklight_cmdq,
+	.set_bl_elvss_cmdq = lcm_set_bl_elvss_cmdq,
 	.ata_check = panel_ata_check,
 	.ext_param_set = mtk_panel_ext_param_set,
 	.mode_switch = mode_switch,
@@ -743,7 +823,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	ctx->dev = dev;
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET
+	dsi->mode_flags = MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET
 			 | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
@@ -761,6 +841,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 			 PTR_ERR(ctx->reset_gpio));
 		return PTR_ERR(ctx->reset_gpio);
 	}
+	atomic_set(&current_backlight, 4095);
 	devm_gpiod_put(dev, ctx->reset_gpio);
 	ctx->prepared = true;
 	ctx->enabled = true;
@@ -785,7 +866,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 #if defined(CONFIG_MTK_PANEL_EXT)
@@ -799,7 +880,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext_ctx);
 #endif
 
-	return 0;
 }
 
 static const struct of_device_id lcm_of_match[] = {

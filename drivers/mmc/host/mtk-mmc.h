@@ -4,13 +4,14 @@
  * Author: Chaotian.Jing <chaotian.jing@mediatek.com>
  */
 
-#ifndef _MTK_MMC_H_
-#define _MTK_MMC_H_
+#ifndef _MTK_MMC_H
+#define _MTK_MMC_H
 
 #include <linux/module.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/iopoll.h>
 #include <linux/ioport.h>
 #include <linux/irq.h>
 #include <linux/of_address.h>
@@ -23,6 +24,7 @@
 #include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched/clock.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/interconnect.h>
@@ -36,10 +38,17 @@
 #include <linux/mmc/sd.h>
 #include <linux/mmc/sdio.h>
 #include <linux/mmc/slot-gpio.h>
+#include "mtk-mmc-dbg.h"
+#include <linux/kfifo.h>
 
 #include "cqhci.h"
-#include "mtk-mmc-autok.h"
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_SW_CQHCI)
+#include "mtk-mmc-swcqhci.h"
+#endif
 
+#define CQHCI_QUIRK_DIS_BEFORE_NON_CQ_CMD	(1 << 31)
+
+#define INVALID_CD_GPIO		(0xFFFFFFFF)
 #define MAX_BD_NUM          1024
 #define MSDC_NR_CLOCKS      3
 #define MSDC_EMMC           0
@@ -74,12 +83,14 @@
 #define SDC_RESP2        0x48
 #define SDC_RESP3        0x4c
 #define SDC_BLK_NUM      0x50
-#define SDC_VOL_CHG      0x54
+#define SDC_DATCRC_STS	 0x60
 #define SDC_ADV_CFG0     0x64
+#define MSDC_NEW_RX_CFG  0x68
 #define EMMC_IOCON       0x7c
 #define SDC_ACMD_RESP    0x80
 #define DMA_SA_H4BIT     0x8c
 #define MSDC_DMA_SA      0x90
+#define MSDC_DMA_CA      0x94
 #define MSDC_DMA_CTRL    0x98
 #define MSDC_DMA_CFG     0x9c
 #define MSDC_DBG_SEL     0xa0
@@ -102,6 +113,7 @@
 #define EMMC51_CFG0      0x204
 #define EMMC50_CFG0      0x208
 #define EMMC50_CFG1      0x20c
+#define EMMC50_CFG2	 0x21c
 #define EMMC50_CFG3      0x220
 #define EMMC50_CFG4      0x224
 #define SDC_FIFO_CFG     0x228
@@ -122,6 +134,17 @@
 #define EMMC50_PAD_DAT5_TUNE	0x24
 #define EMMC50_PAD_DAT6_TUNE	0x28
 #define EMMC50_PAD_DAT7_TUNE	0x2c
+#define LOOP_TEST_CONTROL	0x30
+#define MSDC_TOP_STATUS		0x3c
+#define MSDC_TOP_NEW_RX_CFG	0x38
+#define MSDC_TOP_VERSION	0x40
+#define MSDC_DLL_CTRL0		0x60
+#define MSDC_DLL_CTRL1		0x64
+#define MSDC_DLL_CFG		0x68
+#define MSDC_DLL_DBG		0x6c
+#define HW_SUPP_VER_IO0		0xA0
+#define HW_SUPP_VER_IO1		0xA4
+#define HW_SUPP_VER_IO2		0xA8
 
 /*--------------------------------------------------------------------------*/
 /* Register Mask                                                            */
@@ -139,11 +162,9 @@
 #define MSDC_CFG_CKDIV          (0xff << 8)	/* RW */
 #define MSDC_CFG_CKMOD          (0x3 << 16)	/* RW */
 #define MSDC_CFG_HS400_CK_MODE  (0x1 << 18)	/* RW */
-#define MSDC_CFG_HS400_CK_MODE_EXTRA (0x1 << 22)/* RW */
+#define MSDC_CFG_HS400_CK_MODE_EXTRA  (0x1 << 22)	/* RW */
 #define MSDC_CFG_CKDIV_EXTRA    (0xfff << 8)	/* RW */
 #define MSDC_CFG_CKMOD_EXTRA    (0x3 << 20)	/* RW */
-#define MSDC_CFG_DVFS_HW        (0x1  << 28)	/* RW */
-#define MSDC_CFG_DVFS_EN        (0x1  << 30)	/* RW */
 
 /* MSDC_IOCON mask */
 #define MSDC_IOCON_SDR104CKS    (0x1 << 0)	/* RW */
@@ -153,7 +174,6 @@
 #define MSDC_IOCON_DDR50CKD     (0x1 << 4)	/* RW */
 #define MSDC_IOCON_DSPLSEL      (0x1 << 5)	/* RW */
 #define MSDC_IOCON_W_DSPL       (0x1 << 8)	/* RW */
-#define MSDC_IOCON_W_DSMPL_SEL  (0x1 << 9)	/* RW */
 #define MSDC_IOCON_D0SPL        (0x1 << 16)	/* RW */
 #define MSDC_IOCON_D1SPL        (0x1 << 17)	/* RW */
 #define MSDC_IOCON_D2SPL        (0x1 << 18)	/* RW */
@@ -217,14 +237,14 @@
 #define MSDC_INTEN_DMA_PROTECT  (0x1 << 19)	/* RW */
 
 /* MSDC_FIFOCS mask */
-#define MSDC_FIFOCS_RXCNT       (0xff << 0)	/* R  */
-#define MSDC_FIFOCS_TXCNT       (0xff << 16)	/* R  */
+#define MSDC_FIFOCS_RXCNT       (0xff << 0)	/* R */
+#define MSDC_FIFOCS_TXCNT       (0xff << 16)	/* R */
 #define MSDC_FIFOCS_CLR         (0x1 << 31)	/* RW */
 
 /* SDC_CFG mask */
 #define SDC_CFG_SDIOINTWKUP     (0x1 << 0)	/* RW */
 #define SDC_CFG_INSWKUP         (0x1 << 1)	/* RW */
-#define SDC_CFG_WRDTOC          (0x1fff << 2)	/* RW */
+#define SDC_CFG_WRDTOC          (0x1fff  << 2)  /* RW */
 #define SDC_CFG_BUSWIDTH        (0x3 << 16)	/* RW */
 #define SDC_CFG_SDIO            (0x1 << 19)	/* RW */
 #define SDC_CFG_SDIOIDE         (0x1 << 20)	/* RW */
@@ -234,14 +254,22 @@
 /* SDC_STS mask */
 #define SDC_STS_SDCBUSY         (0x1 << 0)	/* RW */
 #define SDC_STS_CMDBUSY         (0x1 << 1)	/* RW */
+#define SDC_STS_RES_RELEASE	(0x1 << 3)      /* W1C */
+#define SDC_STS_SPM_ACK		(0x1F << 6)	/* RO */
+#define SDC_STS_SPM_REQ		(0x1F << 11)    /* RO */
+#define SDC_STS_NOT_WAIT_ACK	(0x1 << 30)	/* RW */
 #define SDC_STS_SWR_COMPL       (0x1 << 31)	/* RW */
 
 #define SDC_DAT1_IRQ_TRIGGER	(0x1 << 19)	/* RW */
 /* SDC_ADV_CFG0 mask */
 #define SDC_RX_ENHANCE_EN	(0x1 << 20)	/* RW */
+#define SDC_NEW_TX_EN		(0x1 << 31)	/* RW */
+
+/* MSDC_NEW_RX_CFG mask */
+#define MSDC_NEW_RX_PATH_SEL	(0x1 << 0)	/* RW */
 
 /* DMA_SA_H4BIT mask */
-#define DMA_ADDR_HIGH_4BIT      (0xf << 0)	/* RW */
+#define DMA_ADDR_HIGH_4BIT      (0xf << 0)      /* RW */
 
 /* MSDC_DMA_CTRL mask */
 #define MSDC_DMA_CTRL_START     (0x1 << 0)	/* W */
@@ -252,7 +280,7 @@
 #define MSDC_DMA_CTRL_BRUSTSZ   (0x7 << 12)	/* RW */
 
 /* MSDC_DMA_CFG mask */
-#define MSDC_DMA_CFG_STS        (0x1 << 0)	/* R  */
+#define MSDC_DMA_CFG_STS        (0x1 << 0)	/* R */
 #define MSDC_DMA_CFG_DECSEN     (0x1 << 1)	/* RW */
 #define MSDC_DMA_CFG_AHBHPROT2  (0x2 << 8)	/* RW */
 #define MSDC_DMA_CFG_ACTIVEEN   (0x2 << 12)	/* RW */
@@ -260,9 +288,9 @@
 
 /* MSDC_PATCH_BIT mask */
 #define MSDC_PATCH_BIT_ODDSUPP    (0x1 <<  1)	/* RW */
-#define MSDC_INT_DAT_LATCH_CK_SEL (0x7 <<  7)	/* RW */
-#define MSDC_CKGEN_MSDC_DLY_SEL   (0x1f << 10)	/* RW */
-#define MSDC_PATCH_BIT_RD_DAT_SEL (0x1 << 3)	/* RW */
+#define MSDC_PATCH_BIT_RD_DAT_SEL (0x1 << 3)    /* RW */
+#define MSDC_INT_DAT_LATCH_CK_SEL (0x7 <<  7)
+#define MSDC_CKGEN_MSDC_DLY_SEL   (0x1f << 10)
 #define MSDC_PATCH_BIT_IODSSEL    (0x1 << 16)	/* RW */
 #define MSDC_PATCH_BIT_IOINTSEL   (0x1 << 17)	/* RW */
 #define MSDC_PATCH_BIT_BUSYDLY    (0xf << 18)	/* RW */
@@ -273,172 +301,102 @@
 #define MSDC_PATCH_BIT_SPCPUSH    (0x1 << 29)	/* RW */
 #define MSDC_PATCH_BIT_DECRCTMO   (0x1 << 30)	/* RW */
 
-/* MSDC_PATCH_BIT1 mask */
-#define MSDC_PATCH_BIT1_WRDAT     (0x7 << 0)	/* R  */
-#define MSDC_PATCH_BIT1_CMDTA     (0x7 << 3)	/* RW */
-#define MSDC_PB1_GET_BUSY_MA      (0x1 << 6)	/* RW */
-#define MSDC_PB1_BUSY_CHECK_SEL   (0x1 << 7)	/* RW */
-#define MSDC_PATCH_BIT1_STOP_DLY  (0xf << 8)	/* RW */
-#define MSDC_PB1_DDR_CMD_FIX_SEL  (0x1 << 14)	/* RW */
+#define MSDC_PATCH_BIT1_CMDTA     (0x7 << 3)    /* RW */
+#define MSDC_PB1_BUSY_CHECK_SEL   (0x1 << 7)    /* RW */
+#define MSDC_PATCH_BIT1_STOP_DLY  (0xf << 8)    /* RW */
+#define MSDC_PB1_ENABLE_SINGLE_BURST (0x1 << 16)	/* RW */
 
-/* MSDC_PATCH_BIT2 mask */
-#define MSDC_PATCH_BIT2_CFGRESP   (0x1 << 15)	/* RW */
-#define MSDC_PATCH_BIT2_CFGCRCSTS (0x1 << 28)	/* RW */
-#define MSDC_PB2_SUPPORT_64G      (0x1 << 1)	/* RW */
-#define MSDC_PB2_RESPWAIT         (0x3 << 2)	/* RW */
-#define MSDC_PB2_RESPSTSENSEL     (0x7 << 16)	/* RW */
-#define MSDC_PB2_DDR50SEL         (0x1 << 19)	/* RW */
-#define MSDC_PB2_CRCSTSENSEL      (0x7 << 29)	/* RW */
-#define MSDC_PB2_POPENCNT         (0xf << 20)	/* RW */
-#define MSDC_PB2_CFGCRCSTSEDGE    (0x1 << 25)	/* RW */
+#define MSDC_PATCH_BIT2_CFGRESP   (0x1 << 15)   /* RW */
+#define MSDC_PATCH_BIT2_CFGCRCSTS (0x1 << 28)   /* RW */
+#define MSDC_PB2_SUPPORT_64G      (0x1 << 1)    /* RW */
+#define MSDC_PB2_RESPWAIT         (0x3 << 2)    /* RW */
+#define MSDC_PB2_RESPSTSENSEL     (0x7 << 16)   /* RW */
+#define MSDC_PB2_POP_EN_CNT       (0xf << 20)   /* RW */
+#define MSDC_PB2_CFGCRCSTSEDGE    (0x1 << 25)   /* RW */
+#define MSDC_PB2_CRCSTSENSEL      (0x7 << 29)   /* RW */
 
-/* MSDC_PAD_TUNE mask */
 #define MSDC_PAD_TUNE_DATWRDLY	  (0x1f <<  0)	/* RW */
 #define MSDC_PAD_TUNE_DATRRDLY	  (0x1f <<  8)	/* RW */
-#define MSDC_PAD_TUNE_DATRRDLYSEL (0x1 << 13)	/* RW */
-#define MSDC_PAD_TUNE_CMDRDLY	  (0x1f << 16)	/* RW */
-#define MSDC_PAD_TUNE_CMDRRDLYSEL (0x1 << 21)	/* RW */
+#define MSDC_PAD_TUNE_CMDRDLY	  (0x1f << 16)  /* RW */
 #define MSDC_PAD_TUNE_CMDRRDLY	  (0x1f << 22)	/* RW */
-#define MSDC_PAD_TUNE_CLKTDLY	  (0x1f << 27)	/* RW */
-#define MSDC_PAD_TUNE_RXDLYSEL	  (0x1 << 15)	/* RW */
-#define MSDC_PAD_TUNE_RD_SEL	  (0x1 << 13)	/* RW */
-#define MSDC_PAD_TUNE_CMD_SEL	  (0x1 << 21)	/* RW */
+#define MSDC_PAD_TUNE_CLKTDLY	  (0x1f << 27)  /* RW */
+#define MSDC_PAD_TUNE_RXDLYSEL	  (0x1 << 15)   /* RW */
+#define MSDC_PAD_TUNE_RD_SEL	  (0x1 << 13)   /* RW */
+#define MSDC_PAD_TUNE_CMD_SEL	  (0x1 << 21)   /* RW */
 
-/* MSDC_PAD_TUNE1 mask */
-#define MSDC_PAD_TUNE1_DATRRDLY2    (0x1f << 8)	/* RW */
-#define MSDC_PAD_TUNE1_DATRRDLY2SEL (0x1 << 13)	/* RW */
-#define MSDC_PAD_TUNE1_CMDRDLY2    (0x1f << 16)	/* RW */
-#define MSDC_PAD_TUNE1_CMDRRDLY2SEL (0x1 << 21)	/* RW */
+#define PAD_DS_TUNE_DLY1	  (0x1f << 2)   /* RW */
+#define PAD_DS_TUNE_DLY2	  (0x1f << 7)   /* RW */
+#define PAD_DS_TUNE_DLY3	  (0x1f << 12)  /* RW */
 
-/* MSDC_PAD_CTL0 mask*/
-#define MSDC_PAD_CTL0_DCCSEL     (0x1 << 0)	/* RW */
-#define MSDC_PAD_CTL0_HLSEL      (0x1 << 1)	/* RW */
-
-/* MSDC_PAD_DS_TUNE mask */
-#define PAD_DS_TUNE_DLYSEL        (0x1 << 0)	/* RW */
-#define PAD_DS_TUNE_DLY2SEL       (0x1 << 1)	/* RW */
-#define PAD_DS_TUNE_DLY1	  (0x1f << 2)	/* RW */
-#define PAD_DS_TUNE_DLY2	  (0x1f << 7)	/* RW */
-#define PAD_DS_TUNE_DLY3	  (0x1f << 12)	/* RW */
-
-/* MSDC_PAD_CMD_TUNE mask */
-#define MSDC_PAD_CMD_TUNE_DLY3SEL (0x1 << 0)	/* RW */
-#define MSDC_PAD_CMD_TUNE_RXDLY3  (0x1f << 1)	/* RW */
-#define MSDC_PAD_CMD_TUNE_TXDLY   (0x1f << 6)	/* RW */
-
-/* MSDC_PAD_DAT01_TUNE mask */
-#define MSDC_PAD_DAT0_TXDLY     (0x1f << 6)	/* RW */
-#define MSDC_PAD_DAT1_TXDLY     (0x1f << 22)	/* RW */
-
-/* MSDC_PAD_DAT23_TUNE mask */
-#define MSDC_PAD_DAT2_TXDLY     (0x1f << 6)	/* RW */
-#define MSDC_PAD_DAT3_TXDLY     (0x1f << 22)	/* RW */
-
-/* MSDC_PAD_DAT45_TUNE mask */
-#define MSDC_PAD_DAT4_TXDLY     (0x1f << 6)	/* RW */
-#define MSDC_PAD_DAT5_TXDLY     (0x1f << 22)	/* RW */
-
-/* MSDC_PAD_DAT67_TUNE mask */
-#define MSDC_PAD_DAT6_TXDLY     (0x1f << 6)	/* RW */
-#define MSDC_PAD_DAT7_TXDLY     (0x1f << 22)	/* RW */
-
-/* TOP_EMMC50_PAD_DS_TUNE mask */
-#define PAD_DS_DLY3             (0x1f << 0)	/* RW */
-#define PAD_DS_DLY2             (0x1f << 5)	/* RW */
-#define PAD_DS_DLY1             (0x1f << 10)	/* RW */
-#define PAD_DS_DLY2_SEL         (0x1 << 15)	/* RW */
-#define PAD_DS_DLY_SEL          (0x1 << 16)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT0_TUNE mask */
-#define DAT0_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT0_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT0_TX_DLY         (0x1f << 10)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT1_TUNE mask */
-#define DAT1_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT1_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT1_TX_DLY         (0x1f << 10)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT2_TUNE mask */
-#define DAT2_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT2_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT2_TX_DLY         (0x1f << 10)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT3_TUNE mask */
-#define DAT3_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT3_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT3_TX_DLY         (0x1f << 10)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT4_TUNE mask */
-#define DAT4_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT4_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT4_TX_DLY         (0x1f << 10)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT5_TUNE mask */
-#define DAT5_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT5_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT5_TX_DLY         (0x1f << 10)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT6_TUNE mask */
-#define DAT6_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT6_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT6_TX_DLY         (0x1f << 10)	/* RW */
-
-/* TOP_EMMC50_PAD_DAT7_TUNE mask */
-#define DAT7_RD_DLY2            (0x1f << 0)	/* RW */
-#define DAT7_RD_DLY1            (0x1f << 5)	/* RW */
-#define PAD_DAT7_TX_DLY         (0x1f << 10)	/* RW */
-
-#define PAD_CMD_TUNE_RX_DLY3	  (0x1f << 1)	/* RW */
+#define PAD_CMD_TUNE_RX_DLY3	  (0x1f << 1)  /* RW */
 
 /* EMMC51_CFG0 mask */
 #define CMDQ_RDAT_CNT		  (0x3ff << 12)	/* RW */
 
-/* EMMC50_CFG0 mask */
-#define EMMC50_CFG_PADCMD_LATCHCK (0x1 << 0)	/* RW */
-#define EMMC50_CFG_CRCSTS_EDGE    (0x1 << 3)	/* RW */
-#define EMMC50_CFG_CFCSTS_SEL     (0x1 << 4)	/* RW */
-#define EMMC50_CFG_CMD_RESP_SEL   (0x1 << 9)	/* RW */
-#define EMMC50_CFG_CMD_EDGE_SEL   (0x1 << 10)	/* RW */
-#define EMMC50_CFG_END_BIT_CHK_CNT  (0xf << 5)	/* RW */
-#define EMMC50_CFG_READ_DAT_CNT     (0x7 << 21)	/* RW */
-#define EMMC50_CFG_TXSKEW_SEL       (0x1 << 29)	/* RW */
+#define EMMC50_CFG_PADCMD_LATCHCK (0x1 << 0)   /* RW */
+#define EMMC50_CFG_CRCSTS_EDGE    (0x1 << 3)   /* RW */
+#define EMMC50_CFG_CFCSTS_SEL     (0x1 << 4)   /* RW */
+#define EMMC50_CFG_CMD_RESP_SEL   (0x1 << 9)   /* RW */
 
 /* EMMC50_CFG1 mask */
 #define EMMC50_CFG1_DS_CFG        (0x1 << 28)  /* RW */
-#define EMMC50_CFG1_CKSWITCH_CNT  (0x7 << 8)	/* RW */
 
-#define EMMC50_CFG3_OUTS_WR       (0x1f << 0)	/* RW */
+#define EMMC50_CFG2_AXI_SET_LEN	(0xF << 24)	/* RW */
+#define EMMC50_CFG2_AXI_BUSY	(0x1 << 30)	/* RU */
 
-/* SDC_FIFO_CFG mask */
-#define SDC_FIFO_CFG_WRVALIDSEL   (0x1 << 24)	/* RW */
-#define SDC_FIFO_CFG_RDVALIDSEL   (0x1 << 25)	/* RW */
+#define EMMC50_CFG3_OUTS_WR       (0x1f << 0)  /* RW */
+
+#define SDC_FIFO_CFG_WRVALIDSEL   (0x1 << 24)  /* RW */
+#define SDC_FIFO_CFG_RDVALIDSEL   (0x1 << 25)  /* RW */
 
 /* CQHCI_SETTING */
 #define CQHCI_RD_CMD_WND_SEL	  (0x1 << 14) /* RW */
 #define CQHCI_WR_CMD_WND_SEL	  (0x1 << 15) /* RW */
 
+/*
+ * EMMC51_CFG0 mask, host use these registers bits
+ * to send class11(CMDQ) cmds during data transmission.
+ */
+#define EMMC51_CFG_CMDQEN          (0x1    <<  0)
+#define EMMC51_CFG_NUM             (0x3F   <<  1)
+#define EMMC51_CFG_RSPTYPE         (0x7    <<  7)
+#define EMMC51_CFG_DTYPE           (0x3    << 10)
+#define EMMC51_CMDQ_MASK           (0xFFF)
+
 /* EMMC_TOP_CONTROL mask */
-#define PAD_RXDLY_SEL           (0x1 << 0)	/* RW */
-#define DELAY_EN                (0x1 << 1)	/* RW */
-#define PAD_DAT_RD_RXDLY2       (0x1f << 2)	/* RW */
-#define PAD_DAT_RD_RXDLY        (0x1f << 7)	/* RW */
-#define PAD_DAT_RD_RXDLY2_SEL   (0x1 << 12)	/* RW */
-#define PAD_DAT_RD_RXDLY_SEL    (0x1 << 13)	/* RW */
-#define DATA_K_VALUE_SEL        (0x1 << 14)	/* RW */
-#define SDC_RX_ENH_EN           (0x1 << 15)	/* TW */
+#define PAD_RXDLY_SEL           (0x1 << 0)      /* RW */
+#define DELAY_EN                (0x1 << 1)      /* RW */
+#define PAD_DAT_RD_RXDLY2       (0x1f << 2)     /* RW */
+#define PAD_DAT_RD_RXDLY        (0x1f << 7)     /* RW */
+#define PAD_DAT_RD_RXDLY2_SEL   (0x1 << 12)     /* RW */
+#define PAD_DAT_RD_RXDLY_SEL    (0x1 << 13)     /* RW */
+#define DATA_K_VALUE_SEL        (0x1 << 14)     /* RW */
+#define SDC_RX_ENH_EN           (0x1 << 15)     /* TW */
 
 /* EMMC_TOP_CMD mask */
-#define PAD_CMD_RXDLY2          (0x1f << 0)	/* RW */
-#define PAD_CMD_RXDLY           (0x1f << 5)	/* RW */
-#define PAD_CMD_RD_RXDLY2_SEL   (0x1 << 10)	/* RW */
-#define PAD_CMD_RD_RXDLY_SEL    (0x1 << 11)	/* RW */
-#define PAD_CMD_TX_DLY          (0x1f << 12)	/* RW */
+#define PAD_CMD_RXDLY2          (0x1f << 0)     /* RW */
+#define PAD_CMD_RXDLY           (0x1f << 5)     /* RW */
+#define PAD_CMD_RD_RXDLY2_SEL   (0x1 << 10)     /* RW */
+#define PAD_CMD_RD_RXDLY_SEL    (0x1 << 11)     /* RW */
+#define PAD_CMD_TX_DLY          (0x1f << 12)    /* RW */
 
-/* TOP_EMMC50_PAD_CTL0 mask */
-#define HL_SEL                  (0x1 << 0)	/* RW */
-#define DCC_SEL                 (0x1 << 1)	/* RW */
-#define PAD_CLK_TXDLY           (0x1f << 10)	/* RW */
+/* LOOP_TEST_CONTROL mask */
+#define TEST_LOOP_DSCLK_MUX_SEL	(0x1 << 0)	/* RW */
+#define TEST_LOOP_LATCH_MUX_SEL	(0x1 << 1)	/* RW */
+#define LOOP_EN_SEL_CLK		(0x1 << 20)	/* RW */
+#define TEST_HS400_CMD_LOOP_MUX_SEL	(0x1 << 31)	/* RW */
+
+/* MSDC_TOP_DLL mask  */
+#define DLL_LOCK_VALUE		(0xff << 8)	/* RO */
+#define DLL_DLY_SEL		(0x1 << 4)	/* RO */
+#define DLL_LOCK_DONE		(0x1 << 3)	/* RO */
+#define DLL_LOCK_ERR		(0x1 << 2)	/* RO */
+#define DLL_RST			(0x1 << 1)	/* RW */
+#define DLL_EN			(0x1 << 0)	/* RW */
+#define DLL_MASK		(0x1f << 0)
+#define DLL_PHASE_SEL		(0x7 << 24)	/* RW */
+#define DLL_START_POINT		(0xff << 16)	/* RW */
+#define DLL_RANGE_SEL		(0x3 << 27)	/* RW */
 
 #define REQ_CMD_EIO  (0x1 << 0)
 #define REQ_CMD_TMO  (0x1 << 1)
@@ -448,27 +406,23 @@
 #define REQ_CMD_BUSY (0x1 << 5)
 
 #define MSDC_PREPARE_FLAG (0x1 << 0)
-#define MSDC_ASYNC_FLAG   (0x1 << 1)
-#define MSDC_MMAP_FLAG    (0x1 << 2)
+#define MSDC_ASYNC_FLAG (0x1 << 1)
+#define MSDC_MMAP_FLAG (0x1 << 2)
 
 #define MTK_MMC_AUTOSUSPEND_DELAY	50
 #define CMD_TIMEOUT         (HZ/10 * 5)	/* 100ms x5 */
 #define DAT_TIMEOUT         (HZ    * 5)	/* 1000ms x5 */
 
 #define DEFAULT_DEBOUNCE	(8)	/* 8 cycles CD debounce */
-#define PAD_DELAY_MAX		32	/* PAD delay cells */
 
+#define PAD_DELAY_1CELL_MAX	32 /* PAD delay cells */
+#define PAD_DELAY_2CELL_MAX	64 /* PAD delay cells * 2 */
 #if IS_ENABLED(CONFIG_FPGA_EARLY_PORTING)
 #define MSDC_OCR_AVAIL\
 	(MMC_VDD_28_29 | MMC_VDD_29_30 | MMC_VDD_30_31 \
 	| MMC_VDD_31_32 | MMC_VDD_32_33)
 #define FPGA_SRC_CLK		10000000
 #endif
-
-#define VOL_CHG_CNT_DEFAULT_VAL		0x1F4 /* =500 */
-#define SDC_CMD_VOLSWTH			(0x1 << 30) /* RW */
-#define SDC_VOL_CHG_CNT			(0xffff << 0) /* RW  */
-
 /*--------------------------------------------------------------------------*/
 /* Descriptor Structure                                                     */
 /*--------------------------------------------------------------------------*/
@@ -529,23 +483,46 @@ struct msdc_save_para {
 	u32 emmc_top_control;
 	u32 emmc_top_cmd;
 	u32 emmc50_pad_ds_tune;
-	/* for autok */
-	u32 cmd_edge;    /* command latch edge */
-	u32 rdata_edge;  /* read data latch edge */
-	u32 wdata_edge;  /* write data latch edge */
-	u32 sdc_adv_cfg0;
-	u32 pad_tune1;
-	u32 ds_dly1;
-	u32 ds_dly3;
-	u32 emmc50_pad_cmd_tune;
-	u32 emmc50_dat01;
-	u32 emmc50_dat23;
-	u32 emmc50_dat45;
-	u32 emmc50_dat67;
+	u32 top_loop_test_control;
+	u32 top_new_rx_cfg;
+};
 
-	/* msdc top reg  */
-	u32 top_emmc50_pad_ctl0;
-	u32 top_emmc50_pad_dat_tune[8];
+struct stop_clock_type {
+	u8 enable;
+	u8 stop_cnt;
+	u8 pop_cnt;
+};
+
+enum msdc_spm_work_mode {
+	MSDC_SPM_SW_MODE,
+	MSDC_SPM_HW_MODE,
+};
+
+struct msdc_infra_check {
+	bool enable;
+	enum msdc_spm_work_mode work_mode;	// sw/hw mode
+	u32 infra_ack_bit;
+	u32 infra_ack_paddr;
+};
+
+struct msdc_clock_set {
+	u8 set_type;
+#define MSDC_CLK_SET_V1		(1)
+#define MSDC_CLK_SET_V2		(2)
+#define MSDC_CLK_SET_MULTI	(3)
+#define support_clk_set(x)	((x) != 0)
+	bool need_gate_cg;
+};
+
+//please refer to tag_chipid
+struct mmc_tag_chipid {
+#define CHIP_VER_E1	(0)
+#define CHIP_VER_E2	(1)
+	u32 size;
+	u32 hw_code;
+	u32 hw_subcode;
+	u32 hw_ver;
+	u32 sw_ver;
 };
 
 struct mtk_mmc_compatible {
@@ -556,11 +533,21 @@ struct mtk_mmc_compatible {
 	bool async_fifo;
 	bool data_tune;
 	bool busy_check;
-	bool stop_clk_fix;
+	struct stop_clock_type stop_clk_set;
+	struct msdc_infra_check infra_check;
+	struct msdc_clock_set clock_set;
 	bool enhance_rx;
 	bool support_64g;
 	bool use_internal_cd;
-	bool need_gate_cg;
+	u8 new_tx_ver;
+#define MSDC_NEW_TX_V1		(1)
+#define MSDC_NEW_TX_V2		(2)
+#define support_new_tx(x)	((x) != 0)
+	u8 new_rx_ver;
+#define MSDC_NEW_RX_V1		(1)
+#define MSDC_NEW_RX_V2		(2)
+#define support_new_rx(x)	((x) != 0)
+	bool set_crypto_enable_in_sw;
 };
 
 struct msdc_tune_para {
@@ -588,6 +575,9 @@ struct msdc_host {
 	int cmd_rsp;
 
 	spinlock_t lock;
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_DEBUG)
+	spinlock_t log_lock;
+#endif
 	struct mmc_request *mrq;
 	struct mmc_command *cmd;
 	struct mmc_data *data;
@@ -595,6 +585,7 @@ struct msdc_host {
 
 	void __iomem *base;		/* host base address */
 	void __iomem *top_base;		/* host top register base address */
+	void __iomem *infra_ack_vaddr;
 
 	struct msdc_dma dma;	/* dma channel */
 	u64 dma_mask;
@@ -602,18 +593,32 @@ struct msdc_host {
 	u32 timeout_ns;		/* data timeout ns */
 	u32 timeout_clks;	/* data timeout clks */
 
+	int pins_state; /* pins state */
+#define PINS_DEFAULT 0
+#define PINS_UHS 1
+#define PINS_PULLDOWN 2
+
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *pins_default;
 	struct pinctrl_state *pins_uhs;
+	struct pinctrl_state *pins_pull_down;
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_DEBUG)
+	int dump_gpio_start; /* gpio start num */
+	int dump_gpio_end; /* gpio end num */
+#endif
 	struct delayed_work req_timeout;
 	int irq;		/* host interrupt */
 	int eint_irq;	        /* device interrupt */
+	int cpuhp_state;
+	struct hlist_node cpuhp_node;
 	int sdio_irq_cnt;       /* irq enable cnt */
 	struct reset_control *reset;
 
 	struct clk *src_clk;	/* msdc source clock */
+	struct clk *src_parent_clk;	/* msdc source parent clock */
 	struct clk *h_clk;      /* msdc h_clk */
 	struct clk *bus_clk;	/* bus clock which used to access register */
+	struct clk *macro_clk;	/* msdc macro clock */
 	struct clk *crypto_clk;    /* msdc crypto clock */
 	struct clk *crypto_cg;     /* msdc crypto clock control gate */
 	struct clk *src_clk_cg; /* msdc source clock control gate */
@@ -625,40 +630,50 @@ struct msdc_host {
 	bool vqmmc_enabled;
 	u32 latch_ck;
 	u32 hs400_ds_delay;
+	u32 hs400_ds_dly3;
 	u32 hs200_cmd_int_delay; /* cmd internal delay for HS200/SDR104 */
 	u32 hs400_cmd_int_delay; /* cmd internal delay for HS400 */
 	bool hs400_cmd_resp_sel_rising;
 				 /* cmd response sample selection for HS400 */
 	bool hs400_mode;	/* current eMMC will run at hs400 mode */
+	bool hs400_tuning;	/* hs400 mode online tuning */
 	bool internal_cd;	/* Use internal card-detect logic */
 	bool cqhci;		/* support eMMC HW CMDQ */
+	bool dll;
 	struct msdc_save_para save_para; /* used when gate HCLK */
 	struct msdc_tune_para def_tune_para; /* default tune setting */
 	struct msdc_tune_para saved_tune_para; /* tune result of CMD21/CMD19 */
 	struct cqhci_host *cq_host;
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MMC_MTK_SW_CQHCI)
+	struct swcq_host *swcq_host;
+#endif
 	struct reg_oc_msdc sd_oc;
-	/* autok */
 	int	id;		/* host id */
-	bool tuning_in_progress;
-	u32 need_tune;
-	bool is_autok_done;
-	int autok_error;
-	u32 tune_latch_ck_cnt;
-	u8 autok_res[AUTOK_VCORE_NUM+1][TUNING_PARA_SCAN_COUNT];
+	int autok_vcore; /* vcore value when executing autok */
+	bool is_skip_hs200_tune;
 	u8 card_inserted;  /* the status of card inserted */
 	bool block_bad_card;
+	bool need_tune;
 	int retune_times;
 	int power_cycle_cnt;
 	u32 data_timeout_cont; /* data continuous timeout */
-	/* set vcore floor */
 	u32 req_vcore;
 	u32 ocr_volt;
+	u32 sw_ver;
+	u32 cd_gpio_num;
 	struct regulator *dvfsrc_vcore_power;
 	bool use_cmd_intr;
+	bool sdcard_aggressive_pm;
+	bool msdc_spm_hw_supp;
 	struct pm_qos_request pm_qos_req;
 	bool qos_enable;
 	struct icc_path *bw_path;
 	unsigned int peak_bw;
+	u8 tf_ver; /* save trust frameware version. e.g: atf, tf-a */
+	struct err_info_bag err_bag;
+	atomic_t err_dropped;
+	spinlock_t err_info_lock;
+	DECLARE_KFIFO(err_info_bag_ring, struct err_info_bag, ERR_INFO_BAG_RING_SIZE);
 };
 
 /*--------------------------------------------------------------------------*/
@@ -667,34 +682,5 @@ struct msdc_host {
 /* if continuous data timeout reach the limit */
 /* driver will force remove card */
 #define MSDC_MAX_DATA_TIMEOUT_CONTINUOUS (100)
-
-/* if continuous power cycle fail reach the limit */
-/* driver will force remove card */
-#define MSDC_MAX_POWER_CYCLE_FAIL_CONTINUOUS (3)
-
-/* count of bad sd detecter (or bad sd condition kinds),
- * we can add it here if has other condition
- */
-#define BAD_SD_DETECTER_COUNT 1
-
-/* we take it as bad sd when the bad sd condition occurs
- * out of tolerance
- */
-u32 bad_sd_tolerance[BAD_SD_DETECTER_COUNT] = {10};
-
-/* bad sd condition occur times
- */
-u32 bad_sd_detecter[BAD_SD_DETECTER_COUNT] = {0};
-
-/* bad sd condition occur times will reset to zero by self
- * when reach the forget time (when set to 0, means not
- * reset to 0 by self), unit:s
- */
-u32 bad_sd_forget[BAD_SD_DETECTER_COUNT] = {3};
-
-/* the latest occur time of the bad sd condition,
- * unit: clock
- */
-unsigned long bad_sd_timer[BAD_SD_DETECTER_COUNT] = {0};
 
 #endif  /* _MTK_MMC_H_ */

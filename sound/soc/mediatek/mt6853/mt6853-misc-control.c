@@ -12,8 +12,8 @@
 #include <linux/regmap.h>
 #include <sound/soc.h>
 
-#include "../common/mtk-afe-fe-dai.h"
-#include "../common/mtk-afe-platform-driver.h"
+#include "../common/mtk-afe-fe-dai-mtk.h"
+#include "../common/mtk-afe-platform-driver-mtk.h"
 #include "mt6853-afe-common.h"
 
 #define SGEN_MUTE_CH1_KCONTROL_NAME "Audio_SineGen_Mute_Ch1"
@@ -192,7 +192,7 @@ static int mt6853_sgen_amplitude_set(struct snd_kcontrol *kcontrol,
 
 	amplitude = ucontrol->value.integer.value[0];
 	if (amplitude > AMP_DIV_CH1_MASK) {
-		dev_warn(afe->dev, "%s(), amplitude %d invalid\n",
+		dev_info(afe->dev, "%s(), amplitude %d invalid\n",
 			 __func__, amplitude);
 		return -EINVAL;
 	}
@@ -316,13 +316,13 @@ static int mt6853_usb_echo_ref_set(struct snd_kcontrol *kcontrol,
 		enable = false;
 
 	if (!dl_memif->substream) {
-		dev_warn(afe->dev, "%s(), dl_memif->substream == NULL\n",
+		dev_info(afe->dev, "%s(), dl_memif->substream == NULL\n",
 			 __func__);
 		return -EINVAL;
 	}
 
 	if (!ul_memif->substream) {
-		dev_warn(afe->dev, "%s(), ul_memif->substream == NULL\n",
+		dev_info(afe->dev, "%s(), ul_memif->substream == NULL\n",
 			 __func__);
 		return -EINVAL;
 	}
@@ -358,7 +358,7 @@ static int mt6853_usb_echo_ref_set(struct snd_kcontrol *kcontrol,
 						      &dl_memif->dma_addr,
 						      GFP_KERNEL | GFP_DMA);
 			if (!dma_area) {
-				dev_err(afe->dev, "%s(), dma_alloc_coherent fail\n",
+				dev_info(afe->dev, "%s(), dma_alloc_coherent fail\n",
 					__func__);
 				return -ENOMEM;
 			}
@@ -375,7 +375,7 @@ static int mt6853_usb_echo_ref_set(struct snd_kcontrol *kcontrol,
 		/* just to double confirm the buffer size is align */
 		if (dl_memif->dma_bytes !=
 		    word_size_align(dl_memif->dma_bytes)) {
-			dev_err(afe->dev, "%s(), buffer size not align\n",
+			dev_info(afe->dev, "%s(), buffer size not align\n",
 				__func__);
 		}
 
@@ -481,7 +481,7 @@ static int speech_property_get(struct snd_kcontrol *kcontrol,
 	sph_property = (int *)get_sph_property_by_name(afe_priv,
 						       kcontrol->id.name);
 	if (!sph_property) {
-		dev_err(afe->dev, "%s(), sph_property == NULL\n", __func__);
+		dev_info(afe->dev, "%s(), sph_property == NULL\n", __func__);
 		return -EINVAL;
 	}
 	ucontrol->value.integer.value[0] = *sph_property;
@@ -504,7 +504,7 @@ static int speech_property_set(struct snd_kcontrol *kcontrol,
 	sph_property = (int *)get_sph_property_by_name(afe_priv,
 						       kcontrol->id.name);
 	if (!sph_property) {
-		dev_err(afe->dev, "%s(), sph_property == NULL\n", __func__);
+		dev_info(afe->dev, "%s(), sph_property == NULL\n", __func__);
 		return -EINVAL;
 	}
 	*sph_property = ucontrol->value.integer.value[0];
@@ -610,7 +610,7 @@ int mt6853_add_misc_control(struct snd_soc_component *component)
 {
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info(afe->dev, "%s() afe %p\n", __func__, afe);
 
 	snd_soc_add_component_controls(component,
 				      mt6853_afe_sgen_controls,

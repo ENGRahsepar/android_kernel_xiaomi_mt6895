@@ -1199,7 +1199,7 @@ out:
 	}
 	return r;
 }
-
+#ifdef GT9896S_FWU_SYSFS
 /*
  * gt9896s_sysfs_update_en_store: start fw update manually
  * @buf: '1'[001] update in blocking mode with fwdata from sysfs
@@ -1368,19 +1368,23 @@ static ssize_t gt9896s_sysfs_fwimage_store(struct file *file,
 			attr_fwimage);
 	fw_data = &fw_ctrl->fw_data;
 
+	mutex_lock(&fw_ctrl->mutex);
 	if (!fw_data->firmware) {
 		ts_err("Need set fw image size first");
+		mutex_unlock(&fw_ctrl->mutex);
 		return -ENOMEM;
 	}
 
 	if (fw_data->firmware->size == 0) {
 		ts_err("Invalid firmware size");
+		mutex_unlock(&fw_ctrl->mutex);
 		return -EINVAL;
 	}
 
-	if (pos + count > fw_data->firmware->size)
+	if (pos + count > fw_data->firmware->size) {
+		mutex_unlock(&fw_ctrl->mutex);
 		return -EFAULT;
-	mutex_lock(&fw_ctrl->mutex);
+	}
 	memcpy((u8 *)&fw_data->firmware->data[pos], buf, count);
 	mutex_unlock(&fw_ctrl->mutex);
 	return count;
@@ -1396,9 +1400,9 @@ static ssize_t gt9896s_sysfs_force_update_store(
 
 static struct gt9896s_ext_attribute gt9896s_fwu_attrs[] = {
 	__EXTMOD_ATTR(update_en, 0220, NULL, gt9896s_sysfs_update_en_store),
-	__EXTMOD_ATTR(progress, S_IRUGO, gt9896s_sysfs_update_progress_show, NULL),
-	__EXTMOD_ATTR(result, S_IRUGO, gt9896s_sysfs_update_result_show, NULL),
-	__EXTMOD_ATTR(fwversion, S_IRUGO,
+	__EXTMOD_ATTR(progress, 0440, gt9896s_sysfs_update_progress_show, NULL),
+	__EXTMOD_ATTR(result, 0440, gt9896s_sysfs_update_result_show, NULL),
+	__EXTMOD_ATTR(fwversion, 0440,
 			gt9896s_sysfs_update_fwversion_show, NULL),
 	__EXTMOD_ATTR(fwsize, 0660, gt9896s_sysfs_fwsize_show,
 			gt9896s_sysfs_fwsize_store),
@@ -1447,7 +1451,7 @@ static int gt9896s_fw_sysfs_init(struct gt9896s_ts_core *core_data,
 exit_sysfs_init:
 	return ret;
 }
-
+#endif
 int gt9896s_do_fw_update(int mode)
 {
 	struct task_struct *fwu_thrd;
@@ -1507,14 +1511,24 @@ static int gt9896s_fw_update_init(struct gt9896s_ts_core *core_data,
 	gt9896s_fw_update_ctrl.mode = 0;
 	/* find a valid firmware image name */
 	if (ts_bdata && ts_bdata->fw_name)
-		strlcpy(gt9896s_fw_update_ctrl.fw_name, ts_bdata->fw_name,
+		strscpy(gt9896s_fw_update_ctrl.fw_name, ts_bdata->fw_name,
 			sizeof(gt9896s_fw_update_ctrl.fw_name));
 	else {
 		if (gt9896s_find_touch_node == 1) {
-			strncat(panel_firmware_buf, ".bin", 4);
-			strncpy(gt9896s_fw_update_ctrl.fw_name,
-				panel_firmware_buf,
-				sizeof(gt9896s_fw_update_ctrl.fw_name));
+			/*check if panel_firmware_buf has enough space to append ".bin" and a null terminator*/
+			if (strlen(panel_firmware_buf) + strlen(".bin") < sizeof(panel_firmware_buf))
+				strncat(panel_firmware_buf, ".bin", strlen(".bin"));
+			else
+				ts_err("No enough space in panel_firmware_buf, len:%lu",strlen(panel_firmware_buf));
+
+			/*Check if gt9896s_fw_update_ctrl.fw_name has enough space to contain panel_firmware_buf*/
+			if (strlen(panel_firmware_buf) < sizeof(gt9896s_fw_update_ctrl.fw_name)) {
+				strscpy(gt9896s_fw_update_ctrl.fw_name, panel_firmware_buf, strlen(panel_firmware_buf));
+				gt9896s_fw_update_ctrl.fw_name[strlen(panel_firmware_buf)] = '\0';
+			} else {
+				ts_err("string in panel_firmware_buf is too long, len:%lu, size:%lu",
+				strlen(panel_firmware_buf), sizeof(gt9896s_fw_update_ctrl.fw_name));
+			}
 		} else {
 			ret = snprintf(gt9896s_fw_update_ctrl.fw_name,
 				sizeof(gt9896s_fw_update_ctrl.fw_name),
@@ -1527,15 +1541,17 @@ static int gt9896s_fw_update_init(struct gt9896s_ts_core *core_data,
 	}
 	ts_info("gt9896s_fw_update_ctrl.fw_name:%s",
 				gt9896s_fw_update_ctrl.fw_name);
-
+#ifdef GT9896S_FWU_SYSFS
 	ret = gt9896s_fw_sysfs_init(core_data, module);
 	if (ret) {
 		ts_err("failed create fwupate sysfs node");
 		goto err_out;
 	}
-
+#endif
 	gt9896s_fw_update_ctrl.initialized = 1;
+#ifdef GT9896S_FWU_SYSFS
 err_out:
+#endif
 	mutex_unlock(&gt9896s_fw_update_ctrl.mutex);
 	return ret;
 }

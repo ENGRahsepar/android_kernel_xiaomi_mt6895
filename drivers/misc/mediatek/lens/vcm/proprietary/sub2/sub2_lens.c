@@ -121,7 +121,7 @@ static void camaf_power_init(void)
 			if (IS_ERR(vcamaf_ldo)) {
 				ret = PTR_ERR(vcamaf_ldo);
 				vcamaf_ldo = NULL;
-				LOG_INF("cannot get regulator\n");
+				LOG_INF("cannot get regulator (%d)\n", ret);
 			}
 		}
 
@@ -130,7 +130,7 @@ static void camaf_power_init(void)
 			if (IS_ERR(vcamaf_pio)) {
 				ret = PTR_ERR(vcamaf_pio);
 				vcamaf_pio = NULL;
-				pr_info("cannot get pinctrl\n");
+				pr_info("cannot get pinctrl (%d)\n", ret);
 			} else {
 				vcamaf_pio_on = pinctrl_lookup_state(
 					vcamaf_pio, CAMAF_GPIO_ON);
@@ -138,7 +138,7 @@ static void camaf_power_init(void)
 				if (IS_ERR(vcamaf_pio_on)) {
 					ret = PTR_ERR(vcamaf_pio_on);
 					vcamaf_pio_on = NULL;
-					LOG_INF("cannot get vcamaf_pio_on\n");
+					LOG_INF("cannot get vcamaf_pio_on (%d)\n", ret);
 				}
 
 				vcamaf_pio_off = pinctrl_lookup_state(
@@ -147,7 +147,7 @@ static void camaf_power_init(void)
 				if (IS_ERR(vcamaf_pio_off)) {
 					ret = PTR_ERR(vcamaf_pio_off);
 					vcamaf_pio_off = NULL;
-					LOG_INF("cannot get vcamaf_pio_off\n");
+					LOG_INF("cannot get vcamaf_pio_off (%d)\n", ret);
 				}
 			}
 		}
@@ -209,6 +209,7 @@ static long AF_SetMotorName(__user struct stAF_MotorName *pstMotorName)
 			break;
 
 		LOG_INF("Search Motor Name : %s\n", g_stAF_DrvList[i].uDrvName);
+		stMotorName.uMotorName[STRUCT_MOTOR_NAME - 1] = '\0';
 		if (strcmp(stMotorName.uMotorName,
 			   g_stAF_DrvList[i].uDrvName) == 0) {
 			LOG_INF("Motor Name : %s\n", stMotorName.uMotorName);
@@ -286,7 +287,7 @@ static long AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
 		{
 	/* Set Driver Name */
 	int i;
-	struct stAF_MotorName stMotorName;
+	struct stAF_MotorName stMotorName = {'\0'};
 	struct stAF_DrvList *pstAF_CurDrv = NULL;
 	__user struct stAF_MotorName *pstMotorName =
 			(__user struct stAF_MotorName *)a_u4Param;
@@ -302,6 +303,7 @@ static long AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
 			break;
 
 		LOG_INF("Search Motor Name : %s\n", g_stAF_DrvList[i].uDrvName);
+		stMotorName.uMotorName[STRUCT_MOTOR_NAME - 1] = '\0';
 		if (strcmp(stMotorName.uMotorName,
 			   g_stAF_DrvList[i].uDrvName) == 0) {
 			LOG_INF("Motor Name : %s\n", stMotorName.uMotorName);
@@ -514,7 +516,7 @@ static inline int Register_AF_CharDrv(void)
 		return -EAGAIN;
 	}
 
-	actuator_class = class_create(THIS_MODULE, AF_DRIVER_CLASS_NAME);
+	actuator_class = class_create(AF_DRIVER_CLASS_NAME);
 	if (IS_ERR(actuator_class)) {
 		int ret = PTR_ERR(actuator_class);
 
@@ -550,9 +552,8 @@ static inline void Unregister_AF_CharDrv(void)
 
 /* //////////////////////////////////////////////////////////////////// */
 
-static int AF_i2c_probe(struct i2c_client *client,
-			const struct i2c_device_id *id);
-static int AF_i2c_remove(struct i2c_client *client);
+static int AF_i2c_probe(struct i2c_client *client);
+static void AF_i2c_remove(struct i2c_client *client);
 static const struct i2c_device_id AF_i2c_id[] = {{AF_DRVNAME, 0}, {} };
 
 /* TOOL : kernel-3.10\tools\dct */
@@ -573,15 +574,13 @@ static struct i2c_driver AF_i2c_driver = {
 	.id_table = AF_i2c_id,
 };
 
-static int AF_i2c_remove(struct i2c_client *client)
+static void AF_i2c_remove(struct i2c_client *client)
 {
 	Unregister_AF_CharDrv();
-	return 0;
 }
 
 /* Kirby: add new-style driver {*/
-static int AF_i2c_probe(struct i2c_client *client,
-			const struct i2c_device_id *id)
+static int AF_i2c_probe(struct i2c_client *client)
 {
 	int i4RetValue = 0;
 
@@ -612,10 +611,9 @@ static int AF_probe(struct platform_device *pdev)
 	return i2c_add_driver(&AF_i2c_driver);
 }
 
-static int AF_remove(struct platform_device *pdev)
+static void AF_remove(struct platform_device *pdev)
 {
 	i2c_del_driver(&AF_i2c_driver);
-	return 0;
 }
 
 static int AF_suspend(struct platform_device *pdev, pm_message_t mesg)

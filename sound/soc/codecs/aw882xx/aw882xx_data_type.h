@@ -1,3 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0
+ * aw882xx_data_type.h
+ *
+ * Copyright (c) 2020 AWINIC Technology CO., LTD
+ *
+ * Author: Nick Li <liweilei@awinic.com.cn>
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation; either version 2 of the License, or (at your
+ * option) any later version.
+ */
+
 #ifndef __AW882XX_DATA_TYPE_H__
 #define __AW882XX_DATA_TYPE_H__
 
@@ -12,8 +25,8 @@ struct aw_msg_hdr {
 
 
 /******************************************************************
-* aw profile
-*******************************************************************/
+ * aw profile
+ *******************************************************************/
 #define PROJECT_NAME_MAX (24)
 #define CUSTOMER_NAME_MAX (16)
 #define CFG_VERSION_MAX (4)
@@ -22,11 +35,12 @@ struct aw_msg_hdr {
 #define AW_INIT_PROFILE (0)
 
 #define ACF_FILE_ID (0xa15f908)
+#define AW_SCENE_MAX_NUM (16)
 
 
 enum aw_cfg_hdr_version {
-	AW_CFG_HDR_VER_0_0_0_1 = 0x00000001,
-	AW_CFG_HDR_VER_1_0_0_0 = 0x01000000,
+	AW_CFG_HDR_VER_0_0_0_1 = 0x00000001, /*fix scene*/
+	AW_CFG_HDR_VER_1_0_0_0 = 0x01000000, /*radom scene*/
 };
 
 enum aw_cfg_dde_type {
@@ -53,6 +67,7 @@ enum aw_sec_type {
 enum profile_data_type {
 	AW_PROFILE_DATA_TYPE_REG = 0,
 	AW_PROFILE_DATA_TYPE_DSP,
+	AW_PROFILE_DATA_TYPE_DSP_FW,
 	AW_PROFILE_DATA_TYPE_MAX,
 };
 
@@ -79,7 +94,7 @@ enum aw_profile_status {
 struct aw_cfg_hdr {
 	uint32_t a_id;					/*acf file ID 0xa15f908*/
 	char a_project[PROJECT_NAME_MAX];		/*project name*/
-	char a_custom[CUSTOMER_NAME_MAX];		/*custom name :huawei xiaomi vivo oppo*/
+	char a_custom[CUSTOMER_NAME_MAX];		/*custom name*/
 	char a_version[CFG_VERSION_MAX];		/*author update version*/
 	uint32_t a_author_id;				/*author id*/
 	uint32_t a_ddt_size;				/*sub section table entry size*/
@@ -149,3 +164,4 @@ struct aw_prof_info {
 
 
 #endif
+

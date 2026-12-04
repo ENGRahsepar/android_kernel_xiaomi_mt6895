@@ -57,7 +57,7 @@ unsigned int mt6853_general_rate_transform(struct device *dev,
 	case 384000:
 		return MTK_AFE_RATE_384K;
 	default:
-		dev_warn(dev, "%s(), rate %u invalid, use %d!!!\n",
+		dev_info(dev, "%s(), rate %u invalid, use %d!!!\n",
 			 __func__,
 			 rate, MTK_AFE_RATE_48K);
 		return MTK_AFE_RATE_48K;
@@ -77,7 +77,7 @@ static unsigned int dai_memif_rate_transform(struct device *dev,
 	case 48000:
 		return MTK_AFE_DAI_MEMIF_RATE_48K;
 	default:
-		dev_warn(dev, "%s(), rate %u invalid, use %d!!!\n",
+		dev_info(dev, "%s(), rate %u invalid, use %d!!!\n",
 			 __func__,
 			 rate, MTK_AFE_DAI_MEMIF_RATE_16K);
 		return MTK_AFE_DAI_MEMIF_RATE_16K;
@@ -97,7 +97,7 @@ static unsigned int pcm_rate_transform(struct device *dev,
 	case 48000:
 		return MTK_AFE_PCM_RATE_48K;
 	default:
-		dev_warn(dev, "%s(), rate %u invalid, use %d!!!\n",
+		dev_info(dev, "%s(), rate %u invalid, use %d!!!\n",
 			 __func__,
 			 rate, MTK_AFE_PCM_RATE_32K);
 		return MTK_AFE_PCM_RATE_32K;

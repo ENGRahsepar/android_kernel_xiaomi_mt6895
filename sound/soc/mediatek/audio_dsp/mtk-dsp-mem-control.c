@@ -25,11 +25,6 @@ static DEFINE_MUTEX(adsp_mutex_request_dram);
 static bool binitadsp_share_mem;
 static struct audio_dsp_dram dsp_dram_buffer[AUDIO_DSP_SHARE_MEM_NUM];
 static struct gen_pool *dsp_dram_pool[AUDIO_DSP_SHARE_MEM_NUM];
-static struct snd_dma_buffer dma_audio_buffer[AUDIO_DSP_SHARE_MEM_NUM];
-
-/* function */
-static int get_dsp_dram_sement_by_id(struct audio_dsp_dram *buffer, int id);
-static int checkdspbuffer(struct audio_dsp_dram *buffer);
 
 /* task share mem block */
 static struct audio_dsp_dram
@@ -68,6 +63,18 @@ static struct audio_dsp_dram
 };
 static struct audio_dsp_dram
 	adsp_sharemem_deepbuffer_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_dynamic_mblock[ADSP_TASK_SHAREMEM_NUM] = {
 		{
 			.size = 0x400, /* 1024 bytes */
 			.phy_addr = 0,
@@ -222,6 +229,462 @@ static struct audio_dsp_dram
 		},
 };
 
+static struct audio_dsp_dram
+	adsp_sharemem_btdl_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_btul_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_hfcall_dl_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_hfcall_ul_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_hfcall_music_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_ulproc_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_ulproc2_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_echoref_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_echodl_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_usbdl_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_usbul_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_mddl_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_mdul_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_callul_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_calldl_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+static struct audio_dsp_dram
+	adsp_sharemem_hfp_client_rx_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+static struct audio_dsp_dram
+	adsp_sharemem_hfp_client_tx_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_anc_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_extstream1_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_extstream2_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_sub_playback_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback0_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback1_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback2_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback3_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback4_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback5_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback6_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback7_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback8_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback9_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback10_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback11_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback12_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback13_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback14_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+
+static struct audio_dsp_dram
+	adsp_sharemem_playback15_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+static struct audio_dsp_dram
+	adsp_sharemem_capture_mch_mblock[ADSP_TASK_SHAREMEM_NUM] = {
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+		{
+			.size = 0x400, /* 1024 bytes */
+			.phy_addr = 0,
+		},
+};
+#endif
+
 static struct mtk_adsp_task_attr adsp_task_attr[AUDIO_TASK_DAI_NUM] = {
 	[AUDIO_TASK_VOIP_ID] = {true, -1, -1, -1,
 				VOIP_FEATURE_ID, false},
@@ -231,18 +694,30 @@ static struct mtk_adsp_task_attr adsp_task_attr[AUDIO_TASK_DAI_NUM] = {
 				   OFFLOAD_FEATURE_ID, false},
 	[AUDIO_TASK_DEEPBUFFER_ID] = {false, -1, -1, -1,
 				      DEEPBUF_FEATURE_ID, false},
+	[AUDIO_TASK_DYNAMIC_ID] = {false, -1, -1, -1,
+				      DYNAMIC_FEATURE_ID, false},
 	[AUDIO_TASK_PLAYBACK_ID] = {false, -1, -1, -1,
 				    AUDIO_PLAYBACK_FEATURE_ID, false},
 	[AUDIO_TASK_MUSIC_ID] = {false, -1, -1, -1,
 				 AUDIO_MUSIC_FEATURE_ID, false},
 	[AUDIO_TASK_CAPTURE_UL1_ID] = {true, -1, -1, -1,
-				       CAPTURE_UL1_FEATURE_ID, false},
+				       CAPTURE_FEATURE_ID, false},
 	[AUDIO_TASK_A2DP_ID] = {true, -1, -1, -1,
 				A2DP_PLAYBACK_FEATURE_ID, false},
 	[AUDIO_TASK_BLEDL_ID] = {true, -1, -1, -1,
 				BLEDL_FEATURE_ID, false},
 	[AUDIO_TASK_BLEUL_ID] = {true, -1, -1, -1,
 				BLEUL_FEATURE_ID, false},
+	[AUDIO_TASK_BTDL_ID] = {true, -1, -1, -1,
+				BTDL_FEATURE_ID, false},
+	[AUDIO_TASK_BTUL_ID] = {true, -1, -1, -1,
+				BTUL_FEATURE_ID, false},
+	[AUDIO_TASK_HFCALL_DL_ID] = {true, -1, -1, -1,
+				HFCALL_DL_FEATURE_ID, false},
+	[AUDIO_TASK_HFCALL_UL_ID] = {true, -1, -1, -1,
+				HFCALL_UL_FEATURE_ID, false},
+	[AUDIO_TASK_HFCALL_MUSIC_ID] = {true, -1, -1, -1,
+				HFCALL_MUSIC_FEATURE_ID, false},
 	[AUDIO_TASK_DATAPROVIDER_ID] = {true, -1, -1, -1,
 				       AUDIO_DATAPROVIDER_FEATURE_ID, false},
 	[AUDIO_TASK_CALL_FINAL_ID] = {true, -1, -1, -1,
@@ -254,6 +729,74 @@ static struct mtk_adsp_task_attr adsp_task_attr[AUDIO_TASK_DAI_NUM] = {
 				       CAPTURE_RAW_FEATURE_ID, false},
 	[AUDIO_TASK_FM_ADSP_ID] = {true, -1, -1, -1,
 				   FM_ADSP_FEATURE_ID, false},
+	[AUDIO_TASK_UL_PROCESS_ID] = {true, -1, -1, -1,
+				      CAPTURE_FEATURE_ID, false},
+	[AUDIO_TASK_UL_PROCESS2_ID] = {true, -1, -1, -1,
+					  UL_PROCESS2_FEATURE_ID, false},
+	[AUDIO_TASK_ECHO_REF_ID] = {true, -1, -1, -1,
+				    CAPTURE_FEATURE_ID, false},
+	[AUDIO_TASK_ECHO_REF_DL_ID] = {true, -1, -1, -1,
+				       AUDIO_PLAYBACK_FEATURE_ID, false},
+	[AUDIO_TASK_USBDL_ID] = {true, -1, -1, -1,
+				USB_DL_FEATURE_ID, false},
+	[AUDIO_TASK_USBUL_ID] = {true, -1, -1, -1,
+				USB_UL_FEATURE_ID, false},
+	[AUDIO_TASK_MDDL_ID] = {true, -1, -1, -1,
+				VOICE_CALL_SUB_FEATURE_ID, false},
+	[AUDIO_TASK_MDUL_ID] = {true, -1, -1, -1,
+				VOICE_CALL_FEATURE_ID, false},
+	[AUDIO_TASK_CALLDL_ID] = {true, -1, -1, -1,
+				VOICE_CALL_SUB_FEATURE_ID, false},
+	[AUDIO_TASK_CALLUL_ID] = {true, -1, -1, -1,
+				VOICE_CALL_FEATURE_ID, false},
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	[AUDIO_TASK_HFP_CLIENT_RX_ADSP_ID] = {true, -1, -1, -1,
+				HFP_CLIENT_RX_FEATURE_ID, false},
+	[AUDIO_TASK_HFP_CLIENT_TX_ADSP_ID] = {true, -1, -1, -1,
+				HFP_CLIENT_TX_FEATURE_ID, false},
+	[AUDIO_TASK_ANC_ADSP_ID] = {true, -1, -1, -1,
+				   ANC_FEATURE_ID, false},
+	[AUDIO_TASK_EXTSTREAM1_ADSP_ID] = {true, -1, -1, -1,
+				EXTSTREAM1_FEATURE_ID, false},
+	[AUDIO_TASK_EXTSTREAM2_ADSP_ID] = {true, -1, -1, -1,
+				EXTSTREAM2_FEATURE_ID, false},
+	[AUDIO_TASK_SUB_PLAYBACK_ID] = {false, -1, -1, -1,
+				    SUB_PLAYBACK_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK0_ID] = {true, -1, -1, -1,
+				   PLAYBACK0_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK1_ID] = {true, -1, -1, -1,
+				   PLAYBACK1_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK2_ID] = {true, -1, -1, -1,
+				   PLAYBACK2_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK3_ID] = {true, -1, -1, -1,
+				   PLAYBACK3_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK4_ID] = {true, -1, -1, -1,
+				   PLAYBACK4_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK5_ID] = {true, -1, -1, -1,
+				   PLAYBACK5_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK6_ID] = {true, -1, -1, -1,
+				   PLAYBACK6_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK7_ID] = {true, -1, -1, -1,
+				   PLAYBACK7_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK8_ID] = {true, -1, -1, -1,
+				   PLAYBACK8_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK9_ID] = {true, -1, -1, -1,
+				   PLAYBACK9_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK10_ID] = {true, -1, -1, -1,
+				   PLAYBACK10_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK11_ID] = {true, -1, -1, -1,
+				   PLAYBACK11_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK12_ID] = {true, -1, -1, -1,
+				   PLAYBACK12_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK13_ID] = {true, -1, -1, -1,
+				   PLAYBACK13_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK14_ID] = {true, -1, -1, -1,
+				   PLAYBACK14_FEATURE_ID, false},
+	[AUDIO_TASK_PLAYBACK15_ID] = {true, -1, -1, -1,
+				   PLAYBACK15_FEATURE_ID, false},
+	[AUDIO_TASK_CAPTURE_MCH_ID] = {true, -1, -1, -1,
+				   CAPTURE_MCH_FEATURE_ID, false},
+#endif
 };
 
 static struct audio_dsp_dram *mtk_get_adsp_sharemem_block(int audio_task_id)
@@ -270,6 +813,8 @@ static struct audio_dsp_dram *mtk_get_adsp_sharemem_block(int audio_task_id)
 		return adsp_sharemem_offload_mblock;
 	case AUDIO_TASK_DEEPBUFFER_ID:
 		return adsp_sharemem_deepbuffer_mblock;
+	case AUDIO_TASK_DYNAMIC_ID:
+		return adsp_sharemem_dynamic_mblock;
 	case AUDIO_TASK_PLAYBACK_ID:
 		return adsp_sharemem_playback_mblock;
 	case AUDIO_TASK_CAPTURE_UL1_ID:
@@ -294,29 +839,89 @@ static struct audio_dsp_dram *mtk_get_adsp_sharemem_block(int audio_task_id)
 		return adsp_sharemem_fm_mblock;
 	case AUDIO_TASK_BLEUL_ID:
 		return adsp_sharemem_bleul_mblock;
+	case AUDIO_TASK_BTDL_ID:
+		return adsp_sharemem_btdl_mblock;
+	case AUDIO_TASK_BTUL_ID:
+		return adsp_sharemem_btul_mblock;
+	case AUDIO_TASK_HFCALL_DL_ID:
+		return adsp_sharemem_hfcall_dl_mblock;
+	case AUDIO_TASK_HFCALL_UL_ID:
+		return adsp_sharemem_hfcall_ul_mblock;
+	case AUDIO_TASK_HFCALL_MUSIC_ID:
+		return adsp_sharemem_hfcall_music_mblock;
+	case AUDIO_TASK_UL_PROCESS_ID:
+		return adsp_sharemem_ulproc_mblock;
+	case AUDIO_TASK_UL_PROCESS2_ID:
+		return adsp_sharemem_ulproc2_mblock;
+	case AUDIO_TASK_ECHO_REF_ID:
+		return adsp_sharemem_echoref_mblock;
+	case AUDIO_TASK_ECHO_REF_DL_ID:
+		return adsp_sharemem_echodl_mblock;
+	case AUDIO_TASK_USBDL_ID:
+		return adsp_sharemem_usbdl_mblock;
+	case AUDIO_TASK_USBUL_ID:
+		return adsp_sharemem_usbul_mblock;
+	case AUDIO_TASK_MDDL_ID:
+		return adsp_sharemem_mddl_mblock;
+	case AUDIO_TASK_MDUL_ID:
+		return adsp_sharemem_mdul_mblock;
+	case AUDIO_TASK_CALLDL_ID:
+		return adsp_sharemem_calldl_mblock;
+	case AUDIO_TASK_CALLUL_ID:
+		return adsp_sharemem_callul_mblock;
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
+	case AUDIO_TASK_HFP_CLIENT_RX_ADSP_ID:
+		return adsp_sharemem_hfp_client_rx_mblock;
+	case AUDIO_TASK_HFP_CLIENT_TX_ADSP_ID:
+		return adsp_sharemem_hfp_client_tx_mblock;
+	case AUDIO_TASK_ANC_ADSP_ID:
+		return adsp_sharemem_anc_mblock;
+	case AUDIO_TASK_EXTSTREAM1_ADSP_ID:
+		return adsp_sharemem_extstream1_mblock;
+	case AUDIO_TASK_EXTSTREAM2_ADSP_ID:
+		return adsp_sharemem_extstream2_mblock;
+	case AUDIO_TASK_SUB_PLAYBACK_ID:
+		return adsp_sharemem_sub_playback_mblock;
+	case AUDIO_TASK_PLAYBACK0_ID:
+		return adsp_sharemem_playback0_mblock;
+	case AUDIO_TASK_PLAYBACK1_ID:
+		return adsp_sharemem_playback1_mblock;
+	case AUDIO_TASK_PLAYBACK2_ID:
+		return adsp_sharemem_playback2_mblock;
+	case AUDIO_TASK_PLAYBACK3_ID:
+		return adsp_sharemem_playback3_mblock;
+	case AUDIO_TASK_PLAYBACK4_ID:
+		return adsp_sharemem_playback4_mblock;
+	case AUDIO_TASK_PLAYBACK5_ID:
+		return adsp_sharemem_playback5_mblock;
+	case AUDIO_TASK_PLAYBACK6_ID:
+		return adsp_sharemem_playback6_mblock;
+	case AUDIO_TASK_PLAYBACK7_ID:
+		return adsp_sharemem_playback7_mblock;
+	case AUDIO_TASK_PLAYBACK8_ID:
+		return adsp_sharemem_playback8_mblock;
+	case AUDIO_TASK_PLAYBACK9_ID:
+		return adsp_sharemem_playback9_mblock;
+	case AUDIO_TASK_PLAYBACK10_ID:
+		return adsp_sharemem_playback10_mblock;
+	case AUDIO_TASK_PLAYBACK11_ID:
+		return adsp_sharemem_playback11_mblock;
+	case AUDIO_TASK_PLAYBACK12_ID:
+		return adsp_sharemem_playback12_mblock;
+	case AUDIO_TASK_PLAYBACK13_ID:
+		return adsp_sharemem_playback13_mblock;
+	case AUDIO_TASK_PLAYBACK14_ID:
+		return adsp_sharemem_playback14_mblock;
+	case AUDIO_TASK_PLAYBACK15_ID:
+		return adsp_sharemem_playback15_mblock;
+	case AUDIO_TASK_CAPTURE_MCH_ID:
+		return adsp_sharemem_capture_mch_mblock;
+#endif
 	default:
 		pr_info("%s err audio_task_id = %d\n", __func__, audio_task_id);
 	}
 
 	return NULL;
-}
-
-static int get_dsp_dram_sement_by_id(struct audio_dsp_dram *buffer, int id)
-{
-	int ret = 0;
-
-	buffer->phy_addr =
-		adsp_get_reserve_mem_phys(ADSP_AUDIO_COMMON_MEM_ID);
-	buffer->va_addr = (unsigned long long)
-		adsp_get_reserve_mem_virt(ADSP_AUDIO_COMMON_MEM_ID);
-	buffer->vir_addr = adsp_get_reserve_mem_virt(ADSP_AUDIO_COMMON_MEM_ID);
-	buffer->size = adsp_get_reserve_mem_size(ADSP_AUDIO_COMMON_MEM_ID);
-
-	ret = checkdspbuffer(buffer);
-	if (ret)
-		pr_warn("get buffer id = %dis not get\n", id);
-
-	return ret;
 }
 
 /* todo dram ?*/
@@ -347,103 +952,100 @@ int dsp_dram_release(struct device *dev)
 	return 0;
 }
 
-
-unsigned int mtk_get_adsp_sharemem_size(int audio_task_id, int task_sharemem_id)
+static void mtk_adsp_genpool_dump_chunk(struct gen_pool *pool,
+					struct gen_pool_chunk *chunk, void *data)
 {
-	struct audio_dsp_dram *adspsharemem =
-		mtk_get_adsp_sharemem_block(audio_task_id);
+	int order, nlongs, nbits, i;
 
-	if (adspsharemem == NULL)
-		return 0;
+	order = pool->min_alloc_order;
+	nbits = (chunk->end_addr - chunk->start_addr) >> order;
+	nlongs = BITS_TO_LONGS(nbits);
 
-	return adspsharemem[task_sharemem_id].size;
+	pr_debug("phys_addr=0x%llx bits=", chunk->phys_addr);
+	for (i = 0; i < nlongs; i++)
+		pr_debug("%03d: 0x%lx ", i, chunk->bits[i]);
 }
 
-/* init hare memory for msg */
-int mtk_init_adsp_msg_sharemem(struct audio_dsp_dram *share_buf,
-				unsigned long vaddr, unsigned long long paddr,
-				int size)
+static int mtk_adsp_genpool_dump_all(void)
 {
-	if (share_buf == NULL) {
-		pr_warn("%s msg_atod_share_buf == NULL\n", __func__);
-		return -1;
-	}
+	struct gen_pool *pool = mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
+	size_t size_avail, total_size;
 
-	share_buf->phy_addr = paddr;
-	share_buf->va_addr = vaddr;
-	share_buf->vir_addr = (char *)vaddr;
-	share_buf->size = size;
+	total_size = gen_pool_size(pool);
+	size_avail = gen_pool_avail(pool);
 
+	pr_info("%s, total_size=%zu, free=%zu\n", __func__, total_size, size_avail);
+	gen_pool_for_each_chunk(pool, mtk_adsp_genpool_dump_chunk, NULL);
 	return 0;
 }
 
 bool is_adsp_genpool_addr_valid(struct snd_pcm_substream *substream)
 {
-	struct gen_pool *gen_pool_dsp =
-		mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
+	struct gen_pool *pool = mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
 
-	return gen_pool_has_addr(gen_pool_dsp,
-				 (unsigned long)substream->runtime->dma_area,
-				 substream->runtime->dma_bytes);
+	return !pool ? false
+		     : gen_pool_has_addr(pool, (unsigned long)substream->runtime->dma_area,
+					 substream->runtime->dma_bytes);
 }
 EXPORT_SYMBOL(is_adsp_genpool_addr_valid);
 
 int mtk_adsp_genpool_allocate_sharemem_ring(struct mtk_base_dsp_mem *dsp_mem,
 					    unsigned int size, int id)
 {
-	struct ringbuf_bridge *buf_bridge;
-	struct RingBuf *ring_buf;
-	struct gen_pool *gen_pool_dsp;
-	unsigned long vaddr;
+	struct audio_dsp_dram *share_buf;
+	struct gen_pool *pool;
+	char *vaddr;
 	dma_addr_t paddr;
 
-	gen_pool_dsp = dsp_mem->gen_pool_buffer;
-
-	if (gen_pool_dsp == NULL) {
-		pr_warn("%s gen_pool_dsp == NULL\n", __func__);
+	pool = dsp_mem->gen_pool_buffer;
+	if (pool == NULL) {
+		pr_warn("%s pool == NULL\n", __func__);
 		return -1;
 	}
 
-	buf_bridge = &(dsp_mem->adsp_buf.aud_buffer.buf_bridge);
-	ring_buf = &dsp_mem->ring_buf;
+	vaddr = gen_pool_dma_zalloc(pool, size, &paddr);
+	if (!vaddr) {
+		mtk_adsp_genpool_dump_all();
+		return -ENOMEM;
+	}
 
-	/* allocate VA with gen pool */
-	vaddr = gen_pool_alloc(gen_pool_dsp, size);
-	paddr = gen_pool_virt_to_phys(gen_pool_dsp, vaddr);
+	share_buf = &dsp_mem->dsp_ring_share_buf;
+	share_buf->phy_addr = paddr;
+	share_buf->va_addr = (u64)vaddr;
+	share_buf->vir_addr = vaddr;
+	share_buf->size = size;
 
-	mtk_init_adsp_msg_sharemem(&dsp_mem->dsp_ring_share_buf, vaddr, paddr,
-				    size);
-	init_ring_buf(ring_buf, (char *)vaddr, size);
-	init_ring_buf_bridge(buf_bridge, (unsigned long long)paddr, size);
+	init_ring_buf(&dsp_mem->ring_buf, vaddr, size);
+	init_ring_buf_bridge(&dsp_mem->adsp_buf.aud_buffer.buf_bridge, paddr, size);
+
+	pr_debug("%s, id:%d allocate %u bytes, pool use/total:%zu,%zu\n",
+		 __func__, id, size,
+		 gen_pool_size(pool) - gen_pool_avail(pool),
+		 gen_pool_size(pool));
 
 	return 0;
 }
 EXPORT_SYMBOL(mtk_adsp_genpool_allocate_sharemem_ring);
 
-int mtk_adsp_genpool_free_sharemem_ring(struct mtk_base_dsp_mem *dsp_mem,
-					int id)
+int mtk_adsp_genpool_free_sharemem_ring(struct mtk_base_dsp_mem *dsp_mem, int id)
 {
-	struct ringbuf_bridge *buf_bridge;
-	struct RingBuf *ring_buf;
-	struct gen_pool *gen_pool_dsp;
+	struct audio_dsp_dram *share_buf;
+	struct gen_pool *pool;
 
-	gen_pool_dsp = dsp_mem->gen_pool_buffer;
-
-	if (gen_pool_dsp == NULL) {
-		pr_warn("%s gen_pool_dsp == NULL\n", __func__);
+	pool = dsp_mem->gen_pool_buffer;
+	if (pool == NULL) {
+		pr_warn("%s pool == NULL\n", __func__);
 		return -1;
 	}
 
-	buf_bridge = &(dsp_mem->adsp_buf.aud_buffer.buf_bridge);
-	ring_buf = &dsp_mem->ring_buf;
+	share_buf = &dsp_mem->dsp_ring_share_buf;
+	if (share_buf->vir_addr) {
+		gen_pool_free(pool, share_buf->va_addr, share_buf->size);
+		memset(share_buf, 0, sizeof(*share_buf));
 
-	if (ring_buf->pBufBase != NULL) {
-		gen_pool_free(gen_pool_dsp, (unsigned long)ring_buf->pBufBase,
-		ring_buf->bufLen);
-		RingBuf_Bridge_Clear(buf_bridge);
-		RingBuf_Clear(ring_buf);
-	} else
-		pr_info("%s ring_buf->pBufBase = null\n", __func__);
+		RingBuf_Bridge_Clear(&dsp_mem->adsp_buf.aud_buffer.buf_bridge);
+		RingBuf_Clear(&dsp_mem->ring_buf);
+	}
 
 	return 0;
 }
@@ -452,142 +1054,103 @@ EXPORT_SYMBOL(mtk_adsp_genpool_free_sharemem_ring);
 int mtk_adsp_allocate_mem(struct snd_pcm_substream *substream, unsigned int size)
 {
 	int ret = 0;
+	struct gen_pool *pool = mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
+	struct snd_dma_buffer *dmab = NULL;
 
-	if (substream->runtime->dma_area) {
-		ret = mtk_adsp_genpool_free_memory(&substream->runtime->dma_area,
-						   &substream->runtime->dma_bytes,
-						   AUDIO_DSP_AFE_SHARE_MEM_ID);
-		if (ret)
-			return ret;
+	if (!pool) {
+		pr_warn("%s pool == NULL\n", __func__);
+		return -1;
 	}
 
-	return mtk_adsp_genpool_allocate_memory(&substream->runtime->dma_area,
-						&substream->runtime->dma_addr,
-						size, AUDIO_DSP_AFE_SHARE_MEM_ID);
+	dmab = kzalloc(sizeof(*dmab), GFP_KERNEL);
+	if (!dmab)
+		return -ENOMEM;
+
+	dmab->dev = substream->dma_buffer.dev;
+	dmab->bytes = size;
+	dmab->area = gen_pool_dma_zalloc(pool, dmab->bytes, &dmab->addr);
+	if (!dmab->area) {
+		mtk_adsp_genpool_dump_all();
+		kfree(dmab);
+		return -ENOMEM;
+	}
+
+	snd_pcm_set_runtime_buffer(substream, dmab);
+
+	pr_debug("%s, allocate %u bytes, pool use/total:%zu,%zu\n",
+		 __func__, size,
+		 gen_pool_size(pool) - gen_pool_avail(pool),
+		 gen_pool_size(pool));
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(mtk_adsp_allocate_mem);
 
 int mtk_adsp_free_mem(struct snd_pcm_substream *substream)
 {
-	return mtk_adsp_genpool_free_memory(&substream->runtime->dma_area,
-					    &substream->runtime->dma_bytes,
-					    AUDIO_DSP_AFE_SHARE_MEM_ID);
+	struct gen_pool *pool = mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
+	struct snd_pcm_runtime *runtime;
+
+	if (!substream || !substream->runtime)
+		return -EINVAL;
+
+	if (!pool) {
+		pr_warn("%s pool == NULL\n", __func__);
+		return -1;
+	}
+
+	runtime = substream->runtime;
+	if (runtime->dma_area == NULL)
+		return 0;
+
+	if (runtime->dma_buffer_p) {
+		gen_pool_free(pool, (unsigned long)runtime->dma_area, runtime->dma_bytes);
+		kfree(runtime->dma_buffer_p);
+	}
+
+	snd_pcm_set_runtime_buffer(substream, NULL);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_adsp_free_mem);
 
-int mtk_adsp_genpool_allocate_memory(unsigned char **vaddr,
-				    dma_addr_t *paddr,
-				    unsigned int size,
-				    int id)
+int aud_genppol_allocate_sharemem_msg(struct mtk_base_dsp_mem *dsp_mem, int size, int id)
 {
-	/* gen pool related */
-	struct gen_pool *gen_pool_dsp = mtk_get_adsp_dram_gen_pool(id);
-
-	if (gen_pool_dsp == NULL) {
-		pr_warn("%s gen_pool_dsp == NULL\n", __func__);
-		return -1;
-	}
-
-	if (!vaddr || !paddr)
-		return -EINVAL;
-
-	/* allocate VA with gen pool */
-	if (*vaddr == NULL) {
-		*vaddr = (unsigned char *)gen_pool_alloc(gen_pool_dsp, size);
-		if (*vaddr == NULL)
-			return -ENOMEM;
-
-		*paddr = gen_pool_virt_to_phys(gen_pool_dsp, (unsigned long)*vaddr);
-		if (*paddr < 0)
-			return -EFAULT;
-	}
-
-	pr_debug("%s size =%u id = %d vaddr:0x%llx paddr:0x%llx\n",
-		 __func__, size, id, (u64)*vaddr, (u64)*paddr);
-
-	return 0;
-}
-
-int mtk_adsp_genpool_free_memory(unsigned char **vaddr,
-				 size_t *size, int id)
-{
-	/* gen pool related */
-	struct gen_pool *gen_pool_dsp = mtk_get_adsp_dram_gen_pool(id);
-
-	if (gen_pool_dsp == NULL) {
-		pr_warn("%s() gen_pool_dsp == NULL\n", __func__);
-		return -1;
-	}
-
-	if (!vaddr || !size)
-		return -EINVAL;
-
-	if (!gen_pool_has_addr(gen_pool_dsp, (unsigned long)*vaddr, *size)) {
-		pr_warn("%s() vaddr is not in genpool\n", __func__);
-		return -EFAULT;
-	}
-
-	/* allocate VA with gen pool */
-	if (*vaddr) {
-		gen_pool_free(gen_pool_dsp, (unsigned long)*vaddr, *size);
-		*vaddr = NULL;
-		*size = 0;
-	}
-
-	return 0;
-}
-
-int aud_genppol_allocate_sharemem_msg(struct mtk_base_dsp_mem *dsp_mem,
-				      int size,
-				      int id)
-{
-	int ret = 0;
-	unsigned long vaddr;
+	char *vaddr;
 	dma_addr_t paddr;
-	struct gen_pool *gen_pool_dsp;
+	struct gen_pool *pool;
+	struct audio_dsp_dram *pshare_dram = NULL;
 
-	if (dsp_mem == NULL) {
-		pr_warn("get buffer dsp_mem == NULL\n");
-		return -1;
-	}
+	if (!dsp_mem)
+		return -EINVAL;
 
 	/* get gen pool pointer */
-	gen_pool_dsp = dsp_mem->gen_pool_buffer;
+	pool = dsp_mem->gen_pool_buffer;
 
 	if (size == 0 || id >= ADSP_TASK_SHAREMEM_NUM) {
-		pr_info("%s size[%d] id[%d]\n", __func__,
-			size, id);
-		return -1;
+		pr_info("%s size[%d] id[%d]\n", __func__, size, id);
+		return -EINVAL;
 	}
 
-	/* allocate VA with gen pool*/
-	vaddr = gen_pool_alloc(gen_pool_dsp, size);
-	paddr = gen_pool_virt_to_phys(gen_pool_dsp, vaddr);
+	vaddr = gen_pool_dma_zalloc(pool, size, &paddr);
+	if (!vaddr)
+		return -ENOMEM;
 
 	switch (id) {
-	case ADSP_TASK_ATOD_MSG_MEM: {
-		ret = mtk_init_adsp_msg_sharemem
-			(&dsp_mem->msg_atod_share_buf, vaddr,
-			 paddr, (int)size);
+	case ADSP_TASK_ATOD_MSG_MEM:
+		pshare_dram = &dsp_mem->msg_atod_share_buf;
 		break;
-	}
-	case ADSP_TASK_DTOA_MSG_MEM: {
-		ret = mtk_init_adsp_msg_sharemem
-			(&dsp_mem->msg_dtoa_share_buf, vaddr,
-			 paddr, (int)size);
+	case ADSP_TASK_DTOA_MSG_MEM:
+		pshare_dram = &dsp_mem->msg_dtoa_share_buf;
 		break;
-	}
 	default:
-		pr_info("%s id[%d] not support\n",
-			__func__, id);
-		break;
+		pr_info("%s id[%d] not support\n", __func__, id);
+		return -EINVAL;
 	}
 
-	if (ret < 0) {
-		pr_warn(
-			"mtk_init_adsp_msg_sharemem msg_atod_share_buf err\n");
-		return ret;
-	}
+	pshare_dram->phy_addr = paddr;
+	pshare_dram->va_addr = (u64)vaddr;
+	pshare_dram->vir_addr = vaddr;
+	pshare_dram->size = size;
 
 	return 0;
 }
@@ -644,8 +1207,23 @@ int set_task_attr(int dsp_id, int task_enum, int param)
 	case ADSP_TASK_ATTR_REF_RUNTIME:
 		task_attr->ref_runtime_enable = param;
 		break;
-	case ADSP_TASK_ATTR_SMARTPA:
-		task_attr->spk_protect_in_dsp = param;
+	case ADSP_TASK_ATTR_PROPERTY:
+		task_attr->task_property = param;
+		break;
+	case ADSP_TASK_ATTR_LATENCY_RATE:
+		task_attr->task_latency.rate = param;
+		break;
+	case ADSP_TASK_ATTR_LATENCY_FRAME:
+		task_attr->task_latency.frame = param;
+		break;
+	case ADSP_TASK_ATTR_LATENCY_IRQNUM:
+		task_attr->task_latency.irq_num = param;
+		break;
+	case ADSP_TASK_ATTR_ADSP_LATENCY_SUPPORT:
+		task_attr->task_latency.adsp_support_latency = param;
+		break;
+	case ADSP_TASK_ATTR_KERNEL_LATENCY_SUPPORT:
+		task_attr->kernel_dynamic_config = param;
 		break;
 	}
 	return 0;
@@ -685,8 +1263,18 @@ int get_task_attr(int dsp_id, int task_enum)
 		return task_attr->runtime_enable;
 	case ADSP_TASK_ATTR_REF_RUNTIME:
 		return task_attr->ref_runtime_enable;
-	case ADSP_TASK_ATTR_SMARTPA:
-		return task_attr->spk_protect_in_dsp;
+	case ADSP_TASK_ATTR_PROPERTY:
+		return task_attr->task_property;
+	case ADSP_TASK_ATTR_LATENCY_RATE:
+		return task_attr->task_latency.rate;
+	case ADSP_TASK_ATTR_LATENCY_FRAME:
+		return task_attr->task_latency.frame;
+	case ADSP_TASK_ATTR_LATENCY_IRQNUM:
+		return task_attr->task_latency.irq_num;
+	case ADSP_TASK_ATTR_ADSP_LATENCY_SUPPORT:
+		return task_attr->task_latency.adsp_support_latency;
+	case ADSP_TASK_ATTR_KERNEL_LATENCY_SUPPORT:
+		return task_attr->kernel_dynamic_config;
 	default:
 		return -1;
 	}
@@ -761,6 +1349,11 @@ int get_taskid_by_afe_daiid(int afe_dai_id)
 	struct mtk_adsp_task_attr *task_attr = NULL;
 	struct mtk_base_afe *afe = get_afe_base();
 
+	if (!afe) {
+		pr_warn("%s() afe is NULL ptr\n", __func__);
+		return -1;
+	}
+
 	if (afe_dai_id >= afe->memif_size) {
 		pr_warn("%s() afe_dai_id over max %d, return\n",
 			__func__, afe_dai_id);
@@ -783,26 +1376,6 @@ int get_taskid_by_afe_daiid(int afe_dai_id)
 	return -1;
 }
 
-static int checkdspbuffer(struct audio_dsp_dram *buffer)
-{
-	if (buffer->phy_addr == 0 || buffer->size == 0 ||
-	    buffer->vir_addr == NULL)
-		return -1;
-	return 0;
-}
-
-int dump_mtk_adsp_gen_pool(void)
-{
-	int i = 0;
-
-	for (i = 0; i < AUDIO_DSP_SHARE_MEM_NUM; i++) {
-		pr_info("gen_pool_avail = %zu gen_pool_size = %zu\n",
-			       gen_pool_avail(dsp_dram_pool[i]),
-			       gen_pool_size(dsp_dram_pool[i]));
-	}
-	return 0;
-}
-
 struct gen_pool *mtk_get_adsp_dram_gen_pool(int id)
 {
 	if (id >= AUDIO_DSP_SHARE_MEM_NUM) {
@@ -812,33 +1385,6 @@ struct gen_pool *mtk_get_adsp_dram_gen_pool(int id)
 	return dsp_dram_pool[id];
 }
 EXPORT_SYMBOL(mtk_get_adsp_dram_gen_pool);
-
-void dump_mtk_adsp_dram(struct audio_dsp_dram buffer)
-{
-	pr_debug("%s phy_addr = 0x%llx vir_addr = %p  size = %llu\n",
-		       __func__, buffer.phy_addr, buffer.vir_addr, buffer.size);
-}
-
-void dump_all_adsp_dram(void)
-{
-	int i;
-
-	for (i = 0; i < AUDIO_DSP_SHARE_MEM_NUM; i++)
-		dump_mtk_adsp_dram(dsp_dram_buffer[i]);
-}
-
-void dump_task_attr(struct mtk_adsp_task_attr *task_attr)
-{
-	pr_info("%s dl[%d] ul[%d] ref[%d] feature[%d] default[%d] runtime[%d]\n",
-		__func__,
-		task_attr->afe_memif_dl,
-		task_attr->afe_memif_ul,
-		task_attr->afe_memif_ref,
-		task_attr->adsp_feature_id,
-		task_attr->default_enable,
-		task_attr->runtime_enable
-		);
-}
 
 void dump_all_task_attr(void)
 {
@@ -850,80 +1396,51 @@ void dump_all_task_attr(void)
 		if (!task_attr)
 			continue;
 
-		dump_task_attr(task_attr);
+		pr_info("%s dl[%d] ul[%d] ref[%d] feature[%d] default[%d] runtime[%d]\n",
+			__func__,
+			task_attr->afe_memif_dl,
+			task_attr->afe_memif_ul,
+			task_attr->afe_memif_ref,
+			task_attr->adsp_feature_id,
+			task_attr->default_enable,
+			task_attr->runtime_enable);
 	}
-}
-
-
-/*
- * gen_pool_create - create a new special memory pool
- * @min_alloc_order: log base 2 of number of bytes each bitmap bit represents
- * @nid: node id of the node the pool structure should be allocated on, or -1
- */
-int mtk_adsp_gen_pool_create(int min_alloc_order, int nid)
-{
-	int i, ret = 0;
-	unsigned long va_start;
-	size_t va_chunk;
-
-	if (min_alloc_order <= 0)
-		return -1;
-
-	for (i = 0; i < AUDIO_DSP_SHARE_MEM_NUM; i++) {
-		dsp_dram_pool[i] = gen_pool_create(MIN_DSP_SHIFT, -1);
-		if (!dsp_dram_pool[i])
-			return -ENOMEM;
-
-		va_start = dsp_dram_buffer[i].va_addr;
-		va_chunk = dsp_dram_buffer[i].size;
-		if ((!va_start) || (!va_chunk)) {
-			ret = -1;
-			break;
-		}
-		if (gen_pool_add_virt(dsp_dram_pool[i], (unsigned long)va_start,
-				      dsp_dram_buffer[i].phy_addr, va_chunk,
-				      -1)) {
-			pr_warn(
-				"%s failed to add chunk va_start= 0x%lx va_chunk = %zu\n",
-				__func__, va_start, va_chunk);
-		}
-
-		pr_info(
-			"%s success to add chunk va_start= 0x%lx va_chunk = %zu dsp_dram_pool[%d] = %p\n",
-			__func__, va_start, va_chunk, i, dsp_dram_pool[i]);
-	}
-	dump_mtk_adsp_gen_pool();
-	return ret;
-}
-
-void mtk_dump_sndbuffer(struct snd_dma_buffer *dma_audio_buffer)
-{
-	pr_debug("snd_dma_buffer addr = 0x%llx area = %p size = %zu\n",
-		       dma_audio_buffer->addr, dma_audio_buffer->area,
-		       dma_audio_buffer->bytes);
-}
-
-int wrap_dspdram_sndbuffer(struct snd_dma_buffer *dma_audio_buffer,
-			   struct audio_dsp_dram *dsp_dram_buffer)
-{
-	dma_audio_buffer->addr = dsp_dram_buffer->phy_addr;
-	dma_audio_buffer->area = dsp_dram_buffer->vir_addr;
-	dma_audio_buffer->bytes = dsp_dram_buffer->size;
-	mtk_dump_sndbuffer(dma_audio_buffer);
-	return 0;
 }
 
 int init_mtk_adsp_dram_segment(void)
 {
-	int i;
+	int i, ret;
+	int dsp_mem_id[AUDIO_DSP_SHARE_MEM_NUM] = {ADSP_AUDIO_COMMON_MEM_ID};
+	struct audio_dsp_dram *dram;
 
 	for (i = 0; i < AUDIO_DSP_SHARE_MEM_NUM; i++) {
-		get_dsp_dram_sement_by_id(&dsp_dram_buffer[i], i);
-		wrap_dspdram_sndbuffer(&dma_audio_buffer[i],
-				       &dsp_dram_buffer[i]);
-	}
+		dram = &dsp_dram_buffer[i];
 
-	return mtk_adsp_gen_pool_create(MIN_DSP_SHIFT, -1);
+		dram->phy_addr = adsp_get_reserve_mem_phys(dsp_mem_id[i]);
+		dram->vir_addr = adsp_get_reserve_mem_virt(dsp_mem_id[i]);
+		dram->size = adsp_get_reserve_mem_size(dsp_mem_id[i]);
+		dram->va_addr = (u64)dram->vir_addr;
+
+		if (!dram->phy_addr || !dram->size || !dram->vir_addr)
+			return -ENOMEM;
+
+		dsp_dram_pool[i] = gen_pool_create(MIN_DSP_SHIFT, -1);
+		if (!dsp_dram_pool[i])
+			return -EFAULT;
+
+		gen_pool_set_algo(dsp_dram_pool[i], gen_pool_best_fit, NULL);
+
+		ret = gen_pool_add_virt(dsp_dram_pool[i],
+					dram->va_addr, dram->phy_addr, dram->size, -1);
+
+		pr_info("%s ret(%d) add chunk va/sz=(%p, %llu), pool total(%zu)\n",
+			__func__, ret, dram->vir_addr, dram->size,
+			gen_pool_size(dsp_dram_pool[i]));
+
+		if (ret)
+			break;
+	}
+	return ret;
 }
 
 /* set audio share dram mpu write-through */
@@ -940,8 +1457,8 @@ int set_mtk_adsp_mpu_sharedram(unsigned int dram_segment)
 
 	adsp_register_feature(AUDIO_CONTROLLER_FEATURE_ID);
 
-	pr_info("%s phy_addr[0x%llx] size[0x%llx]\n", __func__,
-		dsp_dram_buffer[dram_segment].phy_addr,
+	pr_info("%s vir_addr[%p] size[0x%llx]\n", __func__,
+		dsp_dram_buffer[dram_segment].vir_addr,
 		dsp_dram_buffer[dram_segment].size);
 	payload_buf[0] = dsp_dram_buffer[dram_segment].phy_addr;
 	payload_buf[1] = dsp_dram_buffer[dram_segment].size;
@@ -978,6 +1495,10 @@ int mtk_reinit_adsp(void)
 		mutex_unlock(&adsp_control_mutex);
 		return -1;
 	}
+	ret = mtk_init_adsp_latency(dsp);
+	if (ret)
+		pr_info("init latency fail\n");
+
 	binitadsp_share_mem = true;
 	mutex_unlock(&adsp_control_mutex);
 
@@ -987,23 +1508,25 @@ int mtk_reinit_adsp(void)
 int mtk_adsp_init_gen_pool(struct mtk_base_dsp *dsp)
 {
 	int task_id, ret, i;
+	struct gen_pool *pool = mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
+	struct audio_dsp_dram *sharemem;
+
+	if (!pool) {
+		pr_warn("%s gen_pool_buffer = NULL\n", __func__);
+		return -1;
+	}
 
 	/* init for dsp-audio task share memory address */
 	for (task_id = 0; task_id < AUDIO_TASK_DAI_NUM; task_id++) {
-		dsp->dsp_mem[task_id].gen_pool_buffer =
-			mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
+		dsp->dsp_mem[task_id].gen_pool_buffer = pool;
 
-		/* allocate msg buffer with share memory */
-		if (dsp->dsp_mem[task_id].gen_pool_buffer == NULL) {
-			pr_warn("%s gen_pool_buffer = NULL\n", __func__);
+		sharemem = mtk_get_adsp_sharemem_block(task_id);
+		if (!sharemem)
 			continue;
-		}
 
 		for (i = 0; i < ADSP_TASK_SHAREMEM_NUM; i++) {
 			ret = aud_genppol_allocate_sharemem_msg(
-				&dsp->dsp_mem[task_id],
-				mtk_get_adsp_sharemem_size(task_id, i),
-				i);
+				&dsp->dsp_mem[task_id], sharemem[i].size, i);
 
 			if (ret < 0) {
 				pr_warn("%s not allocate task_id[%d] i[%d]\n",
@@ -1012,96 +1535,70 @@ int mtk_adsp_init_gen_pool(struct mtk_base_dsp *dsp)
 			}
 		}
 
-		dump_audio_dsp_dram(
-			&dsp->dsp_mem[task_id].msg_atod_share_buf);
-		dump_audio_dsp_dram(
-			&dsp->dsp_mem[task_id].msg_dtoa_share_buf);
+		dump_audio_dsp_dram(&dsp->dsp_mem[task_id].msg_atod_share_buf);
+		dump_audio_dsp_dram(&dsp->dsp_mem[task_id].msg_dtoa_share_buf);
 	}
 	return 0;
 }
 
 static int adsp_core_mem_initall(struct mtk_base_dsp *dsp, unsigned int core_id)
 {
-	int ret = 0;
 	unsigned int task_scene;
-	unsigned long vaddr;
-	unsigned long long size;
+	unsigned long long size = sizeof(struct audio_core_flag);
 	dma_addr_t paddr;
+	char *vaddr;
+	struct mtk_ap_adsp_mem *core;
 	struct audio_dsp_dram *pshare_dram;
-	struct gen_pool *gen_pool_buffer;
+	struct gen_pool *pool;
 	struct ipi_msg_t ipi_msg;
-	unsigned char ipi_payload_buf[MAX_PAYLOAD_SIZE];
 
 	if (dsp == NULL) {
 		pr_info("%s dsp == NULL\n", __func__);
 		return -1;
 	}
 
-	task_scene = (core_id == ADSP_A_ID) ?
-		     TASK_SCENE_AUD_DAEMON_A : TASK_SCENE_AUD_DAEMON_B;
-
-	/* get gen pool*/
-	dsp->core_share_mem.gen_pool_buffer =
-		mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
-	if (!dsp->core_share_mem.gen_pool_buffer) {
-		pr_info("%s get gen_pool_buffer NULL\n", __func__);
+	pool = mtk_get_adsp_dram_gen_pool(AUDIO_DSP_AFE_SHARE_MEM_ID);
+	if (!pool) {
+		pr_info("%s get pool NULL\n", __func__);
 		return -1;
 	}
 
-	/* allocate for adsp core share mem */
-	pshare_dram =
-		&dsp->core_share_mem.ap_adsp_share_buf[core_id];
-	gen_pool_buffer = dsp->core_share_mem.gen_pool_buffer;
-
-	/* allocate VA with gen pool*/
-	size = sizeof(struct audio_core_flag);
-	if (size <= MIN_DSP_POOL_SIZE)
-		size = MIN_DSP_POOL_SIZE;
+	core = &dsp->core_share_mem;
+	pshare_dram = &core->ap_adsp_share_buf[core_id];
 
 	if (pshare_dram->size == 0) {
-		vaddr = gen_pool_alloc(gen_pool_buffer,
-			sizeof(struct audio_core_flag));
-		paddr = gen_pool_virt_to_phys(gen_pool_buffer, vaddr);
-		if (vaddr) {
-			pshare_dram->phy_addr = paddr;
-			pshare_dram->va_addr = vaddr;
-			pshare_dram->vir_addr = (char *)vaddr;
-			pshare_dram->size = size;
-			memset(pshare_dram->vir_addr, 0,
-			       pshare_dram->size);
-		}
+		vaddr = gen_pool_dma_zalloc(pool, size, &paddr);
+		if (!vaddr)
+			return -ENOMEM;
+
+		pshare_dram->phy_addr = paddr;
+		pshare_dram->va_addr = (u64)vaddr;
+		pshare_dram->vir_addr = vaddr;
+		pshare_dram->size = size;
+
+		pr_debug("%s vir_addr = %p  size = %llu\n", __func__,
+			 pshare_dram->vir_addr,
+			 pshare_dram->size);
 	} else {
-		pr_info("%s get gen_pool_alloc size used\n", __func__);
+		memset(pshare_dram->vir_addr, 0, pshare_dram->size);
 	}
 
-	dsp->core_share_mem.ap_adsp_core_mem[core_id] =
-		(struct audio_core_flag *)pshare_dram->vir_addr;
+	core->gen_pool_buffer = pool;
+	core->ap_adsp_core_mem[core_id] = (struct audio_core_flag *)pshare_dram->vir_addr;
 
-	dump_mtk_adsp_dram(dsp->core_share_mem.ap_adsp_share_buf[core_id]);
+	task_scene = (core_id == ADSP_A_ID) ? TASK_SCENE_AUD_DAEMON_A
+					    : TASK_SCENE_AUD_DAEMON_B;
 
-	/* send share message information to adsp side */
-	ret = copy_ipi_payload(
-		(void *)ipi_payload_buf,
-		(void *)pshare_dram,
-		sizeof(struct audio_dsp_dram));
-	pr_info("%s task_scene[%u] core_id[%d]\n",
-		__func__, task_scene, core_id);
-	ret = audio_send_ipi_msg(
-		&ipi_msg, task_scene,
-		AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
-		AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_COREMEM_SET,
-		sizeof(struct audio_dsp_dram), 0,
-		(char *)ipi_payload_buf);
-
-	return ret;
+	return audio_send_ipi_msg(&ipi_msg, task_scene,
+				  AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
+				  AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_COREMEM_SET,
+				  sizeof(*pshare_dram), 0, pshare_dram);
 }
 
 /* init for adsp/ap share mem ex:irq */
 static int adsp_core_mem_init(struct mtk_base_dsp *dsp)
 {
 	int ret, core_id;
-
-	memset(&dsp->core_share_mem, 0, sizeof(struct mtk_ap_adsp_mem));
 
 	for (core_id = 0; core_id < get_adsp_core_total(); ++core_id) {
 		ret = adsp_core_mem_initall(dsp, core_id);
@@ -1114,67 +1611,39 @@ static int adsp_core_mem_init(struct mtk_base_dsp *dsp)
 int adsp_task_init(int task_id, struct mtk_base_dsp *dsp)
 {
 	int ret = 0;
+	int task_scene = 0;
 	struct ipi_msg_t ipi_msg;
 
-	if (dsp == NULL) {
-		pr_info("%s dsp == NULL\n", __func__);
-		return -1;
-	}
+	if (!dsp || task_id >= AUDIO_TASK_DAI_NUM || task_id < 0)
+		return -EINVAL;
 
-	if (task_id >= AUDIO_TASK_DAI_NUM) {
-		pr_info("%s task_id = %d\n", __func__, task_id);
-		return -1;
-	}
-
-	ret = audio_send_ipi_msg(&ipi_msg,
-		get_dspscene_by_dspdaiid(task_id),
-		AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_MSG_ONLY,
-		AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_INIT,
-		sizeof(struct audio_dsp_dram), 0,
-		(char *)dsp->dsp_mem[task_id].ipi_payload_buf);
-	if (ret) {
-		pr_info("%s(), task [%d]send ipi fail\n",
-			__func__, task_id);
-	}
+	task_scene = get_dspscene_by_dspdaiid(task_id);
 
 	/* send share message to adsp side */
-	ret = copy_ipi_payload(
-		(void *)dsp->dsp_mem[task_id].ipi_payload_buf,
-		(void *)&dsp->dsp_mem[task_id].msg_atod_share_buf,
-		sizeof(struct audio_dsp_dram));
+	ret = audio_send_ipi_msg(&ipi_msg, task_scene,
+				 AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_MSG_ONLY,
+				 AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_INIT,
+				 0, 0, NULL);
+	if (ret)
+		pr_info("%s(), task[%d] send TASK_INIT fail\n", __func__, task_id);
 
-	if (ret < 0)
-		pr_info("copy_ipi_payload err\n");
+	ret = audio_send_ipi_msg(&ipi_msg, task_scene,
+				 AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
+				 AUDIO_IPI_MSG_NEED_ACK, AUDIO_DSP_TASK_MSGA2DSHAREMEM,
+				 sizeof(struct audio_dsp_dram), 0,
+				 &dsp->dsp_mem[task_id].msg_atod_share_buf);
+	if (ret)
+		pr_info("%s(), task[%d] send A2DSHAREMEM fail\n", __func__, task_id);
 
-	ret = audio_send_ipi_msg(
-		&ipi_msg, get_dspscene_by_dspdaiid(task_id),
-		AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
-		AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_MSGA2DSHAREMEM,
-		sizeof(struct audio_dsp_dram), 0,
-		(char *)dsp->dsp_mem[task_id].ipi_payload_buf);
-	if (ret) {
-		pr_info("%s(), task [%d]send ipi fail\n",
-			__func__, task_id);
-	}
 
-	/* send share message to SCP side */
-	ret = copy_ipi_payload(
-		(void *)dsp->dsp_mem[task_id].ipi_payload_buf,
-		(void *)&dsp->dsp_mem[task_id].msg_dtoa_share_buf,
-		sizeof(struct audio_dsp_dram));
-	if (ret < 0)
-		pr_info("copy_ipi_payload err\n");
+	ret = audio_send_ipi_msg(&ipi_msg, task_scene,
+				 AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
+				 AUDIO_IPI_MSG_NEED_ACK, AUDIO_DSP_TASK_MSGD2ASHAREMEM,
+				 sizeof(struct audio_dsp_dram), 0,
+				 &dsp->dsp_mem[task_id].msg_dtoa_share_buf);
+	if (ret)
+		pr_info("%s(), task[%d] send D2ASHAREMEM fail\n", __func__, task_id);
 
-	ret = audio_send_ipi_msg(
-		&ipi_msg, get_dspscene_by_dspdaiid(task_id),
-		AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
-		AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_MSGD2ASHAREMEM,
-		sizeof(struct audio_dsp_dram), 0,
-		(char *)dsp->dsp_mem[task_id].ipi_payload_buf);
-	if (ret) {
-		pr_info("%s(), task [%d]send ipi fail\n",
-			__func__, task_id);
-	}
 	return 0;
 }
 
@@ -1201,4 +1670,128 @@ int mtk_init_adsp_audio_share_mem(struct mtk_base_dsp *dsp)
 
 	pr_debug("-%s task_id = %d\n", __func__, task_id);
 	return 0;
+}
+
+/* base on task id support latency adjust */
+static bool adsp_task_support_latency(unsigned int task_id)
+{
+	if (task_id == AUDIO_TASK_VOIP_ID ||
+	    task_id == AUDIO_TASK_PRIMARY_ID ||
+	    task_id == AUDIO_TASK_OFFLOAD_ID ||
+	    task_id == AUDIO_TASK_DEEPBUFFER_ID ||
+	    task_id == AUDIO_TASK_PLAYBACK_ID ||
+	    task_id == AUDIO_TASK_FAST_ID)
+		return true;
+	else
+		return false;
+}
+
+bool adsp_task_get_latency_support(void)
+{
+	return (get_task_attr(AUDIO_TASK_PLAYBACK_ID, ADSP_TASK_ATTR_ADSP_LATENCY_SUPPORT) &&
+		get_task_attr(AUDIO_TASK_PLAYBACK_ID, ADSP_TASK_ATTR_KERNEL_LATENCY_SUPPORT));
+}
+EXPORT_SYMBOL_GPL(adsp_task_get_latency_support);
+
+int adsp_task_get_latency(unsigned int task_id, unsigned int *frame, unsigned int *rate)
+{
+	if (task_id >= AUDIO_TASK_DAI_NUM)
+		return -1;
+	if (!frame || !rate)
+		return -1;
+
+	*rate = get_task_attr(AUDIO_TASK_PLAYBACK_ID, ADSP_TASK_ATTR_LATENCY_RATE);
+	*frame = get_task_attr(AUDIO_TASK_PLAYBACK_ID, ADSP_TASK_ATTR_LATENCY_FRAME);
+
+	return 0;
+}
+
+unsigned int adsp_task_get_latency_sample(unsigned int task_id)
+{
+	unsigned int frame;
+
+	if (task_id >= AUDIO_TASK_DAI_NUM)
+		return -1;
+
+	frame = get_task_attr(task_id, ADSP_TASK_ATTR_LATENCY_FRAME);
+
+	if (frame)
+		return frame;
+	else
+		return 0;
+}
+
+
+int adsp_task_set_latency(unsigned int task_id, unsigned int frame, unsigned int rate)
+{
+	pr_info("%s task_id[%u] frame[%u] rate[%u]", __func__, task_id, frame, rate);
+
+	if (adsp_task_support_latency(task_id) == false)
+		return -1;
+
+	set_task_attr(task_id, ADSP_TASK_ATTR_ADSP_LATENCY_SUPPORT, true);
+	set_task_attr(task_id, ADSP_TASK_ATTR_LATENCY_FRAME, frame);
+	set_task_attr(task_id, ADSP_TASK_ATTR_LATENCY_RATE, rate);
+
+	return 0;
+}
+
+int adsp_task_get_irq(unsigned int task_id, unsigned int *irq)
+{
+	if (task_id >= AUDIO_TASK_DAI_NUM)
+		return -1;
+	if (!irq)
+		return -1;
+
+	*irq = get_task_attr(task_id, ADSP_TASK_ATTR_LATENCY_IRQNUM);
+
+	return 0;
+}
+
+int adsp_task_set_irq(unsigned int task_id, unsigned int irq)
+{
+	if (adsp_task_support_latency(task_id) == false)
+		return -1;
+
+	set_task_attr(task_id, ADSP_TASK_ATTR_ADSP_LATENCY_SUPPORT, true);
+	set_task_attr(task_id, ADSP_TASK_ATTR_LATENCY_IRQNUM, irq);
+
+	return 0;
+}
+
+int mtk_init_adsp_latency(struct mtk_base_dsp *dsp)
+{
+	int ret = 0;
+	struct ipi_msg_t ipi_msg;
+
+	if (dsp == NULL) {
+		pr_info("%s dsp == NULL\n", __func__);
+		return -1;
+	}
+
+	adsp_register_feature(AUDIO_CONTROLLER_FEATURE_ID);
+
+	ret = audio_send_ipi_msg(&ipi_msg, TASK_SCENE_AUDPLAYBACK,
+				  AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_MSG_ONLY,
+				  AUDIO_IPI_MSG_BYPASS_ACK,
+				  AUDIO_DSP_TASK_SET_LATENCY_SUPPORT,
+				  get_task_attr(AUDIO_TASK_PLAYBACK_ID,
+						ADSP_TASK_ATTR_KERNEL_LATENCY_SUPPORT),
+						0, NULL);
+	if (ret)
+		pr_info("ADSP_TASK_ATTR_KERNEL_LATENCY_SUPPORT fail\n");
+
+	ret = audio_send_ipi_msg(&ipi_msg, TASK_SCENE_AUDPLAYBACK,
+				  AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_MSG_ONLY,
+				  AUDIO_IPI_MSG_BYPASS_ACK,
+				  AUDIO_DSP_TASK_GET_LATENCY_SUPPORT,
+				  0, 0, NULL);
+	if (ret)
+		pr_info("AUDIO_DSP_TASK_GET_LATENCY_SUPPORT fail\n");
+
+	adsp_deregister_feature(AUDIO_CONTROLLER_FEATURE_ID);
+
+	pr_info("-%s\n", __func__);
+	return 0;
+
 }

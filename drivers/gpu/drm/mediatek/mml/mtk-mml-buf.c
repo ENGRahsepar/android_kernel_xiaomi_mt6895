@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+// SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2021 MediaTek Inc.
  * Author: Dennis YC Hsieh <dennis-yc.hsieh@mediatek.com>
@@ -14,6 +14,7 @@
 #include "mtk-mml.h"
 #include "mtk-mml-buf.h"
 #include "mtk-mml-core.h"
+#include "mtk-mml-mmp.h"
 
 s32 mml_buf_get_fd(struct mml_file_buf *buf, int32_t *fd, u32 cnt, const char *name)
 {
@@ -32,7 +33,9 @@ s32 mml_buf_get_fd(struct mml_file_buf *buf, int32_t *fd, u32 cnt, const char *n
 		}
 
 		buf->dma[i].dmabuf = dmabuf;
+#ifndef MML_FPGA
 		mtk_dma_buf_set_name(dmabuf, name);
+#endif
 	}
 	return 0;
 }
@@ -47,13 +50,22 @@ void mml_buf_get(struct mml_file_buf *buf, void **dmabufs, u32 cnt, const char *
 
 		get_dma_buf(dmabufs[i]);
 		buf->dma[i].dmabuf = dmabufs[i];
+#ifndef MML_FPGA
 		mtk_dma_buf_set_name(dmabufs[i], name);
+#endif
 	}
 }
 
-inline static int dmabuf_to_iova(struct device *dev, struct mml_dma_buf *dma)
+static inline int dmabuf_to_iova(struct device *dev, struct mml_dma_buf *dma)
 {
 	int err;
+
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+	u64 cost = sched_clock();
+
+	mml_trace_begin("mml_buf %s", __func__);
+#endif
+
 
 	dma->attach = dma_buf_attach(dma->dmabuf, dev);
 	if (IS_ERR_OR_NULL(dma->attach)) {
@@ -64,7 +76,7 @@ inline static int dmabuf_to_iova(struct device *dev, struct mml_dma_buf *dma)
 	}
 
 	dma->attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
-	dma->sgt = dma_buf_map_attachment(dma->attach, DMA_TO_DEVICE);
+	dma->sgt = dma_buf_map_attachment_unlocked(dma->attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR_OR_NULL(dma->sgt)) {
 		err = PTR_ERR(dma->sgt);
 		mml_err("%s map failed err %d attach %p dev %p",
@@ -78,6 +90,16 @@ inline static int dmabuf_to_iova(struct device *dev, struct mml_dma_buf *dma)
 		err = -ENOMEM;
 		goto err_detach;
 	}
+
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+	mml_trace_end();
+	cost = (u64)div_u64(sched_clock() - cost, 1000000);
+	if (cost > 100)
+		mml_err("%s cost %llums iova %#llx size %u",
+		__func__, cost, dma->iova,
+		dma->dmabuf ? (u32)dma->dmabuf->size : 0);
+#endif
+
 	return 0;
 
 err_detach:
@@ -95,17 +117,21 @@ int mml_buf_iova_get(struct device *dev, struct mml_file_buf *buf)
 
 	for (i = 0; i < buf->cnt; i++) {
 		if (!buf->dma[i].dmabuf) {
-			/* no fd/dmabuf but need this plane,
-			 * use previous iova
-			 */
+			/* no dmabuf but need this plane, use previous iova */
 			if (i)
 				buf->dma[i].iova = buf->dma[i-1].iova;
 			continue;
 		}
 		ret = dmabuf_to_iova(dev, &buf->dma[i]);
-		if (ret < 0)
+		if (ret < 0) {
+			//mml_aee("mml", "get iova from dma_buf failed");
 			return ret;
+		}
 	}
+	mml_mmp(buf_map, MMPROFILE_FLAG_PULSE,
+		buf->dma[0].iova,
+		buf->dma[0].dmabuf ? (u32)buf->dma[0].dmabuf->size : 0);
+
 	buf->map_time = sched_clock();
 
 	return 0;
@@ -114,21 +140,24 @@ int mml_buf_iova_get(struct device *dev, struct mml_file_buf *buf)
 int mml_buf_va_get(struct mml_file_buf *buf)
 {
 	u32 i;
+	struct iosys_map map = {0};
+	int ret = 0;
 
 	for (i = 0; i < buf->cnt; i++) {
 		if (!buf->dma[i].dmabuf || buf->dma[i].va)
 			continue;
-		buf->dma[i].va = dma_buf_vmap(buf->dma[i].dmabuf);
-		if (!buf->dma[i].va)
+		ret = dma_buf_vmap_unlocked(buf->dma[i].dmabuf, &map);
+		if (ret)
 			return -ENOMEM;
+		buf->dma[i].va = map.vaddr;
 	}
 
 	return 0;
 }
 
-inline static void dmabuf_iova_free(struct mml_dma_buf *dma)
+static inline void dmabuf_iova_free(struct mml_dma_buf *dma)
 {
-	dma_buf_unmap_attachment(dma->attach, dma->sgt, DMA_FROM_DEVICE);
+	dma_buf_unmap_attachment_unlocked(dma->attach, dma->sgt, DMA_FROM_DEVICE);
 	dma_buf_detach(dma->dmabuf, dma->attach);
 
 	dma->sgt = NULL;
@@ -138,12 +167,15 @@ inline static void dmabuf_iova_free(struct mml_dma_buf *dma)
 void mml_buf_put(struct mml_file_buf *buf)
 {
 	u8 i;
+	struct iosys_map map = {0};
 
 	for (i = 0; i < buf->cnt; i++) {
 		if (!buf->dma[i].dmabuf)
 			continue;
-		if (buf->dma[i].va)
-			dma_buf_vunmap(buf->dma[i].dmabuf, buf->dma[i].va);
+		if (buf->dma[i].va) {
+			map.vaddr = buf->dma[i].va;
+			dma_buf_vunmap_unlocked(buf->dma[i].dmabuf, &map);
+		}
 		if (buf->dma[i].attach)
 			dmabuf_iova_free(&buf->dma[i]);
 		dma_buf_put(buf->dma[i].dmabuf);
@@ -163,9 +195,12 @@ void mml_buf_flush(struct mml_file_buf *buf)
 				__func__, i);
 			continue;
 		}
+
+		mml_trace_begin("%s_%zu", __func__, buf->dma[i].dmabuf->size);
 		buf->dma[i].attach->dma_map_attrs &= ~DMA_ATTR_SKIP_CPU_SYNC;
 		dma_buf_end_cpu_access(buf->dma[i].dmabuf, DMA_TO_DEVICE);
 		buf->dma[i].attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+		mml_trace_end();
 	}
 }
 
@@ -176,8 +211,14 @@ void mml_buf_invalid(struct mml_file_buf *buf)
 	for (i = 0; i < buf->cnt; i++) {
 		if (!buf->dma[i].dmabuf)
 			continue;
+		if (!buf->dma[i].attach) {
+			mml_err("%s no attach to invalid plane %u",
+				__func__, i);
+			continue;
+		}
 		buf->dma[i].attach->dma_map_attrs &= ~DMA_ATTR_SKIP_CPU_SYNC;
 		dma_buf_begin_cpu_access(buf->dma[i].dmabuf, DMA_FROM_DEVICE);
 		buf->dma[i].attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
 	}
 }
+MODULE_IMPORT_NS(DMA_BUF);

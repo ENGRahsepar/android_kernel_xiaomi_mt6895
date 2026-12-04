@@ -7,10 +7,11 @@
 #define __DVFSRC_MET_H
 #include <dvfsrc-exp.h>
 
+#define MAX_EMI_MON_COUNT 12
 struct mtk_dvfsrc_met;
 
 struct dvfsrc_met_config {
-	u32 ip_verion;
+	u32 ip_version;
 	int (*dvfsrc_get_src_req_num)(void);
 	char **(*dvfsrc_get_src_req_name)(void);
 	unsigned int *(*dvfsrc_get_src_req)(struct mtk_dvfsrc_met *dvfs);
@@ -21,6 +22,7 @@ struct dvfsrc_met_config {
 struct dvfsrc_met_data {
 	const struct dvfsrc_met_config *met;
 	u32 version;
+	u32 max_emi_mon;
 };
 
 struct mtk_dvfsrc_met {
@@ -34,6 +36,8 @@ struct mtk_dvfsrc_met {
 
 extern const struct dvfsrc_met_config mt6873_met_config;
 extern const struct dvfsrc_met_config mt6983_met_config;
+extern const struct dvfsrc_met_config mt6768_met_config;
+extern const struct dvfsrc_met_config mt6765_met_config;
 
 #endif
 

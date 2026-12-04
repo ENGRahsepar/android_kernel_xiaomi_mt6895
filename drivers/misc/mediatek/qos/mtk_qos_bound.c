@@ -10,13 +10,11 @@
 #include "mtk_qos_ipi.h"
 #include "mtk_qos_common.h"
 
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT)
 #include <sspm_define.h>
 #include <sspm_reservedmem.h>
 #include <sspm_reservedmem_define.h>
-
-#if IS_ENABLED(CONFIG_INTERCONNECT_MTK_MMQOS_COMMON)
-#include <soc/mediatek/mmqos.h>
-#endif /* CONFIG_INTERCONNECT_MTK_MMQOS_COMMON */
+#endif
 
 #if IS_ENABLED(CONFIG_MTK_DRAMC)
 #include <soc/mediatek/dramc.h>
@@ -43,18 +41,6 @@ int is_qos_bound_enabled(void)
 
 void qos_bound_enable(int enable)
 {
-#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_V2)
-	struct qos_ipi_data qos_ipi_d;
-
-	if (!is_mtk_qos_enable())
-		return;
-
-	qos_ipi_d.cmd = QOS_IPI_QOS_BOUND_ENABLE;
-	qos_ipi_d.u.qos_bound_enable.enable = enable;
-	bound = (struct qos_bound *)
-			sspm_sbuf_get(qos_ipi_to_sspm_command(&qos_ipi_d, 2));
-	smp_mb(); /* init bound before flag enabled */
-#elif defined(MTK_SCMI)
 	struct qos_ipi_data qos_ipi_d;
 	int ack;
 
@@ -63,8 +49,14 @@ void qos_bound_enable(int enable)
 
 	qos_ipi_d.cmd = QOS_IPI_QOS_BOUND_ENABLE;
 	qos_ipi_d.u.qos_bound_enable.enable = enable;
+
+#if defined(MTK_SCMI)
 	ack = qos_ipi_to_sspm_scmi_command(qos_ipi_d.cmd,
 			qos_ipi_d.u.qos_bound_enable.enable, 0, 0, QOS_IPI_SCMI_GET);
+#else
+	ack = qos_ipi_to_sspm_command(&qos_ipi_d, 2);
+#endif
+
 	if (!ack || ack == -1) {
 		pr_info("get qos sspm address fail\n");
 		return;
@@ -75,7 +67,7 @@ void qos_bound_enable(int enable)
 		return;
 	}
 	smp_mb(); /* init bound before flag enabled */
-#endif
+
 	if (bound->ver == QOS_BOUND_VER_TAG) {
 		qos_bound_apu = (unsigned short *)(bound);
 		qos_bound_apu += (sizeof(struct qos_bound)/sizeof(unsigned short));
@@ -88,6 +80,10 @@ void qos_bound_enable(int enable)
 				bound->ver, bound->apu_num);
 		qos_bound_enabled = false;
 	}
+#if IS_ENABLED(CONFIG_MTK_QOS_BOUND_LEGACY)
+	qos_bound_enabled = enable;
+#endif
+	pr_info("mtk_qos: qos_bound_enabled=%d\n",qos_bound_enabled);
 }
 
 int is_qos_bound_stress_enabled(void)
@@ -220,21 +216,17 @@ int qos_notifier_call_chain(unsigned long val, void *v)
 		qos_bound_buf[i]++;
 	}
 
-#if IS_ENABLED(CONFIG_INTERCONNECT_MTK_MMQOS_COMMON)
-	mtk_mmqos_system_qos_update(state);
-#endif
-
 	if (is_qos_bound_log_enabled()) {
 		idx = bound->idx;
 		stat = &bound->stats[bound->idx];
-		pr_info("idx: %hu, state: %hu, num: %hu, event: %hu\n",
+		pr_info("idx: %u, state: %u, num: %u, event: %u\n",
 				idx, state,
 				stat->num, stat->event);
 		for (i = 0; i < NR_QOS_EMIBM_TYPE; i++)
-			pr_info("emibw [%d]: mon: %hu\n", i,
+			pr_info("emibw [%d]: mon: %u\n", i,
 					stat->emibw_mon[i]);
 		for (i = 0; i < NR_QOS_SMIBM_TYPE; i++)
-			pr_info("smibw [%d]: mon: %hu\n", i,
+			pr_info("smibw [%d]: mon: %u\n", i,
 					stat->smibw_mon[i]);
 	}
 
@@ -285,7 +277,7 @@ EXPORT_SYMBOL_GPL(get_qos_bound_apulat_mon);
 
 unsigned short get_qos_bound_emibw_mon(int idx, int master)
 {
-	unsigned short val;
+	unsigned short val = 0;
 
 	if (!is_qos_bound_enabled())
 		return 0;
@@ -296,7 +288,8 @@ unsigned short get_qos_bound_emibw_mon(int idx, int master)
 	if (master < 0 || master >= NR_QOS_EMIBM_TYPE)
 		master = 0;
 
-	val = bound->stats[idx].emibw_mon[master];
+	if (idx >= 0)
+		val = bound->stats[idx].emibw_mon[master];
 
 	return val;
 }
@@ -304,7 +297,7 @@ EXPORT_SYMBOL_GPL(get_qos_bound_emibw_mon);
 
 unsigned short get_qos_bound_smibw_mon(int idx, int master)
 {
-	unsigned short val;
+	unsigned short val = 0;
 
 	if (!is_qos_bound_enabled())
 		return 0;
@@ -315,7 +308,8 @@ unsigned short get_qos_bound_smibw_mon(int idx, int master)
 	if (master < 0 || master >= NR_QOS_SMIBM_TYPE)
 		master = 0;
 
-	val = bound->stats[idx].smibw_mon[master];
+	if (idx >= 0)
+		val = bound->stats[idx].smibw_mon[master];
 
 	return val;
 }

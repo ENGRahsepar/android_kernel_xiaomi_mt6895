@@ -18,6 +18,7 @@
 #include <linux/pm_qos.h>
 #include <linux/math64.h>
 #include "mdp_pmqos.h"
+#include "mdp_dpc.h"
 
 #include "cmdq_helper_ext.h"
 
@@ -32,14 +33,18 @@
 #include <linux/pm_runtime.h>
 #include <linux/sched/clock.h>
 #include <linux/timekeeping.h>
+#include <linux/vmalloc.h>
 //#include <linux/interconnect-provider.h>
 #include "mtk-interconnect.h"
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
+#include <soc/mediatek/mmdvfs_v3.h>
 #include <soc/mediatek/smi.h>
 
 #ifdef CMDQ_SECURE_PATH_SUPPORT
-#include <cmdq-sec.h>
+#include <asm/kvm_pkvm_module.h>
+#include "cmdq-sec.h"
+#include "mtk_heap.h"
 #endif
 
 #ifdef MDP_MMPATH
@@ -52,12 +57,15 @@
 
 
 #include <cmdq-util.h>
+#include <soc/mediatek/smi.h>
 
 /* mmdvfs with regulator */
 struct regulator *mdp_mmdvfs_reg;
 struct regulator *isp_mmdvfs_reg;
 u64 *mdp_pmqos_freq;
 u64 *isp_pmqos_freq;
+struct clk *mdp_mmdvfs_clk;
+struct clk *isp_mmdvfs_clk;
 int *mdp_volts;
 int *isp_volts;
 int mdp_pmqos_opp_num;
@@ -66,7 +74,7 @@ u64 mdp_current_freq[MDP_TOTAL_THREAD];
 #define CMDQ_LOG_PMQOS(string, args...) \
 do {			\
 	if (cmdq_core_should_pmqos_log()) { \
-		pr_notice("[CMDQ][MDP]"string, ##args); \
+		pr_notice("[MDP][PMQOS]"string, ##args); \
 	} \
 } while (0)
 
@@ -101,6 +109,8 @@ do {									\
 	if (denominator == 0)						\
 		denominator = 1;					\
 	bandwidth = (u32)(div_u64(numerator, denominator));		\
+	if (numerator % denominator != 0)				\
+		bandwidth++;						\
 } while (0)
 
 struct mdp_task {
@@ -122,6 +132,13 @@ struct mdp_thread {
 	bool secure;
 };
 
+struct mdp_pq_readback {
+	u16 dre30_hist_sram_start;
+	u16 rb_thread_id;
+	u16 rb_event_lock;
+	u16 rb_event_unlock;
+};
+
 struct mdp_context {
 	struct list_head tasks_wait;	/* task waiting for available thread */
 	struct mdp_thread thread[CMDQ_MAX_THREAD_COUNT];
@@ -141,6 +158,7 @@ struct mdp_context {
 	atomic_t mdp_smi_usage;
 
 	struct device *larb;
+	struct mdp_pq_readback pq_readback;
 };
 static struct mdp_context mdp_ctx;
 static struct cmdq_buf_pool mdp_pool;
@@ -157,7 +175,6 @@ static wait_queue_head_t mdp_thread_dispatch;
 
 static struct notifier_block mdp_status_dump_notify;
 
-u32 dre30_hist_sram_start;
 #define LEGACY_DRE30_HIST_SRAM_START	1024
 
 /* MDP common kernel logic */
@@ -278,23 +295,112 @@ s32 cmdq_mdp_get_smi_usage(void)
 	return atomic_read(&mdp_ctx.mdp_smi_usage);
 }
 
-static void cmdq_mdp_common_clock_enable(u64 engine_flag)
+static s32 cmdq_mdp_enable_common_clock(bool enable, u64 engine_flag)
+{
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_SMI)
+	struct device *larb, *mdpdev;
+	int ret;
+
+	if (!(engine_flag & cmdq_mdp_get_func()->mdpGetEngLarb())) {
+		if (engine_flag & cmdq_mdp_get_func()->mdpGetIspFlag()) {
+			if (!IS_ERR_OR_NULL(isp_mmdvfs_clk))
+				mtk_mmdvfs_enable_vcp(enable, VCP_PWR_USR_MDP);
+			return 0;
+		}
+		CMDQ_ERR("%s engine_flag not include MDP_ENG_LARB\n", __func__);
+		return TASK_STATE_ERROR;
+	}
+
+	larb = cmdq_mdp_get_func()->mdpGetLarbDev();
+	mdpdev = cmdq_mdp_get_func()->mdpGetMdpDev();
+
+	if (!larb) {
+		CMDQ_ERR("%s smi larb not support\n", __func__);
+		return TASK_STATE_ERROR;
+	}
+
+	if (enable) {
+		if (!IS_ERR_OR_NULL(mdp_mmdvfs_clk))
+			mtk_mmdvfs_enable_vcp(true, VCP_PWR_USR_MDP);
+		if (mdpdev) {
+			ret = pm_runtime_resume_and_get(mdpdev);
+			if (ret) {
+				CMDQ_ERR("%s enable mminfra power fail ret:%d\n",
+					__func__, ret);
+				return TASK_STATE_ERROR;
+			}
+		}
+		ret = pm_runtime_resume_and_get(larb);
+		mdp_dpc_power_keep();
+		mdp_dpc_dc_force_enable(true);
+		cmdq_mdp_get_func()->mdpEnableCommonClock(enable, engine_flag);
+
+		if (ret) {
+			CMDQ_ERR("%s enable fail ret:%d\n",
+				__func__, ret);
+			return TASK_STATE_ERROR;
+		}
+	} else {
+		cmdq_mdp_get_func()->mdpEnableCommonClock(enable, engine_flag);
+		mdp_dpc_dc_force_enable(false);
+		mdp_dpc_power_release();
+		pm_runtime_put_sync(larb);
+		if (mdpdev) {
+			ret = pm_runtime_put_sync(mdpdev);
+			if (ret) {
+				CMDQ_ERR("%s disable mminfra power fail ret:%d\n",
+					__func__, ret);
+				return TASK_STATE_ERROR;
+			}
+		}
+		if (!IS_ERR_OR_NULL(mdp_mmdvfs_clk))
+			mtk_mmdvfs_enable_vcp(false, VCP_PWR_USR_MDP);
+	}
+
+	if (cmdq_mdp_get_func()->mdpVcpPQReadbackSupport()) {
+		cmdq_vcp_enable(enable);
+	}
+
+	return 0;
+#endif
+}
+
+static s32 cmdq_mdp_common_clock_enable(u64 engine_flag)
 {
 	s32 smi_ref = atomic_inc_return(&mdp_ctx.mdp_smi_usage);
+	s32 err;
 
-	CMDQ_MSG("[CLOCK]MDP SMI clock enable %d\n", smi_ref);
-	cmdq_mdp_get_func()->mdpEnableCommonClock(true, engine_flag);
+	CMDQ_LOG_CLOCK("%s MDP SMI clock enable %d, engine_flag:%llx\n",
+		__func__, smi_ref, engine_flag);
+
+	if (cmdq_mdp_get_func()->mdpGetLarbCount() == 1) {
+		err = cmdq_mdp_enable_common_clock(true, engine_flag);
+		if (err != 0) {
+			CMDQ_ERR("%s common_clock_enable failed\n", __func__);
+			return TASK_STATE_ERROR;
+		}
+	}
+	else
+		cmdq_mdp_get_func()->mdpEnableCommonClock(true, engine_flag);
 
 	CMDQ_PROF_MMP(mdp_mmp_get_event()->MDP_clock_smi,
 		MMPROFILE_FLAG_PULSE, smi_ref, 1);
+
+	return 0;
 }
 
 static void cmdq_mdp_common_clock_disable(u64 engine_flag)
 {
 	s32 smi_ref = atomic_dec_return(&mdp_ctx.mdp_smi_usage);
 
-	CMDQ_MSG("[CLOCK]MDP SMI clock disable %d\n", smi_ref);
-	cmdq_mdp_get_func()->mdpEnableCommonClock(false, engine_flag);
+	CMDQ_LOG_CLOCK("%s MDP SMI clock disable %d, engine_flag:%llx\n",
+		__func__, smi_ref, engine_flag);
+	if (smi_ref >= 0) {
+		if (cmdq_mdp_get_func()->mdpGetLarbCount() == 1)
+			cmdq_mdp_enable_common_clock(false, engine_flag);
+		else
+			cmdq_mdp_get_func()->mdpEnableCommonClock(false, engine_flag);
+	}
 
 	CMDQ_PROF_MMP(mdp_mmp_get_event()->MDP_clock_smi,
 		MMPROFILE_FLAG_PULSE, smi_ref, 0);
@@ -306,7 +412,7 @@ static s32 cmdq_mdp_clock_enable(u64 engine_flag)
 
 	mutex_lock(&mdp_clock_mutex);
 
-	CMDQ_MSG("[CLOCK]%s engine:0x%llx\n", __func__, engine_flag);
+	CMDQ_LOG_CLOCK("%s engine:0x%llx\n", __func__, engine_flag);
 
 	/* common clock enable when get enabled engine,
 	 * thus only enable mdp engine clocks.
@@ -326,7 +432,7 @@ static s32 cmdq_mdp_clock_disable(u64 engine_flag)
 {
 	s32 ret;
 
-	CMDQ_MSG("[CLOCK]%s engine:0x%llx\n", __func__, engine_flag);
+	CMDQ_LOG_CLOCK("%s engine:0x%llx\n", __func__, engine_flag);
 
 	mutex_lock(&mdp_clock_mutex);
 
@@ -384,10 +490,7 @@ void cmdq_mdp_unlock_resource(struct work_struct *workItem)
 		} else {
 			CmdqResourceAvailableCB cb_func = res->availableCB;
 
-			/* before call callback, release lock at first */
-			mutex_unlock(&mdp_resource_mutex);
 			status = cb_func(res->lockEvent);
-			mutex_lock(&mdp_resource_mutex);
 
 			if (status < 0) {
 				/* Error status print */
@@ -465,10 +568,7 @@ static void cmdq_mdp_lock_res_impl(struct ResourceUnitStruct *res,
 		} else {
 			CmdqResourceReleaseCB cb_func = res->releaseCB;
 
-			/* release mutex before callback */
-			mutex_unlock(&mdp_resource_mutex);
 			status = cb_func(res->lockEvent);
-			mutex_lock(&mdp_resource_mutex);
 
 			if (status < 0) {
 				/* Error status print */
@@ -596,18 +696,24 @@ static u64 cmdq_mdp_get_engine_flag_for_enable_clock(
 	return engine_flag_clk;
 }
 
-static void cmdq_mdp_lock_thread(struct cmdqRecStruct *handle)
+static s32 cmdq_mdp_lock_thread(struct cmdqRecStruct *handle)
 {
 	u64 engine_flag = handle->engineFlag;
 	s32 thread = handle->thread;
+	s32 err;
 
+	if (unlikely(thread < 0)) {
+		CMDQ_ERR("%s invalid thread:%d engine:0x%llx\n",
+			__func__, thread, engine_flag);
+		return TASK_STATE_ERROR;
+	}
 	/* engine clocks enable flag decide here but call clock on before flush
 	 * common clock enable here to avoid disable when mdp engines still
 	 * need use for later tasks
 	 */
-	CMDQ_MSG("%s handle:0x%p pkt:0x%p engine:0x%016llx\n",
-		__func__, handle, handle->pkt, handle->engineFlag);
-	cmdq_mdp_common_clock_enable(handle->engineFlag);
+	err = cmdq_mdp_common_clock_enable(handle->engineFlag);
+	if (err != 0)
+		return TASK_STATE_ERROR;
 
 	CMDQ_PROF_START(current->pid, __func__);
 
@@ -620,9 +726,21 @@ static void cmdq_mdp_lock_thread(struct cmdqRecStruct *handle)
 
 	/* assign client since mdp acquire thread after create pkt */
 	handle->pkt->cl = cmdq_helper_mbox_client(thread);
-	cmdq_mbox_enable(((struct cmdq_client *)handle->pkt->cl)->chan);
+
+	if (!handle->secData.is_secure)
+		cmdq_mbox_enable(((struct cmdq_client *) handle->pkt->cl)->chan);
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+	else
+		cmdq_sec_mbox_enable(((struct cmdq_client *) handle->pkt->cl)->chan);
+	if (handle->pkt_sec)
+		cmdq_sec_mbox_enable(((struct cmdq_client *) handle->pkt_sec->cl)->chan);
+#endif
+	if (handle->pkt_rb)
+		cmdq_mbox_enable(((struct cmdq_client *) handle->pkt_rb->cl)->chan);
 
 	CMDQ_PROF_END(current->pid, __func__);
+
+	return 0;
 }
 
 static u64 cmdq_mdp_get_not_used_engine(const u64 engine_flag)
@@ -655,6 +773,11 @@ void cmdq_mdp_unlock_thread(struct cmdqRecStruct *handle)
 	u64 engine_flag = handle->engineFlag;
 	s32 thread = handle->thread;
 
+	if (unlikely(thread < 0)) {
+		CMDQ_ERR("%s invalid thread:%d engine:0x%llx\n",
+			__func__, thread, engine_flag);
+		return;
+	}
 	mutex_lock(&mdp_thread_mutex);
 
 	/* get not use engine using engine flag for disable clock. */
@@ -714,8 +837,20 @@ static void cmdq_mdp_handle_stop(struct cmdqRecStruct *handle)
 
 	/* make sure smi clock off at last */
 	mutex_lock(&mdp_thread_mutex);
+
+	if (!handle->secData.is_secure)
+		cmdq_mbox_disable(((struct cmdq_client *) handle->pkt->cl)->chan);
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+	else
+		cmdq_sec_mbox_disable(((struct cmdq_client *)handle->pkt->cl)->chan);
+	if (handle->pkt_sec)
+		cmdq_sec_mbox_disable(((struct cmdq_client *)handle->pkt_sec->cl)->chan);
+#endif
+	if (handle->pkt_rb)
+		cmdq_mbox_disable(((struct cmdq_client *) handle->pkt_rb->cl)->chan);
+
 	cmdq_mdp_common_clock_disable(handle->engineFlag);
-	cmdq_mbox_disable(((struct cmdq_client *)handle->pkt->cl)->chan);
+
 	mutex_unlock(&mdp_thread_mutex);
 }
 
@@ -801,8 +936,15 @@ static bool cmdq_mdp_check_engine_conflict(
 }
 
 #ifdef CMDQ_SECURE_PATH_SUPPORT
-static s32 cmdq_mdp_get_sec_thread(void)
+static s32 cmdq_mdp_get_sec_thread(u64 engine_flag)
 {
+#if defined(ISP_GCE_M_SEC_SUPPORT)
+	if (engine_flag & cmdq_mdp_get_func()->mdpGetIspFlag()) {
+		CMDQ_LOG("CMDQ_THREAD_SEC_ISP_2 engineFlag:0x%llx thread:%d\n",
+			engine_flag, CMDQ_THREAD_SEC_ISP_2);
+		return CMDQ_THREAD_SEC_ISP_2;
+	}
+#endif
 	return CMDQ_THREAD_SEC_MDP;
 }
 #endif
@@ -820,7 +962,7 @@ static s32 cmdq_mdp_find_free_thread(struct cmdqRecStruct *handle)
 		return CMDQ_INVALID_THREAD;
 
 	if (handle->secData.is_secure)
-		return cmdq_mdp_get_sec_thread();
+		return cmdq_mdp_get_sec_thread(handle->engineFlag);
 #endif
 	conflict = cmdq_mdp_check_engine_conflict(handle, &thread);
 	if (conflict) {
@@ -836,6 +978,13 @@ static s32 cmdq_mdp_find_free_thread(struct cmdqRecStruct *handle)
 	/* dispatch from free threads */
 	threads = mdp_ctx.thread;
 	for (index = MDP_THREAD_START; index < max_thd; index++) {
+
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+		/* This thread is dedicated for readback command */
+		if (index == mdp_ctx.pq_readback.rb_thread_id)
+			continue;
+#endif
+
 		if (!threads[index].acquired || threads[index].engine_flag ||
 			threads[index].task_count ||
 			!threads[index].allow_dispatch) {
@@ -869,7 +1018,6 @@ static s32 cmdq_mdp_find_free_thread(struct cmdqRecStruct *handle)
 				thread = index;
 			}
 		}
-		CMDQ_MSG("acquire thread:%d\n", thread);
 	}
 
 	return thread;
@@ -877,12 +1025,16 @@ static s32 cmdq_mdp_find_free_thread(struct cmdqRecStruct *handle)
 
 static s32 cmdq_mdp_consume_handle(void)
 {
-	s32 err;
-	struct cmdqRecStruct *handle, *temp;
+	s32 err = 0;
+	struct cmdqRecStruct *handle = NULL, *temp;
 	u32 index;
 	bool acquired = false;
 	struct CmdqCBkStruct *callback = cmdq_core_get_group_cb();
 	bool secure_run = false;
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+	struct ContextStruct *ctx = cmdq_core_get_context();
+	u32 task_cnt;
+#endif
 
 	/* operation for tasks_wait list need task mutex */
 	mutex_lock(&mdp_task_mutex);
@@ -892,7 +1044,7 @@ static s32 cmdq_mdp_consume_handle(void)
 	CMDQ_PROF_MMP(mdp_mmp_get_event()->consume_done, MMPROFILE_FLAG_START,
 		current->pid, 0);
 
-	handle = list_first_entry_or_null(&mdp_ctx.tasks_wait, typeof(*handle),
+	handle = list_first_entry_or_null(&mdp_ctx.tasks_wait, struct cmdqRecStruct,
 		list_entry);
 	if (handle)
 		secure_run = handle->secData.is_secure;
@@ -912,6 +1064,19 @@ static s32 cmdq_mdp_consume_handle(void)
 			break;
 		}
 
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+		if (handle->secData.is_secure) {
+			task_cnt = ctx->thread[(u32)cmdq_mdp_get_sec_thread(handle->engineFlag)].handle_count;
+			/* sec thread and more than 4 task -> queue the task */
+			if (task_cnt + 1 > CMDQ_MAX_TASK_CNT_ON_THREAD) {
+				mutex_unlock(&mdp_thread_mutex);
+				CMDQ_ERR("%s drop new task since there will be more than %d\n",
+					__func__, CMDQ_MAX_TASK_CNT_ON_THREAD);
+				break;
+			}
+		}
+#endif
+
 		handle->thread = cmdq_mdp_find_free_thread(handle);
 		if (handle->thread == CMDQ_INVALID_THREAD) {
 			/* no available thread, keep wait */
@@ -922,8 +1087,21 @@ static s32 cmdq_mdp_consume_handle(void)
 			continue;
 		}
 
+		if (handle->thread < 0) {
+			CMDQ_ERR("%s handle->thread:%d is invalid!!!\n",
+				__func__, handle->thread);
+		}
+
 		/* lock thread for counting and clk */
-		cmdq_mdp_lock_thread(handle);
+		err = cmdq_mdp_lock_thread(handle);
+		if (err != 0) {
+			mutex_unlock(&mdp_thread_mutex);
+			CMDQ_ERR("fail to lock handle or power on: 0x%p\n", handle);
+
+			/* remove from list */
+			list_del_init(&handle->list_entry);
+			break;
+		}
 		mutex_unlock(&mdp_thread_mutex);
 
 		/* remove from list */
@@ -933,7 +1111,7 @@ static s32 cmdq_mdp_consume_handle(void)
 			"%s dispatch thread:%d for handle:0x%p engine:0x%llx thread engine:0x%llx\n",
 			__func__, handle->thread, handle,
 			handle->engineFlag,
-			handle->thread >= 0 ?
+			handle->thread >= 0 && handle->thread < ARRAY_SIZE(mdp_ctx.thread) ?
 			mdp_ctx.thread[handle->thread].engine_flag : 0);
 
 		/* callback task for tracked group */
@@ -979,7 +1157,7 @@ static s32 cmdq_mdp_consume_handle(void)
 		wake_up_all(&mdp_thread_dispatch);
 	}
 
-	return 0;
+	return err;
 }
 
 static void cmdq_mdp_consume_wait_item(struct work_struct *ignore)
@@ -998,39 +1176,6 @@ void cmdq_mdp_add_consume_item(void)
 		queue_work(mdp_ctx.handle_consume_queue,
 			&mdp_ctx.handle_consume_item);
 	}
-}
-
-static s32 cmdq_mdp_copy_cmd_to_task(struct cmdqRecStruct *handle,
-	void *src, u32 size, bool user_space)
-{
-	return cmdq_pkt_copy_cmd(handle, src, size, user_space);
-}
-
-static void cmdq_mdp_store_debug(struct cmdqCommandStruct *desc,
-	struct cmdqRecStruct *handle)
-{
-	u32 len;
-
-	if (!desc->userDebugStr || !desc->userDebugStrLen)
-		return;
-
-	handle->user_debug_str = kzalloc(desc->userDebugStrLen + 1, GFP_KERNEL);
-	if (!handle->user_debug_str) {
-		CMDQ_ERR("allocate user debug memory failed, size:%d\n",
-			desc->userDebugStrLen);
-		return;
-	}
-
-	len = strncpy_from_user(handle->user_debug_str,
-		(const char *)(unsigned long)desc->userDebugStr,
-		desc->userDebugStrLen);
-	if (len < 0) {
-		CMDQ_ERR("copy user debug memory failed, size:%d\n",
-			desc->userDebugStrLen);
-		return;
-	}
-
-	CMDQ_MSG("user debug string:%s\n", handle->user_debug_str);
 }
 
 #ifdef CMDQ_SECURE_PATH_SUPPORT
@@ -1105,80 +1250,6 @@ static void cmdq_mdp_fill_isp_meta(struct cmdqSecIspMeta *meta,
 }
 #endif
 
-static s32 cmdq_mdp_setup_sec(struct cmdqCommandStruct *desc,
-	struct cmdqRecStruct *handle)
-{
-#ifdef CMDQ_SECURE_PATH_SUPPORT
-	u64 dapc, port;
-	enum cmdq_sec_meta_type meta_type = CMDQ_METAEX_NONE;
-	struct cmdq_client *cl;
-
-	if (!desc->secData.is_secure)
-		return 0;
-
-	dapc = cmdq_mdp_get_func()->mdpGetSecEngine(
-		desc->secData.enginesNeedDAPC);
-	port = cmdq_mdp_get_func()->mdpGetSecEngine(
-		desc->secData.enginesNeedPortSecurity);
-
-	cmdq_task_set_secure(handle, desc->secData.is_secure);
-
-	/* force assign client, since backup cookie must call before flush,
-	 * and it is necessary to know client first before append backup code.
-	 */
-	cl = cmdq_helper_mbox_client(handle->thread);
-	handle->pkt->cl = (void *)cl;
-	handle->pkt->dev = cl->chan->mbox->dev;
-
-	if (desc->secData.ispMeta.ispBufs[0].size) {
-		handle->sec_isp_msg1 = vzalloc(sizeof(struct iwc_cq_meta));
-		handle->sec_isp_msg2 = vzalloc(sizeof(struct iwc_cq_meta2));
-		if (!handle->sec_isp_msg1 || !handle->sec_isp_msg2) {
-			CMDQ_ERR("fail to alloc isp msg\n");
-			vfree(handle->sec_isp_msg1);
-			vfree(handle->sec_isp_msg2);
-			return -ENOMEM;
-		}
-		cmdq_mdp_fill_isp_meta(&desc->secData.ispMeta,
-			handle->sec_isp_msg1, handle->sec_isp_msg2, false);
-		meta_type = CMDQ_METAEX_CQ;
-		cmdq_sec_pkt_set_payload(handle->pkt, 1,
-			sizeof(struct iwc_cq_meta), handle->sec_isp_msg1);
-		cmdq_sec_pkt_set_payload(handle->pkt, 2,
-			sizeof(struct iwc_cq_meta2), handle->sec_isp_msg2);
-	}
-
-	cmdq_sec_pkt_set_data(handle->pkt, dapc, port,
-		CMDQ_SEC_USER_MDP, meta_type);
-
-	cmdq_sec_pkt_assign_metadata(handle->pkt,
-		desc->secData.addrMetadataCount,
-		CMDQ_U32_PTR(desc->secData.addrMetadatas));
-
-	if (handle->pkt->cmd_buf_size) {
-		u32 cnt = handle->pkt->cmd_buf_size / CMDQ_INST_SIZE;
-		struct cmdq_sec_data *data = handle->pkt->sec_data;
-		struct iwcCmdqAddrMetadata_t *addr =
-			(struct iwcCmdqAddrMetadata_t *)
-			(unsigned long)data->addrMetadatas;
-		const u32 max_inst = CMDQ_CMD_BUFFER_SIZE / CMDQ_INST_SIZE - 1;
-		u32 i;
-
-		for (i = 0; i < data->addrMetadataCount; i++) {
-			u32 idx = addr[i].instrIndex;
-
-			addr[i].instrIndex += cnt;
-			/* adjumst for buffer jump */
-			addr[i].instrIndex += addr[i].instrIndex / max_inst;
-
-			CMDQ_MSG("meta index change from:%u to:%u\n",
-				idx, addr[i].instrIndex);
-		}
-	}
-#endif
-	return 0;
-}
-
 s32 cmdq_mdp_handle_create(struct cmdqRecStruct **handle_out)
 {
 	struct cmdqRecStruct *handle = NULL;
@@ -1196,9 +1267,79 @@ s32 cmdq_mdp_handle_create(struct cmdqRecStruct **handle_out)
 
 	/* assign handle for mdp */
 	*handle_out = handle;
+	CMDQ_MME_MSG("%s pid:%d, handle:0x%p, pkt:0x%p",
+		__func__, current->pid, handle, handle->pkt);
 
 	return 0;
 }
+
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+static void cmdq_mdp_config_readback_sec(struct cmdqRecStruct *handle)
+{
+	struct cmdq_sec_data *data =
+		(struct cmdq_sec_data *)handle->pkt->sec_data;
+	u32 i;
+
+	data->mdp_extension = handle->mdp_extension;
+	data->readback_cnt = handle->readback_cnt;
+
+	CMDQ_MSG("%s engine:%llx, mdp_extension:%d, readback_cnt:%d\n", __func__,
+		handle->engineFlag,
+		handle->mdp_extension,
+		handle->readback_cnt);
+
+	for (i = 0; i < handle->readback_cnt; i++) {
+		data->readback_engs[i].engine =
+			handle->readback_engs[i].engine;
+		data->readback_engs[i].start = handle->readback_engs[i].start;
+		data->readback_engs[i].count = handle->readback_engs[i].count;
+		data->readback_engs[i].param = handle->readback_engs[i].param;
+
+		CMDQ_MSG("%s idx:%u offset:%#x(%u) engine:%u param:%#x\n",
+			__func__, i, data->readback_engs[i].start,
+			data->readback_engs[i].count,
+			data->readback_engs[i].engine,
+			data->readback_engs[i].param);
+	}
+}
+
+static s32 cmdq_mdp_config_readback_thread(struct cmdqRecStruct *handle)
+{
+	s32 err;
+	struct cmdq_client *cl_rb = NULL;
+
+	if (!handle)
+		return 0;
+
+	/* Assign static normal thread */
+	if (handle->scenario == CMDQ_SCENARIO_USER_MDP &&
+		handle->secData.is_secure) {
+		if (mdp_ctx.pq_readback.rb_thread_id == 0)
+			handle->thread_rb = CMDQ_INVALID_THREAD;
+		else
+			handle->thread_rb = mdp_ctx.pq_readback.rb_thread_id;
+	}
+
+	CMDQ_MSG("%s engine:%llx, handle->thread_rb:%d, readback_cnt:%d\n", __func__,
+		handle->engineFlag,
+		handle->thread_rb,
+		handle->readback_cnt);
+
+	if (handle->thread_rb != CMDQ_INVALID_THREAD) {
+		cl_rb = cmdq_helper_mbox_client(handle->thread_rb);
+		handle->pkt_rb = cmdq_pkt_create(cl_rb);
+
+		if (IS_ERR(handle->pkt_rb)) {
+			err = PTR_ERR(handle->pkt_rb);
+			CMDQ_ERR("creat pkt_rb fail err:%d\n", err);
+			handle->pkt_rb = NULL;
+			return err;
+		}
+		handle->pkt_rb->cl = (void *)cl_rb;
+	}
+	return 0;
+}
+#endif
 
 s32 cmdq_mdp_handle_sec_setup(struct cmdqSecDataStruct *secData,
 			struct cmdqRecStruct *handle)
@@ -1206,25 +1347,44 @@ s32 cmdq_mdp_handle_sec_setup(struct cmdqSecDataStruct *secData,
 #ifdef CMDQ_SECURE_PATH_SUPPORT
 	u64 dapc, port;
 	enum cmdq_sec_meta_type meta_type = CMDQ_METAEX_NONE;
-	void *user_addr_meta = CMDQ_U32_PTR(secData->addrMetadatas);
+	void *user_addr_meta = NULL;
 	void *addr_meta = NULL;
 	u32 addr_meta_size;
 	struct cmdq_client *cl = NULL;
+	bool is_sec_meta_data_support;
+	int cmdq_mtee;
+	int ret = 0;
+
+	is_sec_meta_data_support =
+		cmdq_mdp_get_func()->mdpSvpSupportMetaData();
+
+	CMDQ_MSG("%s start:%d, %d, %d\n",
+		__func__, secData->is_secure,
+		secData->addrMetadataCount, is_sec_meta_data_support);
 
 	/* set secure data */
-	handle->secStatus = NULL;
-	if (!secData || !secData->is_secure)
+	if (!secData->is_secure)
 		return 0;
+#ifdef CMDQ_SECURE_PKVM
+	if (is_protected_kvm_enabled())
+		return cmdq_config_secure_routine(handle);
+#endif
 
-	CMDQ_MSG("%s start:%d, %d\n", __func__,
-		secData->is_secure, secData->addrMetadataCount);
-	if (!secData->addrMetadataCount) {
+	if (is_sec_meta_data_support && !secData->addrMetadataCount) {
 		CMDQ_ERR(
 			"[secData]mismatch is_secure %d and addrMetadataCount %d\n",
 			secData->is_secure,
 			secData->addrMetadataCount);
 		return -EINVAL;
 	}
+
+	if (secData->addrMetadataCount >= CMDQ_IWC_MAX_ADDR_LIST_LENGTH) {
+		CMDQ_ERR(
+			"[secData]addrMetadataCount %u reach the max %u\n",
+			 secData->addrMetadataCount, CMDQ_IWC_MAX_ADDR_LIST_LENGTH);
+		return -EINVAL;
+	}
+	user_addr_meta = CMDQ_U32_PTR(secData->addrMetadatas);
 
 	dapc = cmdq_mdp_get_func()->mdpGetSecEngine(
 		secData->enginesNeedDAPC);
@@ -1237,6 +1397,10 @@ s32 cmdq_mdp_handle_sec_setup(struct cmdqSecDataStruct *secData,
 	 * and it is necessary to know client first before append backup code.
 	 */
 	cl = cmdq_helper_mbox_client(handle->thread);
+	if (unlikely(!cl)) {
+		CMDQ_ERR("%s: secure client is invalid, thread:%d\n", __func__, handle->thread);
+		return -EINVAL;
+	}
 	handle->pkt->cl = (void *)cl;
 	handle->pkt->dev = cl->chan->mbox->dev;
 
@@ -1249,6 +1413,8 @@ s32 cmdq_mdp_handle_sec_setup(struct cmdqSecDataStruct *secData,
 			vfree(handle->sec_isp_msg2);
 			return -ENOMEM;
 		}
+		if (is_sec_meta_data_support)
+			cmdq_mdp_cmdqSecIspMeta_fd_to_handle(&secData->ispMeta);
 		cmdq_mdp_fill_isp_meta(&secData->ispMeta,
 			handle->sec_isp_msg1, handle->sec_isp_msg2, true);
 		meta_type = CMDQ_METAEX_CQ;
@@ -1261,34 +1427,158 @@ s32 cmdq_mdp_handle_sec_setup(struct cmdqSecDataStruct *secData,
 	cmdq_sec_pkt_set_data(handle->pkt, dapc, port,
 		CMDQ_SEC_USER_MDP, meta_type);
 
-	addr_meta_size = secData->addrMetadataCount *
-		sizeof(struct cmdqSecAddrMetadataStruct);
-	addr_meta = kmalloc(addr_meta_size, GFP_KERNEL);
-	if (!addr_meta) {
-		CMDQ_ERR("%s: allocate size fail:%u\n",
-			__func__, addr_meta_size);
-		return -ENOMEM;
-	}
+	if (is_sec_meta_data_support) {
+		addr_meta_size = secData->addrMetadataCount *
+			sizeof(struct cmdqSecAddrMetadataStruct);
+		addr_meta = kmalloc(addr_meta_size, GFP_KERNEL);
+		if (!addr_meta) {
+			CMDQ_ERR("%s: allocate size fail:%u\n",
+				__func__, addr_meta_size);
+			return -ENOMEM;
+		}
 
-	if (copy_from_user(addr_meta, user_addr_meta, addr_meta_size)) {
-		CMDQ_ERR("%s: fail to copy user addr meta\n", __func__);
-		kfree(addr_meta);
-		return -EFAULT;
+		if (copy_from_user(addr_meta, user_addr_meta, addr_meta_size)) {
+			CMDQ_ERR("%s: fail to copy user addr meta\n", __func__);
+			kfree(addr_meta);
+			return -EFAULT;
+		}
+		ret = cmdq_mdp_init_secure_id(addr_meta, secData->addrMetadataCount,
+				cmdq_mdp_get_func()->mdpIsMtee(handle));
+
+		if (ret != 0) {
+			CMDQ_MSG("%s error in secure_id init\n", __func__);
+			return -EFAULT;
+		}
+
+		cmdq_sec_pkt_assign_metadata(handle->pkt,
+			secData->addrMetadataCount,
+			addr_meta);
 	}
-	cmdq_sec_pkt_assign_metadata(handle->pkt,
-		secData->addrMetadataCount,
-		addr_meta);
 
 	cmdq_sec_pkt_set_mtee(handle->pkt,
 		cmdq_mdp_get_func()->mdpIsMtee(handle));
-	CMDQ_LOG("handle:%p mtee:%d\n", handle,
-		((struct cmdq_sec_data *)handle->pkt->sec_data)->mtee);
+	cmdq_mtee = ((struct cmdq_sec_data *)handle->pkt->sec_data)->mtee;
+	if (!cmdq_mtee) {
+		CMDQ_MSG("%s Check mtee = %d\n", __func__, cmdq_mtee);
+		return -EFAULT;
+	}
+
+	/* config handle->pkt_rb and handle->thread_rb */
+	cmdq_mdp_config_readback_thread(handle);
+
+	CMDQ_MSG("%s done, handle:%p mtee:%d dapc:%#llx port:%#llx engine:%#llx\n",
+		__func__, handle, cmdq_mtee, dapc, port, handle->engineFlag);
 
 	kfree(addr_meta);
 	return 0;
 #else
 	return 0;
 #endif
+}
+
+void cmdq_mdp_cmdqSecIspMeta_fd_to_handle(struct cmdqSecIspMeta *ispMeta)
+{
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+	struct dma_buf *buf;
+
+	if (ispMeta->BpciHandle) {
+		buf = dma_buf_get(ispMeta->BpciHandle);
+		if (IS_ERR(buf)) {
+			CMDQ_ERR("%s: fail to get dma_buf:%ld, ispMeta->BpciHandle:%lld\n",
+				__func__, PTR_ERR(buf), ispMeta->BpciHandle);
+			return;
+		}
+		ispMeta->BpciHandle = dmabuf_to_secure_handle(buf);
+		dma_buf_put(buf);
+	}
+	if (ispMeta->LsciHandle) {
+		buf = dma_buf_get(ispMeta->LsciHandle);
+		if (IS_ERR(buf)) {
+			CMDQ_ERR("%s: fail to get dma_buf:%ld, ispMeta->LsciHandle:%lld\n",
+				__func__, PTR_ERR(buf), ispMeta->LsciHandle);
+			return;
+		}
+		ispMeta->LsciHandle = dmabuf_to_secure_handle(buf);
+		dma_buf_put(buf);
+	}
+	if (ispMeta->LceiHandle) {
+		buf = dma_buf_get(ispMeta->LceiHandle);
+		if (IS_ERR(buf)) {
+			CMDQ_ERR("%s: fail to get dma_buf:%ld, ispMeta->LceiHandle:%lld\n",
+				__func__, PTR_ERR(buf), ispMeta->LceiHandle);
+			return;
+		}
+		ispMeta->LceiHandle = dmabuf_to_secure_handle(buf);
+		dma_buf_put(buf);
+	}
+	if (ispMeta->DepiHandle) {
+		buf = dma_buf_get(ispMeta->DepiHandle);
+		if (IS_ERR(buf)) {
+			CMDQ_ERR("%s: fail to get dma_buf:%ld, ispMeta->DepiHandle:%lld\n",
+				__func__, PTR_ERR(buf), ispMeta->DepiHandle);
+			return;
+		}
+		ispMeta->DepiHandle = dmabuf_to_secure_handle(buf);
+		dma_buf_put(buf);
+	}
+	if (ispMeta->DmgiHandle) {
+		buf = dma_buf_get(ispMeta->DmgiHandle);
+		if (IS_ERR(buf)) {
+			CMDQ_ERR("%s: fail to get dma_buf:%ld, ispMeta->DmgiHandle:%lld\n",
+				__func__, PTR_ERR(buf), ispMeta->DmgiHandle);
+			return;
+		}
+		ispMeta->DmgiHandle = dmabuf_to_secure_handle(buf);
+		dma_buf_put(buf);
+	}
+#endif
+}
+
+s32 cmdq_mdp_init_secure_id(void *meta_array, u32 count, bool mtee)
+{
+#ifdef CMDQ_SECURE_PATH_SUPPORT
+	u32 i;
+	struct dma_buf *buf = NULL;
+	int sec_id = 0;
+	uint64_t sec_handle = 0;
+	struct cmdqSecAddrMetadataStruct *secMetadatas =
+			(struct cmdqSecAddrMetadataStruct *)meta_array;
+
+	for (i = 0; i < count; i++) {
+		secMetadatas[i].useSecIdinMeta = 1;
+		if (secMetadatas[i].baseHandle <= 0) {
+			secMetadatas[i].sec_id = 0;
+			continue;
+		}
+
+		buf = dma_buf_get(secMetadatas[i].baseHandle);
+		if (IS_ERR(buf)) {
+			CMDQ_ERR("%s: fail to get dma_buf:%ld, baseHandle:0x%#llx\n",
+				__func__, PTR_ERR(buf), secMetadatas[i].baseHandle);
+			return -EFAULT;
+		}
+#if (!(IS_ENABLED(CONFIG_DEVICE_MODULES_ARM_SMMU_V3)))
+		if (mtee)
+			sec_id = dmabuf_to_sec_id(buf, &sec_handle);
+		else
+			sec_id = dmabuf_to_tmem_type(buf, &sec_handle);
+		if (sec_id < 0) {
+			CMDQ_ERR("%s: fail to get sec_id:%d\n", __func__, sec_id);
+			dma_buf_put(buf);
+			return -EFAULT;
+		}
+#endif
+		secMetadatas[i].sec_id = sec_id;
+		secMetadatas[i].baseHandle = sec_handle;
+		CMDQ_MSG("%s,port:%d,baseHandle:%#llx,sec_id:%d,sec_handle:%#llx",
+				__func__, secMetadatas[i].port,
+				secMetadatas[i].baseHandle,
+				secMetadatas[i].sec_id,
+				sec_handle);
+		dma_buf_put(buf);
+	}
+#endif
+	return 0;
 }
 
 s32 cmdq_mdp_update_sec_addr_index(struct cmdqRecStruct *handle,
@@ -1326,20 +1616,33 @@ s32 cmdq_mdp_handle_flush(struct cmdqRecStruct *handle)
 	s32 status;
 
 	CMDQ_TRACE_FORCE_BEGIN("%s %llx\n", __func__, handle->engineFlag);
-	CMDQ_MSG("%s %llx\n", __func__, handle->engineFlag);
+
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	if (handle->secData.is_secure) {
+		/* insert backup cookie cmd */
+		handle->thread = CMDQ_INVALID_THREAD;
+
+		/* Passing readback required data */
+		cmdq_mdp_config_readback_sec(handle);
+	}
+#endif
 
 	/* finalize it */
 	CMDQ_MSG("%s finalize\n", __func__);
 	handle->finalized = true;
-	cmdq_pkt_finalize(handle->pkt);
+
+	/* handle by GCE */
+	// cmdq_pkt_finalize(handle->pkt);
 
 	/* Dispatch handle to get correct thread or wait in list.
 	 * Task may flush directly if no engine conflict and no waiting task
 	 * holds same engines.
 	 */
 	CMDQ_MSG("%s flush impl\n", __func__);
+
 	status = cmdq_mdp_flush_async_impl(handle);
 	CMDQ_TRACE_FORCE_END();
+
 	return status;
 }
 
@@ -1349,120 +1652,11 @@ void cmdq_mdp_op_readback(struct cmdqRecStruct *handle, u16 engine,
 	mdp_funcs.mdpComposeReadback(handle, engine, addr, param);
 }
 
-s32 cmdq_mdp_flush_async(struct cmdqCommandStruct *desc, bool user_space,
-	struct cmdqRecStruct **handle_out)
-{
-	struct cmdqRecStruct *handle;
-	struct task_private *private;
-	s32 err;
-	u32 copy_size;
-
-	CMDQ_TRACE_FORCE_BEGIN("%s %llx\n",
-		__func__, desc->engineFlag);
-
-	cmdq_task_create(desc->scenario, &handle);
-	/* force assign buffer pool since mdp task assign clients later
-	 * but allocate instruction buffer before do it.
-	 */
-	handle->pkt->cur_pool.pool = mdp_pool.pool;
-	handle->pkt->cur_pool.cnt = mdp_pool.cnt;
-	handle->pkt->cur_pool.limit = mdp_pool.limit;
-
-	/* set secure data */
-	handle->secStatus = NULL;
-	cmdq_mdp_setup_sec(desc, handle);
-
-	handle->pkt->priority = desc->priority;
-	cmdq_mdp_store_debug(desc, handle);
-
-	private = (struct task_private *)CMDQ_U32_PTR(desc->privateData);
-	if (private)
-		handle->node_private = private->node_private_data;
-
-	if (desc->prop_size && desc->prop_addr &&
-		desc->prop_size < CMDQ_MAX_USER_PROP_SIZE) {
-		handle->prop_addr = kzalloc(desc->prop_size, GFP_KERNEL);
-		memcpy(handle->prop_addr, (void *)CMDQ_U32_PTR(desc->prop_addr),
-			desc->prop_size);
-		handle->prop_size = desc->prop_size;
-	} else {
-		handle->prop_addr = NULL;
-		handle->prop_size = 0;
-	}
-
-	CMDQ_SYSTRACE_BEGIN("%s copy command\n", __func__);
-	copy_size = desc->blockSize - 2 * CMDQ_INST_SIZE;
-	if (copy_size > 0) {
-		err = cmdq_mdp_copy_cmd_to_task(handle,
-			(void *)(unsigned long)desc->pVABase,
-			copy_size, user_space);
-		if (err < 0)
-			goto flush_err_end;
-	}
-	CMDQ_SYSTRACE_END();
-
-	CMDQ_SYSTRACE_BEGIN("%s check valid %u\n", __func__, copy_size);
-	if (user_space && !cmdq_core_check_user_valid(
-		(void *)(unsigned long)desc->pVABase, copy_size)) {
-		CMDQ_SYSTRACE_END();
-		err = -EFAULT;
-		goto flush_err_end;
-	}
-	CMDQ_SYSTRACE_END();
-
-	if (desc->regRequest.count &&
-			desc->regRequest.count <= CMDQ_MAX_DUMP_REG_COUNT &&
-			desc->regRequest.regAddresses) {
-		err = cmdq_task_append_backup_reg(handle,
-			desc->regRequest.count,
-			(u32 *)(unsigned long)desc->regRequest.regAddresses);
-		if (err < 0)
-			goto flush_err_end;
-	}
-
-#ifdef CMDQ_SECURE_PATH_SUPPORT
-	if (handle->secData.is_secure) {
-		/* insert backup cookie cmd */
-		cmdq_sec_insert_backup_cookie(handle->pkt);
-		handle->thread = CMDQ_INVALID_THREAD;
-	}
-#endif
-
-	CMDQ_SYSTRACE_BEGIN("%s copy cmd\n", __func__);
-	err = cmdq_mdp_copy_cmd_to_task(handle,
-		(void *)(unsigned long)desc->pVABase + copy_size,
-		2 * CMDQ_INST_SIZE, user_space);
-	if (err < 0) {
-		CMDQ_SYSTRACE_END();
-		goto flush_err_end;
-	}
-	CMDQ_SYSTRACE_END();
-
-	/* mark finalized since we copy it */
-	handle->finalized = true;
-
-	/* assign handle for mdp */
-	*handle_out = handle;
-
-	/* Dispatch handle to get correct thread or wait in list.
-	 * Task may flush directly if no engine conflict and no waiting task
-	 * holds same engines.
-	 */
-	err = cmdq_mdp_flush_async_impl(handle);
-	CMDQ_TRACE_FORCE_END();
-	return 0;
-
-flush_err_end:
-	CMDQ_TRACE_FORCE_END();
-	cmdq_task_destroy(handle);
-
-	return err;
-}
-
 s32 cmdq_mdp_flush_async_impl(struct cmdqRecStruct *handle)
 {
 	struct list_head *insert_pos = &mdp_ctx.tasks_wait;
 	struct cmdqRecStruct *entry;
+	s32 err = 0;
 
 	CMDQ_MSG("dispatch handle:0x%p\n", handle);
 
@@ -1492,9 +1686,11 @@ s32 cmdq_mdp_flush_async_impl(struct cmdqRecStruct *handle)
 
 	/* run consume to run task in thread */
 	CMDQ_MSG("cmdq_mdp_consume_handle:0x%p\n", handle);
-	cmdq_mdp_consume_handle();
+	err = cmdq_mdp_consume_handle();
+	if (err < 0)
+		CMDQ_ERR("consume handle in flush async fail:%d\n",err);
 
-	return 0;
+	return err;
 }
 
 struct cmdqRecStruct *cmdq_mdp_get_valid_handle(unsigned long job)
@@ -1524,7 +1720,7 @@ s32 cmdq_mdp_wait(struct cmdqRecStruct *handle,
 	u32 i;
 	u64 exec_cost;
 
-	CMDQ_TRACE_FORCE_BEGIN("%s %d %llx\n",
+	CMDQ_TRACE_FORCE_BEGIN("%s wait valid thread, thd:%d flag:%llx\n",
 		__func__, handle->thread, handle->engineFlag);
 
 	/* we have to wait handle has valid thread first */
@@ -1552,6 +1748,7 @@ s32 cmdq_mdp_wait(struct cmdqRecStruct *handle,
 				 * so that it won't be consumed in the future
 				 */
 				list_del_init(&handle->list_entry);
+				cmdq_task_destroy(handle);
 				mutex_unlock(&mdp_task_mutex);
 				CMDQ_TRACE_FORCE_END();
 				return -ETIMEDOUT;
@@ -1560,10 +1757,13 @@ s32 cmdq_mdp_wait(struct cmdqRecStruct *handle,
 			mutex_unlock(&mdp_task_mutex);
 		}
 	}
+	CMDQ_TRACE_FORCE_END();
 
 	CMDQ_MSG("%s wait handle:0x%p thread:%d\n",
 		__func__, handle, handle->thread);
 
+	CMDQ_TRACE_FORCE_BEGIN("%s wait flush pkt, thd:%d flag:%llx\n",
+		__func__, handle->thread, handle->engineFlag);
 	/* wait handle flush done */
 	exec_cost = sched_clock();
 	status = cmdq_pkt_wait_flush_ex_result(handle);
@@ -1572,9 +1772,12 @@ s32 cmdq_mdp_wait(struct cmdqRecStruct *handle,
 		CMDQ_LOG("[warn]wait flush result cost:%lluus handle:0x%p\n",
 			exec_cost, handle);
 
+	CMDQ_MME_MSG("%s pid:%d, handle:0x%p, pkt:0x%p",
+		__func__, current->pid, handle, handle->pkt);
+
 	if (results && results->count &&
 		results->count <= CMDQ_MAX_DUMP_REG_COUNT) {
-		CMDQ_SYSTRACE_BEGIN("%s assign regs\n", __func__);
+		CMDQ_TRACE_FORCE_BEGIN("%s assign regs\n", __func__);
 		/* clear results */
 		memset(CMDQ_U32_PTR(results->regValues), 0,
 			results->count * sizeof(CMDQ_U32_PTR(
@@ -1585,33 +1788,13 @@ s32 cmdq_mdp_wait(struct cmdqRecStruct *handle,
 			CMDQ_U32_PTR(results->regValues)[i] =
 				handle->reg_values[i];
 		mutex_unlock(&mdp_task_mutex);
-		CMDQ_SYSTRACE_END();
+		CMDQ_TRACE_FORCE_END();
 	}
 
 	/* consume again since maybe more conflict task in waiting */
 	cmdq_mdp_add_consume_item();
 
 	CMDQ_TRACE_FORCE_END();
-
-	return status;
-}
-
-s32 cmdq_mdp_flush(struct cmdqCommandStruct *desc, bool user_space)
-{
-	struct cmdqRecStruct *handle = NULL;
-	s32 status;
-
-	status = cmdq_mdp_flush_async(desc, user_space, &handle);
-	if (!handle || status < 0) {
-		CMDQ_ERR("mdp flush async failed:%d\n", status);
-		return status;
-	}
-
-	status = cmdq_mdp_wait(handle, &desc->regValue);
-	if (status < 0)
-		CMDQ_ERR("mdp flush wait failed:%d handle:0x%p thread:%d\n",
-			status, handle, handle->thread);
-	cmdq_task_destroy(handle);
 
 	return status;
 }
@@ -1623,8 +1806,12 @@ static void cmdq_mdp_pool_create(void)
 		return;
 	}
 
-	mdp_pool.pool = dma_pool_create("mdp", cmdq_mbox_dev_get(),
-		CMDQ_BUF_ALLOC_SIZE, 0, 0);
+	if (unlikely(!cmdq_mbox_dev_get())) {
+		CMDQ_ERR("%s mbox device is not exist\n", __func__);
+		return;
+	}
+
+	mdp_pool.pool = cmdq_alloc_user_pool("mdp", cmdq_mbox_dev_get());
 	atomic_set(mdp_pool.cnt, 0);
 }
 
@@ -1828,7 +2015,8 @@ static void mdp_parse_opp(struct platform_device *pdev, const char *ref,
 
 		/* available freq is stored in speeds[index] */
 		of_property_read_u64(child_np, "opp-hz", &freq);
-		speeds[index] = freq/1000000;
+		do_div(freq, 1000000);
+		speeds[index] = freq;
 
 		/* available voltage is stored in volts[i]*/
 		of_property_read_u32(child_np, "opp-microvolt", &volt);
@@ -1861,20 +2049,42 @@ static void cmdq_mdp_init_pmqos(struct platform_device *pdev)
 	}
 
 	/* Create opp table from dts */
-	dev_pm_opp_of_add_table(&pdev->dev);
+	CMDQ_LOG("%s Create opp table : mdp-opp\n", __func__);
+	dev_pm_opp_of_add_table_indexed(&pdev->dev, 0);
 
-	/* Get regulator instance by name. */
-	mdp_mmdvfs_reg = devm_regulator_get(&pdev->dev, "mdp-dvfsrc-vcore");
-	isp_mmdvfs_reg = devm_regulator_get(&pdev->dev, "isp-dvfsrc-vcore");
+	if (cmdq_mdp_get_func()->mdpIsCaminSupport()) {
+		CMDQ_LOG("%s Create opp table : isp-opp\n", __func__);
+		dev_pm_opp_of_add_table_indexed(&pdev->dev, 1);
+	}
+
 	/* number of available opp */
 	mdp_pmqos_opp_num = dev_pm_opp_get_opp_count(&pdev->dev);
-
 	CMDQ_LOG("%s opp count:%d\n", __func__, mdp_pmqos_opp_num);
+
 	if (mdp_pmqos_opp_num > 0) {
 		mdp_parse_opp(pdev, "mdp-opp", mdp_pmqos_opp_num,
 			&mdp_pmqos_freq, &mdp_volts);
-		mdp_parse_opp(pdev, "isp-opp", mdp_pmqos_opp_num,
-			&isp_pmqos_freq, &isp_volts);
+
+		if (cmdq_mdp_get_func()->mdpIsCaminSupport())
+			mdp_parse_opp(pdev, "isp-opp", mdp_pmqos_opp_num,
+				&isp_pmqos_freq, &isp_volts);
+	}
+
+	/* Get regulator instance by name */
+	mdp_mmdvfs_reg = devm_regulator_get_optional(&pdev->dev, "mdp-dvfsrc-vcore");
+	if (IS_ERR_OR_NULL(mdp_mmdvfs_reg)) {
+		mdp_mmdvfs_clk = devm_clk_get(&pdev->dev, "mmdvfs_clk");
+		if (IS_ERR_OR_NULL(mdp_mmdvfs_clk))
+			CMDQ_LOG("%s get mmdvfs clk failed (mdp_mmdvfs_clk)\n", __func__);
+	}
+
+	if (cmdq_mdp_get_func()->mdpIsCaminSupport()) {
+		isp_mmdvfs_reg = devm_regulator_get_optional(&pdev->dev, "isp-dvfsrc-vcore");
+		if (IS_ERR_OR_NULL(isp_mmdvfs_reg)) {
+			isp_mmdvfs_clk = devm_clk_get(&pdev->dev, "mmdvfs_clk_img");
+			if (IS_ERR_OR_NULL(isp_mmdvfs_clk))
+				CMDQ_LOG("%s get mmdvfs clk failed (isp_mmdvfs_clk)\n", __func__);
+		}
 	}
 }
 
@@ -1905,15 +2115,51 @@ static int cmdq_mdp_init_larb(struct platform_device *pdev)
 	return 0;
 }
 
-void cmdq_mdp_init(struct platform_device *pdev)
+static int cmdq_mdp_init_pq_readback(struct platform_device *pdev)
 {
 	int ret;
+	u16 hist_sram_start = 0;
+	u16 rb_thread_id = 0, rb_event_lock = 0, rb_event_unlock = 0;
 
+	ret = of_property_read_u16(pdev->dev.of_node,
+		"dre30-hist-sram-start", &hist_sram_start);
+	if (ret != 0 || !hist_sram_start)
+		hist_sram_start = LEGACY_DRE30_HIST_SRAM_START;
+
+	mdp_ctx.pq_readback.dre30_hist_sram_start = hist_sram_start;
+
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	ret = of_property_read_u16(pdev->dev.of_node,
+		"pq-rb-thread-id", &rb_thread_id);
+	if (ret != 0)
+		CMDQ_MSG("pq-rb-thread-id is not defined\n");
+	mdp_ctx.pq_readback.rb_thread_id = rb_thread_id;
+
+	ret = of_property_read_u16(pdev->dev.of_node,
+		"pq-rb-event-lock", &rb_event_lock);
+	if (ret != 0)
+		CMDQ_MSG("pq-rb-event-lock is not defined\n");
+	mdp_ctx.pq_readback.rb_event_lock = rb_event_lock;
+
+	ret = of_property_read_u16(pdev->dev.of_node,
+		"pq-rb-event-unlock", &rb_event_unlock);
+	if (ret != 0)
+		CMDQ_MSG("pq-rb-event-unlock is not defined\n");
+	mdp_ctx.pq_readback.rb_event_unlock = rb_event_unlock;
+#endif
+
+	CMDQ_LOG("%s thd:%d, hist:%d, lock:%d, unlock:%d\n", __func__,
+		rb_thread_id, hist_sram_start, rb_event_lock, rb_event_unlock);
+
+	return 0;
+}
+
+void cmdq_mdp_init(struct platform_device *pdev)
+{
 	struct cmdqMDPFuncStruct *mdp_func = cmdq_mdp_get_func();
+	struct device *mdpdev;
 
-	CMDQ_LOG("%s\n", __func__);
-
-	CMDQ_LOG("[MDP] %s ++\n", __func__);
+	CMDQ_LOG("%s ++\n", __func__);
 
 	/* Register MDP callback */
 	cmdqCoreRegisterCB(mdp_func->getGroupMdp(), cmdq_mdp_clock_enable,
@@ -1953,20 +2199,21 @@ void cmdq_mdp_init(struct platform_device *pdev)
 
 	/* MDP initialization setting */
 	cmdq_mdp_get_func()->mdpInitialSet(pdev);
+	mdpdev = cmdq_mdp_get_func()->mdpGetMdpDev();
+	if (mdpdev)
+		pm_runtime_enable(mdpdev);
+
 	cmdq_mdp_init_pmqos(pdev);
 
 	mdp_pool.limit = &mdp_pool_limit;
 	mdp_pool.cnt = &mdp_pool_cnt;
 
-	ret = of_property_read_u32(pdev->dev.of_node,
-		"dre30_hist_sram_start", &dre30_hist_sram_start);
-	if (ret != 0 || !dre30_hist_sram_start)
-		dre30_hist_sram_start = LEGACY_DRE30_HIST_SRAM_START;
-	CMDQ_LOG("dre hist sram start:%u\n", dre30_hist_sram_start);
-
 	cmdq_mdp_pool_create();
 
-	CMDQ_LOG("[MDP] %s --\n", __func__);
+	/* config pq readback setting from dts */
+	cmdq_mdp_init_pq_readback(pdev);
+
+	CMDQ_LOG("%s --\n", __func__);
 
 }
 
@@ -2072,7 +2319,7 @@ void cmdq_mdp_dump_rsz_virtual(const unsigned long base, const char *label)
 
 void cmdq_mdp_dump_tdshp_virtual(const unsigned long base, const char *label)
 {
-	u32 value[8] = { 0 };
+	u32 value[9] = { 0 };
 
 	value[0] = CMDQ_REG_GET32(base + 0x114);
 	value[1] = CMDQ_REG_GET32(base + 0x11C);
@@ -2082,6 +2329,7 @@ void cmdq_mdp_dump_tdshp_virtual(const unsigned long base, const char *label)
 	value[5] = CMDQ_REG_GET32(base + 0x120);
 	value[6] = CMDQ_REG_GET32(base + 0x128);
 	value[7] = CMDQ_REG_GET32(base + 0x110);
+	value[8] = CMDQ_REG_GET32(base + 0x680);
 
 	CMDQ_ERR(
 		"=============== [CMDQ] %s Status ====================================\n",
@@ -2092,6 +2340,7 @@ void cmdq_mdp_dump_tdshp_virtual(const unsigned long base, const char *label)
 		value[2], value[3], value[4]);
 	CMDQ_ERR("TDSHP CFG: 0x%08x, IN_SIZE: 0x%08x, OUT_SIZE: 0x%08x\n",
 		value[7], value[5], value[6]);
+	CMDQ_ERR("TDSHP SEG: 0x%08x\n", value[8]);
 }
 
 /* MDP callback function */
@@ -2159,6 +2408,11 @@ const char *cmdq_mdp_dispatch_virtual(u64 engineFlag)
 
 void cmdq_mdp_trackTask_virtual(const struct cmdqRecStruct *task)
 {
+	if (unlikely(mdp_tasks_idx < 0)) {
+		CMDQ_ERR("%s mdp_tasks_idx:%d\n", __func__, mdp_tasks_idx);
+		return;
+	}
+
 	if (task) {
 		memcpy(mdp_tasks[mdp_tasks_idx].callerName,
 			task->caller_name, sizeof(task->caller_name));
@@ -2203,34 +2457,44 @@ long cmdq_mdp_get_module_base_VA_MMSYS_CONFIG(void)
 	return cmdq_mmsys_base;
 }
 
-static void cmdq_mdp_enable_common_clock_virtual(bool enable, u64 engine_flag)
+static s32 cmdq_mdp_enable_common_clock_virtual(bool enable, u64 engineFlag)
 {
-#ifdef CMDQ_PWR_AWARE
-#if IS_ENABLED(CONFIG_MTK_SMI)
-	int ret = 0;
+	return 0;
+}
 
-	if (!mdp_ctx.larb) {
-		CMDQ_ERR("%s smi larb not support\n", __func__);
-		return;
-	}
+static u64 cmdq_mdp_get_eng_larb_virtual(void)
+{
+	return 0;
+}
 
-	if (enable)
-		ret = mtk_smi_larb_get(mdp_ctx.larb);
-	else
-		mtk_smi_larb_put(mdp_ctx.larb);
+static u64 mdp_get_isp_flag_virtual(void)
+{
+	return 0;
+}
 
-	if (ret)
-		CMDQ_ERR("%s %s fail ret:%d\n",
-			__func__, enable ? "enable" : "disable", ret);
-#endif	/* CONFIG_MTK_SMI */
-#endif	/* CMDQ_PWR_AWARE */
+static struct device *cmdq_mdp_get_larb_device_virtual(void)
+{
+	return mdp_ctx.larb;
+}
+
+static struct device *cmdq_mdp_get_mdp_device_virtual(void)
+{
+	/* Only allow when enable / disable mminfra by mdp,
+	 *  Controlled in platform code.
+	 */
+	return NULL;
+}
+
+static u32 cmdq_mdp_get_larb_count_virtual(void)
+{
+	return 1;
 }
 
 /* Common Code */
 
 void cmdq_mdp_map_mmsys_VA(void)
 {
-	cmdq_mmsys_base = cmdq_dev_alloc_reference_VA_by_name("mmsys_config");
+	cmdq_mmsys_base = cmdq_dev_alloc_reference_VA_by_name("mmsys-config");
 }
 
 void cmdq_mdp_unmap_mmsys_VA(void)
@@ -2240,12 +2504,15 @@ void cmdq_mdp_unmap_mmsys_VA(void)
 
 static void mdp_request_voltage(unsigned long frequency, bool is_mdp)
 {
-	int low_volt, ret = 0;
+	int low_volt = 0, ret = 0;
 	int index = 0;
 	u64 *freqs = is_mdp ? mdp_pmqos_freq : isp_pmqos_freq;
 	int *volts = is_mdp ? mdp_volts : isp_volts;
 
-	CMDQ_LOG_PMQOS("%s frequency %u\n", __func__, frequency);
+	if (!freqs || !volts) {
+		CMDQ_ERR("%s freqs or volts is NULL\n", __func__);
+		return;
+	}
 
 	if (!frequency) {
 		low_volt = 0;
@@ -2260,10 +2527,46 @@ static void mdp_request_voltage(unsigned long frequency, bool is_mdp)
 		low_volt = volts[index];
 	}
 
-	ret = regulator_set_voltage(mdp_mmdvfs_reg, low_volt, INT_MAX);
-	if (ret)
-		CMDQ_ERR("%s regulator_set_voltage fail ret:%d\n",
-			__func__, ret);
+	CMDQ_LOG_PMQOS("%s is_mdp %d, frequency %lu, low_volt %d\n",
+		__func__, is_mdp, frequency, low_volt);
+
+	if (is_mdp) {
+		if (IS_ERR_OR_NULL(mdp_mmdvfs_reg)) {
+			if (IS_ERR_OR_NULL(mdp_mmdvfs_clk))
+				CMDQ_ERR("%s wrong mdp_mmdvfs_clk\n", __func__);
+			else {
+				ret = clk_set_rate(mdp_mmdvfs_clk, frequency * 1000000);
+				if (ret)
+					CMDQ_ERR("%s clk_set_rate(mdp) fail ret:%d\n",
+						__func__, ret);
+			}
+		} else {
+			ret = regulator_set_voltage(mdp_mmdvfs_reg, low_volt, INT_MAX);
+
+			if (ret)
+				CMDQ_ERR("%s regulator_set_voltage(mdp) fail ret:%d\n",
+					__func__, ret);
+		}
+	} else {
+		if (cmdq_mdp_get_func()->mdpIsCaminSupport()) {
+			if (IS_ERR_OR_NULL(isp_mmdvfs_reg)) {
+				if (IS_ERR_OR_NULL(isp_mmdvfs_clk))
+					CMDQ_ERR("%s wrong isp_mmdvfs_clk\n", __func__);
+				else {
+					ret = clk_set_rate(isp_mmdvfs_clk, frequency * 1000000);
+					if (ret)
+						CMDQ_ERR("%s clk_set_rate(isp) fail ret:%d\n",
+							__func__, ret);
+				}
+			} else {
+				ret = regulator_set_voltage(isp_mmdvfs_reg, low_volt, INT_MAX);
+
+				if (ret)
+					CMDQ_ERR("%s regulator_set_voltage(isp) fail ret:%d\n",
+						__func__, ret);
+			}
+		}
+	}
 }
 
 static void mdp_update_voltage(u32 thread_id, u64 freq, bool is_mdp)
@@ -2271,10 +2574,10 @@ static void mdp_update_voltage(u32 thread_id, u64 freq, bool is_mdp)
 	u32 i;
 	unsigned long max_freq = 0;
 
-	CMDQ_LOG_PMQOS("%s thread %u freq %u\n",
-		__func__, thread_id, freq);
+	CMDQ_LOG_PMQOS("%s thread %u freq %llu, is_mdp %u\n",
+		__func__, thread_id, freq, is_mdp);
 
-	CMDQ_SYSTRACE_BEGIN("%s %u %u\n", __func__, thread_id, freq);
+	CMDQ_SYSTRACE_BEGIN("%s %u %llu\n", __func__, thread_id, freq);
 	mdp_current_freq[thread_id] = freq;
 
 	/* scan for max freq */
@@ -2305,14 +2608,13 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 	s32 denominator;
 	u32 thread_id = handle->thread - MDP_THREAD_START;
 	u32 max_throughput = 0;
+	u32 isp_throughput = 0;
+	u32 mdp_throughput = 0;
 	u32 isp_curr_bandwidth = 0;
-	u32 isp_data_size = 0;
-	u32 isp_curr_pixel_size = 0;
 	u32 mdp_curr_bandwidth = 0;
-	u32 mdp_data_size = 0;
-	u32 mdp_curr_pixel_size = 0;
 	u32 total_pixel = 0;
 	bool first_task = true;
+	bool expired;
 
 #ifdef MDP_MMPATH
 	/* For MMpath */
@@ -2342,20 +2644,34 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 
 	pmqos_curr_record =
 		kzalloc(sizeof(struct mdp_pmqos_record), GFP_KERNEL);
+	if (unlikely(!pmqos_curr_record)) {
+		CMDQ_ERR("alloc pmqos_curr_record fail\n");
+		return;
+	}
 	handle->user_private = pmqos_curr_record;
 
 	ktime_get_real_ts64(&curr_time);
-
-	CMDQ_LOG_PMQOS("%s with handle:0x%p engine:0x%llx thread:%u\n",
-		__func__, handle, handle->engineFlag, handle->thread);
 
 	mdp_curr_pmqos = (struct mdp_pmqos *)handle->prop_addr;
 	pmqos_curr_record->submit_tm = curr_time;
 	pmqos_curr_record->end_tm.tv_sec = mdp_curr_pmqos->tv_sec;
 	pmqos_curr_record->end_tm.tv_nsec = mdp_curr_pmqos->tv_usec * 1000;
 
+	expired = curr_time.tv_sec > mdp_curr_pmqos->tv_sec ||
+		(curr_time.tv_sec == mdp_curr_pmqos->tv_sec &&
+		curr_time.tv_nsec > mdp_curr_pmqos->tv_usec * 1000);
+
 	CMDQ_LOG_PMQOS(
-		"[MDP]mdp %d pixel, mdp %d byte, isp %d pixel, isp %d byte, submit %06ld ns, end %06ld ns\n",
+		"%s%s handle:%p engine:%#llx thread:%d cur:%llu.%ld end:%llu.%llu list size:%u, is_mdp %d\n",
+		__func__, expired ? " expired" : "",
+		handle, handle->engineFlag, handle->thread,
+		curr_time.tv_sec, curr_time.tv_nsec,
+		mdp_curr_pmqos->tv_sec, mdp_curr_pmqos->tv_usec * 1000,
+		size,
+		cmdq_mdp_get_func()->mdpIsIspCamin(handle) ?  false : true);
+
+	CMDQ_LOG_PMQOS(
+		"mdp %u pixel, mdp %u byte, isp %u pixel, isp %u byte, submit %06ld ns, end %06ld ns\n",
 		mdp_curr_pmqos->mdp_total_pixel,
 		mdp_curr_pmqos->mdp_total_datasize,
 		mdp_curr_pmqos->isp_total_pixel,
@@ -2364,7 +2680,6 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 		pmqos_curr_record->end_tm.tv_nsec);
 
 	if (size > 1) {/*handle_list includes the current task*/
-		CMDQ_MSG("size %d thread_id = %d\n", size, thread_id);
 		for (i = 0; i < size; i++) {
 			struct cmdqRecStruct *curTask = handle_list[i];
 
@@ -2375,11 +2690,13 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 				continue;
 
 			mdp_list_pmqos = (struct mdp_pmqos *)curTask->prop_addr;
+			if (!mdp_list_pmqos)
+				continue;
+
 			pmqos_list_record =
 			    (struct mdp_pmqos_record *)curTask->user_private;
-			total_pixel = mdp_list_pmqos->mdp_total_pixel ?
-				mdp_list_pmqos->mdp_total_pixel :
-				mdp_list_pmqos->isp_total_pixel;
+			total_pixel = max(mdp_list_pmqos->mdp_total_pixel,
+					mdp_list_pmqos->isp_total_pixel);
 
 			if (first_task) {
 				target_pmqos = mdp_list_pmqos;
@@ -2398,26 +2715,15 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 						(total_pixel / denominator);
 				max_throughput =
 					pmqos_list_record->mdp_throughput;
-				mdp_data_size =
-					mdp_list_pmqos->mdp_total_datasize;
-				isp_data_size =
-					mdp_list_pmqos->isp_total_datasize;
-				mdp_curr_pixel_size =
-					mdp_list_pmqos->mdp_total_pixel;
-				isp_curr_pixel_size =
-					mdp_list_pmqos->isp_total_pixel;
 				first_task = false;
 			} else {
 				struct cmdqRecStruct *prevTask =
 					handle_list[i - 1];
-				struct mdp_pmqos *mdp_prev_pmqos;
 				struct mdp_pmqos_record *mdp_prev_record;
 
 				if (!prevTask)
 					continue;
 
-				mdp_prev_pmqos =
-					(struct mdp_pmqos *)prevTask->prop_addr;
 				mdp_prev_record =
 					(struct mdp_pmqos_record *)
 					prevTask->user_private;
@@ -2440,9 +2746,12 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 					pmqos_list_record->mdp_throughput;
 			}
 			CMDQ_LOG_PMQOS(
-				"[MDP]list[%d] mdp %d pixel %d byte, isp %d pixel %d byte, submit %06ld ns, end %06ld ns, max_tput %d, total_pixel %d (%d %d)\n",
-				i, mdp_curr_pixel_size, mdp_data_size,
-				isp_curr_pixel_size, isp_data_size,
+				"list[%d] mdp %u pixel %u byte, isp %u pixel %u byte, submit %06ld ns, end %06ld ns, max_tput %u, total_pixel %u (%d %d)\n",
+				i,
+				mdp_list_pmqos->mdp_total_pixel,
+				mdp_list_pmqos->mdp_total_datasize,
+				mdp_list_pmqos->isp_total_pixel,
+				mdp_list_pmqos->isp_total_datasize,
 				pmqos_list_record->submit_tm.tv_nsec,
 				pmqos_list_record->end_tm.tv_nsec,
 				max_throughput, total_pixel,
@@ -2451,9 +2760,7 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 	} else {
 		DP_TIMER_GET_DURATION_IN_US(pmqos_curr_record->submit_tm,
 			pmqos_curr_record->end_tm, denominator);
-		total_pixel = mdp_curr_pmqos->mdp_total_pixel ?
-			mdp_curr_pmqos->mdp_total_pixel :
-			mdp_curr_pmqos->isp_total_pixel;
+		total_pixel = max(mdp_curr_pmqos->mdp_total_pixel, mdp_curr_pmqos->isp_total_pixel);
 		pmqos_curr_record->mdp_throughput =
 			total_pixel / denominator;
 		target_pmqos = mdp_curr_pmqos;
@@ -2461,39 +2768,24 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 	}
 
 	if (!target_pmqos) {
-		CMDQ_ERR("%s no target_pmqos\n", __func__);
+		CMDQ_ERR("%s no target_pmqos handle:%p engine:%#llx thread:%d\n",
+			__func__, handle, handle->engineFlag, handle->thread);
 		goto done;
 	}
 
-	total_pixel = target_pmqos->mdp_total_pixel ?
-		target_pmqos->mdp_total_pixel :
-		target_pmqos->isp_total_pixel;
-	DP_BANDWIDTH(
-		target_pmqos->mdp_total_datasize,
-		total_pixel,
-		mdp_t((unsigned long long)(max_throughput)),
-		mdp_curr_bandwidth);
-
-	if (cmdq_mdp_get_func()->mdpIsIspCamin(handle) && isp_pmqos_freq) {
-		DP_BANDWIDTH(
-			target_pmqos->isp_total_datasize,
-			total_pixel,
-			isp_t((unsigned long long)(max_throughput)),
-			isp_curr_bandwidth);
-	}
+	total_pixel = max(target_pmqos->mdp_total_pixel, target_pmqos->isp_total_pixel);
 
 	CMDQ_LOG_PMQOS(
-		"[MDP][%d]mdp_curr_bandwidth %d, isp_curr_bandwidth %d, max_throughput %d\n",
-		thread_id, mdp_curr_bandwidth, isp_curr_bandwidth,
-		max_throughput);
+		"[%d]begin task, is_mdp %d, target_pmqos max_throughput %u total_pixel %u\n",
+		thread_id, cmdq_mdp_get_func()->mdpIsIspCamin(handle) ?  false : true,
+		max_throughput, total_pixel);
 
-	if (cmdq_mdp_get_func()->mdpIsIspCamin(handle) && isp_pmqos_freq) {
-		u32 isp_throughput = isp_t((unsigned long long)(max_throughput));
+	/* update isp bandwidth and clock */
+	if (target_pmqos->isp_total_datasize && isp_pmqos_freq) {
+		isp_throughput = isp_t((unsigned long long)(max_throughput));
 
-		/* update bandwidth */
-		for (i = 0; i < PMQOS_ISP_PORT_NUM &&
-			target_pmqos->qos2_isp_count > i &&
-			target_pmqos->qos2_isp_port[i]; i++) {
+		for (i = 0; i < min_t(u32, PMQOS_ISP_PORT_NUM, target_pmqos->qos2_isp_count);
+			i++) {
 			struct icc_path *port_path =
 				cmdq_mdp_get_func()->qosGetPath(
 				thread_id, target_pmqos->qos2_isp_port[i]);
@@ -2502,20 +2794,30 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 				total_pixel,
 				isp_throughput,
 				isp_curr_bandwidth);
-			mtk_icc_set_bw(port_path,
-				MBps_to_icc(isp_curr_bandwidth), 0);
+
+			cmdq_mdp_get_func()->qosCheckBWLimit(thread_id,
+				mdp_curr_pmqos->qos2_isp_port[i],
+				mdp_curr_pmqos->qos2_isp_bandwidth[i],
+				isp_curr_bandwidth);
+
+			CMDQ_LOG_PMQOS(
+				"[%d]begin task, update target isp-bw of port[%d](0x%x) from %u to %u\n",
+				thread_id, i,
+				target_pmqos->qos2_isp_port[i],
+				target_pmqos->qos2_isp_bandwidth[i],
+				isp_curr_bandwidth);
+			mtk_icc_set_bw(port_path, MBps_to_icc(isp_curr_bandwidth), 0);
 		}
 
 		mdp_update_voltage(thread_id, isp_throughput, false);
 	}
 
-	/* update bandwidth */
+	/* update mdp bandwidth and clock */
 	if (target_pmqos->mdp_total_datasize) {
-		u32 mdp_throughput = mdp_t((unsigned long long)(max_throughput));
+		mdp_throughput = mdp_t((unsigned long long)(max_throughput));
 
-		for (i = 0; i < PMQOS_MDP_PORT_NUM
-			&& target_pmqos->qos2_mdp_count > i
-			&& target_pmqos->qos2_mdp_port[i] >= 0; i++) {
+		for (i = 0; i < min_t(u32, PMQOS_MDP_PORT_NUM, target_pmqos->qos2_mdp_count);
+			i++) {
 			u32 port = cmdq_mdp_get_func()->qosTransPort(
 					target_pmqos->qos2_mdp_port[i]);
 			struct icc_path *port_path =
@@ -2527,14 +2829,18 @@ static void cmdq_mdp_begin_task_virtual(struct cmdqRecStruct *handle,
 				mdp_throughput,
 				mdp_curr_bandwidth);
 
-			mtk_icc_set_bw(port_path,
-				MBps_to_icc(mdp_curr_bandwidth), 0);
+			CMDQ_LOG_PMQOS(
+				"[%d]begin task, update target mdp-bw of port[%d](0x%x) from %u to %u\n",
+				thread_id, i,
+				target_pmqos->qos2_mdp_port[i],
+				target_pmqos->qos2_mdp_bandwidth[i],
+				mdp_curr_bandwidth);
+			mtk_icc_set_bw(port_path, MBps_to_icc(mdp_curr_bandwidth), 0);
 		}
-	}
 
-	/* update clock */
-	if (mdp_curr_pmqos->mdp_total_pixel)
-		mdp_update_voltage(thread_id, mdp_t((unsigned long long)(max_throughput)), true);
+		mdp_throughput = max(isp_throughput, mdp_throughput);
+		mdp_update_voltage(thread_id, mdp_throughput, true);
+	}
 
 #ifdef MDP_MMPATH
 	if (!handle->prop_addr)
@@ -2597,21 +2903,16 @@ static void cmdq_mdp_end_task_virtual(struct cmdqRecStruct *handle,
 	u32 thread_id = handle->thread - MDP_THREAD_START;
 	u32 max_throughput = 0;
 	u32 pre_throughput = 0;
+	u32 isp_throughput = 0;
+	u32 mdp_throughput = 0;
 	bool trigger = false;
 	bool first_task = true;
 	s32 overdue;
 	u32 isp_curr_bandwidth = 0;
-	u32 isp_data_size = 0;
 	u32 mdp_curr_bandwidth = 0;
-	u32 mdp_data_size = 0;
-	u32 curr_pixel_size = 0;
 	u32 total_pixel = 0;
-	bool update_isp_throughput = false;
-	bool update_isp_bandwidth = false;
-
+	bool expired;
 	ktime_get_real_ts64(&curr_time);
-	CMDQ_LOG_PMQOS("enter %s with handle:0x%p engine:0x%llx\n", __func__,
-		handle, handle->engineFlag);
 
 	if (!handle->prop_addr)
 		return;
@@ -2628,7 +2929,24 @@ static void cmdq_mdp_end_task_virtual(struct cmdqRecStruct *handle,
 
 	mdp_curr_pmqos = (struct mdp_pmqos *)handle->prop_addr;
 	pmqos_curr_record = (struct mdp_pmqos_record *)handle->user_private;
+	if (unlikely(!pmqos_curr_record)) {
+		CMDQ_ERR("alloc pmqos_curr_record fail\n");
+		return;
+	}
 	pmqos_curr_record->submit_tm = curr_time;
+
+	expired = curr_time.tv_sec > mdp_curr_pmqos->tv_sec ||
+		(curr_time.tv_sec == mdp_curr_pmqos->tv_sec &&
+		curr_time.tv_nsec > mdp_curr_pmqos->tv_usec * 1000);
+	CMDQ_LOG_PMQOS(
+		"%s%s handle:%p engine:%#llx thread:%d cur:%lld.%lu end:%llu.%llu list size:%u mdp:%u isp:%u\n",
+		__func__, expired ? " expired" : "",
+		handle, handle->engineFlag, handle->thread,
+		curr_time.tv_sec, curr_time.tv_nsec * 1000,
+		mdp_curr_pmqos->tv_sec, mdp_curr_pmqos->tv_usec,
+		size,
+		mdp_curr_pmqos->mdp_total_pixel,
+		mdp_curr_pmqos->isp_total_pixel);
 
 	for (i = 0; i < size; i++) {
 		struct cmdqRecStruct *curTask = handle_list[i];
@@ -2640,22 +2958,14 @@ static void cmdq_mdp_end_task_virtual(struct cmdqRecStruct *handle,
 			continue;
 
 		mdp_list_pmqos = (struct mdp_pmqos *)curTask->prop_addr;
+		if (!mdp_list_pmqos)
+			continue;
+
 		pmqos_list_record =
 			(struct mdp_pmqos_record *)curTask->user_private;
 
-		if (cmdq_mdp_get_func()->mdpIsIspCamin(curTask))
-			update_isp_throughput = true;
-
 		if (first_task) {
 			target_pmqos = mdp_list_pmqos;
-			curr_pixel_size = mdp_list_pmqos->mdp_total_pixel ?
-				mdp_list_pmqos->mdp_total_pixel :
-				mdp_list_pmqos->isp_total_pixel;
-			mdp_data_size = mdp_list_pmqos->mdp_total_datasize;
-			isp_data_size = mdp_list_pmqos->isp_total_datasize;
-			if (cmdq_mdp_get_func()->mdpIsIspCamin(curTask))
-				update_isp_bandwidth = true;
-
 			first_task = false;
 		}
 
@@ -2682,9 +2992,6 @@ static void cmdq_mdp_end_task_virtual(struct cmdqRecStruct *handle,
 	first_task = true;
 	/*handle_list excludes the current task*/
 	if (size > 0 && trigger) {
-		CMDQ_MSG("[MDP] curr submit %06ld us, end %06ld ns\n",
-			pmqos_curr_record->submit_tm.tv_nsec,
-			pmqos_curr_record->end_tm.tv_nsec);
 		for (i = 0; i < size; i++) {
 			struct cmdqRecStruct *curTask = handle_list[i];
 
@@ -2695,13 +3002,15 @@ static void cmdq_mdp_end_task_virtual(struct cmdqRecStruct *handle,
 				continue;
 
 			mdp_list_pmqos = (struct mdp_pmqos *)curTask->prop_addr;
+			if (!mdp_list_pmqos)
+				continue;
+
 			pmqos_list_record =
 				(struct mdp_pmqos_record *)
 					curTask->user_private;
 
-			total_pixel = mdp_list_pmqos->mdp_total_pixel ?
-				mdp_list_pmqos->mdp_total_pixel :
-				mdp_list_pmqos->isp_total_pixel;
+			total_pixel = max(mdp_list_pmqos->mdp_total_pixel,
+					mdp_list_pmqos->isp_total_pixel);
 
 			if (first_task) {
 				DP_TIMER_GET_DURATION_IN_US(
@@ -2731,7 +3040,7 @@ static void cmdq_mdp_end_task_virtual(struct cmdqRecStruct *handle,
 					pmqos_list_record->mdp_throughput;
 			}
 			CMDQ_LOG_PMQOS(
-				"[MDP]list[%d] mdp %d MHz, mdp %d pixel, mdp %d byte, mdp %d pixel, isp %d byte, submit %06ld ns, end %06ld ns, max_tput %d\n",
+				"list[%d] mdp %u MHz, mdp %u pixel, mdp %u byte, isp %u pixel, isp %u byte, submit %06ld ns, end %06ld ns, max_tput %u\n",
 				i, pmqos_list_record->mdp_throughput,
 				mdp_list_pmqos->mdp_total_pixel,
 				mdp_list_pmqos->mdp_total_datasize,
@@ -2743,109 +3052,121 @@ static void cmdq_mdp_end_task_virtual(struct cmdqRecStruct *handle,
 		}
 	}
 
-	DP_BANDWIDTH(
-		mdp_data_size,
-		curr_pixel_size,
-		mdp_t((unsigned long long)(max_throughput)),
-		mdp_curr_bandwidth);
-
-	if (cmdq_mdp_get_func()->mdpIsIspCamin(handle) && isp_pmqos_freq) {
-		DP_BANDWIDTH(
-			isp_data_size,
-			curr_pixel_size,
-			isp_t((unsigned long long)(max_throughput)),
-			isp_curr_bandwidth);
-	}
-
 	CMDQ_LOG_PMQOS(
-		"[MDP][%d]mdp_curr_bandwidth %d isp_curr_bandwidth %d max_throughput %d %s\n",
-		thread_id, mdp_curr_bandwidth, isp_curr_bandwidth,
+		"[%d]end task, is_mdp %d, max_tput %u, pixel mdp %u -> %u isp %u -> %u, data mdp %u -> %u isp %u -> %u\n",
+		thread_id, cmdq_mdp_get_func()->mdpIsIspCamin(handle) ?  false : true,
 		max_throughput,
-		update_isp_throughput ? " isp" : "");
+		mdp_curr_pmqos->mdp_total_pixel,
+		target_pmqos ? target_pmqos->mdp_total_pixel : 0,
+		mdp_curr_pmqos->isp_total_pixel,
+		target_pmqos ? target_pmqos->isp_total_pixel : 0,
+		mdp_curr_pmqos->mdp_total_datasize,
+		target_pmqos ? target_pmqos->mdp_total_datasize : 0,
+		mdp_curr_pmqos->isp_total_datasize,
+		target_pmqos ? target_pmqos->isp_total_datasize : 0);
 
 	kfree(handle->user_private);
 	handle->user_private = NULL;
 
-	if (update_isp_throughput)
-		mdp_update_voltage(thread_id, isp_t((unsigned long long)(max_throughput)), false);
-	else if (mdp_curr_pmqos->isp_total_pixel)
-		mdp_update_voltage(thread_id, 0, false);
+	/* update isp bandwidth and clock */
+	if (target_pmqos && target_pmqos->isp_total_datasize && isp_pmqos_freq) {
+		isp_throughput = isp_t((unsigned long long)(max_throughput));
 
-	if (update_isp_bandwidth) {
-		u32 isp_throughput = isp_t((unsigned long long)(max_throughput));
-
-		/* update bandwidth */
-		for (i = 0; i < PMQOS_ISP_PORT_NUM &&
-			target_pmqos->qos2_isp_count > i &&
-			target_pmqos->qos2_isp_port[i] >= 0; i++) {
+		/* turn off current first */
+		for (i = 0; i < min_t(u32, PMQOS_ISP_PORT_NUM, mdp_curr_pmqos->qos2_isp_count);
+			i++) {
 			struct icc_path *port_path =
-				cmdq_mdp_get_func()->qosGetPath(
-				thread_id, target_pmqos->qos2_isp_port[i]);
+				cmdq_mdp_get_func()->qosGetPath(thread_id,
+				mdp_curr_pmqos->qos2_isp_port[i]);
+
+			CMDQ_LOG_PMQOS(
+				"[%d]end task, clear curr isp-bw of port[%d](0x%x) to 0\n",
+				thread_id, i, mdp_curr_pmqos->qos2_isp_port[i]);
+			mtk_icc_set_bw(port_path, 0, 0);
+		}
+
+		/* turn on next ports */
+		for (i = 0; i < min_t(u32, PMQOS_ISP_PORT_NUM, target_pmqos->qos2_isp_count);
+			i++) {
+			struct icc_path *port_path =
+				cmdq_mdp_get_func()->qosGetPath(thread_id,
+				target_pmqos->qos2_isp_port[i]);
 
 			DP_BANDWIDTH(target_pmqos->qos2_isp_bandwidth[i],
-				curr_pixel_size,
+				target_pmqos->isp_total_pixel,
 				isp_throughput,
 				isp_curr_bandwidth);
-			mtk_icc_set_bw(port_path,
-				MBps_to_icc(isp_curr_bandwidth), 0);
+
+			cmdq_mdp_get_func()->qosCheckBWLimit(thread_id,
+				mdp_curr_pmqos->qos2_isp_port[i],
+				mdp_curr_pmqos->qos2_isp_bandwidth[i],
+				isp_curr_bandwidth);
+
+			CMDQ_LOG_PMQOS(
+				"[%d]end task, update target isp-bw of port[%d](0x%x) from %u to %u\n",
+				thread_id, i,
+				target_pmqos->qos2_isp_port[i],
+				target_pmqos->qos2_isp_bandwidth[i],
+				isp_curr_bandwidth);
+			mtk_icc_set_bw(port_path, MBps_to_icc(isp_curr_bandwidth), 0);
 		}
+
+		mdp_update_voltage(thread_id, isp_throughput, false);
+
 	} else if (mdp_curr_pmqos->isp_total_datasize) {
-		/* update bandwidth */
+		CMDQ_LOG_PMQOS("[%d]end task, clear isp bandwidth and clock\n", thread_id);
 		cmdq_mdp_get_func()->qosClearAllIsp(thread_id);
+		mdp_update_voltage(thread_id, 0, false);
 	}
 
-	if (mdp_curr_pmqos->mdp_total_datasize) {
-		u32 mdp_throughput = mdp_t((unsigned long long)(max_throughput));
+	/* update mdp bandwidth and clock */
+	if (target_pmqos && target_pmqos->mdp_total_datasize) {
+		mdp_throughput = mdp_t((unsigned long long)(max_throughput));
 
-		for (i = 0; i < PMQOS_MDP_PORT_NUM
-			&& mdp_curr_pmqos->qos2_mdp_count > i
-			&& mdp_curr_pmqos->qos2_mdp_port[i] >= 0; i++) {
+		/* turn off current first */
+		for (i = 0; i < min_t(u32, PMQOS_MDP_PORT_NUM, mdp_curr_pmqos->qos2_mdp_count);
+			i++) {
 			u32 port = cmdq_mdp_get_func()->qosTransPort(
 				mdp_curr_pmqos->qos2_mdp_port[i]);
 			struct icc_path *port_path =
-				cmdq_mdp_get_func()->qosGetPath(
-				thread_id, port);
+				cmdq_mdp_get_func()->qosGetPath(thread_id,
+				port);
 
-			DP_BANDWIDTH(mdp_curr_pmqos->qos2_mdp_bandwidth[i],
-				mdp_curr_pmqos->mdp_total_pixel,
-				mdp_throughput,
-				mdp_curr_bandwidth);
-
-			mtk_icc_set_bw(port_path,
-				MBps_to_icc(mdp_curr_bandwidth), 0);
+			CMDQ_LOG_PMQOS(
+				"[%d]end task, clear curr mdp-bw of port[%d](0x%x) to 0\n",
+				thread_id, i, mdp_curr_pmqos->qos2_mdp_port[i]);
+			mtk_icc_set_bw(port_path, 0, 0);
 		}
-	} else if (target_pmqos && target_pmqos->mdp_total_datasize) {
-		u32 mdp_throughput = mdp_t((unsigned long long)(max_throughput));
 
-		for (i = 0; i < PMQOS_MDP_PORT_NUM &&
-			target_pmqos->qos2_mdp_count > i &&
-			target_pmqos->qos2_mdp_port[i] >= 0; i++) {
+		/* turn on next ports */
+		for (i = 0; i < min_t(u32, PMQOS_MDP_PORT_NUM, target_pmqos->qos2_mdp_count);
+			i++) {
 			u32 port = cmdq_mdp_get_func()->qosTransPort(
-				target_pmqos->qos2_mdp_port[i]);
+					target_pmqos->qos2_mdp_port[i]);
 			struct icc_path *port_path =
-				cmdq_mdp_get_func()->qosGetPath(
-				thread_id, port);
-
-			CMDQ_LOG("set bw idx:%u port:%u\n",
-				i, port);
+				cmdq_mdp_get_func()->qosGetPath(thread_id,
+				port);
 
 			DP_BANDWIDTH(target_pmqos->qos2_mdp_bandwidth[i],
 				target_pmqos->mdp_total_pixel,
 				mdp_throughput,
 				mdp_curr_bandwidth);
 
-			mtk_icc_set_bw(port_path,
-				MBps_to_icc(mdp_curr_bandwidth), 0);
+			CMDQ_LOG_PMQOS(
+				"[%d]end task, update target mdp-bw of port[%d](0x%x) from %u to %u\n",
+				thread_id, i,
+				mdp_curr_pmqos->qos2_mdp_port[i],
+				mdp_curr_pmqos->qos2_mdp_bandwidth[i],
+				mdp_curr_bandwidth);
+			mtk_icc_set_bw(port_path, MBps_to_icc(mdp_curr_bandwidth), 0);
 		}
-	}
 
-	/* update clock */
-	if (mdp_curr_pmqos->mdp_total_pixel) {
-		if (mdp_curr_pmqos->mdp_total_datasize)
-			mdp_update_voltage(thread_id, mdp_t((unsigned long long)(max_throughput)),
-				true);
-		else
-			mdp_update_voltage(thread_id, 0, true);
+		mdp_throughput = max(isp_throughput, mdp_throughput);
+		mdp_update_voltage(thread_id, mdp_throughput, true);
+	} else if (mdp_curr_pmqos->mdp_total_datasize) {
+		CMDQ_LOG_PMQOS("[%d]end task, clear mdp bandwidth and clock\n", thread_id);
+		cmdq_mdp_get_func()->qosClearAll(thread_id);
+		mdp_update_voltage(thread_id, 0, true);
 	}
 
 #ifdef MDP_MMPATH
@@ -2866,8 +3187,6 @@ static void cmdq_mdp_isp_end_task_virtual(struct cmdqRecStruct *handle,
 	if (!cmdq_mdp_get_func()->mdpIsIspImg(handle))
 		return;
 
-	CMDQ_LOG_PMQOS("enter %s with handle:0x%p engine:0x%llx\n", __func__,
-		handle, handle->engineFlag);
 	cmdq_mdp_end_task_virtual(handle, handle_list, size);
 }
 
@@ -2877,6 +3196,11 @@ static void cmdq_mdp_check_hw_status_virtual(struct cmdqRecStruct *handle)
 }
 
 u64 cmdq_mdp_get_secure_engine_virtual(u64 engine_flag)
+{
+	return 0;
+}
+
+u16 cmdq_mdp_get_secure_path_virtual(u64 engine_flag)
 {
 	return 0;
 }
@@ -2909,6 +3233,11 @@ static void mdp_qos_clear_all_virtual(u32 thread_id)
 {
 }
 
+static void mdp_qos_check_bw_limit_virtual(u32 thread_id,
+	u32 port, u32 user_bw, u32 set_bw)
+{
+}
+
 static u32 mdp_get_dummy(void)
 {
 	CMDQ_ERR("%s not support dummy group\n", __func__);
@@ -2933,12 +3262,12 @@ static u32 mdp_get_dummy_wpe(void)
 	return 0;
 }
 
-static const char *const mdp_get_engine_group_name(void)
+static const char ** mdp_get_engine_group_name(void)
 {
 	return NULL;
 }
 
-static u32 *mdp_get_engine_base_dummy(void)
+static phys_addr_t *mdp_get_engine_base_dummy(void)
 {
 	CMDQ_ERR("%s no platform\n", __func__);
 	return NULL;
@@ -2954,6 +3283,31 @@ void cmdq_mdp_compose_readback_virtual(struct cmdqRecStruct *handle,
 	u16 engine, dma_addr_t dma, u32 param)
 {
 	CMDQ_ERR("%s not implement\n", __func__);
+}
+
+u16 mdp_get_rb_event_lock(void)
+{
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	return mdp_ctx.pq_readback.rb_event_lock;
+#else
+	CMDQ_ERR("%s not implement\n", __func__);
+	return 0;
+#endif
+}
+
+u16 mdp_get_rb_event_unlock(void)
+{
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	return mdp_ctx.pq_readback.rb_event_unlock;
+#else
+	CMDQ_ERR("%s not implement\n", __func__);
+	return 0;
+#endif
+}
+
+static u32 mdp_get_poll_gpr_dummy(u16 engine, u32 reg_addr)
+{
+	return CMDQ_GPR_R12;
 }
 
 #define MDP_AAL_SRAM_CFG	0x0C4
@@ -2980,6 +3334,12 @@ static void mdp_readback_aal_virtual(struct cmdqRecStruct *handle,
 	dma_addr_t begin_pa;
 	u32 offset, condi_offset;
 	u32 *condi_inst;
+	u16 hist_sram_start = mdp_ctx.pq_readback.dre30_hist_sram_start;
+
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	const u16 rb_event_lock = mdp_ctx.pq_readback.rb_event_lock;
+	const u16 rb_event_unlock = mdp_ctx.pq_readback.rb_event_unlock;
+#endif
 
 	const u16 idx_addr = CMDQ_THR_SPR_IDX1;
 	const u16 idx_val = CMDQ_THR_SPR_IDX2;
@@ -2992,9 +3352,8 @@ static void mdp_readback_aal_virtual(struct cmdqRecStruct *handle,
 	u16 idx_out64 = CMDQ_GPR_CNT_ID + CMDQ_GPR_P6;
 
 	struct cmdq_operand lop, rop;
-	struct cmdq_pkt_buffer *buf;
 
-	CMDQ_MSG("%s buffer:%lx engine:%hu dre:%u\n",
+	CMDQ_LOG_PQ("%s buffer:%lx engine:%hu dre:%u\n",
 		__func__, (unsigned long)pa, engine, dre);
 
 	if (pipe == 1) {
@@ -3006,22 +3365,25 @@ static void mdp_readback_aal_virtual(struct cmdqRecStruct *handle,
 	rb->count = 768;
 	if (multiple)
 		rb->count += 16;
-#ifdef CMDQ_SECURE_PATH_SUPPORT
-	if (handle->secData.is_secure)
-		rb->engine = engine - CMDQ_ENG_MDP_AAL0 + CMDQ_SEC_MDP_AAL0;
-	else
-#endif
-		rb->engine = engine;
+
+	rb->engine = engine;
 	rb->param = param;
 	handle->readback_cnt++;
 	handle->mdp_extension |= 1LL << DP_CMDEXT_AAL_DRE;
 	if (multiple)
 		handle->mdp_extension |= 1LL << DP_CMDEXT_AAL_MULTIPIPE;
 
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	/* secure pq readback is implemented in normal world */
+	if (handle->secData.is_secure) {
+		pkt = handle->pkt_rb;
+		cmdq_op_wait_event_readback(handle, rb_event_lock);
+	}
+#else
+	/* secure pq readback is implemented in secure world */
 	if (handle->secData.is_secure)
 		return;
-
-	buf = list_last_entry(&pkt->buf, typeof(*buf), list_entry);
+#endif
 
 	/* following part read back aal histogram */
 	cmdq_pkt_write_value_addr(pkt, base + MDP_AAL_SRAM_CFG,
@@ -3031,9 +3393,9 @@ static void mdp_readback_aal_virtual(struct cmdqRecStruct *handle,
 	 * spr1 = AAL_SRAM_START
 	 * gpr_p4 = out_pa
 	 */
-	cmdq_pkt_assign_command(pkt, idx_addr, dre30_hist_sram_start);
+	cmdq_pkt_assign_command(pkt, idx_addr, hist_sram_start);
 	cmdq_pkt_assign_command(pkt, idx_out_spr, (u32)pa);
-	cmdq_pkt_assign_command(pkt, idx_out + 1, (u32)(pa >> 32));
+	cmdq_pkt_assign_command(pkt, idx_out + 1, (u32)DO_SHIFT_RIGHT(pa, 32));
 
 	/* loop again here */
 	begin_pa = cmdq_pkt_get_curr_buf_pa(pkt);
@@ -3062,7 +3424,7 @@ static void mdp_readback_aal_virtual(struct cmdqRecStruct *handle,
 	lop.reg = true;
 	lop.idx = idx_addr;
 	rop.reg = false;
-	rop.value = dre30_hist_sram_start + 4 * (MDP_AAL_SRAM_CNT - 1);
+	rop.value = hist_sram_start + 4 * (MDP_AAL_SRAM_CNT - 1);
 	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
 	condi_offset = pkt->cmd_buf_size - CMDQ_INST_SIZE;
 	cmdq_pkt_cond_jump_abs(pkt, CMDQ_THR_SPR_IDX0, &lop, &rop,
@@ -3117,12 +3479,29 @@ static void mdp_readback_aal_virtual(struct cmdqRecStruct *handle,
 			offset += 4;
 		}
 	}
+
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	if (handle->secData.is_secure)
+		cmdq_op_set_event_readback(handle, rb_event_unlock);
+#endif
+
+	CMDQ_LOG_PQ("%s done, handle:%p, engine:%hu, mdp_extension:%x, readback_cnt:%d\n",
+		__func__, handle, engine, handle->mdp_extension, handle->readback_cnt);
+
 }
 
-#define MDP_HDR_HIST_DATA 0x0E0
 #define MDP_HDR_LBOX_DET_4 0x104
+#define HDR_HIST_READ_0 0x0dc
+#define HDR_EOTF_CTRL 0x0ec
+#define HDR_TOP 0x0
+#define HDR_HIST_CTRL_2 0x028
+#define HDR_HIST_REPORT_0 0x1b4
+#define HDR_HIST_REPORT_1 0x1b8
+#define HDR_HIST_REPORT_2 0x1bc
+#define HDR_HIST_REPORT_3 0x1c0
 #define HDR_TONE_MAP_S14 0x0D0
 #define HDR_GAIN_TABLE_2 0x0F0
+#define HDR_HIST_128_CNT 128
 #define MDP_HDR_HIST_CNT 57
 
 static void mdp_readback_hdr_virtual(struct cmdqRecStruct *handle,
@@ -3135,6 +3514,11 @@ static void mdp_readback_hdr_virtual(struct cmdqRecStruct *handle,
 	u32 condi_offset;
 	u32 *condi_inst;
 
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	u16 rb_event_lock = mdp_ctx.pq_readback.rb_event_lock;
+	u16 rb_event_unlock = mdp_ctx.pq_readback.rb_event_unlock;
+#endif
+
 	const u16 idx_counter = CMDQ_THR_SPR_IDX1;
 	const u16 idx_val = CMDQ_THR_SPR_IDX2;
 	/* pipe 0: P6 (R12+R13)
@@ -3143,32 +3527,41 @@ static void mdp_readback_hdr_virtual(struct cmdqRecStruct *handle,
 	u16 idx_out = CMDQ_GPR_CNT_ID + CMDQ_GPR_R12;
 	u16 idx_out64 = CMDQ_GPR_CNT_ID + CMDQ_GPR_P6;
 	struct cmdq_operand lop, rop;
-	struct cmdq_pkt_buffer *buf;
 
-	CMDQ_MSG("%s buffer:%lx engine:%hu\n",
-		__func__, (unsigned long)pa, engine);
+	CMDQ_LOG_PQ("%s handle:%p, buffer:%lx engine:%hu, secData.is_secure:%d\n",
+		__func__, handle, (unsigned long)pa, engine, handle->secData.is_secure);
 
 	if (pipe == 1) {
 		idx_out = CMDQ_GPR_CNT_ID + CMDQ_GPR_R14;
 		idx_out64 = CMDQ_GPR_CNT_ID + CMDQ_GPR_P7;
 	}
 
+	if (cmdq_mdp_get_two_curve_support())
+		cmdq_pkt_write(pkt, NULL,
+			base + HDR_HIST_READ_0, (0 << 5) | (1 << 3) | (1 << 2) |
+				(0 << 1), 0xFEE);
+
 	rb->start = pa;
-	rb->count = 58;
-#ifdef CMDQ_SECURE_PATH_SUPPORT
-	if (handle->secData.is_secure)
-		rb->engine = engine - CMDQ_ENG_MDP_HDR0 + CMDQ_SEC_MDP_HDR0;
+	if (cmdq_mdp_get_two_curve_support())
+		rb->count = 136;
 	else
-#endif
-		rb->engine = engine;
+		rb->count = 58;
+	rb->engine = engine;
 	rb->param = param;
 	handle->readback_cnt++;
 	handle->mdp_extension |= 1LL << DP_CMDEXT_HDR;
 
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	/* secure pq readback is implemented in normal world */
+	if (handle->secData.is_secure) {
+		pkt = handle->pkt_rb;
+		cmdq_op_wait_event_readback(handle, rb_event_lock);
+	}
+#else
+	/* secure pq readback is implemented in secure world */
 	if (handle->secData.is_secure)
 		return;
-
-	buf = list_last_entry(&pkt->buf, typeof(*buf), list_entry);
+#endif
 
 	/* readback to this pa */
 	cmdq_pkt_move(pkt, idx_out64 - CMDQ_GPR_CNT_ID, pa);
@@ -3180,7 +3573,7 @@ static void mdp_readback_hdr_virtual(struct cmdqRecStruct *handle,
 	begin_pa = cmdq_pkt_get_curr_buf_pa(pkt);
 
 	/* read to value gpr */
-	cmdq_pkt_read_addr(pkt, base + MDP_HDR_HIST_DATA, idx_val);
+	cmdq_pkt_read_addr(pkt, base + cmdq_mdp_get_func()->getHdrHistData(), idx_val);
 	/* write value src spr to dst gpr */
 	cmdq_pkt_write_reg_indriect(pkt, idx_out64, idx_val, U32_MAX);
 
@@ -3190,7 +3583,10 @@ static void mdp_readback_hdr_virtual(struct cmdqRecStruct *handle,
 	lop.reg = true;
 	lop.idx = idx_counter;
 	rop.reg = false;
-	rop.value =  MDP_HDR_HIST_CNT - 1;
+	if (cmdq_mdp_get_two_curve_support())
+		rop.value =  HDR_HIST_128_CNT - 1;
+	else
+		rop.value =  MDP_HDR_HIST_CNT - 1;
 	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
 	condi_offset = pkt->cmd_buf_size - CMDQ_INST_SIZE;
 	cmdq_pkt_cond_jump_abs(pkt, CMDQ_THR_SPR_IDX0, &lop, &rop,
@@ -3226,9 +3622,61 @@ static void mdp_readback_hdr_virtual(struct cmdqRecStruct *handle,
 
 	*condi_inst = (u32)CMDQ_REG_SHIFT_ADDR(cmdq_pkt_get_curr_buf_pa(pkt));
 
-	pa = pa + MDP_HDR_HIST_CNT * 4;
+	if (cmdq_mdp_get_two_curve_support())
+		pa = pa + HDR_HIST_128_CNT * 4;
+	else
+		pa = pa + MDP_HDR_HIST_CNT * 4;
 	cmdq_pkt_mem_move(pkt, NULL, base + MDP_HDR_LBOX_DET_4, pa,
 		CMDQ_THR_SPR_IDX3);
+
+	if (cmdq_mdp_get_two_curve_support()) {
+		pa = pa + 4;
+		cmdq_pkt_mem_move(pkt, NULL, base + HDR_EOTF_CTRL, pa,
+		CMDQ_THR_SPR_IDX3);
+
+		pa = pa + 4;
+		cmdq_pkt_mem_move(pkt, NULL, base + HDR_TOP, pa,
+		CMDQ_THR_SPR_IDX3);
+
+		pa = pa + 4;
+		cmdq_pkt_mem_move(pkt, NULL, base + HDR_HIST_CTRL_2, pa,
+		CMDQ_THR_SPR_IDX3);
+
+		pa = pa + 4;
+		cmdq_pkt_mem_move(pkt, NULL, base + HDR_HIST_REPORT_0, pa,
+		CMDQ_THR_SPR_IDX3);
+
+		pa = pa + 4;
+		cmdq_pkt_mem_move(pkt, NULL, base + HDR_HIST_REPORT_1, pa,
+		CMDQ_THR_SPR_IDX3);
+
+		pa = pa + 4;
+		cmdq_pkt_mem_move(pkt, NULL, base + HDR_HIST_REPORT_2, pa,
+		CMDQ_THR_SPR_IDX3);
+
+		pa = pa + 4;
+		cmdq_pkt_mem_move(pkt, NULL, base + HDR_HIST_REPORT_3, pa,
+		CMDQ_THR_SPR_IDX3);
+
+	}
+
+	if (cmdq_mdp_get_two_curve_support())
+		cmdq_pkt_write(pkt, NULL,
+			base + HDR_HIST_READ_0, 0 << 2, 1 << 2);
+
+#if defined(CMDQ_SECURE_PATH_SUPPORT)
+	if (handle->secData.is_secure)
+		cmdq_op_set_event_readback(handle, rb_event_unlock);
+#endif
+
+	CMDQ_LOG_PQ("%s done, handle:%p, engine:%hu, mdp_extension:%x, readback_cnt:%d\n",
+		__func__, handle, engine, handle->mdp_extension, handle->readback_cnt);
+
+}
+
+static s32 mdp_get_hdr_hist_data_virtual(void)
+{
+	return MDP_HDR_HIST_DATA;
 }
 
 static s32 mdp_get_rdma_idx_virtual(u32 eng_base)
@@ -3253,10 +3701,36 @@ static bool mdp_vcp_pq_readback_support_virtual(void)
 	return false;
 }
 
+static bool mdp_is_eng_support_readback_virtual(u16 engine)
+{
+	CMDQ_ERR("%s no support\n", __func__);
+	return false;
+}
+
 void mdp_vcp_pq_readback_virtual(struct cmdqRecStruct *handle,
 	u16 engine, u32 vcp_offset, u32 count)
 {
 	CMDQ_ERR("%s no support\n", __func__);
+}
+
+static bool mdp_svp_support_meta_data_virtual(void)
+{
+	return true;
+}
+
+static u16 mdp_get_input_engine_flag_gpr_virtual(u64 engine_flag)
+{
+	return 0;
+}
+
+static bool mdp_get_poll_sleep_support_virtual(void)
+{
+	return false;
+}
+
+static bool mdp_get_two_curve_support_virtual(void)
+{
+	return false;
 }
 
 void cmdq_mdp_virtual_function_setting(void)
@@ -3287,6 +3761,7 @@ void cmdq_mdp_virtual_function_setting(void)
 	pFunc->mdpIsMtee = mdp_check_handle_dummy;
 	pFunc->mdpIsIspImg = mdp_check_handle_dummy;
 	pFunc->mdpIsIspCamin = mdp_check_handle_dummy;
+	pFunc->mdpGetIspFlag = mdp_get_isp_flag_virtual;
 	pFunc->mdpInitialSet = cmdqMdpInitialSetting_virtual;
 
 	pFunc->rdmaGetRegOffsetSrcAddr =
@@ -3305,12 +3780,17 @@ void cmdq_mdp_virtual_function_setting(void)
 	pFunc->getEngineGroupBits = cmdq_mdp_get_engine_group_bits_virtual;
 	pFunc->errorReset = cmdq_mdp_error_reset_virtual;
 	pFunc->mdpEnableCommonClock = cmdq_mdp_enable_common_clock_virtual;
+	pFunc->mdpGetEngLarb = cmdq_mdp_get_eng_larb_virtual;
+	pFunc->mdpGetLarbDev = cmdq_mdp_get_larb_device_virtual;
+	pFunc->mdpGetMdpDev = cmdq_mdp_get_mdp_device_virtual;
+	pFunc->mdpGetLarbCount = cmdq_mdp_get_larb_count_virtual;
 	pFunc->beginTask = cmdq_mdp_begin_task_virtual;
 	pFunc->endTask = cmdq_mdp_end_task_virtual;
 	pFunc->beginISPTask = cmdq_mdp_isp_begin_task_virtual;
 	pFunc->endISPTask = cmdq_mdp_isp_end_task_virtual;
 	pFunc->CheckHwStatus = cmdq_mdp_check_hw_status_virtual;
 	pFunc->mdpGetSecEngine = cmdq_mdp_get_secure_engine_virtual;
+	pFunc->mdpGetSecPath = cmdq_mdp_get_secure_path_virtual;
 	pFunc->resolve_token = cmdq_mdp_resolve_token_virtual;
 	pFunc->mdpParseMod = mdp_parse_mod;
 
@@ -3319,6 +3799,7 @@ void cmdq_mdp_virtual_function_setting(void)
 	pFunc->qosGetPath = mdp_qos_get_path_virtual;
 	pFunc->qosClearAll = mdp_qos_clear_all_virtual;
 	pFunc->qosClearAllIsp = mdp_qos_clear_all_virtual;
+	pFunc->qosCheckBWLimit = mdp_qos_check_bw_limit_virtual;
 	pFunc->getGroupMax = mdp_get_dummy;
 	pFunc->getGroupIsp = mdp_get_dummy_isp;
 	pFunc->getGroupMdp = mdp_get_dummy_mdp;
@@ -3329,12 +3810,20 @@ void cmdq_mdp_virtual_function_setting(void)
 	pFunc->getEngineBaseCount = mdp_get_engine_base_count_dummy;
 	pFunc->mdpReadbackAal = mdp_readback_aal_virtual;
 	pFunc->mdpReadbackHdr = mdp_readback_hdr_virtual;
+	pFunc->getHdrHistData = mdp_get_hdr_hist_data_virtual;
 	pFunc->getRDMAIndex = mdp_get_rdma_idx_virtual;
 	pFunc->getRegMSBOffset = mdp_get_reg_msb_offset_virtual;
 	pFunc->mdpIsCaminSupport = mdp_check_camin_support_virtual;
 	pFunc->mdpVcpPQReadbackSupport = mdp_vcp_pq_readback_support_virtual;
 	pFunc->mdpVcpPQReadback = mdp_vcp_pq_readback_virtual;
-
+	pFunc->mdpSvpSupportMetaData = mdp_svp_support_meta_data_virtual;
+	pFunc->mdpGetReadbackEventLock = mdp_get_rb_event_lock;
+	pFunc->mdpGetReadbackEventUnlock = mdp_get_rb_event_unlock;
+	pFunc->mdpGetPollGpr = mdp_get_poll_gpr_dummy;
+	pFunc->mdpIsEngineSupportReadback = mdp_is_eng_support_readback_virtual;
+	pFunc->mdpGetInputEngineFlagGpr = mdp_get_input_engine_flag_gpr_virtual;
+	pFunc->mdpGetPollSleepSupport = mdp_get_poll_sleep_support_virtual;
+	pFunc->mdpGetTwoCruveSupport = mdp_get_two_curve_support_virtual;
 }
 
 struct cmdqMDPFuncStruct *cmdq_mdp_get_func(void)
@@ -3413,7 +3902,7 @@ int cmdq_mdp_loop_reset(u32 engine,
 			      MMPROFILE_FLAG_END, resetReg, resetStateReg);
 		CMDQ_PROF_END(current->pid, __func__);
 
-		/* retrun failed if loop failed */
+		/* return failed if loop failed */
 		if ((resetStatus < 0) || (initStatus < 0)) {
 			CMDQ_ERR(
 				"Reset MDP %d failed, resetStatus:%d, initStatus:%d\n",
@@ -3457,7 +3946,7 @@ void cmdq_mdp_loop_off(u32 engine,
 
 		cmdq_mdp_get_func()->enableMdpClock(false, engine);
 
-		/* retrun failed if loop failed */
+		/* return failed if loop failed */
 		if (resetStatus < 0 || initStatus < 0) {
 			CMDQ_AEE("MDP",
 				"Disable 0x%lx engine failed resetStatus:%d initStatus:%d\n",
@@ -3513,9 +4002,82 @@ const char *cmdq_mdp_get_rdma_state(u32 state)
 	}
 }
 
+void cmdq_mdp_dump_birsz(const unsigned long base, const char *label)
+{
+	u32 value[20];
+	u32 debug[8];
+
+	CMDQ_ERR(
+		"=============== [CMDQ] %s Status ====================================\n",
+		label);
+
+	value[0] = CMDQ_REG_GET32(base + 0X00000000);
+	value[1] = CMDQ_REG_GET32(base + 0X00000004);
+	value[2] = CMDQ_REG_GET32(base + 0X00000008);
+	value[3] = CMDQ_REG_GET32(base + 0X0000000C);
+	value[4] = CMDQ_REG_GET32(base + 0X00000010);
+	value[5] = CMDQ_REG_GET32(base + 0X00000014);
+	value[6] = CMDQ_REG_GET32(base + 0X00000018);
+	value[7] = CMDQ_REG_GET32(base + 0X0000001C);
+	value[8] = CMDQ_REG_GET32(base + 0X00000020);
+	value[9] = CMDQ_REG_GET32(base + 0X00000024);
+	value[10] = CMDQ_REG_GET32(base + 0X00000028);
+	value[11] = CMDQ_REG_GET32(base + 0X0000002C);
+	value[12] = CMDQ_REG_GET32(base + 0X00000030);
+	value[13] = CMDQ_REG_GET32(base + 0X00000034);
+	value[14] = CMDQ_REG_GET32(base + 0X00000038);
+	value[15] = CMDQ_REG_GET32(base + 0X0000003C);
+	value[16] = CMDQ_REG_GET32(base + 0X00000040);
+	value[17] = CMDQ_REG_GET32(base + 0X00000044);
+	value[18] = CMDQ_REG_GET32(base + 0X00000048);
+	value[19] = CMDQ_REG_GET32(base + 0X0000004C);
+
+	CMDQ_REG_SET32(base + 0X00000054, 0x1);
+	debug[0] = CMDQ_REG_GET32(base + 0X00000058);
+	CMDQ_REG_SET32(base + 0X00000054, 0x2);
+	debug[1] = CMDQ_REG_GET32(base + 0X00000058);
+	CMDQ_REG_SET32(base + 0X00000054, 0x3);
+	debug[2] = CMDQ_REG_GET32(base + 0X00000058);
+	CMDQ_REG_SET32(base + 0X00000054, 0x9);
+	debug[3] = CMDQ_REG_GET32(base + 0X00000058);
+	CMDQ_REG_SET32(base + 0X00000054, 0xa);
+	debug[4] = CMDQ_REG_GET32(base + 0X00000058);
+	CMDQ_REG_SET32(base + 0X00000054, 0xb);
+	debug[5] = CMDQ_REG_GET32(base + 0X00000058);
+	CMDQ_REG_SET32(base + 0X00000054, 0xd);
+	debug[6] = CMDQ_REG_GET32(base + 0X00000058);
+	CMDQ_REG_SET32(base + 0X00000054, 0xe);
+	debug[7] = CMDQ_REG_GET32(base + 0X00000058);
+
+	CMDQ_ERR("BIRSZ_EN %#010x BIRSZ_SEETING %#010x\n",
+		value[0], value[1]);
+	CMDQ_ERR("BIRSZ_SIZE_IN %#010x BIRSZ_SIZE_OUT %#010x\n",
+		value[2], value[3]);
+	CMDQ_ERR("BIRSZ_VERT_STEP %#010x BIRSZ_HORI_STEP %#010x\n",
+		value[4], value[5]);
+	CMDQ_ERR("BIRSZ_HORI_INT_OFST %#010x BIRSZ_HORI_SUB_OFST %#010x\n",
+		value[6], value[7]);
+	CMDQ_ERR("BIRSZ_VERT_INT_OFST %#010x BIRSZ_VERT_SUB_OFST %#010x\n",
+		value[8], value[9]);
+	CMDQ_ERR("BIRSZ_CFG %#010x BIRSZ_RESET %#010x\n",
+		value[10], value[11]);
+	CMDQ_ERR("BIRSZ_INTEN %#010x BIRSZ_INTSTA %#010x BIRSZ_STATUS %#010x\n",
+		value[12], value[13], value[14]);
+	CMDQ_ERR("BIRSZ_INPUT_COUNT %#010x BIRSZ_OUTPUT_COUNT %#010x\n",
+		value[15], value[16]);
+	CMDQ_ERR("BIRSZ_CHKSUM %#010x BIRSZ_DUMMY_REG %#010x BIRSZ_ATPG %#010x\n",
+		value[17], value[18], value[19]);
+	CMDQ_ERR("BIRSZ_DEBUG_1 %#010x BIRSZ_DEBUG_2 %#010x BIRSZ_DEBUG_3 %#010x\n",
+		debug[0], debug[1], debug[2]);
+	CMDQ_ERR("BIRSZ_DEBUG_9 %#010x BIRSZ_DEBUG_10 %#010x BIRSZ_DEBUG_11 %#010x\n",
+		debug[3], debug[4], debug[5]);
+	CMDQ_ERR("BIRSZ_DEBUG_13 %#010x BIRSZ_DEBUG_14 %#010x\n",
+		debug[6], debug[7]);
+}
+
 void cmdq_mdp_dump_rdma(const unsigned long base, const char *label)
 {
-	u32 value[44] = { 0 };
+	u32 value[49] = { 0 };
 	u32 state = 0;
 	u32 grep = 0;
 
@@ -3524,6 +4086,9 @@ void cmdq_mdp_dump_rdma(const unsigned long base, const char *label)
 		CMDQ_LOG("========== [CMDQ] %s use cmdq_util_prebuilt_dump ==========\n", label);
 		cmdq_util_prebuilt_dump(0, CMDQ_TOKEN_PREBUILT_MDP_WAIT);
 	}
+
+	/* set MDP_RDMA_DEBUG_CON */
+	CMDQ_REG_SET32(base + 0x380, (44 << 13)); // 6'h2c
 
 	value[0] = CMDQ_REG_GET32(base + 0x030);
 	value[1] = CMDQ_REG_GET32(base +
@@ -3570,6 +4135,11 @@ void cmdq_mdp_dump_rdma(const unsigned long base, const char *label)
 	value[41] = CMDQ_REG_GET32(base + 0x148);
 	value[42] = CMDQ_REG_GET32(base + 0x150);
 	value[43] = CMDQ_REG_GET32(base + 0x0);
+	value[44] = CMDQ_REG_GET32(base + 0xF08);
+	value[45] = CMDQ_REG_GET32(base + 0xF20);
+	value[46] = CMDQ_REG_GET32(base + 0xF28);
+	value[47] = CMDQ_REG_GET32(base + 0x020);
+	value[48] = CMDQ_REG_GET32(base + 0x200);
 
 	CMDQ_ERR(
 		"=============== [CMDQ] %s Status ====================================\n",
@@ -3619,7 +4189,12 @@ void cmdq_mdp_dump_rdma(const unsigned long base, const char *label)
 	CMDQ_ERR(
 		"MDP_RDMA_SRC_OFFSET_WP: 0x%08x, MDP_RDMA_SRC_OFFSET_HP: 0x%08x\n",
 		value[41], value[42]);
+	CMDQ_ERR(
+		"MDP_RDMA_UFO_DEC_LENGTH_BASE_Y: 0x%08x, MDP_RDMA_UFO_DEC_LENGTH_BASE_C: 0x%08x\n",
+		value[45], value[46]);
 	CMDQ_ERR("RDMA_EN: 0x%08x\n", value[43]);
+	CMDQ_ERR("RDMA_SRC_BASE_1: 0x%08x, RDMA_CON: 0x%08x, RDMA_TRANSFORM_0: 0x%08x\n",
+		value[44], value[47], value[48]);
 
 	/* parse state */
 	CMDQ_ERR("RDMA ack:%d req:%d ufo:%d\n", (value[9] >> 11) & 0x1,
@@ -3648,7 +4223,7 @@ const char *cmdq_mdp_get_rsz_state(const u32 state)
 
 void cmdq_mdp_dump_rot(const unsigned long base, const char *label)
 {
-	u32 value[50] = { 0 };
+	u32 value[66] = { 0 };
 
 	value[0] = CMDQ_REG_GET32(base + 0x000);
 	value[1] = CMDQ_REG_GET32(base + 0x008);
@@ -3734,6 +4309,22 @@ void cmdq_mdp_dump_rot(const unsigned long base, const char *label)
 	value[47] = CMDQ_REG_GET32(base + 0x0D8);
 	value[48] = CMDQ_REG_GET32(base + 0x0E0);
 	value[49] = CMDQ_REG_GET32(base + 0x028);
+	value[50] = CMDQ_REG_GET32(base + 0x078); /* VIDO_INT_SIZE */
+	value[51] = CMDQ_REG_GET32(base + 0x020); /* VIDO_CROP_OFST */
+	value[52] = CMDQ_REG_GET32(base + 0xf40); /* VIDO_OFST_ADDR_HIGH */
+	value[53] = CMDQ_REG_GET32(base + 0xf44); /* VIDO_OFST_ADDR_HIGH_C */
+	value[54] = CMDQ_REG_GET32(base + 0xf48); /* VIDO_OFST_ADDR_HIGH_V*/
+	value[55] = CMDQ_REG_GET32(base + 0x038); /* VIDO_OFST_ADDR_C */
+	value[56] = CMDQ_REG_GET32(base + 0x068); /* VIDO_OFST_ADDR_V */
+	value[57] = CMDQ_REG_GET32(base + 0x03c); /* VIDO_STRIDE_C */
+	value[58] = CMDQ_REG_GET32(base + 0x06c); /* VIDO_STRIDE_V */
+	value[59] = CMDQ_REG_GET32(base + 0x048); /* VIDO_CTRL_2 */
+	value[60] = CMDQ_REG_GET32(base + 0x0dc); /* VIDO_SCAN_10BIT */
+	value[61] = CMDQ_REG_GET32(base + 0x0e8); /* VIDO_CRC_CTRL */
+	value[62] = CMDQ_REG_GET32(base + 0x0ec); /* VIDO_CRC_VALUE */
+	value[63] = CMDQ_REG_GET32(base + 0x084); /* VIDO_MAT_CTRL */
+	value[64] = CMDQ_REG_GET32(base + 0x054); /* VIDO_DITHER */
+	value[65] = CMDQ_REG_GET32(base + 0x058); /* VIDO_DITHER_CON */
 
 	CMDQ_ERR(
 		"=============== [CMDQ] %s Status ====================================\n",
@@ -3783,11 +4374,21 @@ void cmdq_mdp_dump_rot(const unsigned long base, const char *label)
 	CMDQ_ERR(
 		"ROT_DEBUG_21: 0x%08x, VIDO_INT: 0x%08x, VIDO_ROT_EN: 0x%08x\n",
 		value[42], value[43], value[44]);
-	CMDQ_ERR("VIDO_SOFT_RST: 0x%08x, VIDO_SOFT_RST_STAT: 0x%08x\n",
-		value[45], value[46]);
+	CMDQ_ERR("VIDO_INT_SIZE: 0x%08x, VIDO_SOFT_RST: 0x%08x, VIDO_SOFT_RST_STAT: 0x%08x\n",
+		value[50], value[45], value[46]);
 	CMDQ_ERR(
 		"VIDO_PVRIC: 0x%08x, VIDO_PENDING_ZERO: 0x%08x, VIDO_FRAME_SIZE: 0x%08x\n",
 		value[47], value[48], value[49]);
+	CMDQ_ERR("VIDO_CROP_OFST: 0x%08x, VIDO_CTRL_2: 0x%08x, VIDO_SCAN_10BIT: 0x%08x\n",
+		value[51], value[59], value[60]);
+	CMDQ_ERR("VIDO_OFST_ADDR_HIGH: 0x%08x, VIDO_OFST_ADDR_HIGH_C: 0x%08x, VIDO_OFST_ADDR_HIGH_V: 0x%08x\n",
+		value[52], value[53], value[54]);
+	CMDQ_ERR("VIDO_OFST_ADDR_C: 0x%08x, VIDO_OFST_ADDR_V: 0x%08x, VIDO_STRIDE_C: 0x%08x\n",
+		value[55], value[56], value[57]);
+	CMDQ_ERR("VIDO_STRIDE_V: 0x%08x, VIDO_CRC_CTRL: 0x%08x, VIDO_CRC_VALUE: 0x%08x\n",
+		value[58], value[61], value[62]);
+	CMDQ_ERR("VIDO_MAT_CTRL: 0x%08x, VIDO_DITHER: 0x%08x, VIDO_DITHER_CON: 0x%08x\n",
+		value[63], value[64], value[65]);
 }
 
 void cmdq_mdp_dump_color(const unsigned long base, const char *label)
@@ -4023,6 +4624,11 @@ void cmdq_mdp_check_TF_address(unsigned int mva, char *module)
 	unsigned int bufAddrStart = 0;
 	unsigned int bufAddrEnd = 0;
 
+	/* Call smi dump */
+	CMDQ_ERR("[MDP] Dump SMI Info Begin\n");
+	mtk_smi_dbg_hang_detect("MDP");
+	CMDQ_ERR("[MDP] Dump SMI Info End\n");
+
 	/* search track task */
 	for (taskIndex = 0; taskIndex < MDP_MAX_TASK_NUM; taskIndex++) {
 		searchStr = strpbrk(mdp_tasks[taskIndex].userDebugStr,
@@ -4110,21 +4716,18 @@ const char *cmdq_mdp_parse_handle_error_module_by_hwflag(
 	return cmdq_mdp_get_func()->parseErrModByEngFlag(handle);
 }
 
-u32 cmdq_mdp_get_hw_reg(u32 base, u16 offset)
+phys_addr_t cmdq_mdp_get_hw_reg(u32 base, u16 offset)
 {
-	static u32 count;
-	static u32 *mdp_base;
+	u32 count;
+	phys_addr_t *mdp_base;
 
-	if (!count && !mdp_base) {
-		count = cmdq_mdp_get_func()->getEngineBaseCount();
-		mdp_base = cmdq_mdp_get_func()->getEngineBase();
-	}
+	count = mdp_engine_base_count();
+	mdp_base = mdp_engine_base_get();
 
 	if (!count || !mdp_base) {
-		CMDQ_ERR("%s count:%u base:%p\n", __func__, count, mdp_base);
+		CMDQ_ERR("%s count:%u base:%pa\n", __func__, count, &mdp_base);
 		return 0;
 	}
-
 
 	if (offset > 0x1000) {
 		CMDQ_ERR("%s: invalid offset:%#x\n", __func__, offset);
@@ -4140,19 +4743,17 @@ u32 cmdq_mdp_get_hw_reg(u32 base, u16 offset)
 	return mdp_base[base] + offset;
 }
 
-u32 cmdq_mdp_get_hw_reg_msb(u32 base, u16 offset)
+phys_addr_t cmdq_mdp_get_hw_reg_msb(u32 base, u16 offset)
 {
-	static u32 count;
-	static u32 *mdp_base;
+	u32 count;
+	phys_addr_t *mdp_base;
 	u16 reg_msb_offset;
 
-	if (!count && !mdp_base) {
-		count = cmdq_mdp_get_func()->getEngineBaseCount();
-		mdp_base = cmdq_mdp_get_func()->getEngineBase();
-	}
+	count = mdp_engine_base_count();
+	mdp_base = mdp_engine_base_get();
 
 	if (!count || !mdp_base) {
-		CMDQ_ERR("%s count:%u base:%p\n", __func__, count, mdp_base);
+		CMDQ_ERR("%s count:%u base:%pa\n", __func__, count, &mdp_base);
 		return 0;
 	}
 
@@ -4193,10 +4794,35 @@ u32 cmdq_mdp_vcp_pq_readback_support(void)
 	return cmdq_mdp_get_func()->mdpVcpPQReadbackSupport();
 }
 
+bool cmdq_mdp_eng_readback_support(u16 engine)
+{
+	return cmdq_mdp_get_func()->mdpIsEngineSupportReadback(engine);
+}
+
 void cmdq_mdp_vcp_pq_readback(struct cmdqRecStruct *handle, u16 engine,
 	u32 vcp_offset, u32 count)
 {
 	cmdq_mdp_get_func()->mdpVcpPQReadback(handle, engine, vcp_offset, count);
+}
+
+u32 cmdq_mdp_get_poll_gpr(u16 engine, u32 reg_addr)
+{
+	return cmdq_mdp_get_func()->mdpGetPollGpr(engine, reg_addr);
+}
+
+u32 cmdq_mdp_get_input_engine_gpr(u64 engine_flag)
+{
+	return cmdq_mdp_get_func()->mdpGetInputEngineFlagGpr(engine_flag);
+}
+
+bool cmdq_mdp_poll_sleep_support(void)
+{
+	return cmdq_mdp_get_func()->mdpGetPollSleepSupport();
+}
+
+bool cmdq_mdp_get_two_curve_support(void)
+{
+	return cmdq_mdp_get_func()->mdpGetTwoCruveSupport();
 }
 
 #ifdef MDP_COMMON_ENG_SUPPORT

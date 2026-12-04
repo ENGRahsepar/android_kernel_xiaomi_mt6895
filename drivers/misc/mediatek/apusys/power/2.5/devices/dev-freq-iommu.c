@@ -72,7 +72,7 @@ static int iommu_devfreq_target(struct device *dev,
 			goto out;
 	}
 	apupw_dbg_pwr_tag_update(ad, *rate, volt);
-	advfs_info(dev, "[%s] rate %luMhz volt %dmV\n",
+	advfs_info(dev, "[%s] rate %luMhz volt %lumV\n",
 			__func__, TOMHZ(*rate), TOMV(volt));
 
 out:
@@ -93,7 +93,7 @@ static int iommu_devfreq_curFreq(struct device *dev, unsigned long *freq)
 	}
 
 	if (!*freq)
-		advfs_err(dev, "[%s] fail, return %luMHz", TOMHZ(*freq));
+		advfs_warn(dev, "[%s] fail, return %luMHz", __func__, TOMHZ(*freq));
 	return 0;
 }
 
@@ -241,7 +241,7 @@ out:
 }
 
 
-static int iommu_devfreq_remove(struct platform_device *pdev)
+static void iommu_devfreq_remove(struct platform_device *pdev)
 {
 	struct apu_dev *ad = platform_get_drvdata(pdev);
 
@@ -255,7 +255,6 @@ static int iommu_devfreq_remove(struct platform_device *pdev)
 	/* remove apu_device from list */
 	apu_del_devfreq(ad);
 	ad->plat_ops->uninit_devfreq(ad);
-	return 0;
 }
 
 static const struct apu_plat_data mt688x_iommu_data = {
@@ -264,8 +263,15 @@ static const struct apu_plat_data mt688x_iommu_data = {
 	.plat_ops_name = "mt68xx_platops",
 };
 
+static const struct apu_plat_data mt6877_iommu_data = {
+	.user = APUIOMMU,
+	.clkgp_name = "mt6877_iommu",
+	.plat_ops_name = "mt68xx_platops",
+};
+
 static const struct of_device_id iommu_devfreq_of_match[] = {
 	{ .compatible = "mtk688x,apuiommu", .data = &mt688x_iommu_data},
+	{ .compatible = "mtk6877,apuiommu", .data = &mt6877_iommu_data},
 	{ },
 };
 

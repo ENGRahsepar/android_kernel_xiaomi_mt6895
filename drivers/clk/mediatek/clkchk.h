@@ -6,9 +6,15 @@
 #include <linux/pm_domain.h>
 #include <linux/regmap.h>
 
+#ifndef __MTK_CLK_CHK_H
+#define __MTK_CLK_CHK_H
+
 #define CLK_NULL		0
 #define PD_NULL		-1
 #define VCORE_NULL	-1
+
+#define BYPASS_CHECK_MM_MTCMOS false
+#define CHECK_MM_MTCMOS true
 
 struct seq_file;
 
@@ -17,11 +23,6 @@ struct seq_file;
 	do { writel(val, addr); wmb(); } while (0) /* sync write */
 #define clk_setl(addr, val)	clk_writel(addr, clk_readl(addr) | (val))
 #define clk_clrl(addr, val)	clk_writel(addr, clk_readl(addr) & ~(val))
-
-#define MTK_VF_TABLE(_n, _freq0, _freq1, _freq2, _freq3) {		\
-		.name = _n,		\
-		.freq_table = {_freq0, _freq1, _freq2, _freq3},	\
-	}
 
 #define ADDR(rn)	(rn->base->virt + rn->ofs)
 #define PHYSADDR(rn)	(rn->base->phys + rn->ofs)
@@ -51,10 +52,10 @@ struct pvd_msk {
 	u32 pwr_mask;
 };
 
-struct pd_sta {
+struct pd_msk {
 	int pd_id;
 	enum PWR_STA_TYPE sta_type;
-	u32 pwr_mask;
+	u32 pwr_val;
 };
 
 struct regbase {
@@ -63,6 +64,7 @@ struct regbase {
 	int id;
 	const char *name;
 	int pg;
+	/* pre-clk node name */
 	const char *pn;
 };
 
@@ -73,35 +75,76 @@ struct regname {
 	const char *name;
 };
 
-struct mtk_vf {
-	const char *name;
-	int freq_table[4];
-};
-
 struct clkchk_ops {
+	/* debug cmd */
 	const struct regname *(*get_all_regnames)(void);
+
+	/* power status check */
 	u32 *(*get_spm_pwr_status_array)(void);
+	u32 (*get_spm_pwr_status)(u32 ofs);
+	u32 (*get_pwr_status)(s32 idx);
 	struct pvd_msk *(*get_pvd_pwr_mask)(void);
+	int (*get_pvd_pwr_data_idx)(const char *pvdname);
+	bool (*is_pwr_on)(struct provider_clk *pvdck);
+
+	/* suspend check for clock not off */
 	const char * const *(*get_off_pll_names)(void);
 	const char * const *(*get_notice_pll_names)(void);
+	const char * const *(*get_bypass_pll_name)(void);
+	const char * const *(*get_off_mux_names)(void);
+	const char * const *(*get_notice_mux_names)(void);
+	const char * const *(*get_bypass_mux_name)(void);
 	bool (*is_pll_chk_bug_on)(void);
-	struct mtk_vf *(*get_vf_table)(void);
+	bool (*is_suspend_retry_stop)(bool reset_cnt);
+
+	/* check vcoredvfs for LVHF */
+	const char *(*get_vf_name)(int id);
+	int (*get_vf_opp)(int id, int opp);
+	u32 (*get_vf_num)(void);
 	int (*get_vcore_opp)(void);
-	bool (*is_pwr_on)(struct provider_clk *pvdck);
+
+	/* error detect flow */
 	void (*devapc_dump)(void);
+	void (*check_hwv_irq_sta)(void);
+	void (*check_mm_hwv_irq_sta)(void);
+	void (*check_apmixed_sta)(bool bug_on);
+	bool (*is_cg_chk_pwr_on)(void);
+	void (*cg_timeout_handle)(struct regmap *regmap, u32 id, u32 shift);
+	int (*chk_pm_state)(void);
+
+	/* error log dump flow */
 	void (*dump_hwv_history)(struct regmap *regmap, u32 id);
 	void (*get_bus_reg)(void);
 	void (*dump_bus_reg)(struct regmap *regmap, u32 ofs);
-	void (*dump_hwv_pll_reg)(struct regmap *regmap, u32 shift);
-	bool (*is_cg_chk_pwr_on)(void);
+	void (*dump_vlp_reg)(struct regmap *regmap, u32 shift);
+	void (*dump_pll_reg)(bool bug_on);
+	void (*trace_clk_event)(const char *name, unsigned int clk_sta);
+	void (*trace_pwr_event)(const char *name, unsigned int pwr_sta);
+	void (*trigger_trace_dump)(unsigned int enable);
+	void (*dev_pm_resume)(void);
+	void (*external_dump)(void);
+
+	/* test flow */
+	void (*verify_debug_flow)(void);
 };
 
+int pwr_hw_is_on(enum PWR_STA_TYPE type, s32 val);
 int clkchk_pvdck_is_on(struct provider_clk *pvdck);
+struct provider_clk *get_all_provider_clks(bool is_internal);
 bool clkchk_pvdck_is_prepared(struct provider_clk *pvdck);
 bool clkchk_pvdck_is_enabled(struct provider_clk *pvdck);
 bool is_valid_reg(void __iomem *addr);
+int mtk_clk_check_muxes(void);
 int set_clkchk_notify(void);
 void set_clkchk_ops(const struct clkchk_ops *ops);
+void clkchk_hwv_irq_init(struct platform_device *pdev);
 
+extern struct clk *clk_chk_lookup(const char *name);
 extern bool pdchk_get_bug_on_stat(void);
+extern void pdchk_dump_trace_evt(void);
 extern const struct dev_pm_ops clk_chk_dev_pm_ops;
+extern void clkchk_external_dump(void);
+extern int clkchk_chk_pm_state(void);
+extern bool is_hwccf_mtcmos_on(bool check_mm_hwv);
+
+#endif /* __MTK_CLK_CHK_H */

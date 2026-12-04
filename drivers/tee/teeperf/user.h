@@ -12,8 +12,8 @@
 #define TEEPERF_IO_HIGH_FREQ	_IO(TEEPERF_IOC_MAGIC, 0)
 
 #define SUPER_CPU_FREQ_LEVEL_INDEX	0
-#define BIG_CPU_FREQ_LEVEL_INDEX	23
-#define LITTLE_CPU_FREQ_LEVEL_INDEX	0
+#define BIG_CPU_FREQ_LEVEL_INDEX	19
+#define LITTLE_CPU_FREQ_LEVEL_INDEX	11
 
 /* The CPU enter TEE */
 #define TEE_CPU	0x6
@@ -22,6 +22,7 @@
 
 extern u32 cpu_type;
 extern u32 cpu_map;
+extern u32 cpu_index;
 
 enum teeperf_cpu_type {
 	CPU_V9_TYPE = 1,

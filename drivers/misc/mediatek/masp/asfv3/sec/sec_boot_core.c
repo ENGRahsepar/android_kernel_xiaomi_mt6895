@@ -19,7 +19,7 @@ unsigned int g_lock_state;
 unsigned int g_random_id[NUM_RID];
 unsigned char g_crypto_seed[NUM_CRYPTO_SEED];
 unsigned int g_sbc_pubk_hash[NUM_SBC_PUBK_HASH];
-
+unsigned char g_soc_id[NUM_SOC_ID_IN_BYTES];
 /******************************************************************************
  * GET RANDOM ID
  ******************************************************************************/
@@ -118,24 +118,6 @@ int sec_boot_enabled(void)
 
 	return 0;
 
-}
-
-/**************************************************************************
- *  SECURE BOOT INIT HACC
- **************************************************************************/
-unsigned int sec_boot_hacc_init(void)
-{
-	unsigned int ret = SEC_OK;
-
-	/* ----------------------------------- */
-	/* lnit hacc key                        */
-	/* ----------------------------------- */
-	ret = masp_hal_sp_hacc_init(g_crypto_seed, sizeof(g_crypto_seed));
-	if (ret != SEC_OK)
-		goto end;
-
-end:
-	return ret;
 }
 
 /**************************************************************************

@@ -12,8 +12,9 @@
 #include <sound/pcm_params.h>
 #include <linux/module.h>
 #include <mt-plat/aee.h>
-#include "../../common/mtk-base-afe.h"
+#include "../../common/mtk-base-afe-mtk.h"
 
+#define ULTRA_PCM_DUMP 1
 
 #ifdef scp_ultra_debug
 #undef scp_ultra_debug
@@ -111,5 +112,6 @@ int ultra_irq_set_enable_hw_sema(struct mtk_base_afe *afe,
 int ultra_irq_set_disable_hw_sema(struct mtk_base_afe *afe,
 				  const struct mtk_base_irq_data *irq_data,
 				  int afe_id);
-
+int ultra_irq_set_target_hw_sema(int scp_enable);
 #endif
+

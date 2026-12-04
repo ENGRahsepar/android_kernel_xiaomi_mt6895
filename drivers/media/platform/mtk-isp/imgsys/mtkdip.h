@@ -29,16 +29,18 @@ struct fd_info {
 	uint8_t fd_num;
 	unsigned int fds[FD_MAX];
 	size_t fds_size[FD_MAX];
-} __attribute__ ((__packed__));
+} __packed;
 #define MTKDIP_IOC_ADD_KVA _IOW('V', BASE_VIDIOC_PRIVATE + 8, struct fd_info)
 #define MTKDIP_IOC_DEL_KVA _IOW('V', BASE_VIDIOC_PRIVATE + 9, struct fd_info)
 
 struct fd_tbl {
 	uint8_t fd_num;
 	unsigned int *fds;
-} __attribute__ ((__packed__));
+} __packed;
 #define MTKDIP_IOC_ADD_IOVA _IOW('V', BASE_VIDIOC_PRIVATE + 10, struct fd_tbl)
 #define MTKDIP_IOC_DEL_IOVA _IOW('V', BASE_VIDIOC_PRIVATE + 11, struct fd_tbl)
+#define MTKDIP_IOC_ADD_FENCE _IOW('V', BASE_VIDIOC_PRIVATE + 15, struct fd_tbl)
+#define MTKDIP_IOC_DEL_FENCE _IOW('V', BASE_VIDIOC_PRIVATE + 16, struct fd_tbl)
 
 struct sensor_info {
 	uint16_t full_wd;
@@ -60,7 +62,7 @@ struct init_info {
 struct ctrl_info {
 	uint32_t id;
 	int32_t value;
-} __attribute__ ((__packed__));
+} __packed;
 
 #define MTKDIP_IOC_SET_CONTROL _IOW('V', BASE_VIDIOC_PRIVATE + 13, struct ctrl_info)
 #define MTKDIP_IOC_GET_CONTROL _IOWR('V', BASE_VIDIOC_PRIVATE + 14, struct ctrl_info)
@@ -96,7 +98,7 @@ struct frame_param_pack {
 
 	uint64_t seq_num;   // used by user
 	void *cookie;       // used by user
-} __attribute__ ((__packed__));
+} __packed;
 
 
 /*
@@ -107,6 +109,7 @@ struct framepack_buf_data {
 	struct frame_param_pack header;
 	uint8_t unprocessed_count;
 	struct img_ipi_frameparam params[BATCH_MODE_MAX_FRAMES];
-} __attribute__ ((__packed__));
+} __packed;
 
 #endif
+

@@ -111,11 +111,11 @@ static void quota2_log(unsigned int hooknum,
 		__net_timestamp((struct sk_buff *)skb);
 	pm->hook = hooknum;
 	if (prefix != NULL)
-		strlcpy(pm->prefix, prefix, sizeof(pm->prefix));
+		strscpy(pm->prefix, prefix, sizeof(pm->prefix));
 	if (in)
-		strlcpy(pm->indev_name, in->name, sizeof(pm->indev_name));
+		strscpy(pm->indev_name, in->name, sizeof(pm->indev_name));
 	if (out)
-		strlcpy(pm->outdev_name, out->name, sizeof(pm->outdev_name));
+		strscpy(pm->outdev_name, out->name, sizeof(pm->outdev_name));
 
 	NETLINK_CB(log_skb).dst_group = 1;
 	pr_debug("throwing 1 packets to netlink group 1\n");
@@ -134,7 +134,7 @@ static void quota2_log(unsigned int hooknum,
 static ssize_t quota_proc_read(struct file *file, char __user *buf,
 			   size_t size, loff_t *ppos)
 {
-	struct xt_quota_counter *e = PDE_DATA(file_inode(file));
+	struct xt_quota_counter *e = pde_data(file_inode(file));
 	char tmp[24];
 	size_t tmp_size;
 
@@ -147,7 +147,7 @@ static ssize_t quota_proc_read(struct file *file, char __user *buf,
 static ssize_t quota_proc_write(struct file *file, const char __user *input,
                             size_t size, loff_t *ppos)
 {
-	struct xt_quota_counter *e = PDE_DATA(file_inode(file));
+	struct xt_quota_counter *e = pde_data(file_inode(file));
 	char buf[sizeof("18446744073709551616")];
 
 	if (size > sizeof(buf))
@@ -187,7 +187,7 @@ q2_new_counter(const struct xt_quota_mtinfo2 *q, bool anon)
 	if (!anon) {
 		INIT_LIST_HEAD(&e->list);
 		atomic_set(&e->ref, 1);
-		strlcpy(e->name, q->name, sizeof(e->name));
+		strscpy(e->name, q->name, sizeof(e->name));
 	}
 	return e;
 }
@@ -209,7 +209,7 @@ q2_get_counter(const struct xt_quota_mtinfo2 *q)
 	/* No need to hold a lock while getting a new counter */
 	new_e = q2_new_counter(q, false);
 	if (new_e == NULL)
-		goto out;
+		return NULL;
 
 	spin_lock_bh(&counter_list_lock);
 	list_for_each_entry(e, &counter_list, list)
@@ -238,16 +238,17 @@ q2_get_counter(const struct xt_quota_mtinfo2 *q)
 
 	if (IS_ERR_OR_NULL(p)) {
 		spin_lock_bh(&counter_list_lock);
-		list_del(&e->list);
+		if (atomic_dec_and_test(&e->ref)) {
+			list_del(&e->list);
+			kfree(e);
+		} else {
+			e->procfs_entry = NULL;
+		}
 		spin_unlock_bh(&counter_list_lock);
-		goto out;
+		return NULL;
 	}
 	proc_set_user(p, quota_list_uid, quota_list_gid);
 	return e;
-
- out:
-	kfree(e);
-	return NULL;
 }
 
 static int quota_mt2_check(const struct xt_mtchk_param *par)

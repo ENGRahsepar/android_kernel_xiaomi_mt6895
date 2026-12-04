@@ -7,6 +7,7 @@
 #define _KD_IMGSENSOR_H
 
 #include <linux/ioctl.h>
+#include <linux/i3c/device.h>
 
 #ifndef ASSERT
 #define ASSERT(expr)        WARN_ON(!(expr))
@@ -110,58 +111,18 @@
 	_IOWR(IMGSENSORMAGIC, 10, struct COMPAT_ACDK_SENSOR_PRESOLUTION_STRUCT)
 #endif
 
+/*****************************************
+ * Transfer SENSOR PID to I3C DEVICE INFO
+ * I3C_DEVICE:
+ *	Para1: manuf_id = PID[47:33]
+ *	Para2: part_id = PID[31:16]
+ *	Para3: data = NULL
+ *****************************************/
+#define PID_TO_I3C_DEV(_pid)  I3C_DEVICE ((_pid>>33), ((_pid>>16)&0xFFFF), (void *)NULL)
+
 /************************************************************************
  *
  ************************************************************************/
-/* SENSOR CHIP VERSION */
-/*XIAOMI*/
-#define MATISSES5KHM2_SENSOR_ID                        0xFAD2
-#define SENSOR_DRVNAME_MATISSES5KHM2_MIPI_RAW          "matisses5khm2_mipi_raw"
-#define MATISSEIMX596_SENSOR_ID                        0x0596
-#define SENSOR_DRVNAME_MATISSEIMX596_MIPI_RAW          "matisseimx596_mipi_raw"
-#define MATISSEGC02M1_SENSOR_ID                        0x2E0
-#define SENSOR_DRVNAME_MATISSEGC02M1_MIPI_RAW          "matissegc02m1_mipi_raw"
-#define MATISSES5K4H7_SENSOR_ID                        0x487B
-#define SENSOR_DRVNAME_MATISSES5K4H7_MIPI_RAW          "matisses5k4h7_mipi_raw"
-
-#define RUBENSIMX582_SENSOR_ID                        0x0582
-#define SENSOR_DRVNAME_RUBENSIMX582_MIPI_RAW          "rubensimx582_mipi_raw"
-#define RUBENSIMX596_SENSOR_ID                        0x0596
-#define SENSOR_DRVNAME_RUBENSIMX596_MIPI_RAW          "rubensimx596_mipi_raw"
-#define RUBENSGC02M1_SENSOR_ID                        0x2E0
-#define SENSOR_DRVNAME_RUBENSGC02M1_MIPI_RAW          "rubensgc02m1_mipi_raw"
-#define RUBENSS5K4H7_SENSOR_ID                        0x487B
-#define SENSOR_DRVNAME_RUBENSS5K4H7_MIPI_RAW          "rubenss5k4h7_mipi_raw"
-
-#define YUECHUIMX800_SENSOR_ID                        0x0800
-#define SENSOR_DRVNAME_YUECHUIMX800_MIPI_RAW          "yuechuimx800_mipi_raw"
-#define YUECHUIMX355_SENSOR_ID                        0x0355
-#define SENSOR_DRVNAME_YUECHUIMX355_MIPI_RAW          "yuechuimx355_mipi_raw"
-#define YUECHUIMX582_SENSOR_ID                        0x0582
-#define SENSOR_DRVNAME_YUECHUIMX582_MIPI_RAW          "yuechuimx582_mipi_raw"
-#define YUECHUIMX596_SENSOR_ID                        0x0596
-#define SENSOR_DRVNAME_YUECHUIMX596_MIPI_RAW          "yuechuimx596_mipi_raw"
-#define YUECHUGC02M1_SENSOR_ID                        0x2E0
-#define SENSOR_DRVNAME_YUECHUGC02M1_MIPI_RAW          "yuechugc02m1_mipi_raw"
-#define YUECHUS5K4H7_SENSOR_ID                        0x487B
-#define SENSOR_DRVNAME_YUECHUS5K4H7_MIPI_RAW          "yuechus5k4h7_mipi_raw"
-#define YUECHUOV02B10_SENSOR_ID                        0x002B
-#define SENSOR_DRVNAME_YUECHUOV02B10_MIPI_RAW         "yuechuov02b10_mipi_raw"
-
-#define REMBRANDTIMX582_SENSOR_ID                        0x0582
-#define SENSOR_DRVNAME_REMBRANDTIMX582_MIPI_RAW          "rembrandtimx582_mipi_raw"
-#define REMBRANDTIMX596_SENSOR_ID                        0x0596
-#define SENSOR_DRVNAME_REMBRANDTIMX596_MIPI_RAW          "rembrandtimx596_mipi_raw"
-#define REMBRANDTGC02M1_SENSOR_ID                        0x2E0
-#define SENSOR_DRVNAME_REMBRANDTGC02M1_MIPI_RAW          "rembrandtgc02m1_mipi_raw"
-#define REMBRANDTS5K4H7_SENSOR_ID                        0x487B
-#define SENSOR_DRVNAME_REMBRANDTS5K4H7_MIPI_RAW          "rembrandts5k4h7_mipi_raw"
-
-#define YUECHUS5KGD2_SENSOR_ID                        0x0842
-#define SENSOR_DRVNAME_YUECHUS5KGD2_MIPI_RAW         "yuechus5kgd2_mipi_raw"
-#define YUECHUS5KGD2AUX_SENSOR_ID                     0x0843
-#define SENSOR_DRVNAME_YUECHUS5KGD2AUX_MIPI_RAW       "yuechus5kgd2aux_mipi_raw"
-
 /*aristotle*/
 #define ARISTOTLEIMX707_SENSOR_ID                   0x0707
 #define SENSOR_DRVNAME_ARISTOTLEIMX707_MIPI_RAW     "aristotleimx707_mipi_raw"
@@ -172,55 +133,49 @@
 #define ARISTOTLEOV50D_SENSOR_ID                    0x5044
 #define SENSOR_DRVNAME_ARISTOTLEOV50D_MIPI_RAW      "aristotleov50d_mipi_raw"
 
-#define XAGAS5KHM2_SENSOR_ID                        0xFAD2
-#define SENSOR_DRVNAME_XAGAS5KHM2_MIPI_RAW          "xagas5khm2_mipi_raw"
-#define XAGAGC02M1_SENSOR_ID                        0x2E0
-#define SENSOR_DRVNAME_XAGAGC02M1_MIPI_RAW          "xagagc02m1_mipi_raw"
-#define XAGAS5K4H7_SENSOR_ID                        0x487B
-#define SENSOR_DRVNAME_XAGAS5K4H7_MIPI_RAW          "xagas5k4h7_mipi_raw"
-#define XAGAOV16A1_SENSOR_ID                        0x1641
-#define SENSOR_DRVNAME_XAGAOV16A1_MIPI_RAW          "xagaov16a1_mipi_raw"
-#define XAGAS5KGW1_SENSOR_ID                        0xF971
-#define SENSOR_DRVNAME_XAGAS5KGW1_MIPI_RAW          "xagas5kgw1_mipi_raw"
-#define XAGAOV02B10_SENSOR_ID                        0x002B
-#define SENSOR_DRVNAME_XAGAOV02B10_MIPI_RAW         "xagaov02b10_mipi_raw"
+#define HI1339_SENSOR_ID                          0x1339
+#define SENSOR_DRVNAME_HI1339_MIPI_RAW            "hi1339_mipi_raw"
+#define SENSOR_DRVNAME_HI1339SUBTXD_MIPI_RAW      "hi1339subtxd_mipi_raw"
+#define SENSOR_DRVNAME_HI1339SUBOFILM_MIPI_RAW    "hi1339subofilm_mipi_raw"
+#define HI1339OFILM_SENSOR_ID                     0x133A
+#define SENSOR_DRVNAME_HI1339OFILM_MIPI_RAW       "hi1339ofilm_mipi_raw"
+/* Onyx */
+#define OV13B10LN_SENSOR_ID                       0x0D42
+#define SENSOR_DRVNAME_OV13B10LN_MIPI_RAW         "ov13b10ln_mipi_raw"
+#define S5K4H7LN_SENSOR_ID                        0x487B
+#define SENSOR_DRVNAME_S5K4H7LN_MIPI_RAW          "s5k4h7ln_mipi_raw"
 
-#define PEARLOV64B_SENSOR_ID                         0x6442
-#define SENSOR_DRVNAME_PEARLOV64B_MIPI_RAW           "pearlov64b_mipi_raw"
-#define PEARLOV16A1_SENSOR_ID                        0x1641
-#define SENSOR_DRVNAME_PEARLOV16A1_MIPI_RAW          "pearlov16a1_mipi_raw"
-#define PEARLS5K4H7_SENSOR_ID                        0x487B
-#define SENSOR_DRVNAME_PEARLS5K4H7_MIPI_RAW          "pearls5k4h7_mipi_raw"
-#define PEARLGC02M1_SENSOR_ID                        0x2E0
-#define SENSOR_DRVNAME_PEARLGC02M1_MIPI_RAW          "pearlgc02m1_mipi_raw"
+#define GC08A3REAR_SENSOR_ID                          0x08a3
+#define SENSOR_DRVNAME_GC08A3REAR_MIPI_RAW            "gc08a3rear_mipi_raw"
 
-#define PLATOS5KHM6_SENSOR_ID                        0x1AD6
-#define SENSOR_DRVNAME_PLATOS5KHM6_MIPI_RAW         "platos5khm6_mipi_raw"
-#define PLATOIMX596_SENSOR_ID                        0x0596
-#define SENSOR_DRVNAME_PLATOIMX596_MIPI_RAW         "platoimx596_mipi_raw"
-#define PLATOGC02M1_SENSOR_ID                        0x2E0
-#define SENSOR_DRVNAME_PLATOGC02M1_MIPI_RAW         "platogc02m1_mipi_raw"
-#define PLATOS5K4H7_SENSOR_ID                         0x487B
-#define SENSOR_DRVNAME_PLATOS5K4H7_MIPI_RAW          "platos5k4h7_mipi_raw"
-
-#define DAUMIERIMX707_SENSOR_ID                        0x0707
-#define SENSOR_DRVNAME_DAUMIERIMX707_MIPI_RAW          "daumierimx707_mipi_raw"
-#define DAUMIEROV32B40_SENSOR_ID                       0x3242
-#define SENSOR_DRVNAME_DAUMIEROV32B40_MIPI_RAW         "daumierov32b40_mipi_raw"
-#define DAUMIEROV13B10_SENSOR_ID                       0xD42
-#define SENSOR_DRVNAME_DAUMIEROV13B10_MIPI_RAW         "daumierov13b10_mipi_raw"
-#define DAUMIERS5K5E9_SENSOR_ID                        0x559B
-#define SENSOR_DRVNAME_DAUMIERS5K5E9_MIPI_RAW          "daumiers5k5e9_mipi_raw"
-
+#define S5K4H7SUB_SENSOR_ID                     0x487C
+#define SENSOR_DRVNAME_S5K4H7SUB_MIPI_RAW       "s5k4h7sub_mipi_raw"
+/* SENSOR CHIP VERSION */
 /*IMX*/
+#define IMX06A_SENSOR_ID                        0xa18a
+#define IMX06C_SENSOR_ID                        0xa18c
+#define IMX09A_SENSOR_ID                        0xa24a
+#define IMX858_SENSOR_ID                        0x0858
+#define IMX858DUAL_SENSOR_ID                    0x0859
 #define IMX499_SENSOR_ID                        0x0499
 #define IMX481_SENSOR_ID                        0x0481
 #define IMX486_SENSOR_ID                        0x0486
 #define IMX586_SENSOR_ID                        0x0586
+#define IMX758_SENSOR_ID                        0x0758
+#define IMX758LITE_SENSOR_ID                    0x0759
+#define IMX598_SENSOR_ID                        0x0598
+#define IMX598LITE_SENSOR_ID                    0x0599
 #define IMX766_SENSOR_ID                        0x0766
 #define IMX766DUAL_SENSOR_ID                    0x0767
-#define IMX766O_SENSOR_ID                       0x0766
-#define IMX766DUALO_SENSOR_ID                   0x0767
+#define IMX766O_SENSOR_ID                       0x0768
+#define IMX766DUALO_SENSOR_ID                   0x0769
+#define IMX800_SENSOR_ID                        0x0800
+#define IMX709_SENSOR_ID                        0x0709
+#define IMX866_SENSOR_ID                        0x0866
+#define IMX866RGB_SENSOR_ID                     0x0866
+#define IMX989_SENSOR_ID                        0x0989
+#define IMX989LITE_SENSOR_ID                    0x098A
+#define IMX966_SENSOR_ID                        0x9186
 #define IMX709O_SENSOR_ID                       0x0709
 #define IMX519_SENSOR_ID                        0x0519
 #define IMX576_SENSOR_ID                        0x0576
@@ -257,6 +212,7 @@
 #define IMX058_SENSOR_ID                        0x0058
 #define IMX582_SENSOR_ID                        0x0582
 #define IMX596_SENSOR_ID                        0x0596
+#define IMX6632X_SENSOR_ID                      0x0663
 /*OV*/
 #define OV23850_SENSOR_ID                       0x023850
 #define OV16880_SENSOR_ID                       0x016880
@@ -308,9 +264,14 @@
 #define OV2650_SENSOR_ID_3                      0x2655
 #define OV20880MIPI_SENSOR_ID                   0x20880
 #define OV05A20_SENSOR_ID                       0x5305
+#define OX08B40_SENSOR_ID                       0x580841
 
 /*S5K*/
+#define S5KHP9SP_SENSOR_ID                      0x1b73
+#define S5KHP3SP_SENSOR_ID                      0x1b73
 #define S5KJD1_SENSOR_ID                        0x3841
+#define S5KJN1_SENSOR_ID                        0x38E1
+#define S5KJN1SQ03_SENSOR_ID                    0x38E1
 #define S5K2LQSX_SENSOR_ID                      0x2c1a
 #define S5K4H7_SENSOR_ID                        0x487B
 #define S5K3P8SP_SENSOR_ID                      0x3108
@@ -355,6 +316,9 @@
 #define S5K5E9_SENSOR_ID                        0x559b
 #define S5KHM2SP_SENSOR_ID                      0x1AD2
 #define S5K4H7ALPHA_SENSOR_ID                   0x487B
+#define S5KHP3_SENSOR_ID                        0x1B73
+#define S5KGD2_SENSOR_ID                        0x0842
+
 /*HI*/
 #define HI841_SENSOR_ID                         0x0841
 #define HI707_SENSOR_ID                         0x00b8
@@ -370,6 +334,9 @@
 #define HI251_SENSOR_ID                         0x0084
 #define HI191MIPI_SENSOR_ID                     0x0191
 #define HIVICF_SENSOR_ID                        0x0081
+#define HI1339SUBTXD_SENSOR_ID                  0x133A
+#define HI1339SUBOFILM_SENSOR_ID                0x133B
+#define HI847_SENSOR_ID                         0x0847
 /*MT*/
 #define MT9D011_SENSOR_ID                       0x1511
 #define MT9D111_SENSOR_ID                       0x1511
@@ -411,6 +378,7 @@
 #define GC0310_SENSOR_ID                        0xa310
 #define GC0313MIPI_YUV_SENSOR_ID                0xD0
 #define GC0312_SENSOR_ID                        0xb310
+#define GC08A3_SENSOR_ID						0x08a3
 #define GC8034_SENSOR_ID                        0x8044
 #define GC8C34_SENSOR_ID                        0x80C4
 #define GC02M1_SENSOR_ID                        0x2E0
@@ -458,11 +426,16 @@
 #define IMX616_SENSOR_ID                        0x0616
 #define OV48C_SENSOR_ID                         0x564843
 #define IMX355_SENSOR_ID                        0x0355
+#define OV13B10LZ_SENSOR_ID                     0x0d42
 #define OV13B10_SENSOR_ID                       0x560d42
+#define OV13B10MAIN_SENSOR_ID                   0x560d42
 #define OV02B10_SENSOR_ID                       0x002b
 
 
 #define OV48B_SENSOR_ID                         0x564842
+#define OV50D_SENSOR_ID                         0x565044
+#define OV50DDUAL_SENSOR_ID                     0x565045
+#define OV64B_SENSOR_ID                         0x566442
 #define S5K3P9SP_SENSOR_ID                      0x3109
 #define GC8054_SENSOR_ID                        0x8054
 #define GC02M0_SENSOR_ID                        0x02d0
@@ -471,21 +444,46 @@
 #define GC02K0_SENSOR_ID                        0x2385
 #define OV16A10_SENSOR_ID                       0x561641
 #define GC02M1B_SENSOR_ID                       0x02e0
-
+#define GC08A3_SENSOR_ID                        0x08a3
+#define SC800CS_LY_SENSOR_ID                    0xd126
+#define MAX96712MIPI_SENSOR_ID  0x52
+#define MAX96712ISXMIPI_SENSOR_ID  0x54
+#define MAX96712AMIPI_SENSOR_ID   0xA4
+#define MAX96712A0MIPI_SENSOR_ID  0xA0
+#define MAX96712A1MIPI_SENSOR_ID  0xA1
+#define MAX96712A2MIPI_SENSOR_ID  0xA2
+#define MAX96712A3MIPI_SENSOR_ID  0xA3
+#define LT7911_SENSOR_ID  0x1605
 /* CAMERA DRIVER NAME */
 #define CAMERA_HW_DEVNAME                       "kd_camera_hw"
 /* SENSOR DEVICE DRIVER NAME */
 /*IMX*/
+#define SENSOR_DRVNAME_IMX06A_MIPI_RAW          "imx06a_mipi_raw"
+#define SENSOR_DRVNAME_IMX06C_MIPI_RAW          "imx06c_mipi_raw"
+#define SENSOR_DRVNAME_IMX09A_MIPI_RAW          "imx09a_mipi_raw"
+#define SENSOR_DRVNAME_IMX858_MIPI_RAW          "imx858_mipi_raw"
+#define SENSOR_DRVNAME_IMX858DUAL_MIPI_RAW      "imx858dual_mipi_raw"
 #define SENSOR_DRVNAME_IMX499_MIPI_RAW          "imx499_mipi_raw"
 #define SENSOR_DRVNAME_IMX499_MIPI_RAW_13M      "imx499_mipi_raw_13m"
 #define SENSOR_DRVNAME_IMX481_MIPI_RAW          "imx481_mipi_raw"
 #define SENSOR_DRVNAME_IMX486_MIPI_RAW          "imx486_mipi_raw"
 #define SENSOR_DRVNAME_IMX586_MIPI_RAW          "imx586_mipi_raw"
+#define SENSOR_DRVNAME_IMX598_MIPI_RAW          "imx598_mipi_raw"
+#define SENSOR_DRVNAME_IMX598LITE_MIPI_RAW      "imx598lite_mipi_raw"
+#define SENSOR_DRVNAME_IMX758_MIPI_RAW          "imx758_mipi_raw"
+#define SENSOR_DRVNAME_IMX758LITE_MIPI_RAW      "imx758lite_mipi_raw"
 #define SENSOR_DRVNAME_IMX766_MIPI_RAW          "imx766_mipi_raw"
 #define SENSOR_DRVNAME_IMX766O_MIPI_RAW         "imx766o_mipi_raw"
+#define SENSOR_DRVNAME_IMX709_MIPI_RAW          "imx709_mipi_raw"
 #define SENSOR_DRVNAME_IMX709O_MIPI_RAW         "imx709o_mipi_raw"
 #define SENSOR_DRVNAME_IMX766DUAL_MIPI_RAW      "imx766dual_mipi_raw"
 #define SENSOR_DRVNAME_IMX766DUALO_MIPI_RAW     "imx766dualo_mipi_raw"
+#define SENSOR_DRVNAME_IMX989_MIPI_RAW          "imx989_mipi_raw"
+#define SENSOR_DRVNAME_IMX989LITE_MIPI_RAW      "imx989lite_mipi_raw"
+#define SENSOR_DRVNAME_IMX966_MIPI_RAW          "imx966_mipi_raw"
+#define SENSOR_DRVNAME_IMX866RGB_MIPI_RAW       "imx866rgb_mipi_raw"
+#define SENSOR_DRVNAME_IMX800_MIPI_RAW          "imx800_mipi_raw"
+#define SENSOR_DRVNAME_IMX6632X_MIPI_RAW        "imx6632x_mipi_raw"
 #define SENSOR_DRVNAME_IMX519_MIPI_RAW          "imx519_mipi_raw"
 #define SENSOR_DRVNAME_IMX519DUAL_MIPI_RAW      "imx519dual_mipi_raw"
 #define SENSOR_DRVNAME_IMX576_MIPI_RAW          "imx576_mipi_raw"
@@ -574,8 +572,11 @@
 #define SENSOR_DRVNAME_OV2650_RAW               "ov265x_raw"
 #define SENSOR_DRVNAME_OV20880_MIPI_RAW         "ov20880_mipi_raw"
 #define SENSOR_DRVNAME_OV05A20_MIPI_RAW         "ov05a20_mipi_raw"
+#define SENSOR_DRVNAME_OX08B40_MIPI_RAW         "ox08b40_mipi_raw"
 
 /*S5K*/
+#define SENSOR_DRVNAME_S5KHP9SP_MIPI_RAW        "s5khp9sp_mipi_raw"
+#define SENSOR_DRVNAME_S5KHP3SP_MIPI_RAW        "s5khp3sp_mipi_raw"
 #define SENSOR_DRVNAME_S5KJD1_MIPI_RAW        "s5kjd1_mipi_raw"
 #define SENSOR_DRVNAME_S5K2LQSX_MIPI_RAW        "s5k2lqsx_mipi_raw"
 #define SENSOR_DRVNAME_S5K4H7_MIPI_RAW          "s5k4h7_mipi_raw"
@@ -611,7 +612,11 @@
 #define SENSOR_DRVNAME_S5K5E8YXREAR2_MIPI_RAW   "s5k5e8yxrear2_mipi_raw"
 #define SENSOR_DRVNAME_S5K5E9_MIPI_RAW          "s5k5e9_mipi_raw"
 #define SENSOR_DRVNAME_S5KHM2SP_MIPI_RAW        "s5khm2sp_mipi_raw"
+#define SENSOR_DRVNAME_S5KJN1_MIPI_RAW          "s5kjn1_mipi_raw"
+#define SENSOR_DRVNAME_S5KJN1SQ03_MIPI_RAW      "s5kjn1sq03_mipi_raw"
 #define SENSOR_DRVNAME_S5K4H7ALPHA_MIPI_RAW     "s5k4h7alpha_mipi_raw"
+#define SENSOR_DRVNAME_S5KHP3_MIPI_RAW          "s5khp3_mipi_raw"
+#define SENSOR_DRVNAME_S5KGD2_MIPI_RAW          "s5kgd2_mipi_raw"
 /*HI*/
 #define SENSOR_DRVNAME_HI841_MIPI_RAW           "hi841_mipi_raw"
 #define SENSOR_DRVNAME_HI707_YUV                "hi707_yuv"
@@ -625,6 +630,7 @@
 #define SENSOR_DRVNAME_HI544_MIPI_RAW           "hi544_mipi_raw"
 #define SENSOR_DRVNAME_HI253_YUV                "hi253_yuv"
 #define SENSOR_DRVNAME_HI191_MIPI_RAW           "hi191_mipi_raw"
+#define SENSOR_DRVNAME_HI847_MIPI_RAW           "hi847_mipi_raw"
 /*MT*/
 #define SENSOR_DRVNAME_MT9P012_RAW              "mt9p012_raw"
 #define SENSOR_DRVNAME_MT9P015_RAW              "mt9p015_raw"
@@ -644,6 +650,7 @@
 #define SENSOR_DRVNAME_GC2375SUB_MIPI_RAW       "gc2375sub_mipi_raw"
 #define SENSOR_DRVNAME_GC2365_MIPI_RAW          "gc2365_mipi_raw"
 #define SENSOR_DRVNAME_GC2366_MIPI_RAW          "gc2366_mipi_raw"
+#define SENSOR_DRVNAME_GC08A3_MIPI_RAW          "gc08a3_mipi_raw"
 #define SENSOR_DRVNAME_GC2035_YUV               "gc2035_yuv"
 #define SENSOR_DRVNAME_GC2235_RAW               "gc2235_raw"
 #define SENSOR_DRVNAME_GC2355_MIPI_RAW          "gc2355_mipi_raw"
@@ -682,6 +689,7 @@
 /*Others*/
 #define SENSOR_DRVNAME_SHARP3D_MIPI_YUV         "sharp3d_mipi_yuv"
 #define SENSOR_DRVNAME_T8EV5_YUV                "t8ev5_yuv"
+#define SENSOR_DRVNAME_SC800CS_MIPI_RAW         "sc800cs_mipi_raw"
 /*Test*/
 #define SENSOR_DRVNAME_IMX135_MIPI_RAW_5MP      "imx135_mipi_raw_5mp"
 #define SENSOR_DRVNAME_IMX135_MIPI_RAW_8MP      "imx135_mipi_raw_8mp"
@@ -690,10 +698,14 @@
 #define SENSOR_DRVNAME_S5KGD1SP_MIPI_RAW        "s5kgd1sp_mipi_raw"
 #define SENSOR_DRVNAME_HI846_MIPI_RAW           "hi846_mipi_raw"
 #define SENSOR_DRVNAME_GC02M0_MIPI_RAW          "gc02m0_mipi_raw"
+#define SENSOR_DRVNAME_GC08A3_MIPI_RAW          "gc08a3_mipi_raw"
 #define SENSOR_DRVNAME_OV02A10_MIPI_MONO        "ov02a10_mipi_mono"
 #define SENSOR_DRVNAME_IMX686_MIPI_RAW          "imx686_mipi_raw"
 #define SENSOR_DRVNAME_IMX616_MIPI_RAW          "imx616_mipi_raw"
 #define SENSOR_DRVNAME_OV48B_MIPI_RAW           "ov48b_mipi_raw"
+#define SENSOR_DRVNAME_OV50D_MIPI_RAW           "ov50d_mipi_raw"
+#define SENSOR_DRVNAME_OV50DDUAL_MIPI_RAW       "ov50ddual_mipi_raw"
+#define SENSOR_DRVNAME_OV64B_MIPI_RAW           "ov64b_mipi_raw"
 #define SENSOR_DRVNAME_S5K3P9SP_MIPI_RAW        "s5k3p9sp_mipi_raw"
 #define SENSOR_DRVNAME_GC8054_MIPI_RAW          "gc8054_mipi_raw"
 #define SENSOR_DRVNAME_GC02M0B_MIPI_MONO        "gc02m0b_mipi_mono"
@@ -705,7 +717,71 @@
 #define SENSOR_DRVNAME_OV48C_MIPI_RAW           "ov48c_mipi_raw"
 #define SENSOR_DRVNAME_IMX355_MIPI_RAW          "imx355_mipi_raw"
 #define SENSOR_DRVNAME_OV13B10_MIPI_RAW         "ov13b10_mipi_raw"
+#define SENSOR_DRVNAME_OV13B10MAIN_MIPI_RAW     "ov13b10main_mipi_raw"
 #define SENSOR_DRVNAME_OV02B10_MIPI_RAW         "ov02b10_mipi_raw"
+#define SENSOR_DRVNAME_MAX96712_MIPI_YUV        "max96712_mipi_yuv"
+#define SENSOR_DRVNAME_MAX96712ISX_MIPI_YUV     "max96712isx_mipi_yuv"
+#define SENSOR_DRVNAME_MAX96712A_MIPI_YUV       "max96712a_mipi_yuv"
+#define SENSOR_DRVNAME_MAX96712A0_MIPI_YUV      "max96712a0_mipi_yuv"
+#define SENSOR_DRVNAME_MAX96712A1_MIPI_YUV      "max96712a1_mipi_yuv"
+#define SENSOR_DRVNAME_MAX96712A2_MIPI_YUV      "max96712a2_mipi_yuv"
+#define SENSOR_DRVNAME_MAX96712A3_MIPI_YUV      "max96712a3_mipi_yuv"
+#define SENSOR_DRVNAME_LT7911_MIPI_YUV          "lt7911_mipi_yuv"
+/************************************
+ * I3C SENSOR PID (TOTAL 48-BITS)
+ ************************************/
+/* SONY */
+#define IMX866RGB_I3C_PID							0x036008660000
+#define S5KHP9SP_I3C_PID							0x02161b730000
+
+/*XIAOMI ADD START*/
+#define WARHOLS5KJN5TELE_SENSOR_ID                 0x38E5
+#define SENSOR_DRVNAME_WARHOLS5KJN5TELE_MIPI_RAW  "warhols5kjn5tele_mipi_raw"
+
+#define WARHOLOV13BULTRA_SENSOR_ID                  0x0D43
+#define SENSOR_DRVNAME_WARHOLOV13BULTRA_MIPI_RAW   "warholov13bultra_mipi_raw"
+
+#define WARHOLOVX9500WIDE_SENSOR_ID                  0x5650
+#define SENSOR_DRVNAME_WARHOLOVX9500WIDE_MIPI_RAW   "warholovx9500wide_mipi_raw"
+
+#define WARHOLS5KKDSFRONT_SENSOR_ID                  0x484F
+#define SENSOR_DRVNAME_WARHOLS5KKDSFRONT_MIPI_RAW   "warhols5kkdsfront_mipi_raw"
+
+#define PRAGUEOVX8000WIDE_SENSOR_ID                  0x5651 //id duplication(original id + 1)
+#define SENSOR_DRVNAME_PRAGUEOVX8000WIDE_MIPI_RAW   "pragueovx8000wide_mipi_raw"
+
+#define PRAGUEOV20BFRONT_SENSOR_ID                  0x2042
+#define SENSOR_DRVNAME_PRAGUEOV20BFRONT_MIPI_RAW   "pragueov20bfront_mipi_raw"
+
+#define PRAGUEGC08A8ULTRA_SENSOR_ID                 0x08A8
+#define SENSOR_DRVNAME_PRAGUEGC08A8ULTRA_MIPI_RAW  "praguegc08a8ultra_mipi_raw"
+
+#define YILIOV08F10FRONT_SENSOR_ID                 0x5609
+#define SENSOR_DRVNAME_YILIOV08F10FRONT_MIPI_RAW  "yiliov08f10front_mipi_raw"
+
+#define YILIOV13B10WIDE_SENSOR_ID                  0x0D42
+#define SENSOR_DRVNAME_YILIOV13B10WIDE_MIPI_RAW   "yiliov13b10wide_mipi_raw"
+
+/*CHICAGO START*/
+#define CHICAGOS5KHP5WIDE_SENSOR_ID                  0x1B75
+#define SENSOR_DRVNAME_CHICAGOS5KHP5WIDE_MIPI_RAW    "chicagos5khp5wide_mipi_raw"
+#define CHICAGOS5KKDSFRONT_SENSOR_ID                 0x4850
+#define SENSOR_DRVNAME_CHICAGOS5KKDSFRONT_MIPI_RAW   "chicagos5kkdsfront_mipi_raw"
+#define CHICAGOOV08F10ULTRA_SENSOR_ID                0x5608
+#define SENSOR_DRVNAME_CHICAGOOV08F10ULTRA_MIPI_RAW  "chicagoov08f10ultra_mipi_raw"
+/*CHICAGO END*/
+
+/*XIAOMI ADD END*/
+
+/************************************
+ * ADD I3C SENSOR To TABLE
+ ************************************/
+static const struct i3c_device_id mtk_i3c_id_table[] = {
+	PID_TO_I3C_DEV(IMX866RGB_I3C_PID),
+	PID_TO_I3C_DEV(S5KHP9SP_I3C_PID),
+	{ /* Sentinel, Don't remove this. */ },
+};
+
 
 /******************************************************************************
  *

@@ -461,9 +461,7 @@ static struct clkdbg_ops clkdbg_mt6853_ops = {
 
 static int clk_dbg_mt6853_probe(struct platform_device *pdev)
 {
-	pr_notice("%s start\n", __func__);
 	set_clkdbg_ops(&clkdbg_mt6853_ops);
-
 	return 0;
 }
 
@@ -492,3 +490,4 @@ static void __exit clkdbg_mt6853_exit(void)
 subsys_initcall(clkdbg_mt6853_init);
 module_exit(clkdbg_mt6853_exit);
 MODULE_LICENSE("GPL");
+

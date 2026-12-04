@@ -4,30 +4,96 @@
  * Author: Ping-Hsun Wu <ping-hsun.wu@mediatek.com>
  */
 
+#include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/delay.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <mtk_drm_ddp_comp.h>
 #include <cmdq-util.h>
+#include <mtk-mminfra-util.h>
 
 #include "mtk-mml-core.h"
 #include "mtk-mml-driver.h"
 #include "mtk-mml-dle-adaptor.h"
+#include "mtk-mml-mmp.h"
+#include "mtk-mml-sys.h"
+#include "mtk-mml-dpc.h"
+#include "mtk-mml-dbgtp.h"
 
 #include "tile_driver.h"
 #include "mtk-mml-tile.h"
 #include "tile_mdp_func.h"
+#include "mtk-mml-pq-core.h"
 
+#define SYS_SHADOW_CTRL		0x010
 #define SYS_MISC_REG		0x0f0
-#define SYS_SW0_RST_B_REG	0x700
-#define SYS_SW1_RST_B_REG	0x704
-#define SYS_AID_SEL		0xfa8
+#define SYS_MDP_IRQ		0x280
+#define SYS_INTMERGE		0x8c4
+#define SYS_AID_SEL		0xfa8	/* only for mt6983/mt6895 */
 
-#define MML_MAX_SYS_COMPONENTS	10
+#define SYS_DL_IN_RELAY2_SIZE	0x250
+#define SYS_DL_OUT_RELAY2_SIZE	0x258
+#define SYS_DLO_ASYNC2_STATUS1	0x264
+#define SYS_DLI_ASYNC2_STATUS1	0x274
+#define SYS_DLO_ASYNC5_STATUS1	0x420
+#define SYS_DL_OUT_RELAY5_SIZE	0x428
+
+#define SYS_CG_CON0		0x100
+#define SYS_CG_CON1		0x110
+#define SYS_CG_CON2		0x120
+#define SYS_CG_CON3		0x130
+
+#define SYS_WLA20_EN		0x9a4
+#define SYS_WLA20_RG_WROT0_0	0x9a8
+#define SYS_WLA20_RG_WROT0_1	0x9ac
+#define SYS_WLA20_RG_WROT1_0	0x9b0
+#define SYS_WLA20_RG_WROT1_1	0x9b4
+#define SYS_WLA20_RG_WDMA0_0	0x9c0
+#define SYS_WLA20_RG_WDMA0_1	0x9c4
+#define SYS_WLA20_RG_WDMA1_0	0x9c8
+#define SYS_WLA20_RG_WDMA1_1	0x9cc
+
+#define SYS_MT6993_CGCON0_SMI	0x00000002
+
+enum sys_register {
+	SYS_SW0_RST_B_REG,
+	SYS_SW1_RST_B_REG,
+	SYS_BYPASS_MUX_SHADOW,
+	SYS_REG_CG_CON0,
+	sys_register_total,
+};
+
+static const u16 sys_mt6989[] = {
+	[SYS_SW0_RST_B_REG] = 0x700,
+	[SYS_SW1_RST_B_REG] = 0x704,
+	[SYS_BYPASS_MUX_SHADOW] = 0xf00,
+	[SYS_REG_CG_CON0] = 0x100,
+};
+
+static const u16 sys_mt6993[] = {
+	[SYS_SW0_RST_B_REG] = 0xac0,
+	[SYS_SW1_RST_B_REG] = 0xac4,
+	[SYS_BYPASS_MUX_SHADOW] = 0x998,
+	[SYS_REG_CG_CON0] = 0xa78,
+};
+
+#define MML_MAX_SYS_COMPONENTS	32
 #define MML_MAX_SYS_MUX_PINS	88
-#define MML_MAX_SYS_DL_RELAYS	4
-#define MML_MAX_SYS_DBG_REGS	60
+#define MML_MAX_SYS_DL_RELAYS	12
+#define MML_MAX_SYS_DBG_REGS	150
+#define MML_MAX_GCE_EVENT_SEL	32
+#define MML_MAX_PATH_CBS	5
+
+#define APU_CTRL		0x2d0
+#define APU_HANDLE		0x200
+#define APU_HANDLE_H		0x204
+#define APU_DCEN		0x208
+
+/* SMI offset */
+#define SMI_LARB_DISABLE_ULTRA	0x70
 
 int mml_ir_loop = 1;
 module_param(mml_ir_loop, int, 0644);
@@ -35,23 +101,77 @@ module_param(mml_ir_loop, int, 0644);
 int mml_racing_sleep = 16000;
 module_param(mml_racing_sleep, int, 0644);
 
+int mml_ddp_dump = 1;
+module_param(mml_ddp_dump, int, 0644);
+
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+int mml_dle_delay;
+module_param(mml_dle_delay, int, 0644);
+#endif
+
+int mml_dlo_dbg = 1;
+module_param(mml_dlo_dbg, int, 0644);
+
+#define sys_msg(fmt, args...) \
+do { \
+	if (mtk_mml_msg || mml_rrot_msg) \
+		pr_notice("[mml]" fmt "\n", ##args); \
+} while (0)
+
 enum mml_comp_type {
 	MML_CT_COMPONENT = 0,
 	MML_CT_SYS,
 	MML_CT_PATH,
 	MML_CT_DL_IN,
 	MML_CT_DL_OUT,
-
+	MML_CT_SYS_IN,
+	MML_CT_SYS_OUT,
 	MML_COMP_TYPE_TOTAL
 };
 
+enum mml_aidsel_mode {
+	MML_AIDSEL_REG = 0,
+	MML_AIDSEL_ENGINE,
+	MML_AIDSEL_ENGINEBITS,
+};
+
 struct mml_sys;
+
+struct debug_reg {
+	const char *name;
+	u16 offset;
+};
 
 struct mml_data {
 	int (*comp_inits[MML_COMP_TYPE_TOTAL])(struct device *dev,
 		struct mml_sys *sys, struct mml_comp *comp);
 	const struct mtk_ddp_comp_funcs *ddp_comp_funcs[MML_COMP_TYPE_TOTAL];
+	void (*aid_sel)(struct mml_comp *comp, struct mml_task *task,
+		struct mml_comp_config *ccfg);
+	const struct mml_comp_hw_ops *hw_ops;
+	const struct mml_comp_debug_ops *debug_ops;
 	u8 gpr[MML_PIPE_CNT];
+	enum mml_aidsel_mode aidsel_mode;
+	u8 px_per_tick;
+	/* Before mt6989, MDPSYS_MISC[19:12] pair
+	 * 12 13 14 15
+	 * 16 17 18 19
+	 *
+	 * After mt6991, MDPSYS_MISC[21:12] pair
+	 * 12 13 14 15 16
+	 * 17 18 19 20 21
+	 */
+	u16 ddren;
+	enum mml_sys_id sysid;
+	bool pw_mminfra;
+	bool set_mml_uid;
+	bool gce_event;
+	bool irq;
+	const u16 *reg;
+	u8 sof_grp_bit;
+	u8 cb_sof_grp_bit;
+	bool wla20;
+	u8 dvfs_ver;
 };
 
 enum mml_mux_type {
@@ -59,6 +179,8 @@ enum mml_mux_type {
 	MML_MUX_MOUT,
 	MML_MUX_SOUT,
 	MML_MUX_SELIN,
+	MML_MUX_CB_MOUT,
+	MML_MUX_CB_SELIN,
 };
 
 struct mml_mux_pin {
@@ -77,19 +199,27 @@ struct mml_dbg_reg {
 struct mml_sys {
 	/* Device data and component bindings */
 	const struct mml_data *data;
+	struct device *dev;
 	struct mtk_ddp_comp ddp_comps[MML_MAX_SYS_COMPONENTS];
 	/* DDP component flags */
 	u32 ddp_comp_en;
 	/* DDP component bound index */
 	u32 ddp_bound;
 	struct mml_comp comps[MML_MAX_SYS_COMPONENTS];
+	u16 event_eofs[MML_MAX_SYS_COMPONENTS];
 	/* MML component count */
 	u32 comp_cnt;
 	/* MML component bound count */
 	u32 comp_bound;
+	u8 sub_comp_type[MML_MAX_SYS_COMPONENTS];
+	struct mml_dev *mml;
+
+	/* clock for dpc */
+	struct clk *clk_sys_26m;
 
 	/* MML multiplexer pins.
-	 * The entry 0 leaves empty for efficiency, do not use. */
+	 * The entry 0 leaves empty for efficiency, do not use.
+	 */
 	struct mml_mux_pin mux_pins[MML_MAX_SYS_MUX_PINS + 1];
 	u32 mux_cnt;
 	u16 dl_relays[MML_MAX_SYS_DL_RELAYS + 1];
@@ -122,6 +252,9 @@ struct mml_sys {
 	u32 dbg_reg_cnt;
 
 	/* store the bit to enable aid_sel for specific component */
+	u16 aid_sel_regs[MML_MAX_AID_COMPS];
+	u32 aid_sel_reg_bit[MML_MAX_AID_COMPS];
+	u32 aid_sel_reg_mask[MML_MAX_AID_COMPS];
 	u8 aid_sel[MML_MAX_COMPONENTS];
 
 	/* register for racing mode select ready signal */
@@ -131,31 +264,86 @@ struct mml_sys {
 	struct device *master;
 	/* adaptor for display addon config */
 	struct mml_dle_ctx *dle_ctx;
+	struct mml_dle_param dle_param;
 	/* addon status */
-	bool ddp_connected[MML_PIPE_CNT];
+	const struct mml_topology_path *ddp_path[MML_PIPE_CNT];
+	const struct mml_topology_path *pre_ddp_path[MML_PIPE_CNT];
+
+	u16 gce_event_sel_offset;
+	u16 gce_merged_event;
+	u16 gce_event_cnt;
+	struct {
+		u16 comp_id;
+		u16 sel;
+	} gce_event_sels[MML_MAX_GCE_EVENT_SEL];
+	atomic_t frame_done_inited;
 
 	/* racing mode pipe sync event */
 	u16 event_racing_pipe0;
 	u16 event_racing_pipe1;
 	u16 event_racing_pipe1_next;
-	u16 event_ir_eof;
+	u16 event_apu_start;
+
+#ifndef MML_FPGA
+	/* for config sspm aid */
+	void *mml_scmi;
+#endif
+
+	u32 apu_base;
+	void __iomem *apu_base_va;
+
+	bool pwr_control_by_mminfra;
+	u32 mminfra_pwr_idx;
+	u32 mminfra_pwr_type;
+
+	s32 dpc_auto_cnt;
 };
 
 struct sys_frame_data {
 	u32 racing_frame_offset;
 
-	/* instruction offset to start of racing loop (tile 0) in pkt */
-	u32 racing_tile0_offset;
-	/* instruction offset to assign jump target PA to racing_tile0_offset */
-	u32 racing_tile0_jump;
+	/* offset to loop begin instruction
+	 * IR: begin of tile 0
+	 * DL: after tile
+	 */
+	u32 frame_loop_offset;
+	/* instruction offset to assign jump target PA to frame_loop_offset */
+	u32 frame_loop_jump;
 
 	/* fo dual pipe case, pipe 0 skip set pipe1_next event in none loop case */
-	u32 racing_pipe_conti_offset;
-	u32 racing_pipe_conti_jump;
+	u32 frame_pipe_conti_offset;
+	u32 frame_pipe_conti_jump;
 
+	u32 tile_idx;
+
+	u32 reset_cbs[MML_MAX_PATH_CBS];
+	u8 reset_cbs_cnt;
 };
 
+struct dl_frame_data {
+	struct mml_frame_size max_size;
+	const char *name;
+};
+
+#define has_cfg_op(_comp, op) \
+	(_comp->config_ops && _comp->config_ops->op)
+#define call_cfg_op(_comp, op, ...) \
+	(has_cfg_op(_comp, op) ? \
+		_comp->config_ops->op(_comp, ##__VA_ARGS__) : 0)
+
+#define call_hw_op(_comp, op, ...) \
+	(_comp->hw_ops->op ? _comp->hw_ops->op(_comp, ##__VA_ARGS__) : 0)
+
+#define call_dbg_op(_comp, op, ...) \
+	((_comp->debug_ops && _comp->debug_ops->op) ? \
+		_comp->debug_ops->op(_comp, ##__VA_ARGS__) : 0)
+
 static inline struct sys_frame_data *sys_frm_data(struct mml_comp_config *ccfg)
+{
+	return ccfg->data;
+}
+
+static inline struct dl_frame_data *dl_frm_data(struct mml_comp_config *ccfg)
 {
 	return ccfg->data;
 }
@@ -175,31 +363,135 @@ u16 mml_sys_get_reg_ready_sel(struct mml_comp *comp)
 	return comp_to_sys(comp)->inline_ready_sel;
 }
 
+u8 mml_sys_get_dvfs_ver(struct mml_sys *sys)
+{
+	return sys->data->dvfs_ver;
+}
+
 static s32 sys_config_prepare(struct mml_comp *comp, struct mml_task *task,
 			      struct mml_comp_config *ccfg)
 {
 	struct sys_frame_data *sys_frm;
 
-	if (task->config->info.mode == MML_MODE_RACING) {
-		/* initialize component frame data for current frame config */
-		sys_frm = kzalloc(sizeof(*sys_frm), GFP_KERNEL);
-		ccfg->data = sys_frm;
+	/* initialize component frame data for current frame config */
+	sys_frm = kzalloc(sizeof(*sys_frm), GFP_KERNEL);
+	ccfg->data = sys_frm;
+	if (!sys_frm)
+		return -ENOMEM;
+	return (s32)sizeof(*sys_frm);
+}
+
+static s32 sys_setup_framedone_events(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	u32 i;
+
+	if (!sys->gce_event_cnt || !atomic_add_unless(&sys->frame_done_inited, 1, 1))
+		return 0;
+
+	/* post init, after all comp probe */
+	for (i = 0; i < ARRAY_SIZE(sys->gce_event_sels); i++) {
+		struct mml_comp *comp;
+
+		if (!sys->gce_event_sels[i].comp_id)
+			break;
+
+		comp = mml_dev_get_comp_by_id(dev_get_drvdata(sys->master),
+			sys->gce_event_sels[i].comp_id);
+		mml_msg("%s index %u comp id %u comp %#lx",
+			__func__, i, sys->gce_event_sels[i].comp_id, (unsigned long)comp);
+
+		if (!comp) {
+			mml_err("%s no comp %u to set event sel idx %u",
+				__func__, sys->gce_event_sels[i].comp_id, i);
+			continue;
+		}
+
+		call_hw_op(comp, init_frame_done_event, sys->gce_merged_event + i);
+
+		mml_msg("%s index %u done", __func__, i);
 	}
+
 	return 0;
 }
 
-static void sys_sync_racing(struct mml_comp *comp, struct mml_task *task,
+static s32 sys_init(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct mml_frame_config *cfg = task->config;
+#ifndef MML_FPGA
+	struct mml_sys *sys = comp_to_sys(comp);
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	u32 i;
+
+	if (cfg->dpc && (mml_dl_dpc & MML_DPC_PKT_VOTE) &&
+		cfg->info.mode != MML_MODE_DDP_ADDON &&
+		comp->sysid == path->mmlsys->sysid) {
+		mml_dpc_power_keep_gce(cfg->info.mode, pkt,
+			sys->data->gpr[ccfg->pipe], task->reuse_dpc);
+	}
+
+	if (cfg->dbgtp)
+		mml_dbgtp_config(pkt, comp->sysid, comp->base_pa, comp->base);
+
+	if (mml_isdc(cfg->info.mode) && !mml_dev_get_couple_cnt(cfg->mml)) {
+		/* disable ultra in srt mode to avoid occupy bw */
+		for (i = 0; i < ARRAY_SIZE(path->larbs); i++) {
+			if (path->larbs[i].larb_base)
+				cmdq_pkt_write(pkt, NULL,
+					path->larbs[i].larb_base + SMI_LARB_DISABLE_ULTRA,
+					U32_MAX, path->larbs[i].ultra_mask);
+		}
+	} else if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		/* enable ultra */
+		for (i = 0; i < ARRAY_SIZE(path->larbs); i++) {
+			if (path->larbs[i].larb_base)
+				cmdq_pkt_write(pkt, NULL,
+					path->larbs[i].larb_base + SMI_LARB_DISABLE_ULTRA,
+					0, path->larbs[i].ultra_mask);
+		}
+
+		/* assign ddp path if underrun addon dump */
+		sys->ddp_path[ccfg->pipe] = cfg->path[ccfg->pipe];
+
+	} else if (cfg->info.mode == MML_MODE_RACING) {
+		/* enable ultra */
+		for (i = 0; i < ARRAY_SIZE(path->larbs); i++) {
+			if (path->larbs[i].larb_base)
+				cmdq_pkt_write(pkt, NULL,
+					path->larbs[i].larb_base + SMI_LARB_DISABLE_ULTRA,
+					0, path->larbs[i].ultra_mask);
+		}
+	}
+#endif
+
+	sys_setup_framedone_events(comp, task, ccfg);
+
+	return 0;
+}
+
+static void sys_sync_disp(struct mml_comp *comp, struct mml_task *task,
 	struct mml_comp_config *ccfg)
 {
 	struct mml_dev *mml = task->config->mml;
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct mml_frame_config *cfg = task->config;
 
 	/* synchronize disp and mml task by for MML pkt:
 	 *	set MML_READY
 	 *	wait_and_clear DISP_READY
 	 */
-	cmdq_pkt_set_event(pkt, mml_ir_get_mml_ready_event(mml));
+	if (cfg->disp_vdo)
+		cmdq_pkt_set_event(pkt, mml_ir_get_mml_ready_event(mml));
 	cmdq_pkt_wfe(pkt, mml_ir_get_disp_ready_event(mml));
+	if (cfg->disp_vdo && cfg->info.mode == MML_MODE_RACING) {
+		u16 disp_ready = mml_ir_get_target_event(mml);
+
+		if (disp_ready)
+			cmdq_pkt_clear_event(pkt, disp_ready);
+	}
 }
 
 static void sys_config_frame_racing(struct mml_comp *comp, struct mml_task *task,
@@ -209,7 +501,7 @@ static void sys_config_frame_racing(struct mml_comp *comp, struct mml_task *task
 	struct mml_frame_config *cfg = task->config;
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
 
-	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX3,
+	cmdq_pkt_assign_command(pkt, MML_CMDQ_ROUND_SPR,
 		(task->job.jobid << 16) | MML_ROUND_SPR_INIT);
 	sys_frm->racing_frame_offset = pkt->cmd_buf_size - CMDQ_INST_SIZE;
 
@@ -227,11 +519,58 @@ static void sys_config_frame_racing(struct mml_comp *comp, struct mml_task *task
 			&lhs, &rhs);
 
 		if (likely(!mml_racing_ut))
-			sys_sync_racing(comp, task, ccfg);
+			sys_sync_disp(comp, task, ccfg);
 	} else {
 		/* clear nextspr2 and sync before everything start */
 		cmdq_pkt_assign_command(pkt, MML_CMDQ_NEXT_SPR2, 0);
 	}
+}
+
+static void sys_config_frame_dl(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct sys_frame_data *sys_frm = sys_frm_data(ccfg);
+	struct mml_frame_config *cfg = task->config;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+
+	cmdq_pkt_assign_command(pkt, MML_CMDQ_ROUND_SPR,
+		(task->job.jobid << 16) | MML_ROUND_SPR_INIT);
+	sys_frm->racing_frame_offset = pkt->cmd_buf_size - CMDQ_INST_SIZE;
+
+	/* only pipe 0 sync with disp, thus pipe 1 sync with pipe 0 */
+	if (ccfg->pipe == 0) {
+		struct cmdq_operand lhs, rhs;
+
+		cmdq_pkt_clear_event(pkt, mml_ir_get_mml_stop_event(cfg->mml));
+
+		lhs.reg = true;
+		lhs.idx = MML_CMDQ_NEXT_SPR;
+		rhs.reg = false;
+		rhs.value = ~(u16)MML_NEXTSPR_DUAL;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_AND, MML_CMDQ_NEXT_SPR,
+			&lhs, &rhs);
+		if (cfg->disp_vdo)
+			sys_sync_disp(comp, task, ccfg);
+	} else {
+		/* clear nextspr2 and sync before everything start */
+		cmdq_pkt_assign_command(pkt, MML_CMDQ_NEXT_SPR2, 0);
+	}
+}
+
+static void sys_apu_enable(struct cmdq_pkt *pkt, u32 apu_base, u64 handle)
+{
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_CTRL, 0xfb, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_HANDLE, (u32)(handle >> 32), U32_MAX);
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_HANDLE_H, (u32)handle, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_DCEN, 0, U32_MAX);
+}
+
+static void sys_apu_disable(struct cmdq_pkt *pkt, u32 apu_base, u64 handle)
+{
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_CTRL, 0xfb, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_HANDLE, (u32)(handle >> 32), U32_MAX);
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_HANDLE_H, (u32)handle, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, apu_base + APU_DCEN, 1, U32_MAX);
 }
 
 static s32 sys_config_frame(struct mml_comp *comp, struct mml_task *task,
@@ -241,20 +580,108 @@ static s32 sys_config_frame(struct mml_comp *comp, struct mml_task *task,
 	struct mml_frame_config *cfg = task->config;
 	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	u32 misc_reg = 0, misc_reg_mask = 0, i;
+
+#ifdef MML_FPGA
+	/* default shadow on and it's fine use shadow in shadow off flow */
+	cmdq_pkt_write(pkt, NULL,
+		comp->base_pa + sys->data->reg[SYS_BYPASS_MUX_SHADOW],
+		cfg->shadow ? 0 : 1, U32_MAX);
+#endif
+
+	if (sys->data->irq) {
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_MDP_IRQ, 1, U32_MAX);
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_INTMERGE, 0, U32_MAX);
+	}
+
+	if (sys->data->wla20) {
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_EN, 1, U32_MAX);
+		if (mml_isdc(cfg->info.mode)) {
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WROT0_0,
+				(0x34b00 << 4) + 15, U32_MAX);
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WROT0_1,
+				(18 << 24) + (17 << 16) + (16 << 8) + 15, U32_MAX);
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WROT1_0,
+				(0x34b00 << 4) + 15, U32_MAX);
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WROT1_1,
+				(18 << 24) + (17 << 16) + (16 << 8) + 15, U32_MAX);
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WDMA0_0,
+				(0x34b00 << 4) + 15, U32_MAX);
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WDMA0_1,
+				(18 << 24) + (17 << 16) + (16 << 8) + 15, U32_MAX);
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WDMA1_0,
+				(0x34b00 << 4) + 15, U32_MAX);
+			cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_WLA20_RG_WDMA1_1,
+				(18 << 24) + (17 << 16) + (16 << 8) + 15, U32_MAX);
+		}
+	}
+
+	/* if this mmlsys is not primary sys in current path, skip sys config */
+	if (comp->sysid != path->mmlsys->sysid)
+		goto config_engine;
+
+	if (cfg->info.mode == MML_MODE_RACING) {
+		sys_config_frame_racing(comp, task, ccfg);
+		misc_reg = sys->data->ddren << 12;
+		misc_reg_mask = GENMASK(21, 12);
+	} else if (cfg->info.mode == MML_MODE_DDP_ADDON) {
+		/* use hw reset flow */
+		misc_reg_mask = 0x80000000;
+	} else if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		/* use hw reset flow */
+		misc_reg_mask = 0x80000000;
+		sys_config_frame_dl(comp, task, ccfg);
+	} else if (cfg->info.mode == MML_MODE_APUDC) {
+		if (ccfg->pipe == 0)
+			sys_apu_enable(pkt, sys->apu_base, task->buf.src.apu_handle);
+		misc_reg = sys->data->ddren << 12;
+		misc_reg_mask = GENMASK(21, 12);
+	} else {
+		/* enable ddr flag during hw running */
+		misc_reg = sys->data->ddren << 12;
+		misc_reg_mask = GENMASK(21, 12);
+	}
+
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_MISC_REG, misc_reg, misc_reg_mask);
+
+config_engine:
+	/* config aid sel by platform */
+	sys->data->aid_sel(comp, task, ccfg);
+
+	if (sys->data->gce_event) {
+		for (i = 0; i < sys->gce_event_cnt; i++) {
+			if (!((1LL << sys->gce_event_sels[i].comp_id) & path->engine_flags))
+				continue;
+			cmdq_pkt_write(pkt, NULL,
+				comp->base_pa + sys->gce_event_sel_offset + i * 4,
+				sys->gce_event_sels[i].sel, U32_MAX);
+		}
+	}
+
+	return 0;
+}
+
+static void sys_config_aid_sel(struct mml_comp *comp, struct mml_task *task,
+			       struct mml_comp_config *ccfg)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	struct mml_frame_config *cfg = task->config;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
 	u32 aid_sel = 0, mask = 0;
 	u32 in_engine_id = path->nodes[path->tile_engines[0]].comp->id;
 	u32 i;
 
-	if (cfg->info.mode == MML_MODE_RACING) {
-		sys_config_frame_racing(comp, task, ccfg);
-	} else if (cfg->info.mode == MML_MODE_DDP_ADDON) {
-		/* use hw reset flow */
-		cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_MISC_REG, 0, 0x80000000);
-	}
-
 	if (cfg->info.src.secure)
 		aid_sel |= 1 << sys->aid_sel[in_engine_id];
 	mask |= 1 << sys->aid_sel[in_engine_id];
+
+	if (path->pq_rdma_id) {
+		if (cfg->info.seg_map.secure)
+			aid_sel |= 1 << sys->aid_sel[path->pq_rdma_id];
+		mask |= 1 << sys->aid_sel[path->pq_rdma_id];
+	}
+
 	for (i = 0; i < cfg->info.dest_cnt; i++) {
 		if (!path->out_engine_ids[i])
 			continue;
@@ -263,13 +690,78 @@ static s32 sys_config_frame(struct mml_comp *comp, struct mml_task *task,
 		mask |= 1 << sys->aid_sel[path->out_engine_ids[i]];
 	}
 	cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_AID_SEL, aid_sel, mask);
+}
 
-	return 0;
+static void sys_config_aid_sel_engine(struct mml_comp *comp, struct mml_task *task,
+				      struct mml_comp_config *ccfg)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	struct mml_frame_config *cfg = task->config;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	u32 in_engine_id = path->nodes[path->tile_engines[0]].comp->id;
+	u32 i, ca_idx;
+
+	ca_idx = sys->aid_sel[in_engine_id];
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + sys->aid_sel_regs[ca_idx],
+		cfg->info.src.secure, U32_MAX);
+
+	if (path->pq_rdma_id) {
+		ca_idx = sys->aid_sel[path->pq_rdma_id];
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + sys->aid_sel_regs[ca_idx],
+			cfg->info.seg_map.secure, U32_MAX);
+	}
+
+	for (i = 0; i < cfg->info.dest_cnt; i++) {
+		/* comp to aid sel idx */
+		ca_idx = sys->aid_sel[path->out_engine_ids[i]];
+		/* Note here write all 32bits since bit 31:1 are ignore,
+		 * and mask costs more time and instruction.
+		 */
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + sys->aid_sel_regs[ca_idx],
+			cfg->info.dest[i].data.secure, U32_MAX);
+	}
+}
+
+static void sys_config_aid_sel_bits(struct mml_comp *comp, struct mml_task *task,
+				    struct mml_comp_config *ccfg)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	struct mml_frame_config *cfg = task->config;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	u32 i;
+
+	for (i = 0; i < path->aid_eng_cnt; i++) {
+		u8 aid_idx = sys->aid_sel[path->aid_engine_ids[i]];
+		u32 aid_bit = cfg->info.src.secure ? sys->aid_sel_reg_bit[aid_idx] : 0;
+
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + sys->aid_sel_regs[aid_idx],
+			aid_bit, sys->aid_sel_reg_mask[aid_idx]);
+	}
+}
+
+static void sys_config_aid_sel_bits_sys(struct mml_comp *comp, struct mml_task *task,
+					struct mml_comp_config *ccfg)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	struct mml_frame_config *cfg = task->config;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	u32 i;
+
+	for (i = 0; i < path->aid_engine_sys[comp->sysid].cnt; i++) {
+		u8 aid_idx = sys->aid_sel[path->aid_engine_sys[comp->sysid].ids[i]];
+		u32 aid_bit = cfg->info.src.secure ? sys->aid_sel_reg_bit[aid_idx] : 0;
+
+		cmdq_pkt_write(pkt, NULL, comp->base_pa + sys->aid_sel_regs[aid_idx],
+			aid_bit, sys->aid_sel_reg_mask[aid_idx]);
+	}
 }
 
 static void config_mux(struct mml_sys *sys, struct cmdq_pkt *pkt,
 		       const phys_addr_t base_pa, u8 mux_idx, u8 sof_grp,
-		       u16 *offset, u32 *mout)
+		       u16 *offset, u32 *mout, bool *is_cb_mout)
 {
 	struct mml_mux_pin *mux;
 
@@ -285,42 +777,57 @@ static void config_mux(struct mml_sys *sys, struct cmdq_pkt *pkt,
 	case MML_MUX_SOUT:
 	case MML_MUX_SELIN:
 		cmdq_pkt_write(pkt, NULL, base_pa + mux->offset,
-			       mux->index + (sof_grp << 8), U32_MAX);
+			       mux->index + (sof_grp << sys->data->sof_grp_bit), U32_MAX);
+		break;
+	case MML_MUX_CB_MOUT:
+		*is_cb_mout = true;
+		*offset = mux->offset;
+		*mout |= 1 << mux->index;
+		break;
+	case MML_MUX_CB_SELIN:
+		cmdq_pkt_write(pkt, NULL, base_pa + mux->offset,
+			       mux->index+ (sof_grp << sys->data->cb_sof_grp_bit), U32_MAX);
 		break;
 	default:
 		break;
 	}
 }
 
-static void sys_config_tile_racing(struct mml_task *task,
-				   struct mml_comp_config *ccfg,
-				   struct mml_sys *sys,
-				   struct sys_frame_data *sys_frm,
-				   struct cmdq_pkt *pkt)
+static void sys_insert_begin_loop(struct mml_comp *comp,
+	struct mml_task *task,
+	struct mml_comp_config *ccfg,
+	struct mml_sys *sys,
+	struct sys_frame_data *sys_frm,
+	struct cmdq_pkt *pkt)
 {
 	struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
 	struct cmdq_operand lhs, rhs;
 
-	/* sync pipes at begin */
-	if (ccfg->pipe == 1) {
-		cmdq_pkt_set_event(pkt, sys->event_racing_pipe1);
-		cmdq_pkt_wfe(pkt, sys->event_racing_pipe0);
-	} else if (cfg->dual) {	/* pipe0 + dual */
-		cmdq_pkt_set_event(pkt, sys->event_racing_pipe0);
-		cmdq_pkt_wfe(pkt, sys->event_racing_pipe1);
+	/* sync pipes at begin for racing mode */
+	if (cfg->info.mode == MML_MODE_RACING) {
+		if (ccfg->pipe == 1) {
+			cmdq_pkt_set_event(pkt, sys->event_racing_pipe1);
+			cmdq_pkt_wfe(pkt, sys->event_racing_pipe0);
+		} else if (cfg->dual) {	/* pipe0 + dual */
+			cmdq_pkt_set_event(pkt, sys->event_racing_pipe0);
+			cmdq_pkt_wfe(pkt, sys->event_racing_pipe1);
+		}
 	}
 
-	sys_frm->racing_tile0_offset = pkt->cmd_buf_size;
+	if (comp == path->mmlsys) {
+		lhs.reg = true;
+		lhs.idx = MML_CMDQ_ROUND_SPR;
+		rhs.reg = false;
+		rhs.value = 1;
+		cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, MML_CMDQ_ROUND_SPR, &lhs, &rhs);
+	}
 
-	lhs.reg = true;
-	lhs.idx = CMDQ_THR_SPR_IDX3;
-	rhs.reg = false;
-	rhs.value = 1;
-	cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_ADD, CMDQ_THR_SPR_IDX3, &lhs, &rhs);
+	sys_frm->frame_loop_offset = cmdq_pkt_get_curr_offset(pkt);
 
 	if (ccfg->pipe == 0 && cfg->dual && cfg->disp_vdo && likely(mml_ir_loop)) {
 		cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
-		sys_frm->racing_pipe_conti_jump = pkt->cmd_buf_size - CMDQ_INST_SIZE;
+		sys_frm->frame_pipe_conti_jump = pkt->cmd_buf_size - CMDQ_INST_SIZE;
 
 		/* get the MML_NEXTSPR_DUAL bit first
 		 * pseudo:
@@ -344,10 +851,11 @@ static void sys_config_tile_racing(struct mml_task *task,
 		cmdq_pkt_cond_jump_abs(pkt, CMDQ_THR_SPR_IDX0, &lhs, &rhs, CMDQ_EQUAL);
 
 		/* loop case, tell pipe1 to check loop condition */
-		cmdq_pkt_set_event(pkt, sys->event_racing_pipe1_next);
+		if (cfg->dual)
+			cmdq_pkt_set_event(pkt, sys->event_racing_pipe1_next);
 
 		/* not loop case, skip set event_racing_pipe1_next event by jump here */
-		sys_frm->racing_pipe_conti_offset = pkt->cmd_buf_size;
+		sys_frm->frame_pipe_conti_offset = pkt->cmd_buf_size;
 
 		lhs.reg = true;
 		lhs.idx = MML_CMDQ_NEXT_SPR;
@@ -368,35 +876,84 @@ static s32 sys_config_tile(struct mml_comp *comp, struct mml_task *task,
 	struct sys_frame_data *sys_frm = sys_frm_data(ccfg);
 	u32 i, j;
 
-	if (task->config->info.mode == MML_MODE_RACING && !sys_frm->racing_tile0_offset)
-		sys_config_tile_racing(task, ccfg, sys, sys_frm, pkt);
+	if (task->config->info.mode == MML_MODE_RACING) {
+		if (!sys_frm->frame_loop_offset)
+			sys_insert_begin_loop(comp, task, ccfg, sys, sys_frm, pkt);
+	} else if (task->config->info.mode == MML_MODE_APUDC && !sys_frm->tile_idx) {
+		if (ccfg->pipe == 0) {
+			cmdq_pkt_wfe(pkt, sys->event_apu_start);
+			cmdq_pkt_set_event(pkt, sys->event_racing_pipe0);
+		} else {
+			cmdq_pkt_wfe(pkt, sys->event_racing_pipe0);
+		}
+	}
+	sys_frm->tile_idx++;
 
 	for (i = 0; i < path->node_cnt; i++) {
 		const struct mml_path_node *node = &path->nodes[i];
 		u16 offset = 0;
 		u32 mout = 0;
+		bool is_cb_mout = false;
 		u8 from = node->id, to, mux_idx;
+
+		if (node->comp->sysid != comp->sysid)
+			continue;
 
 		/* TODO: continue if node disabled */
 		for (j = 0; j < ARRAY_SIZE(node->next); j++) {
-			if (node->next[j]) {	/* && next enabled */
-				to = node->next[j]->id;
-				mux_idx = sys->adjacency[from][to];
-				config_mux(sys, pkt, base_pa, mux_idx, sof_grp,
-					   &offset, &mout);
-				mux_idx = sys->adjacency[to][from];
-				config_mux(sys, pkt, base_pa, mux_idx, sof_grp,
-					   &offset, &mout);
-			}
+			/* && next enabled && same mmlsys */
+			if (!node->next[j] || node->next[j]->comp->sysid != comp->sysid)
+				continue;
+
+			to = node->next[j]->id;
+			mux_idx = sys->adjacency[from][to];
+			config_mux(sys, pkt, base_pa, mux_idx, sof_grp,
+				   &offset, &mout, &is_cb_mout);
+			mux_idx = sys->adjacency[to][from];
+			config_mux(sys, pkt, base_pa, mux_idx, sof_grp,
+				   &offset, &mout, &is_cb_mout);
 		}
-		if (mout)
+		if (mout && is_cb_mout) {
 			cmdq_pkt_write(pkt, NULL, base_pa + offset,
-				       mout + (sof_grp << 8), U32_MAX);
+				mout + (sof_grp << sys->data->cb_sof_grp_bit),
+				U32_MAX);
+			if (!idx) {
+				/* only check first tile path cb mout */
+				if (sys_frm->reset_cbs_cnt < MML_MAX_PATH_CBS) {
+					sys_frm->reset_cbs[sys_frm->reset_cbs_cnt] =
+						base_pa + offset;
+					sys_frm->reset_cbs_cnt++;
+				} else
+					mml_err("%s reset_cbs_cnt %d overflow", __func__,
+						sys_frm->reset_cbs_cnt);
+			}
+		} else if (mout)
+			cmdq_pkt_write(pkt, NULL, base_pa + offset,
+				mout + (sof_grp << sys->data->sof_grp_bit), U32_MAX);
 	}
 	return 0;
 }
 
-static void sys_racing_addr_update(struct mml_comp *comp, struct mml_task *task,
+static s32 sys_mutex(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct mml_frame_config *cfg = task->config;
+
+	/* before mutex enable, insert begin loop for next round */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		if (cfg->disp_vdo) {
+			struct mml_sys *sys = comp_to_sys(comp);
+			struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+			struct sys_frame_data *sys_frm = sys_frm_data(ccfg);
+
+			sys_insert_begin_loop(comp, task, ccfg, sys, sys_frm, pkt);
+		}
+	}
+
+	return 0;
+}
+
+static void sys_addr_update(struct mml_comp *comp, struct mml_task *task,
 	struct mml_comp_config *ccfg)
 {
 	struct mml_frame_config *cfg = task->config;
@@ -405,29 +962,31 @@ static void sys_racing_addr_update(struct mml_comp *comp, struct mml_task *task,
 	u32 *inst;
 
 	if (cfg->disp_vdo && likely(mml_ir_loop) && likely(mml_racing_ut != 1)) {
-		inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt, sys_frm->racing_tile0_jump);
+		inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt, sys_frm->frame_loop_jump);
 		*inst = (u32)CMDQ_REG_SHIFT_ADDR(cmdq_pkt_get_pa_by_offset(pkt,
-			sys_frm->racing_tile0_offset));
+			sys_frm->frame_loop_offset));
 	}
 
 	if (ccfg->pipe == 0 && cfg->dual && cfg->disp_vdo && likely(mml_ir_loop)) {
 		inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt,
-			sys_frm->racing_pipe_conti_jump);
+			sys_frm->frame_pipe_conti_jump);
 		*inst = (u32)CMDQ_REG_SHIFT_ADDR(cmdq_pkt_get_pa_by_offset(
-			pkt, sys_frm->racing_pipe_conti_offset));
+			pkt, sys_frm->frame_pipe_conti_offset));
 	}
 
 	inst = (u32 *)cmdq_pkt_get_va_by_offset(pkt, sys_frm->racing_frame_offset);
 	*inst = (task->job.jobid << 16) | MML_ROUND_SPR_INIT;
 }
 
-static void sys_racing_loop(struct mml_comp *comp, struct mml_task *task,
+static void sys_loop_racing(struct mml_comp *comp, struct mml_task *task,
 	struct mml_comp_config *ccfg)
 {
 	struct mml_sys *sys = comp_to_sys(comp);
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
 	struct sys_frame_data *sys_frm = sys_frm_data(ccfg);
 	struct cmdq_operand lhs, rhs;
+	struct mml_frame_config *cfg = task->config;
+	u16 event_ir_eof = mml_ir_get_target_event(cfg->mml);
 
 	if (unlikely(mml_racing_ut == 1))
 		return;
@@ -437,18 +996,17 @@ static void sys_racing_loop(struct mml_comp *comp, struct mml_task *task,
 			sys->data->gpr[ccfg->pipe]);
 
 	/* do eoc to avoid task timeout during self-loop */
-	if (likely(!mml_racing_timeout) && likely(!mml_racing_wdone_eoc))
-		cmdq_pkt_eoc(pkt, false);
+	cmdq_pkt_eoc(pkt, true);
 
 	/* wait display frame done before checking next, so disp driver has
 	 * chance to tell mml to entering next task.
 	 */
-	if (task->config->disp_vdo)
-		cmdq_pkt_wfe(task->pkts[0], sys->event_ir_eof);
+	if (cfg->disp_vdo && event_ir_eof)
+		cmdq_pkt_wfe(task->pkts[0], event_ir_eof);
 
 	/* reserve assign inst for jump addr */
 	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
-	sys_frm->racing_tile0_jump = pkt->cmd_buf_size - CMDQ_INST_SIZE;
+	sys_frm->frame_loop_jump = pkt->cmd_buf_size - CMDQ_INST_SIZE;
 
 	/* get the MML_NEXTSPR_NEXT bit first
 	 * pseudo:
@@ -463,7 +1021,7 @@ static void sys_racing_loop(struct mml_comp *comp, struct mml_task *task,
 	/* loop if SPR1 is not MML_NEXTSPR_NEXT
 	 * pseudo:
 	 *	if SPR1 != MML_NEXTSPR_NEXT:
-	 *		jump CONFIG_TILE0
+	 *		jump CONFIG_FRAME_LOOP
 	 */
 	lhs.reg = true;
 	lhs.idx = CMDQ_THR_SPR_IDX1;
@@ -478,7 +1036,7 @@ static void sys_racing_loop(struct mml_comp *comp, struct mml_task *task,
 	}
 }
 
-static void sys_racing_loop_pipe1(struct mml_comp *comp, struct mml_task *task,
+static void sys_loop_pipe1(struct mml_comp *comp, struct mml_task *task,
 	struct mml_comp_config *ccfg)
 {
 	struct mml_sys *sys = comp_to_sys(comp);
@@ -487,12 +1045,11 @@ static void sys_racing_loop_pipe1(struct mml_comp *comp, struct mml_task *task,
 	struct cmdq_operand lhs, rhs;
 
 	/* do eoc to avoid task timeout during self-loop */
-	if (likely(!mml_racing_timeout) && likely(!mml_racing_wdone_eoc))
-		cmdq_pkt_eoc(pkt, false);
+	cmdq_pkt_eoc(pkt, true);
 
 	/* reserve assign inst for jump addr */
 	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
-	sys_frm->racing_tile0_jump = pkt->cmd_buf_size - CMDQ_INST_SIZE;
+	sys_frm->frame_loop_jump = pkt->cmd_buf_size - CMDQ_INST_SIZE;
 
 	/* wait pipe0 check and setup next flag */
 	cmdq_pkt_wfe(pkt, sys->event_racing_pipe1_next);
@@ -500,38 +1057,146 @@ static void sys_racing_loop_pipe1(struct mml_comp *comp, struct mml_task *task,
 	/* loop if NEXTSPR2 is not MML_NEXTSPR_NEXT
 	 * pseudo:
 	 *	if NEXTSPR2 != MML_NEXTSPR_NEXT:
-	 *		jump CONFIG_TILE0
+	 *		jump CONFIG_FRAME_LOOP
 	 */
 	lhs.reg = true;
 	lhs.idx = MML_CMDQ_NEXT_SPR2;
 	rhs.reg = false;
 	rhs.value = MML_NEXTSPR_NEXT;
 	cmdq_pkt_cond_jump_abs(pkt, CMDQ_THR_SPR_IDX0, &lhs, &rhs, CMDQ_NOT_EQUAL);
+}
 
-	sys_racing_addr_update(comp, task, ccfg);
+static void sys_loop_dl(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct sys_frame_data *sys_frm = sys_frm_data(ccfg);
+	struct cmdq_operand lhs, rhs;
+
+	/* do eoc to avoid task timeout during self-loop */
+	cmdq_pkt_eoc(pkt, true);
+
+	/* reserve assign inst for jump addr */
+	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX0, 0);
+	sys_frm->frame_loop_jump = pkt->cmd_buf_size - CMDQ_INST_SIZE;
+
+	/* get the MML_NEXTSPR_NEXT bit first
+	 * pseudo:
+	 *	SPR1 = NEXT_SPR & MML_NEXTSPR_NEXT
+	 */
+	lhs.reg = true;
+	lhs.idx = MML_CMDQ_NEXT_SPR;
+	rhs.reg = false;
+	rhs.value = MML_NEXTSPR_NEXT;
+	cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_AND, CMDQ_THR_SPR_IDX1, &lhs, &rhs);
+
+	/* loop if SPR1 is not MML_NEXTSPR_NEXT
+	 * pseudo:
+	 *	if SPR1 != MML_NEXTSPR_NEXT:
+	 *		jump CONFIG_FRAME_LOOP
+	 */
+	lhs.reg = true;
+	lhs.idx = CMDQ_THR_SPR_IDX1;
+	rhs.reg = false;
+	rhs.value = MML_NEXTSPR_NEXT;
+	cmdq_pkt_cond_jump_abs(pkt, CMDQ_THR_SPR_IDX0, &lhs, &rhs, CMDQ_NOT_EQUAL);
+
+	if (task->config->dual) {
+		/* tell pipe1 to next and let pipe 1 continue */
+		cmdq_pkt_assign_command(pkt, MML_CMDQ_NEXT_SPR2, MML_NEXTSPR_NEXT);
+		cmdq_pkt_set_event(pkt, sys->event_racing_pipe1_next);
+	}
 }
 
 static s32 sys_post(struct mml_comp *comp, struct mml_task *task,
 		    struct mml_comp_config *ccfg)
 {
-	if (task->config->info.mode == MML_MODE_RACING) {
+	struct mml_frame_config *cfg = task->config;
+	struct mml_dev *mml = cfg->mml;
+	struct sys_frame_data *sys_frm = sys_frm_data(ccfg);
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	enum mml_mode mode = task->config->info.mode;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	u8 i;
+	struct mml_pipe_cache *cache = &cfg->cache[ccfg->pipe];
+	struct mml_sys *sys = comp_to_sys(comp);
+
+	for (i = 0; i < sys_frm->reset_cbs_cnt ; i++)
+		cmdq_pkt_write(pkt, NULL, sys_frm->reset_cbs[i], 0, U32_MAX);
+
+	/* later design only need in couple mode */
+	if (comp->id != path->mmlsys->id)
+		return 0;
+
+	if (mode == MML_MODE_RACING) {
 		/* only vdo mode need do self loop */
-		if (task->config->disp_vdo && likely(mml_ir_loop)) {
+		if (cfg->disp_vdo && likely(mml_ir_loop)) {
 			if (ccfg->pipe == 0)
-				sys_racing_loop(comp, task, ccfg);
+				sys_loop_racing(comp, task, ccfg);
 			else
-				sys_racing_loop_pipe1(comp, task, ccfg);
+				sys_loop_pipe1(comp, task, ccfg);
 		}
 
 		/* for pipe0 unlock event so disp could stop racing */
 		if (ccfg->pipe == 0)
 			cmdq_pkt_set_event(task->pkts[0],
-				mml_ir_get_mml_stop_event(task->config->mml));
+				mml_ir_get_mml_stop_event(cfg->mml));
 
 		/* Update cond jump pa for self loop,
 		 * and job id for debug in both mode.
 		 */
-		sys_racing_addr_update(comp, task, ccfg);
+		sys_addr_update(comp, task, ccfg);
+
+		if (cfg->max_size.width && cfg->max_size.height) {
+			dvfs_cache_sz(mml, cache, cfg->max_size.width / sys->data->px_per_tick,
+				cfg->max_size.height, 0, 0);
+			dvfs_cache_log(cache, comp, "sys");
+		}
+	} else if (mode == MML_MODE_DIRECT_LINK) {
+		if (cfg->disp_vdo) {
+			if (ccfg->pipe == 0)
+				sys_loop_dl(comp, task, ccfg);
+			else
+				sys_loop_pipe1(comp, task, ccfg);
+		}
+
+		/* for pipe0 unlock event so disp could stop racing */
+		if (ccfg->pipe == 0)
+			cmdq_pkt_set_event(task->pkts[0],
+				mml_ir_get_mml_stop_event(cfg->mml));
+
+		/* Update cond jump pa for self loop,
+		 * and job id for debug in both mode.
+		 */
+		sys_addr_update(comp, task, ccfg);
+	} else if (mode == MML_MODE_APUDC) {
+		if (ccfg->pipe == 0) {
+			struct mml_sys *sys = comp_to_sys(comp);
+
+			sys_apu_disable(task->pkts[ccfg->pipe],
+				sys->apu_base, task->buf.src.apu_handle);
+		}
+	}
+
+	return 0;
+}
+
+static s32 sys_done(struct mml_comp *comp, struct mml_task *task,
+		    struct mml_comp_config *ccfg)
+{
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + SYS_MISC_REG, 0, GENMASK(21, 12));
+
+	if (task->config->dpc && (mml_dl_dpc & MML_DPC_PKT_VOTE) &&
+	    cfg->info.mode != MML_MODE_DDP_ADDON &&
+	    comp->sysid == path->mmlsys->sysid) {
+#ifndef MML_FPGA
+		mml_dpc_power_release_gce(cfg->info.mode, pkt, task->reuse_dpc);
+#endif
 	}
 
 	return 0;
@@ -540,54 +1205,282 @@ static s32 sys_post(struct mml_comp *comp, struct mml_task *task,
 static s32 sys_repost(struct mml_comp *comp, struct mml_task *task,
 		      struct mml_comp_config *ccfg)
 {
-	if (task->config->info.mode == MML_MODE_RACING)
-		sys_racing_addr_update(comp, task, ccfg);
+	const struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	enum mml_mode mode = task->config->info.mode;
+
+	/* later design only need in couple mode */
+	if (comp->id != path->mmlsys->id)
+		return 0;
+
+	if (mode == MML_MODE_RACING)
+		sys_addr_update(comp, task, ccfg);
+	else if (mode == MML_MODE_DIRECT_LINK) {
+		sys_addr_update(comp, task, ccfg);
+		if (comp->sysid == path->mmlsys->sysid && task->dlo_status.inst_offset)
+			cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->dlo_status);
+		if (comp->sysid == path->mmlsys->sysid && task->ovl_dli_size.inst_offset)
+			cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->ovl_dli_size);
+		if (comp->sysid == path->mmlsys->sysid && task->ovl_dli_status.inst_offset)
+			cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->ovl_dli_status);
+	}
 	return 0;
 }
 
 static const struct mml_comp_config_ops sys_config_ops = {
 	.prepare = sys_config_prepare,
+	.init = sys_init,
 	.frame = sys_config_frame,
 	.tile = sys_config_tile,
+	.mutex = sys_mutex,
 	.post = sys_post,
+	.done = sys_done,
 	.repost = sys_repost,
 };
+
+#include <linux/mm.h>
 
 static void sys_debug_dump(struct mml_comp *comp)
 {
 	void __iomem *base = comp->base;
 	struct mml_sys *sys = comp_to_sys(comp);
+	u32 shadow_ctrl;
 	u32 value;
 	u32 i;
 
-	mml_err("mml component %u dump:", comp->id);
+	/* Enable shadow read working */
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+	shadow_ctrl |= 0x4;
+	writel(shadow_ctrl, base + SYS_SHADOW_CTRL);
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+
+	mml_err("mmlsys comp %u base %#010x shadow %#x dump:",
+		comp->id, (u32)comp->base_pa, shadow_ctrl);
 	for (i = 0; i < sys->dbg_reg_cnt; i++) {
 		value = readl(base + sys->dbg_regs[i].offset);
 		mml_err("%s %#010x", sys->dbg_regs[i].name, value);
 	}
 }
 
+static const struct debug_reg mt6993_vdisp_ao_debug_regs[] = {
+	{"VDISP_AO_GALS_DBG0  ",	0x520},
+	{"VDISP_AO_GALS_DBG1  ",	0x524},
+	{"VDISP_AO_GALS_DBG2  ",	0x528},
+	{"VDISP_AO_GALS_DBG3  ",	0x52c},
+	{"VDISP_AO_GALS_DBG36 ",	0x610},
+	{"VDISP_AO_GALS_DBG37 ",	0x614},
+	{"VDISP_AO_GALS_DBG38 ",	0x618},
+	{"VDISP_AO_GALS_DBG39 ",	0x61c},
+};
+
+static void sys_debug_dump_mt6993(struct mml_comp *comp)
+{
+	void __iomem *base = comp->base;
+	struct mml_sys *sys = comp_to_sys(comp);
+	const u32 vdisp_ao = 0x3ee00000;
+	void *va = (void *)ioremap(vdisp_ao, 4096);
+	u32 shadow_ctrl;
+	u32 value;
+	u32 i;
+
+	/* Enable shadow read working */
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+	shadow_ctrl |= 0x4;
+	writel(shadow_ctrl, base + SYS_SHADOW_CTRL);
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+
+	mml_err("mmlsys comp %u base %#010x shadow %#x dump:",
+		comp->id, (u32)comp->base_pa, shadow_ctrl);
+	for (i = 0; i < sys->dbg_reg_cnt; i++) {
+		value = readl(base + sys->dbg_regs[i].offset);
+		mml_err("%s %#010x", sys->dbg_regs[i].name, value);
+	}
+
+	mml_err("dump vdisp_ao base %#010x", vdisp_ao);
+	for (i = 0; i < ARRAY_SIZE(mt6993_vdisp_ao_debug_regs); i++) {
+		value = readl(va + mt6993_vdisp_ao_debug_regs[i].offset);
+		mml_err("%s %#05x: %#010x",
+			mt6993_vdisp_ao_debug_regs[i].name,
+			mt6993_vdisp_ao_debug_regs[i].offset, value);
+	}
+
+	iounmap((void *)va);
+}
+
+static const struct debug_reg mt6991_ovl_debug_regs[] = {
+	{"OVL_DL_IN_RELAY1_SIZE   ",	0x264},
+	{"OVL_DLI_ASYNC1_STATUS0  ",	0x308},
+	{"OVL_DLI_ASYNC1_STATUS1  ",	0x30c},
+};
+
+static void sys_debug_dump_dl_mt6991(struct mml_comp *comp)
+{
+	const u32 ovl_base = 0x32800000;
+	void *va = (void *)ioremap(ovl_base, 4096);
+	u32 value, i;
+
+	mml_err("dump ovlsys base %#010x", ovl_base);
+	for (i = 0; i < ARRAY_SIZE(mt6991_ovl_debug_regs); i++) {
+		value = readl(va + mt6991_ovl_debug_regs[i].offset);
+		mml_err("%s %#05x: %#010x",
+			mt6991_ovl_debug_regs[i].name, mt6991_ovl_debug_regs[i].offset, value);
+	}
+
+	iounmap((void *)va);
+}
+
+static const struct debug_reg mt6993_ovl_debug_regs[] = {
+	{"OVL_DLI_ASYNC0_SIZE     ",	0xbcc},
+	{"OVL_DLI_ASYNC0_STATUS0  ",	0xb24},
+	{"OVL_DLI_ASYNC0_STATUS1  ",	0xb28},
+};
+
+static void sys_debug_dump_dl_mt6993(struct mml_comp *comp)
+{
+	const u32 ovl_base = 0x32900000;
+	void *va = (void *)ioremap(ovl_base, 4096);
+	u32 value, i;
+
+	mml_err("dump ovlsys base %#010x", ovl_base);
+	for (i = 0; i < ARRAY_SIZE(mt6993_ovl_debug_regs); i++) {
+		value = readl(va + mt6993_ovl_debug_regs[i].offset);
+		mml_err("%s %#05x: %#010x",
+			mt6993_ovl_debug_regs[i].name, mt6993_ovl_debug_regs[i].offset, value);
+	}
+
+	iounmap((void *)va);
+}
+
+static void sys_debug_dump_fast_mml1(struct mml_comp *comp)
+{
+	void __iomem *base = comp->base;
+	u32 shadow_ctrl;
+	u32 value[4];
+
+	/* Enable shadow read working */
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+	shadow_ctrl |= 0x4;
+	writel(shadow_ctrl, base + SYS_SHADOW_CTRL);
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+
+	if (mml_ddp_dump & BIT(1)) {
+		mml_err("mmlsys comp %u base %#010x shadow %#x dump:",
+			comp->id, (u32)comp->base_pa, shadow_ctrl);
+
+		value[0] = readl(base + SYS_CG_CON0);
+		value[1] = readl(base + SYS_CG_CON1);
+		value[2] = readl(base + SYS_CG_CON2);
+		value[3] = readl(base + SYS_CG_CON3);
+		mml_err("CG_CON: %#010x %#010x %#010x %#010x",
+			value[0], value[1], value[2], value[3]);
+
+		value[0] = readl(base + SYS_DL_IN_RELAY2_SIZE);
+		value[1] = readl(base + SYS_DLI_ASYNC2_STATUS1);
+		mml_err("DLI2:   %#010x %#010x", value[0], value[1]);
+
+		value[0] = readl(base + SYS_DL_OUT_RELAY5_SIZE);
+		value[1] = readl(base + SYS_DLO_ASYNC5_STATUS1);
+		mml_err("DLO5:   %#010x %#010x", value[0], value[1]);
+	} else {
+		value[0] = readl(base + SYS_DL_OUT_RELAY5_SIZE);
+		value[1] = readl(base + SYS_DLO_ASYNC5_STATUS1);
+		mml_err("mmlsys comp %u DLO5 %#010x %#010x", comp->id, value[0], value[1]);
+	}
+}
+
+static void sys_debug_dump_fast_mml0(struct mml_comp *comp)
+{
+	void __iomem *base = comp->base;
+	u32 shadow_ctrl;
+	u32 value[8];
+
+	if (!(mml_ddp_dump & BIT(1)))
+		return;
+
+	/* Enable shadow read working */
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+	shadow_ctrl |= 0x4;
+	writel(shadow_ctrl, base + SYS_SHADOW_CTRL);
+	shadow_ctrl = readl(base + SYS_SHADOW_CTRL);
+
+	mml_err("mmlsys comp %u base %#010x shadow %#x dump:",
+		comp->id, (u32)comp->base_pa, shadow_ctrl);
+
+	value[0] = readl(base + SYS_CG_CON0);
+	value[1] = readl(base + SYS_CG_CON1);
+	value[2] = readl(base + SYS_CG_CON2);
+	value[3] = readl(base + SYS_CG_CON3);
+	mml_err("CG_CON: %#010x %#010x %#010x %#010x", value[0], value[1], value[2], value[3]);
+
+	value[0] = readl(base + SYS_DL_OUT_RELAY2_SIZE);
+	value[1] = readl(base + SYS_DLO_ASYNC2_STATUS1);
+	mml_err("DLO2:   %#010x %#010x", value[0], value[1]);
+}
+
 static void sys_reset(struct mml_comp *comp, struct mml_frame_config *cfg, u32 pipe)
 {
 	const struct mml_topology_path *path = cfg->path[pipe];
+	struct mml_sys *sys = comp_to_sys(comp);
 
 	mml_err("[sys]reset bits %#llx for pipe %u", path->reset_bits, pipe);
 	if (path->reset0 != U32_MAX) {
-		writel(path->reset0, comp->base + SYS_SW0_RST_B_REG);
-		writel(U32_MAX, comp->base + SYS_SW0_RST_B_REG);
+		writel(path->reset0, comp->base + sys->data->reg[SYS_SW0_RST_B_REG]);
+		writel(U32_MAX, comp->base + sys->data->reg[SYS_SW0_RST_B_REG]);
 	}
 	if (path->reset1 != U32_MAX) {
-		writel(path->reset1, comp->base + SYS_SW1_RST_B_REG);
-		writel(U32_MAX, comp->base + SYS_SW1_RST_B_REG);
+		writel(path->reset1, comp->base + sys->data->reg[SYS_SW1_RST_B_REG]);
+		writel(U32_MAX, comp->base + sys->data->reg[SYS_SW1_RST_B_REG]);
 	}
 
-	if (cfg->info.mode == MML_MODE_RACING) {
+	if (cfg->info.mode == MML_MODE_RACING ||
+		cfg->info.mode == MML_MODE_DIRECT_LINK ||
+		cfg->info.mode == MML_MODE_APUDC) {
 		struct mml_sys *sys = comp_to_sys(comp);
+		u16 event_ir_eof = mml_ir_get_target_event(cfg->mml);
+		u16 event_disp_done = mml_ir_get_disp_done_event(cfg->mml);
 
 		cmdq_clear_event(path->clt->chan, sys->event_racing_pipe0);
 		cmdq_clear_event(path->clt->chan, sys->event_racing_pipe1);
 		cmdq_clear_event(path->clt->chan, sys->event_racing_pipe1_next);
-		cmdq_clear_event(path->clt->chan, sys->event_ir_eof);
+		if (event_ir_eof)
+			cmdq_clear_event(path->clt->chan, event_ir_eof);
+		if (event_disp_done)
+			cmdq_clear_event(path->clt->chan, event_disp_done);
+	}
+}
+
+static void sys_reset_current(struct mml_comp *comp, struct mml_frame_config *cfg, u32 pipe)
+{
+	const struct mml_topology_path *path = cfg->path[pipe];
+	struct mml_sys *sys = comp_to_sys(comp);
+
+	mml_err("[sys]reset sys %u bits %#llx for pipe %u",
+		sys->data->sysid, path->reset_bits, pipe);
+
+	if (path->reset_sys[sys->data->sysid].reset0 != U32_MAX) {
+		writel(path->reset_sys[sys->data->sysid].reset0,
+			comp->base + sys->data->reg[SYS_SW0_RST_B_REG]);
+		writel(U32_MAX, comp->base + sys->data->reg[SYS_SW0_RST_B_REG]);
+	}
+	if (path->reset_sys[sys->data->sysid].reset1 != U32_MAX) {
+		writel(path->reset_sys[sys->data->sysid].reset1,
+			comp->base + sys->data->reg[SYS_SW1_RST_B_REG]);
+		writel(U32_MAX, comp->base + sys->data->reg[SYS_SW1_RST_B_REG]);
+	}
+
+	if (cfg->info.mode == MML_MODE_RACING ||
+		cfg->info.mode == MML_MODE_DIRECT_LINK ||
+		cfg->info.mode == MML_MODE_APUDC) {
+		u16 event_ir_eof = mml_ir_get_target_event(cfg->mml);
+		u16 event_disp_done = mml_ir_get_disp_done_event(cfg->mml);
+
+		cmdq_clear_event(path->clt->chan, sys->event_racing_pipe0);
+		cmdq_clear_event(path->clt->chan, sys->event_racing_pipe1);
+		cmdq_clear_event(path->clt->chan, sys->event_racing_pipe1_next);
+		if (event_ir_eof)
+			cmdq_clear_event(path->clt->chan, event_ir_eof);
+		if (event_disp_done)
+			cmdq_clear_event(path->clt->chan, event_disp_done);
 	}
 }
 
@@ -596,6 +1489,361 @@ static const struct mml_comp_debug_ops sys_debug_ops = {
 	.reset = &sys_reset,
 };
 
+static const struct mml_comp_debug_ops sys_debug_ops_mt6991 = {
+	.dump = &sys_debug_dump,
+	.dump_fast = &sys_debug_dump_fast_mml1,
+	.reset = &sys_reset_current,
+	.dump_dl = &sys_debug_dump_dl_mt6991,
+};
+
+static const struct mml_comp_debug_ops sys_debug_ops_mt6991_mml0 = {
+	.dump = &sys_debug_dump,
+	.dump_fast = &sys_debug_dump_fast_mml0,
+	.reset = &sys_reset_current,
+};
+
+static const struct mml_comp_debug_ops sys_debug_ops_mt6993 = {
+	.dump = &sys_debug_dump_mt6993,
+	.dump_fast = &sys_debug_dump_fast_mml1,
+	.reset = &sys_reset_current,
+	.dump_dl = &sys_debug_dump_dl_mt6993,
+};
+
+s32 mml_sys_pw_enable(struct mml_comp *comp, const s8 mode, bool pw_by_mminfra)
+{
+	int ret;
+	struct mml_sys *sys = comp_to_sys(comp);
+
+	ret = mml_comp_pw_enable(comp, mode, sys->pwr_control_by_mminfra);
+
+	if (mml_iscouple(mode)) {
+		if (++sys->dpc_auto_cnt == 1)
+			mml_dpc_mtcmos_auto(comp->sysid, true, mode);
+		if (sys->dpc_auto_cnt <= 0)
+			mml_err("enable sys comp %u auto cnt %d", comp->id, sys->dpc_auto_cnt);
+	}
+
+	return ret;
+}
+
+s32 mml_sys_pw_disable(struct mml_comp *comp, const s8 mode, bool pw_by_mminfra)
+{
+	int ret;
+	struct mml_sys *sys = comp_to_sys(comp);
+
+	if (mml_iscouple(mode)) {
+		if (--sys->dpc_auto_cnt == 0)
+			mml_dpc_mtcmos_auto(comp->sysid, false, mode);
+		if (sys->dpc_auto_cnt < 0)
+			mml_err("disable sys comp %u auto cnt %d", comp->id, sys->dpc_auto_cnt);
+	}
+
+	ret = mml_comp_pw_disable(comp, mode, sys->pwr_control_by_mminfra);
+
+	return ret;
+}
+
+s32 mml_sys_pw_enable_mt6993(struct mml_comp *comp, const s8 mode, bool pw_by_mminfra)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	int ret;
+
+	/* enable all sys power (larbs) once */
+	ret = mml_drv_sys_pw_enable(sys->mml, mode, sys->pwr_control_by_mminfra,
+		mml_comp_pw_enable);
+
+	if (mml_iscouple(mode)) {
+		if (++sys->dpc_auto_cnt == 1)
+			mml_dpc_mtcmos_auto(comp->sysid, true, mode);
+		if (sys->dpc_auto_cnt <= 0)
+			mml_err("enable sys comp %u auto cnt %d", comp->id, sys->dpc_auto_cnt);
+	}
+
+	return ret;
+}
+
+s32 mml_sys_pw_disable_mt6993(struct mml_comp *comp, const s8 mode, bool pw_by_mminfra)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	int ret;
+
+	if (mml_iscouple(mode)) {
+		if (--sys->dpc_auto_cnt == 0)
+			mml_dpc_mtcmos_auto(comp->sysid, false, mode);
+		if (sys->dpc_auto_cnt < 0)
+			mml_err("disable sys comp %u auto cnt %d", comp->id, sys->dpc_auto_cnt);
+	}
+
+	ret = mml_drv_sys_pw_disable(sys->mml, mode, sys->pwr_control_by_mminfra,
+		mml_comp_pw_disable);
+
+	return ret;
+}
+
+s32 mml_mminfra_pw_enable(struct mml_comp *comp)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	int ret = 0;
+
+	if (!sys->data->pw_mminfra)
+		return ret;
+
+	comp->mminfra_pw_cnt++;
+	mml_mmp(mminfra_enable, MMPROFILE_FLAG_PULSE, comp->id, comp->mminfra_pw_cnt);
+	if (comp->mminfra_pw_cnt > 1)
+		return 0;
+	if (comp->mminfra_pw_cnt <= 0) {
+		mml_err("%s comp %u %s cnt %d",
+			__func__, comp->id, comp->name, comp->mminfra_pw_cnt);
+		return -EINVAL;
+	}
+
+	if (!sys->dev) {
+		mml_err("%s no mminfra pw for comp %u", __func__, comp->id);
+		return 0;
+	}
+
+	/* Note: Do manually pw_enable and disable during mml/disp mtcmos on or off,
+	 * cause mminfra must power on before other mtcmos, and must off after it.
+	 */
+	mml_msg_dpc("%s mminfra pm_runtime_resume_and_get", __func__);
+	mml_mmp(pw_get, MMPROFILE_FLAG_PULSE, 0, 0);
+	if (sys->pwr_control_by_mminfra) {
+		mml_msg("%s enable by mminfra_on_off", __func__);
+		ret = mtk_mminfra_on_off(true, sys->mminfra_pwr_idx, sys->mminfra_pwr_type);
+		if (ret)
+			mml_err("%s enable mtk_mminfra_on_off fail ret:%d", __func__, ret);
+	} else {
+		ret = pm_runtime_resume_and_get(sys->dev);
+		if (ret)
+			mml_err("%s enable pw-domain fail ret:%d", __func__, ret);
+	}
+
+	return ret;
+}
+
+s32 mml_mminfra_pw_disable(struct mml_comp *comp)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	int ret = 0;
+
+	if (!sys->data->pw_mminfra)
+		return ret;
+
+	comp->mminfra_pw_cnt--;
+	mml_mmp(mminfra_disable, MMPROFILE_FLAG_PULSE, comp->id, comp->mminfra_pw_cnt);
+	if (comp->mminfra_pw_cnt > 0)
+		return 0;
+	if (comp->mminfra_pw_cnt < 0) {
+		mml_err("%s comp %u %s cnt %d",
+			__func__, comp->id, comp->name, comp->mminfra_pw_cnt);
+		return -EINVAL;
+	}
+
+	if (!sys->dev) {
+		mml_err("%s no mminfra pw for comp %u", __func__, comp->id);
+		return 0;
+	}
+
+	mml_msg_dpc("%s mminfra pm_runtime_put_sync", __func__);
+	mml_mmp(pw_put, MMPROFILE_FLAG_PULSE, 0, 0);
+	if (sys->pwr_control_by_mminfra) {
+		mml_msg("%s disable by mminfra_on_off", __func__);
+		ret = mtk_mminfra_on_off(false, sys->mminfra_pwr_idx, sys->mminfra_pwr_type);
+		if (ret)
+			mml_err("%s disable mtk_mminfra_on_off fail ret:%d", __func__, ret);
+	} else {
+		pm_runtime_put_sync(sys->dev);
+	}
+
+	return 0;
+}
+
+static s32 mml_comp_clk_aid_enable(struct mml_comp *comp)
+{
+#ifndef MML_FPGA
+	struct mml_sys *sys = comp_to_sys(comp);
+	s32 ret = mml_comp_clk_enable(comp);
+
+	if (ret < 0)
+		return ret;
+
+	if (comp->clk_cnt == 1) {
+		if (sys->data->set_mml_uid)
+			mml_set_uid(&sys->mml_scmi);
+
+		cmdq_util_set_mml_aid_selmode();
+	}
+#endif
+	return 0;
+}
+
+static s32 mml_sys_comp_clk_enable(struct mml_comp *comp)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	bool clkon = comp->clk_cnt == 0;
+	int ret;
+
+	/* original clk enable */
+	ret = mml_comp_clk_aid_enable(comp);
+	if (ret < 0)
+		return ret;
+
+	if (clkon) {
+		ret = clk_prepare_enable(sys->clk_sys_26m);
+		if (ret)
+			mml_err("%s clk_sys_26m fail %d", __func__, ret);
+	}
+
+	mml_mmp(clk_enable, MMPROFILE_FLAG_PULSE, comp->id, 0);
+
+	return 0;
+}
+
+static s32 mml_sys_comp_clk_disable(struct mml_comp *comp,
+				    bool dpc)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	bool clkoff = comp->clk_cnt == 1;
+	u32 i;
+
+	comp->clk_cnt--;
+	if (comp->clk_cnt > 0)
+		return 0;
+	if (comp->clk_cnt < 0) {
+		mml_err("%s comp %u %s cnt %d",
+			__func__, comp->id, comp->name, comp->clk_cnt);
+		return -EINVAL;
+	}
+
+	if (sys->data->irq) {
+		/* clear sys irq en to make sure mml hw does not burst after clock off */
+		writel(0, comp->base + SYS_MDP_IRQ);
+	}
+
+	if (clkoff)
+		clk_disable_unprepare(sys->clk_sys_26m);
+
+	mml_mmp(clk_disable, MMPROFILE_FLAG_START, comp->id, 0);
+	for (i = 0; i < ARRAY_SIZE(comp->clks); i++) {
+		if (IS_ERR_OR_NULL(comp->clks[i]))
+			break;
+		clk_disable_unprepare(comp->clks[i]);
+	}
+	mml_mmp(clk_disable, MMPROFILE_FLAG_END, comp->id, 0);
+
+	return 0;
+}
+
+static s32 mml_sys_comp_clk_disable_poll(struct mml_comp *comp, bool dpc)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+	u32 value = 0, i;
+	int ret;
+
+	comp->clk_cnt--;
+	if (comp->clk_cnt > 0)
+		return 0;
+	if (comp->clk_cnt < 0) {
+		mml_err("%s comp %u %s cnt %d",
+			__func__, comp->id, comp->name, comp->clk_cnt);
+		return -EINVAL;
+	}
+
+	if (sys->data->irq) {
+		/* clear sys irq en to make sure mml hw does not burst after clock off */
+		writel(0, comp->base + SYS_MDP_IRQ);
+	}
+
+	mml_mmp(clk_disable, MMPROFILE_FLAG_START, comp->id, 0);
+	for (i = 0; i < ARRAY_SIZE(comp->clks); i++) {
+		if (IS_ERR_OR_NULL(comp->clks[i]))
+			break;
+		clk_disable_unprepare(comp->clks[i]);
+	}
+
+	ret = readl_poll_timeout_atomic(comp->base + sys->data->reg[SYS_REG_CG_CON0],
+		value, value == ~SYS_MT6993_CGCON0_SMI, 1, 500);
+	if (ret < 0)
+		mml_err("%s comp %u %s poll fail", __func__, comp->id, comp->name);
+
+	mml_mmp(clk_disable, MMPROFILE_FLAG_END, comp->id, 0);
+
+	return 0;
+}
+
+static void mml_sys_taskdone(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct mml_frame_config *cfg = task->config;
+
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK && task->dlo_status.inst_offset &&
+		comp->sysid == cfg->path[ccfg->pipe]->mmlsys->sysid) {
+		u32 status1 = cmdq_pkt_backup_get(pkt, &task->dlo_status);
+		u32 ovldli_sz = cmdq_pkt_backup_get(pkt, &task->ovl_dli_size);
+		u32 ovldli_status = cmdq_pkt_backup_get(pkt, &task->ovl_dli_status);
+
+		if ((status1 & 0x1fff0000) != (task->dlo_size & 0x1fff0000))
+			mml_err("task job %u dlo size %#010x status %#010x not match",
+				task->job.jobid, task->dlo_size, status1);
+		else if (mml_dlo_dbg & BIT(2))
+			mml_log("task job %u dlo size %#010x status %#010x ovl dli %#010x %#010x",
+				task->job.jobid, task->dlo_size, status1,
+				ovldli_sz, ovldli_status);
+		else if (mml_dlo_dbg & BIT(1))
+			mml_msg("task job %u dlo size %#010x status %#010x ovl dli %#010x %#010x",
+				task->job.jobid, task->dlo_size, status1,
+				ovldli_sz, ovldli_status);
+
+		mml_mmp(dlo, MMPROFILE_FLAG_PULSE, task->dlo_size, status1);
+	}
+
+	if (mml_dbgtp_dump && cfg->dbgtp) {
+		mml_dbgtp_config_dump(comp->sysid, comp->base);
+		call_dbg_op(comp, dump);
+	}
+}
+
+static const struct mml_comp_hw_ops sys_hw_ops = {
+	.pw_enable = mml_comp_pw_enable,
+	.pw_disable = mml_comp_pw_disable,
+	.clk_enable = &mml_sys_comp_clk_enable,
+	.clk_disable = &mml_sys_comp_clk_disable,
+};
+
+/* scmi(sspm) config aid/uid support */
+static const struct mml_comp_hw_ops sys_hw_ops_mminfra = {
+	.pw_enable = mml_sys_pw_enable,
+	.pw_disable = mml_sys_pw_disable,
+	.mminfra_pw_enable = mml_mminfra_pw_enable,
+	.mminfra_pw_disable = mml_mminfra_pw_disable,
+	.clk_enable = &mml_sys_comp_clk_enable,
+	.clk_disable = &mml_sys_comp_clk_disable,
+	.task_done = &mml_sys_taskdone,
+};
+
+static const struct mml_comp_hw_ops sys_auto_hw_ops_mminfra = {
+	.clk_enable = &mml_auto_clk_enable,
+	.clk_disable = &mml_auto_clk_disable,
+	.task_done = &mml_sys_taskdone,
+};
+
+static const struct mml_comp_hw_ops sys_hw_ops_mminfra_mt6993 = {
+	.pw_enable = mml_sys_pw_enable_mt6993,
+	.pw_disable = mml_sys_pw_disable_mt6993,
+	.mminfra_pw_enable = mml_mminfra_pw_enable,
+	.mminfra_pw_disable = mml_mminfra_pw_disable,
+	.clk_enable = &mml_sys_comp_clk_enable,
+	.clk_disable = &mml_sys_comp_clk_disable_poll,
+	.task_done = &mml_sys_taskdone,
+};
+
+#ifdef MML_FPGA
+static const struct mml_comp_hw_ops sys_hw_ops_fpga = {
+};
+#endif
+
 static int sys_comp_init(struct device *dev, struct mml_sys *sys,
 			 struct mml_comp *comp)
 {
@@ -603,8 +1851,35 @@ static int sys_comp_init(struct device *dev, struct mml_sys *sys,
 	int cnt, i;
 	struct property *prop;
 	const char *name;
-	const __be32 *p;
-	u32 value, comp_id;
+	u32 value, comp_id, selbit, selmask;
+	s32 ret;
+	int get_pd_cnt = 0;
+
+	/* This larb_dev represent mmlsys it self for MMINFRA power domain on/off.
+	 * The mml-core will manually do pw_enable/pw_disable by this dev,
+	 * to power on/off mminfra mtcmos.
+	 */
+	if (sys->data->pw_mminfra) {
+		sys->dev = dev;
+		get_pd_cnt = of_count_phandle_with_args(dev->of_node,
+						"power-domains",
+						"#power-domain-cells");
+		mml_log("%s get %d power-domains", __func__, get_pd_cnt);
+		if (get_pd_cnt == -ENOENT || get_pd_cnt == 0) {
+			sys->pwr_control_by_mminfra = true;
+			of_property_read_u32(dev->of_node,
+				"mminfra-pwr-idx", &sys->mminfra_pwr_idx);
+			of_property_read_u32(dev->of_node,
+				"mminfra-pwr-type", &sys->mminfra_pwr_type);
+			mml_log("%s controlled by mminfra", __func__);
+		}
+		else {
+			pm_runtime_enable(dev);
+		}
+	}
+	ret = mml_comp_init_larb(comp, dev);
+	if (ret)
+		mml_err("%s init larb fail %d", __func__, ret);
 
 	/* Initialize mux-pins */
 	cnt = of_property_count_elems_of_size(node, "mux-pins",
@@ -626,7 +1901,8 @@ static int sys_comp_init(struct device *dev, struct mml_sys *sys,
 				mux->from, mux->to);
 			continue;
 		}
-		if (mux->type == MML_MUX_SELIN)
+		if (mux->type == MML_MUX_SELIN ||
+			mux->type == MML_MUX_CB_SELIN)
 			sys->adjacency[mux->to][mux->from] = i;
 		else
 			sys->adjacency[mux->from][mux->to] = i;
@@ -634,7 +1910,7 @@ static int sys_comp_init(struct device *dev, struct mml_sys *sys,
 
 	/* Initialize dbg-regs */
 	i = 0;
-	of_property_for_each_u32(node, "dbg-reg-offsets", prop, p, value) {
+	of_property_for_each_u32(node, "dbg-reg-offsets", value) {
 		if (i > MML_MAX_SYS_DBG_REGS) {
 			dev_err(dev, "no dbg-reg-offsets or out of size in component %s: %d\n",
 				node->full_name, i);
@@ -656,22 +1932,98 @@ static int sys_comp_init(struct device *dev, struct mml_sys *sys,
 		i++;
 	}
 
-	cnt = of_property_count_u32_elems(node, "aid-sel");
-	for (i = 0; i + 1 < cnt; i += 2) {
-		of_property_read_u32_index(node, "aid-sel", i, &comp_id);
-		of_property_read_u32_index(node, "aid-sel", i + 1, &value);
-		if (comp_id >= MML_MAX_COMPONENTS) {
-			dev_err(dev, "component id %u is larger than max:%d\n",
-				comp_id, MML_MAX_COMPONENTS);
+	if (sys->data->gce_event) {
+		of_property_read_u16(dev->of_node, "gce-event-sel-offset",
+			&sys->gce_event_sel_offset);
+		of_property_read_u16(dev->of_node, "gce-merged-event",
+			&sys->gce_merged_event);
+		if (!sys->gce_event_sel_offset || !sys->gce_merged_event) {
+			mml_err("%s no event sel offset %u or event %u",
+				__func__, sys->gce_event_sel_offset, sys->gce_merged_event);
 			return -EINVAL;
 		}
-		sys->aid_sel[comp_id] = (u8)value;
+
+		cnt = of_property_count_elems_of_size(node, "gce-event-sels", sizeof(u16));
+		if (cnt < 0 || cnt > MML_MAX_GCE_EVENT_SEL) {
+			mml_err("%s no gce event sels or out of count %u", __func__, cnt);
+			return -EINVAL;
+		}
+		sys->gce_event_cnt = (u16)cnt / 2;
+
+		of_property_read_u16_array(node, "gce-event-sels",
+			(u16 *)sys->gce_event_sels, cnt);
+		for (i = 0; i < sys->gce_event_cnt; i++)
+			mml_msg("event reg %#05x comp %u sel %u",
+				sys->gce_event_sel_offset + i * 4,
+				sys->gce_event_sels[i].comp_id,
+				sys->gce_event_sels[i].sel);
+	}
+
+	if (sys->data->aidsel_mode == MML_AIDSEL_ENGINEBITS) {
+		cnt = of_property_count_u32_elems(node, "aid-sel-engine");
+		if (cnt / 4 > MML_MAX_AID_COMPS) {
+			mml_err("count of aid-sel-engine %u more max aid comps",
+				cnt);
+			cnt = MML_MAX_AID_COMPS * 4;
+		}
+		for (i = 0; i + 3 < cnt; i += 4) {
+			of_property_read_u32_index(node, "aid-sel-engine", i, &comp_id);
+			of_property_read_u32_index(node, "aid-sel-engine", i + 1, &value);
+			of_property_read_u32_index(node, "aid-sel-engine", i + 2, &selbit);
+			of_property_read_u32_index(node, "aid-sel-engine", i + 3, &selmask);
+			if (comp_id >= MML_MAX_COMPONENTS) {
+				dev_err(dev, "component id %u is larger than max:%d\n",
+					comp_id, MML_MAX_COMPONENTS);
+				return -EINVAL;
+			}
+			sys->aid_sel[comp_id] = (u8)i / 4;
+			sys->aid_sel_regs[i / 4] = (u16)value;
+			sys->aid_sel_reg_bit[i / 4] = selbit;
+			sys->aid_sel_reg_mask[i / 4] = selmask;
+		}
+	} else if (sys->data->aidsel_mode == MML_AIDSEL_ENGINE) {
+		cnt = of_property_count_u32_elems(node, "aid-sel-engine");
+		if (cnt / 2 > MML_MAX_AID_COMPS) {
+			mml_err("count of aid-sel-engine %u more max aid comps",
+				cnt);
+			cnt = MML_MAX_AID_COMPS * 2;
+		}
+		for (i = 0; i + 1 < cnt; i += 2) {
+			of_property_read_u32_index(node, "aid-sel-engine", i, &comp_id);
+			of_property_read_u32_index(node, "aid-sel-engine", i + 1, &value);
+			if (comp_id >= MML_MAX_COMPONENTS) {
+				dev_err(dev, "component id %u is larger than max:%d\n",
+					comp_id, MML_MAX_COMPONENTS);
+				return -EINVAL;
+			}
+			sys->aid_sel[comp_id] = (u8)i / 2;
+			sys->aid_sel_regs[i / 2] = (u16)value;
+		}
+	} else {
+		cnt = of_property_count_u32_elems(node, "aid-sel");
+		for (i = 0; i + 1 < cnt; i += 2) {
+			of_property_read_u32_index(node, "aid-sel", i, &comp_id);
+			of_property_read_u32_index(node, "aid-sel", i + 1, &value);
+			if (comp_id >= MML_MAX_COMPONENTS) {
+				dev_err(dev, "component id %u is larger than max:%d\n",
+					comp_id, MML_MAX_COMPONENTS);
+				return -EINVAL;
+			}
+			sys->aid_sel[comp_id] = (u8)value;
+		}
 	}
 
 	of_property_read_u16(dev->of_node, "ready-sel", &sys->inline_ready_sel);
 
 	comp->config_ops = &sys_config_ops;
-	comp->debug_ops = &sys_debug_ops;
+	comp->debug_ops = sys->data->debug_ops;
+
+
+#ifndef MML_FPGA
+	comp->hw_ops = sys->data->hw_ops;
+#else
+	comp->hw_ops = &sys_hw_ops_fpga;
+#endif
 	return 0;
 }
 
@@ -683,26 +2035,17 @@ static void sys_config_done_cb(struct mml_task *task, void *cb_param)
 	mml_msg("%s mml task:%p", __func__, cfg->task);
 }
 
-static struct mml_dle_ctx *sys_get_dle_ctx(struct mml_sys *sys)
+static struct mml_dle_ctx *sys_get_dle_ctx(struct mml_sys *sys,
+					   struct mml_dle_param *dl)
 {
-	struct mml_dle_param dl;
-
-	if (!sys->dle_ctx) {
-		dl.dual = false;
-		dl.config_cb = sys_config_done_cb;
-		sys->dle_ctx = mml_dle_get_context(sys->master, &dl);
+	if (dl && (IS_ERR_OR_NULL(sys->dle_ctx) ||
+	    memcmp(&sys->dle_param, dl, sizeof(*dl)))) {
+		mml_dle_put_context(sys->dle_ctx);
+		sys->dle_ctx = mml_dle_get_context(sys->master, dl);
+		sys->dle_param = *dl;
 	}
 	return sys->dle_ctx;
 }
-
-#define has_cfg_op(_comp, op) \
-	(_comp->config_ops && _comp->config_ops->op)
-#define call_cfg_op(_comp, op, ...) \
-	(has_cfg_op(_comp, op) ? \
-		_comp->config_ops->op(_comp, ##__VA_ARGS__) : 0)
-
-#define call_hw_op(_comp, op, ...) \
-	(_comp->hw_ops->op ? _comp->hw_ops->op(_comp, ##__VA_ARGS__) : 0)
 
 static void ddp_command_make(struct mml_task *task, u32 pipe,
 			     struct cmdq_pkt *pkt)
@@ -712,6 +2055,7 @@ static void ddp_command_make(struct mml_task *task, u32 pipe,
 	struct mml_comp *comp;
 	u32 i;
 
+	/* borrow task pkt pointer */
 	task->pkts[pipe] = pkt;
 
 	/* call all component init and frame op, include mmlsys and mutex */
@@ -727,6 +2071,92 @@ static void ddp_command_make(struct mml_task *task, u32 pipe,
 		comp = path->nodes[i].comp;
 		call_cfg_op(comp, tile, task, &ccfg[i], 0);
 	}
+
+	for (i = 0; i < path->node_cnt; i++) {
+		comp = path->nodes[i].comp;
+		call_cfg_op(comp, post, task, &ccfg[i]);
+	}
+
+	/* return task pkt pointer */
+	task->pkts[pipe] = NULL;
+}
+
+static void sys_ddp_disable_locked(const struct mml_topology_path *path,
+				   u32 pipe,
+				   struct mml_task *task)
+{
+	struct mml_comp *comp;
+	u32 i;
+
+	if (path->mmlsys)
+		call_hw_op(path->mmlsys, mminfra_pw_enable);
+
+	mml_trace_ex_begin("%s_%s_%u", __func__, "clk", pipe);
+	for (i = 0; i < path->node_cnt; i++) {
+		if (i == path->mmlsys_idx || i == path->mutex_idx)
+			continue;
+		comp = path->nodes[i].comp;
+		call_hw_op(comp, clk_disable, task->config->dpc);
+	}
+
+	if (path->mutex)
+		call_hw_op(path->mutex, clk_disable, task->config->dpc);
+	if (path->mmlsys)
+		call_hw_op(path->mmlsys, clk_disable, task->config->dpc);
+
+	if (task->config->dpc) {
+		/* set dpc total hrt/srt bw to 0 */
+		mml_msg_dpc("%s dpc total_bw total_peak to 0", __func__);
+
+		if (path->mmlsys2) {
+			mml_dpc_srt_bw_set(path->mmlsys2->sysid, 0, false);
+			mml_dpc_hrt_bw_set(path->mmlsys2->sysid, 0, false);
+		}
+		mml_dpc_srt_bw_set(path->mmlsys->sysid, 0, false);
+		mml_dpc_hrt_bw_set(path->mmlsys->sysid, 0, false);
+	}
+
+	mml_trace_ex_end();
+
+	mml_trace_ex_begin("%s_%s_%u", __func__, "pw", pipe);
+
+	if (path->mmlsys) {
+		call_hw_op(path->mmlsys, pw_disable, task->config->info.mode, false);
+		call_hw_op(path->mmlsys, mminfra_pw_disable);
+	}
+	mml_trace_ex_end();
+}
+
+static void sys_ddp_disable(struct mml_sys *sys, struct mml_task *task, u32 pipe)
+{
+	const struct mml_topology_path *path = task->config->path[pipe];
+
+	mml_clock_lock(task->config->mml);
+
+	/* path disconnected */
+	if (!sys->ddp_path[pipe])
+		goto disabled;
+	/* check task path */
+	if (path != sys->ddp_path[pipe])
+		mml_log("[warn]%s task path found %p was not path connected %p",
+			__func__, path, sys->ddp_path[pipe]);
+
+	if (task->pipe[pipe].en.clk) {
+		/* disable and pop ddp paths */
+		sys_ddp_disable_locked(sys->ddp_path[pipe], pipe, task);
+		if (sys->pre_ddp_path[pipe] &&
+		    sys->pre_ddp_path[pipe] != sys->ddp_path[pipe])
+			sys_ddp_disable_locked(sys->pre_ddp_path[pipe],
+				pipe, task);
+		task->pipe[pipe].en.clk = false;
+	}
+	sys->ddp_path[pipe] = NULL;
+	sys->pre_ddp_path[pipe] = NULL;
+
+disabled:
+	mml_clock_unlock(task->config->mml);
+
+	mml_msg("%s task %p pipe %u", __func__, task, pipe);
 }
 
 static void sys_ddp_enable(struct mml_sys *sys, struct mml_task *task, u32 pipe)
@@ -739,15 +2169,17 @@ static void sys_ddp_enable(struct mml_sys *sys, struct mml_task *task, u32 pipe)
 
 	mml_clock_lock(task->config->mml);
 
-	if (sys->ddp_connected[pipe])
+	/* path connected */
+	if (path == sys->ddp_path[pipe])
 		goto enabled;
-	sys->ddp_connected[pipe] = true;
 
 	mml_trace_ex_begin("%s_%s_%u", __func__, "pw", pipe);
-	for (i = 0; i < path->node_cnt; i++) {
-		comp = path->nodes[i].comp;
-		call_hw_op(comp, pw_enable);
+
+	if (path->mmlsys) {
+		call_hw_op(path->mmlsys, mminfra_pw_enable);
+		call_hw_op(path->mmlsys, pw_enable, task->config->info.mode, false);
 	}
+
 	mml_trace_ex_end();
 
 	mml_trace_ex_begin("%s_%s_%u", __func__, "clk", pipe);
@@ -764,49 +2196,25 @@ static void sys_ddp_enable(struct mml_sys *sys, struct mml_task *task, u32 pipe)
 	}
 	mml_trace_ex_end();
 
+	if (path->mmlsys)
+		call_hw_op(path->mmlsys, mminfra_pw_disable);
+
+#ifndef MML_FPGA
 	cmdq_util_prebuilt_init(CMDQ_PREBUILT_MML);
+#endif
 
 enabled:
+	/* disable pre_ddp_path if path diff */
+	if (sys->pre_ddp_path[pipe] &&
+	    sys->pre_ddp_path[pipe] != sys->ddp_path[pipe])
+		sys_ddp_disable_locked(sys->pre_ddp_path[pipe], pipe, task);
+
+	/* pop previous path and push paths */
+	sys->pre_ddp_path[pipe] = sys->ddp_path[pipe];
+	sys->ddp_path[pipe] = path;
+
+	task->pipe[pipe].en.clk = true;
 	mml_clock_unlock(task->config->mml);
-}
-
-static void sys_ddp_disable(struct mml_sys *sys, struct mml_task *task, u32 pipe)
-{
-	const struct mml_topology_path *path = task->config->path[pipe];
-	struct mml_comp *comp;
-	u32 i;
-
-	mml_clock_lock(task->config->mml);
-
-	if (!sys->ddp_connected[pipe])
-		goto disabled;
-	sys->ddp_connected[pipe] = false;
-
-	mml_trace_ex_begin("%s_%s_%u", __func__, "clk", pipe);
-	for (i = 0; i < path->node_cnt; i++) {
-		if (i == path->mmlsys_idx || i == path->mutex_idx)
-			continue;
-		comp = path->nodes[i].comp;
-		call_hw_op(comp, clk_disable);
-	}
-
-	if (path->mutex)
-		call_hw_op(path->mutex, clk_disable);
-	if (path->mmlsys)
-		call_hw_op(path->mmlsys, clk_disable);
-	mml_trace_ex_end();
-
-	mml_trace_ex_begin("%s_%s_%u", __func__, "pw", pipe);
-	for (i = 0; i < path->node_cnt; i++) {
-		comp = path->nodes[i].comp;
-		call_hw_op(comp, pw_disable);
-	}
-	mml_trace_ex_end();
-
-disabled:
-	mml_clock_unlock(task->config->mml);
-
-	mml_msg("%s task %p pipe %u", __func__, task, pipe);
 }
 
 static const struct mml_submit bypass_submit = {
@@ -814,14 +2222,14 @@ static const struct mml_submit bypass_submit = {
 		.src = {
 			.width = U16_MAX,
 			.height = U16_MAX,
-			.format = MML_FMT_YUV4441010102,
+			.format = MML_FMT_UYV1010102,
 			.profile = MML_YCBCR_PROFILE_BT709,
 		},
 		.dest[0] = {
 			.data = {
 				.width = U16_MAX,
 				.height = U16_MAX,
-				.format = MML_FMT_YUV4441010102,
+				.format = MML_FMT_UYV1010102,
 				.profile = MML_YCBCR_PROFILE_BT709,
 			},
 			.crop.r = {
@@ -843,80 +2251,167 @@ static const struct mml_submit bypass_submit = {
 	},
 };
 
+static void sys_mml_calc_cfg(struct mtk_ddp_comp *ddp_comp,
+			     union mtk_addon_config *addon_config,
+			     struct cmdq_pkt *pkt)
+{
+	struct mml_sys *sys = ddp_comp_to_sys(ddp_comp);
+	struct mtk_addon_mml_config *cfg = &addon_config->addon_mml_config;
+	struct mml_submit *submit = &cfg->submit;
+	struct mml_dle_ctx *ctx;
+	struct mml_dle_param dl;
+	struct mml_frame_tile **frame_tile;
+	struct mml_frame_config *frame_cfg;
+	s32 i, pipe_cnt = cfg->dual ? 2 : 1;
+	s32 ret;
+	u32 src_offset, sz = 0;
+	char frame[64];
+
+	if (submit->info.mode == MML_MODE_DIRECT_LINK) {
+		mml_log("%s module:%d no mml calc for direct link",
+			__func__, cfg->config_type.module);
+		return;
+	}
+
+	mml_msg("%s mml mode %d module:%d",
+		__func__, submit->info.mode, cfg->config_type.module);
+
+	mml_mmp(addon_mml_calc_cfg, MMPROFILE_FLAG_PULSE,
+		submit->info.mode, cfg->config_type.module);
+
+	if (!submit->info.src.width) {
+		/* set test submit */
+		*submit = bypass_submit;
+	}
+
+	dl.dual = cfg->dual;
+	dl.config_cb = sys_config_done_cb;
+	ctx = sys_get_dle_ctx(sys, &dl);
+	if (IS_ERR(ctx)) {
+		mml_err("%s fail to get mml ctx", __func__);
+		return;
+	}
+
+	for (i = 0; i < pipe_cnt; i++) {
+		submit->dl_out[i].left = cfg->mml_dst_roi[i].x;
+		submit->dl_out[i].top = cfg->mml_dst_roi[i].y;
+		submit->dl_out[i].width = cfg->mml_dst_roi[i].width;
+		submit->dl_out[i].height = cfg->mml_dst_roi[i].height;
+	}
+
+	mml_mmp(addon_dle_config, MMPROFILE_FLAG_START, 0, 0);
+	ret = mml_dle_config(ctx, submit, cfg);
+	mml_mmp(addon_dle_config, MMPROFILE_FLAG_END, 0, 0);
+	if (ret) {
+		mml_err("%s config fail", __func__);
+		return;
+	}
+
+	/* wait submit_done */
+	if (unlikely(pipe_cnt <= 0)) {
+		mml_err("%s pipe_cnt <=0 %d", __func__, pipe_cnt);
+		return;
+	}
+	if (!cfg->task || !cfg->task->config->frame_tile[pipe_cnt - 1]) {
+		mml_err("%s no tiles for task %p pipe_cnt %d", __func__,
+			cfg->task, pipe_cnt);
+		/* avoid disp exception */
+		for (i = 0; i < pipe_cnt; i++)
+			cfg->mml_src_roi[i] = cfg->mml_dst_roi[i];
+		return;
+	}
+
+	frame_cfg = cfg->task->config;
+	frame_tile = cfg->task->config->frame_tile;
+	src_offset = submit->info.dest[0].crop.r.left;
+	for (i = 0; i < pipe_cnt; i++) {
+		cfg->mml_src_roi[i].x = frame_tile[i]->src_crop.left + src_offset;
+		cfg->mml_src_roi[i].y = frame_tile[i]->src_crop.top;
+		cfg->mml_src_roi[i].width = frame_tile[i]->src_crop.width;
+		cfg->mml_src_roi[i].height = frame_tile[i]->src_crop.height;
+
+		mml_mmp2(addon_dle_config, MMPROFILE_FLAG_PULSE,
+			cfg->mml_src_roi[i].x,
+			cfg->mml_src_roi[i].y,
+			cfg->mml_src_roi[i].width,
+			cfg->mml_src_roi[i].height);
+
+		if (frame_cfg->dl_in[i].width || frame_cfg->dl_in[i].height)
+			continue;
+
+		frame_cfg->dl_in[i] = frame_tile[i]->src_crop;
+		frame_cfg->dl_in[i].left = cfg->mml_src_roi[i].x;
+
+		if (sz >= sizeof(frame))
+			continue;
+
+		ret = snprintf(&frame[sz], sizeof(frame) - sz,
+			" %u:(%u, %u, %u, %u)",
+			i,
+			frame_cfg->dl_in[i].left,
+			frame_cfg->dl_in[i].top,
+			frame_cfg->dl_in[i].width,
+			frame_cfg->dl_in[i].height);
+		if (ret > 0)
+			sz += ret;
+	}
+
+	if (sz)
+		mml_log("dl_in%s left offset %u", frame, src_offset);
+}
+
 static void sys_addon_connect(struct mml_sys *sys,
 			      struct mtk_addon_mml_config *cfg,
 			      struct cmdq_pkt *pkt)
 {
-	struct mml_dle_ctx *ctx;
-	u32 pipe;
-	s32 ret;
-
-	if (!cfg->submit.info.src.width) {
-		/* set test submit */
-		cfg->submit = bypass_submit;
-	}
-
-	if (cfg->config_type.module == MML_RSZ_v2) {
-		pipe = 1;
-	} else {
-		pipe = 0;
-
-		ctx = sys_get_dle_ctx(sys);
-		if (IS_ERR(ctx)) {
-			mml_err("fail to get mml ctx for addon config");
-			return;
-		}
-
-		ret = mml_dle_config(ctx, &cfg->submit, cfg);
-		if (ret) {
-			mml_err("%s config fail", __func__);
-			return;
-		}
-	}
-
-	/* wait submit_done */
-	if (!cfg->task || !cfg->task->config->tile_output[pipe]) {
+	if (!cfg->task || !cfg->task->config->frame_tile[cfg->pipe]) {
 		mml_err("%s no tile for task %p pipe %u", __func__,
-			cfg->task, pipe);
+			cfg->task, cfg->pipe);
 		return;
 	}
 
-	ddp_command_make(cfg->task, pipe, pkt);
+	if (cfg->task->err) {
+		mml_err("%s tile error stop make command task %p pipe %u",
+			__func__, cfg->task, cfg->pipe);
+		return;
+	}
 
-	sys_ddp_enable(sys, cfg->task, pipe);
+	sys_ddp_enable(sys, cfg->task, cfg->pipe);
+
+	ddp_command_make(cfg->task, cfg->pipe, pkt);
+
+	if (cfg->task->config->info.mode == MML_MODE_DDP_ADDON &&
+		cfg->task->config->info.dest[0].pq_config.en_hdr)
+		wait_for_completion(&cfg->task->pq_task->hdr_curve_ready[cfg->pipe]);
+
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+	if (mml_dle_delay)
+		usleep_range(mml_dle_delay, mml_dle_delay + 10);
+#endif
 }
 
 static void sys_addon_disconnect(struct mml_sys *sys,
 				 struct mtk_addon_mml_config *cfg)
 {
 	struct mml_dle_ctx *ctx;
-	u32 pipe;
 
-	if (cfg->config_type.module == MML_RSZ_v2) {
-		pipe = 1;
-	} else {
-		pipe = 0;
-
-		ctx = sys_get_dle_ctx(sys);
-		if (IS_ERR(ctx)) {
-			mml_err("fail to get mml ctx for addon config");
-			return;
-		}
-
-		cfg->task = mml_dle_stop(ctx);
-		if (!cfg->task) {
-			mml_err("%s fail to find task", __func__);
-			return;
-		}
-	}
-
-	if (!cfg->task || !cfg->task->config->path[pipe]) {
-		mml_err("%s no path for task %p pipe %u", __func__,
-			cfg->task, pipe);
+	ctx = sys_get_dle_ctx(sys, NULL);
+	if (IS_ERR_OR_NULL(ctx)) {
+		mml_err("%s fail to get mml ctx", __func__);
 		return;
 	}
 
-	/* sys_ddp_disable(sys, cfg->task, pipe); */
+	cfg->task = mml_dle_stop(ctx);
+	if (!cfg->task) {
+		mml_err("%s fail to find task", __func__);
+		return;
+	}
+	mml_msg("%s dle stop task %p", __func__, cfg->task);
+
+	if (!cfg->task || !cfg->task->config->path[cfg->pipe]) {
+		mml_err("%s no path for task %p pipe %u", __func__, cfg->task, cfg->pipe);
+		return;
+	}
 }
 
 static void sys_addon_config(struct mtk_ddp_comp *ddp_comp,
@@ -926,9 +2421,18 @@ static void sys_addon_config(struct mtk_ddp_comp *ddp_comp,
 			     struct cmdq_pkt *pkt)
 {
 	struct mml_sys *sys = ddp_comp_to_sys(ddp_comp);
-	struct mtk_addon_mml_config *cfg = &addon_config->addon_mml_config;
+	struct mtk_addon_mml_config *cfg;
 
-	mml_msg("%s %d", __func__, cfg->config_type.type);
+	if (IS_ERR_OR_NULL(addon_config)) {
+		mml_err("%s addon config fail %pe", __func__, addon_config);
+		return;
+	}
+
+	cfg = &addon_config->addon_mml_config;
+
+	mml_mmp(addon_addon_cfg_sys, MMPROFILE_FLAG_PULSE, cfg->config_type.type, 0);
+
+	mml_msg("%s type:%d", __func__, cfg->config_type.type);
 	if (cfg->config_type.type == ADDON_DISCONNECT)
 		sys_addon_disconnect(sys, cfg);
 	else
@@ -938,11 +2442,12 @@ static void sys_addon_config(struct mtk_ddp_comp *ddp_comp,
 static void sys_start(struct mtk_ddp_comp *ddp_comp, struct cmdq_pkt *pkt)
 {
 	struct mml_sys *sys = ddp_comp_to_sys(ddp_comp);
-	struct mml_dle_ctx *ctx;
+	struct mml_dle_ctx *ctx = sys_get_dle_ctx(sys, NULL);
 
-	ctx = sys_get_dle_ctx(sys);
-	if (IS_ERR(ctx)) {
-		mml_err("fail to get mml ctx for addon config");
+	mml_mmp(addon_start, MMPROFILE_FLAG_PULSE, 0, 0);
+
+	if (IS_ERR_OR_NULL(ctx)) {
+		mml_err("%s fail to get mml ctx", __func__);
 		return;
 	}
 
@@ -952,12 +2457,13 @@ static void sys_start(struct mtk_ddp_comp *ddp_comp, struct cmdq_pkt *pkt)
 static void sys_unprepare(struct mtk_ddp_comp *ddp_comp)
 {
 	struct mml_sys *sys = ddp_comp_to_sys(ddp_comp);
-	struct mml_dle_ctx *ctx;
+	struct mml_dle_ctx *ctx = sys_get_dle_ctx(sys, NULL);
 	struct mml_task *task;
 
-	ctx = sys_get_dle_ctx(sys);
-	if (IS_ERR(ctx)) {
-		mml_err("fail to get mml ctx for addon config");
+	mml_mmp(addon_unprepare, MMPROFILE_FLAG_PULSE, 0, 0);
+
+	if (IS_ERR_OR_NULL(ctx)) {
+		mml_msg("%s fail to get mml ctx", __func__);
 		return;
 	}
 
@@ -972,10 +2478,47 @@ static void sys_unprepare(struct mtk_ddp_comp *ddp_comp)
 		sys_ddp_disable(sys, task, 1);
 }
 
+static void ddp_comp_dump(const struct mml_topology_path *path)
+{
+	struct mml_comp *comp;
+	u32 i;
+
+	if (!path)
+		return;
+
+	if (!(mml_ddp_dump & BIT(1))) {
+		/* simple mode, dump mmlsys only */
+		call_dbg_op(path->mmlsys, dump_fast);
+		return;
+	}
+
+	for (i = 0; i < path->node_cnt; i++) {
+		comp = path->nodes[i].comp;
+		call_dbg_op(comp, dump_fast);
+	}
+}
+
+static void sys_ddp_dump(struct mtk_ddp_comp *ddp_comp)
+{
+	struct mml_sys *sys;
+
+	if (!mml_ddp_dump) {
+		mml_err("Inline rotate direct link fail");
+		return;
+	}
+
+	sys = ddp_comp_to_sys(ddp_comp);
+
+	ddp_comp_dump(sys->ddp_path[0]);
+	ddp_comp_dump(sys->ddp_path[1]);
+}
+
 static const struct mtk_ddp_comp_funcs sys_ddp_funcs = {
+	.mml_calc_cfg = sys_mml_calc_cfg,
 	.addon_config = sys_addon_config,
 	.start = sys_start,
 	.unprepare = sys_unprepare,
+	.dump = sys_ddp_dump,
 };
 
 static s32 dli_tile_prepare(struct mml_comp *comp, struct mml_task *task,
@@ -983,13 +2526,22 @@ static s32 dli_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 			    struct tile_func_block *func,
 			    union mml_tile_data *data)
 {
-	struct mml_frame_data *src = &task->config->info.src;
+	const struct mml_frame_config *cfg = task->config;
+	const struct mml_frame_data *src = &cfg->info.src;
+	const struct mml_frame_dest *dest = &cfg->info.dest[0];
+
+	/* DLI use as mml-tile rrot dual input, skip tile calc */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		comp->sysid == mml_sys_tile)
+		return 0;
 
 	func->type = TILE_TYPE_RDMA;
-	func->full_size_x_in = src->width;
+	/* height align wrot out cause height value config in inlinerot height */
+	func->full_size_x_in = dest->crop.r.width;
 	func->full_size_y_in = src->height;
-	func->full_size_x_out = src->width;
+	func->full_size_x_out = dest->crop.r.width;
 	func->full_size_y_out = src->height;
+
 	return 0;
 }
 
@@ -997,20 +2549,45 @@ static const struct mml_comp_tile_ops dli_tile_ops = {
 	.prepare = dli_tile_prepare,
 };
 
-static void dlo_config_left(struct mml_frame_dest *dest,
+static void dlo_config_left(const struct mml_frame_config *cfg,
+			    const struct mml_frame_dest *dest,
 			    struct dlo_tile_data *data)
 {
 	data->enable_x_crop = true;
-	data->crop_left = 0;
-	data->crop_width = dest->data.width >> 1;
+	data->crop.left = 0;
+	data->crop.width = cfg->dl_out[0].width;
+
+	mml_msg("%s width %u", __func__, data->crop.width);
+
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK)
+		return;
+
+	if (data->crop.width == 0 || data->crop.width >= dest->compose.width ||
+	    cfg->dl_out[0].height != dest->compose.height)
+		mml_err("dlo[0] (%u, %u, %u, %u) cannot match compose (%u, %u)",
+			data->crop.left, 0, data->crop.width, cfg->dl_out[0].height,
+			dest->compose.width, dest->compose.height);
 }
 
-static void dlo_config_right(struct mml_frame_dest *dest,
+static void dlo_config_right(const struct mml_frame_config *cfg,
+			     const struct mml_frame_dest *dest,
 			     struct dlo_tile_data *data)
 {
 	data->enable_x_crop = true;
-	data->crop_left = dest->data.width >> 1;
-	data->crop_width = dest->data.width - data->crop_left;
+	data->crop.left = cfg->dl_out[1].left - cfg->dl_out[0].left;
+	data->crop.width = cfg->dl_out[1].width;
+
+	mml_msg("%s left %u width %u", __func__, data->crop.left, data->crop.width);
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK)
+		return;
+
+	if (data->crop.left > cfg->dl_out[0].width ||
+	    data->crop.left + data->crop.width != dest->compose.width ||
+	    cfg->dl_out[1].height != dest->compose.height)
+		mml_err("dlo[1] (%u, %u, %u, %u) cannot match compose (%u, %u) left %u",
+			data->crop.left, 0, data->crop.width, cfg->dl_out[1].height,
+			dest->compose.width, dest->compose.height,
+			cfg->dl_out[1].left - cfg->dl_out[0].left);
 }
 
 static s32 dlo_tile_prepare(struct mml_comp *comp, struct mml_task *task,
@@ -1018,18 +2595,30 @@ static s32 dlo_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 			    struct tile_func_block *func,
 			    union mml_tile_data *data)
 {
-	struct mml_frame_dest *dest = &task->config->info.dest[ccfg->node->out_idx];
+	const struct mml_frame_config *cfg = task->config;
+	const struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
+	struct dl_frame_data *dl_frm;
 
-	if (task->config->dual) {
-		if (ccfg->pipe == 0)
-			dlo_config_left(dest, &data->dlo);
-		else
-			dlo_config_right(dest, &data->dlo);
+	/* DLO use as mml-tile rrot dual input, skip tile calc */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		comp->sysid == mml_sys_tile)
+		return 0;
+
+	dl_frm = kzalloc(sizeof(struct dl_frame_data), GFP_KERNEL);
+	if (dl_frm) {
+		dl_frm->name = "dlout";
+		ccfg->data = dl_frm;
 	}
-	func->full_size_x_in = dest->data.width;
-	func->full_size_y_in = dest->data.height;
-	func->full_size_x_out = dest->data.width;
-	func->full_size_y_out = dest->data.height;
+
+	if (cfg->dual) {
+		if (ccfg->pipe == 0)
+			dlo_config_left(cfg, dest, &data->dlo);
+		else
+			dlo_config_right(cfg, dest, &data->dlo);
+	} else {
+		data->dlo.crop.width = dest->compose.width;
+	}
+	data->dlo.crop.height = dest->compose.height;
 
 	func->type = TILE_TYPE_WDMA;
 	func->back_func = tile_dlo_back;
@@ -1046,15 +2635,42 @@ static s32 dl_config_tile(struct mml_comp *comp, struct mml_task *task,
 {
 	struct mml_sys *sys = comp_to_sys(comp);
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct mml_frame_config *cfg = task->config;
 	const phys_addr_t base_pa = comp->base_pa;
-	struct mml_tile_engine *tile = config_get_tile(task->config, ccfg, idx);
+	struct mml_tile_engine *tile = config_get_tile(cfg, ccfg, idx);
+	struct dl_frame_data *dl_frm = dl_frm_data(ccfg);
 
 	u16 offset = sys->dl_relays[sys->adjacency[comp->id][comp->id]];
 	u32 dl_w = tile->in.xe - tile->in.xs + 1;
 	u32 dl_h = tile->in.ye - tile->in.ys + 1;
+	u32 size = (dl_h << 16) + dl_w;
+	bool dl_4p = false;
 
-	cmdq_pkt_write(pkt, NULL, base_pa + offset,
-		       (dl_h << 16) + dl_w, U32_MAX);
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK && !cfg->merge_2p) {
+		u8 comp_type = sys->sub_comp_type[comp->sub_idx];
+
+		/* only enable 4p in
+		 * rrot x2 -> merge 4p -> sysd_dlo 4p -> sysf_dli 4p -> rsz -> 2p ...
+		 */
+		if ((comp_type == MML_CT_SYS_OUT && comp->sysid == mml_sys_dma) ||
+			(comp_type == MML_CT_SYS_IN && comp->sysid != mml_sys_dma))
+			dl_4p = true;
+	}
+
+	if (dl_4p)
+		size = size | (2 << 30);
+	else if (sys->data->px_per_tick == 2)
+		size = size | (1 << 30);
+
+	if (comp->sysid == cfg->path[ccfg->pipe]->mmlsys->sysid)
+		task->dlo_size = size;
+	cmdq_pkt_write(pkt, NULL, base_pa + offset, size, U32_MAX);
+
+	if (dl_frm) {
+		dl_frm->max_size.width = dl_w;
+		dl_frm->max_size.height = dl_h;
+	}
+
 	return 0;
 }
 
@@ -1062,11 +2678,206 @@ static const struct mml_comp_config_ops dl_config_ops = {
 	.tile = dl_config_tile,
 };
 
+static s32 dl_wait(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg, u32 idx)
+{
+	if (task->config->info.mode == MML_MODE_DIRECT_LINK)
+		cmdq_pkt_wfe(task->pkts[ccfg->pipe], task->config->info.disp_done_event);
+
+	return 0;
+}
+
+static s32 dl_post(struct mml_comp *comp, struct mml_task *task,
+		   struct mml_comp_config *ccfg)
+{
+	struct mml_frame_config *cfg = task->config;
+	struct mml_dev *mml = cfg->mml;
+
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		struct mml_pipe_cache *cache = &cfg->cache[ccfg->pipe];
+		struct mml_sys *sys = comp_to_sys(comp);
+		struct dl_frame_data *dl_frm = dl_frm_data(ccfg);
+
+		if (dl_frm && dl_frm->max_size.width && dl_frm->max_size.height) {
+			u32 w = dl_frm->max_size.width / sys->data->px_per_tick;
+
+			dvfs_cache_sz(mml, cache, w, dl_frm->max_size.height,
+				cfg->dl_out[ccfg->pipe].left, 0);
+			dvfs_cache_log(cache, comp, dl_frm->name);
+		}
+	}
+
+	return 0;
+}
+
+static const struct mml_comp_config_ops dlo_config_ops_mt6989 = {
+	.tile = dl_config_tile,
+	.wait = dl_wait,
+	.post = dl_post,
+};
+
+#define MT6991_MML_DLO_ASYNC5_STATUS1	0x420
+
+#define OVL_DL_IN_RELAY1_SIZE 0x32800264
+#define OVL_DLI_ASYNC1_STATUS0 0x32800308
+#define OVL_DLI_ASYNC1_STATUS1 0x3280030c
+
+static s32 dl_wait_mt6991f(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg, u32 idx)
+{
+	if (task->config->info.mode == MML_MODE_DIRECT_LINK) {
+		struct mml_frame_config *cfg = task->config;
+
+		if (cfg->disp_vdo) {
+			const phys_addr_t pa = comp->base_pa + MT6991_MML_DLO_ASYNC5_STATUS1;
+			struct dl_frame_data *dl_frm = dl_frm_data(ccfg);
+			u32 size = dl_frm->max_size.height << 16;
+
+			mml_msg("%s dlo poll %#x addr %#llx", __func__, size, pa);
+			cmdq_pkt_poll_sleep(task->pkts[ccfg->pipe], size, pa, GENMASK(29, 16));
+		}
+
+		cmdq_pkt_wfe(task->pkts[ccfg->pipe], task->config->info.disp_done_event);
+	}
+
+	return 0;
+}
+
+
+static s32 dlo_post_mt6991f(struct mml_comp *comp, struct mml_task *task,
+		   struct mml_comp_config *ccfg)
+{
+	s32 ret = dl_post(comp, task, ccfg);
+	struct mml_frame_config *cfg = task->config;
+
+	if ((mml_dlo_dbg & BIT(0)) && cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		comp->sysid == cfg->path[ccfg->pipe]->mmlsys->sysid) {
+		struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+		int ret;
+
+		ret = cmdq_pkt_backup(pkt, comp->base_pa + MT6991_MML_DLO_ASYNC5_STATUS1,
+			&task->dlo_status);
+		if (ret) {
+			mml_err("%s fail to backup dlo status", __func__);
+			task->dlo_status.inst_offset = 0;
+		}
+	}
+
+	return ret;
+}
+
+static const struct mml_comp_config_ops dlo_config_ops_mt6991f = {
+	.tile = dl_config_tile,
+	.wait = dl_wait_mt6991f,
+	.post = dlo_post_mt6991f,
+};
+
+static s32 dl_wait_mt6993(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg, u32 idx)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+
+	if (sys->event_eofs[comp->sub_idx])
+		cmdq_pkt_wfe(task->pkts[ccfg->pipe], sys->event_eofs[comp->sub_idx]);
+
+	return 0;
+}
+
+#define MT6993_MML_DLO_ASYNC0_STATUS0	0xaf4
+#define MT6993_OVLSYS_DLI0_SIZE		0x32900b24
+#define MT6993_OVLSYS_DLI0_STATUS	0x32900bcc
+
+static s32 dlo_post_mt6993d(struct mml_comp *comp, struct mml_task *task,
+		   struct mml_comp_config *ccfg)
+{
+	s32 ret = dl_post(comp, task, ccfg);
+	struct mml_frame_config *cfg = task->config;
+
+	if ((mml_dlo_dbg & BIT(0)) && cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		comp->sysid == cfg->path[ccfg->pipe]->mmlsys->sysid) {
+		struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+		int ret;
+
+		ret = cmdq_pkt_backup(pkt, comp->base_pa + MT6993_MML_DLO_ASYNC0_STATUS0,
+			&task->dlo_status);
+		if (ret) {
+			mml_err("%s fail to backup dlo status", __func__);
+			task->dlo_status.inst_offset = 0;
+		}
+
+		ret = cmdq_pkt_backup(pkt, MT6993_OVLSYS_DLI0_SIZE,
+			&task->ovl_dli_size);
+		if (ret) {
+			mml_err("%s fail to backup ovl_dli size", __func__);
+			task->ovl_dli_size.inst_offset = 0;
+		}
+
+		ret = cmdq_pkt_backup(pkt, MT6993_OVLSYS_DLI0_STATUS,
+			&task->ovl_dli_status);
+		if (ret) {
+			mml_err("%s fail to backup ovl_dli status", __func__);
+			task->ovl_dli_status.inst_offset = 0;
+		}
+	}
+
+	return ret;
+}
+
+static const struct mml_comp_config_ops dlo_config_ops_mt6993d = {
+	.tile = dl_config_tile,
+	.wait = dl_wait_mt6993,
+	.post = dlo_post_mt6993d,
+};
+
+static s32 dl_mml_config_tile(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg, u32 idx)
+{
+	const struct mml_sys *sys = comp_to_sys(comp);
+	const struct mml_frame_config *cfg = task->config;
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	u16 offset = sys->dl_relays[sys->adjacency[comp->id][comp->id]];
+	u32 size;
+
+	if (!cfg->rrot_dual) {
+		mml_err("%s skip since not dual rrot, current mode %u dual %s",
+			__func__, cfg->info.mode, cfg->rrot_dual ? "true" : "false");
+		return 0;
+	}
+
+	/* dual rrot cause, rrot -> dlo or dli -> merge always set as rrot pipe pipe1 */
+	size = (cfg->rrot_out[1].height << 16) | cfg->rrot_out[1].width;
+	cmdq_pkt_write(pkt, NULL, comp->base_pa + offset, size, U32_MAX);
+	return 0;
+}
+
+/* dl out/in between mmlsys */
+static const struct mml_comp_config_ops dl_mml_config_ops = {
+	.tile = dl_mml_config_tile,
+};
+
+static void dl_init_frame_done_event(struct mml_comp *comp, u32 event)
+{
+	struct mml_sys *sys = comp_to_sys(comp);
+
+	if (!sys->event_eofs[comp->sub_idx])
+		sys->event_eofs[comp->sub_idx] = event;
+}
+
 static const struct mml_comp_hw_ops dl_hw_ops = {
-	.pw_enable = mml_comp_pw_enable,
-	.pw_disable = mml_comp_pw_disable,
+	.init_frame_done_event = dl_init_frame_done_event,
 	.clk_enable = mml_comp_clk_enable,
 	.clk_disable = mml_comp_clk_disable,
+	/* TODO: pmqos_op
+	 * .qos_datasize_get = dl_datasize_get,
+	 * .qos_set = mml_comp_qos_set,
+	 * .qos_clear = mml_comp_qos_clear,
+	 */
+};
+
+static const struct mml_comp_hw_ops dl_auto_hw_ops = {
+	.init_frame_done_event = dl_init_frame_done_event,
+	.clk_enable = mml_auto_clk_enable,
+	.clk_disable = mml_auto_clk_disable,
 	/* TODO: pmqos_op
 	 * .qos_datasize_get = dl_datasize_get,
 	 * .qos_set = mml_comp_qos_set,
@@ -1079,8 +2890,9 @@ static int dl_comp_init(struct device *dev, struct mml_sys *sys,
 {
 	struct device_node *node = dev->of_node;
 	char name[32] = "";
-	u16 offset;
-	int ret;
+	u16 offset = 0;
+	int ret = 0;
+	struct mml_dev *mml = auto_get_mml_dev();
 
 	/* init larb for mtcmos */
 	ret = mml_comp_init_larb(comp, dev);
@@ -1104,7 +2916,7 @@ static int dl_comp_init(struct device *dev, struct mml_sys *sys,
 
 	ret = snprintf(name, sizeof(name), "%s-dl-relay", comp->name);
 	if (ret >= sizeof(name)) {
-		dev_err(dev, "len:%d over name size:%d", ret, sizeof(name));
+		dev_err(dev, "len:%d over name size:%lu", ret, (unsigned long)sizeof(name));
 		name[sizeof(name) - 1] = '\0';
 	}
 	ret = of_property_read_u16(node, name, &offset);
@@ -1117,7 +2929,10 @@ static int dl_comp_init(struct device *dev, struct mml_sys *sys,
 	sys->dl_relays[++sys->dl_cnt] = offset;
 	sys->adjacency[comp->id][comp->id] = sys->dl_cnt;
 	comp->config_ops = &dl_config_ops;
-	comp->hw_ops = &dl_hw_ops;
+	if (mml_drv_auto_guest_support(mml))
+		comp->hw_ops = &dl_auto_hw_ops;
+	else
+		comp->hw_ops = &dl_hw_ops;
 	return 0;
 }
 
@@ -1143,6 +2958,53 @@ static int dlo_comp_init(struct device *dev, struct mml_sys *sys,
 	return 0;
 }
 
+static int dlo_comp_init_mt6989(struct device *dev, struct mml_sys *sys, struct mml_comp *comp)
+{
+	int ret = dl_comp_init(dev, sys, comp);
+
+	if (ret)
+		return ret;
+	comp->tile_ops = &dlo_tile_ops;
+	comp->config_ops = &dlo_config_ops_mt6989;
+
+	return ret;
+}
+
+static int dlo_comp_init_mt6991f(struct device *dev, struct mml_sys *sys, struct mml_comp *comp)
+{
+	int ret = dl_comp_init(dev, sys, comp);
+
+	if (ret)
+		return ret;
+	comp->tile_ops = &dlo_tile_ops;
+	comp->config_ops = &dlo_config_ops_mt6991f;
+
+	return ret;
+}
+
+static int dlo_comp_init_mt6993d(struct device *dev, struct mml_sys *sys, struct mml_comp *comp)
+{
+	int ret = dl_comp_init(dev, sys, comp);
+
+	if (ret)
+		return ret;
+	comp->tile_ops = &dlo_tile_ops;
+	comp->config_ops = &dlo_config_ops_mt6993d;
+
+	return ret;
+}
+
+static int dl_mml_comp_init(struct device *dev, struct mml_sys *sys, struct mml_comp *comp)
+{
+	int ret = dl_comp_init(dev, sys, comp);
+
+	if (ret)
+		return ret;
+	/* overwrite config ops as dl out between mmlsys */
+	comp->config_ops = &dl_mml_config_ops;
+	return 0;
+}
+
 static const struct mtk_ddp_comp_funcs dl_ddp_funcs = {
 };
 
@@ -1150,10 +3012,14 @@ static int subcomp_init(struct platform_device *pdev, struct mml_sys *sys,
 			int subcomponent)
 {
 	struct device *dev = &pdev->dev;
-	struct mml_comp *comp = &sys->comps[subcomponent];
+	struct mml_comp *comp;
 	const struct mml_data *data = sys->data;
-	u32 comp_type;
+	u32 comp_type = 0;
 	int ret;
+
+	if (subcomponent >= MML_MAX_SYS_COMPONENTS)
+		return -EINVAL;
+	comp = &sys->comps[subcomponent];
 
 	ret = mml_subcomp_init(pdev, subcomponent, comp);
 	if (ret)
@@ -1164,13 +3030,21 @@ static int subcomp_init(struct platform_device *pdev, struct mml_sys *sys,
 		dev_info(dev, "no comp-type of mmlsys comp-%d\n", subcomponent);
 		return 0;
 	}
+	if (comp_type >= MML_COMP_TYPE_TOTAL) {
+		mml_err("%s comp_type %d >= TOTAL %d", __func__,
+			comp_type, MML_COMP_TYPE_TOTAL);
+		return -EINVAL;
+	}
+
 	if (data->comp_inits[comp_type]) {
+		sys->sub_comp_type[subcomponent] = comp_type;
 		ret = data->comp_inits[comp_type](dev, sys, comp);
 		if (ret)
 			return ret;
 	}
 
-	if (data->ddp_comp_funcs[comp_type]) {
+	/* currently only mml-sys comp add to ddp comps */
+	if (data->ddp_comp_funcs[comp_type] && comp_type == MML_CT_SYS) {
 		ret = mml_ddp_comp_init(dev, &sys->ddp_comps[subcomponent],
 					comp, data->ddp_comp_funcs[comp_type]);
 		if (unlikely(ret)) {
@@ -1201,6 +3075,13 @@ static int mml_sys_init(struct platform_device *pdev, struct mml_sys *sys,
 		return -EINVAL;
 	}
 
+	sys->clk_sys_26m = devm_clk_get(dev, "mmlsys_26m_clk");
+	if (IS_ERR_OR_NULL(sys->clk_sys_26m)) {
+		mml_log("%s get dpc 26m clk failed %d",
+			__func__, (int)PTR_ERR(sys->clk_sys_26m));
+		sys->clk_sys_26m = NULL;
+	}
+
 	for (i = 0; i < comp_cnt; i++) {
 		ret = subcomp_init(pdev, sys, i);
 		if (ret) {
@@ -1210,35 +3091,41 @@ static int mml_sys_init(struct platform_device *pdev, struct mml_sys *sys,
 		}
 	}
 
-	ret = component_add(dev, comp_ops);
-	if (ret) {
-		dev_err(dev, "failed to add mmlsys comp-%d: %d\n", 0, ret);
+	if (!dev_get_drvdata(dev))
+		dev_set_drvdata(dev, sys);
+
+	sys->comp_cnt = comp_cnt;
+	ret = mml_comp_add(sys->comps[0].id, dev, comp_ops);
+	if (ret)
 		return ret;
-	}
 	for (i = 1; i < comp_cnt; i++) {
 		ret = component_add_typed(dev, comp_ops, i);
 		if (ret) {
-			dev_err(dev, "failed to add mmlsys comp-%d: %d\n",
-				i, ret);
+			mml_err("failed to add comp %u sub index %u", sys->comps[i].id, i);
 			goto err_comp_add;
 		}
+
+		mml_msg("component add id %u sub index %u", sys->comps[i].id, i);
 	}
-	sys->comp_cnt = comp_cnt;
 
 	/* add mmlsys component to match ddp master. */
 	/* unlike to mml, to ddp register all components in one binding. */
 	if (sys->ddp_comp_en)
-		ret = component_add(dev, comp_ops);
+		ret = mml_comp_add(sys->comps[0].id, dev, comp_ops);
 
-	/* events for racing mode */
-	of_property_read_u16(dev->of_node, "event_racing_pipe0",
+	/* events for racing/dl mode */
+	of_property_read_u16(dev->of_node, "event-racing-pipe0",
 			     &sys->event_racing_pipe0);
-	of_property_read_u16(dev->of_node, "event_racing_pipe1",
+	of_property_read_u16(dev->of_node, "event-racing-pipe1",
 			     &sys->event_racing_pipe1);
-	of_property_read_u16(dev->of_node, "event_racing_pipe1_next",
+	of_property_read_u16(dev->of_node, "event-racing-pipe1-next",
 			     &sys->event_racing_pipe1_next);
-	of_property_read_u16(dev->of_node, "event_ir_eof",
-			     &sys->event_ir_eof);
+
+	/* apu direct couple mml feature */
+	of_property_read_u16(dev->of_node, "event-apu-start",
+			     &sys->event_apu_start);
+	sys->apu_base = mml_get_node_base_pa(pdev, "apu", 0, &sys->apu_base_va);
+
 	return 0;
 
 err_comp_add:
@@ -1247,26 +3134,36 @@ err_comp_add:
 	return ret;
 }
 
-static struct mml_sys *dbg_probed_components[2];
+static struct mml_sys *dbg_probed_components[3];
 static int dbg_probed_count;
 
 struct mml_sys *mml_sys_create(struct platform_device *pdev,
+			       struct mml_dev *mml,
 			       const struct component_ops *comp_ops)
 {
 	struct device *dev = &pdev->dev;
 	struct mml_sys *sys;
 	int ret;
 
+	if (!mml) {
+		mml_err("no mediatek,mml provide in this sys");
+		return ERR_PTR(-EINVAL);
+	}
+
 	sys = devm_kzalloc(dev, sizeof(*sys), GFP_KERNEL);
 	if (!sys)
 		return ERR_PTR(-ENOMEM);
 
+	sys->mml = mml;	/* store driver instance for later use driver common api */
 	ret = mml_sys_init(pdev, sys, comp_ops);
 	if (ret) {
 		dev_err(dev, "failed to init mml sys: %d\n", ret);
 		devm_kfree(dev, sys);
 		return ERR_PTR(ret);
 	}
+
+	if (unlikely(dbg_probed_count < 0))
+		return ERR_PTR(-EFAULT);
 
 	dbg_probed_components[dbg_probed_count++] = sys;
 	return sys;
@@ -1278,6 +3175,8 @@ void mml_sys_destroy(struct platform_device *pdev, struct mml_sys *sys,
 	int i;
 
 	mml_dle_put_context(sys->dle_ctx);
+	if (sys->data->pw_mminfra && !sys->pwr_control_by_mminfra)
+		pm_runtime_disable(&pdev->dev);
 	for (i = 0; i < sys->comp_cnt; i++)
 		component_del(&pdev->dev, comp_ops);
 	if (sys->ddp_comp_en)
@@ -1285,10 +3184,27 @@ void mml_sys_destroy(struct platform_device *pdev, struct mml_sys *sys,
 	devm_kfree(&pdev->dev, sys);
 }
 
+void mml_sys_put_dle_ctx(struct mml_dev *mml)
+{
+	struct mml_sys *sys = mml_get_sys(mml);
+
+	if (!sys) {
+		mml_err("%s no sys to put dle context", __func__);
+		return;
+	}
+	mml_dle_put_context(sys->dle_ctx);
+	sys->dle_ctx = NULL;
+}
+
 static int bind_mml(struct device *dev, struct device *master,
 		    struct mml_sys *sys)
 {
 	s32 ret;
+
+	if (unlikely(!sys)) {
+		dev_err(dev, "sys is NULL\n");
+		return -EFAULT;
+	}
 
 	if (WARN_ON(sys->master && sys->master != master)) {
 		dev_err(dev, "failed to register component %s to new master %s from old %s\n",
@@ -1306,8 +3222,10 @@ static int bind_mml(struct device *dev, struct device *master,
 		dev_err(dev, "failed to register mml component %s: %d\n",
 			dev->of_node->full_name, ret);
 		sys->comp_bound--;
+		return ret;
 	}
-	return ret;
+
+	return 0;
 }
 
 static int bind_ddp_each(struct device *dev, struct drm_device *drm_dev,
@@ -1355,7 +3273,8 @@ int mml_sys_bind(struct device *dev, struct device *master,
 
 static void unbind_mml(struct device *master, struct mml_sys *sys)
 {
-	if (WARN_ON(sys->comp_bound <= 0))
+	if (WARN_ON(sys->comp_bound == 0 ||
+		    sys->comp_bound > MML_MAX_SYS_COMPONENTS))
 		return;
 	mml_unregister_comp(master, &sys->comps[--sys->comp_bound]);
 }
@@ -1369,7 +3288,8 @@ static void unbind_ddp(struct drm_device *drm_dev, struct mml_sys *sys)
 			break;
 	sys->ddp_bound = i;
 
-	if (WARN_ON(sys->ddp_bound <= 0))
+	if (WARN_ON(sys->ddp_bound == 0 ||
+		    sys->ddp_bound > MML_MAX_SYS_COMPONENTS))
 		return;
 	mml_ddp_comp_unregister(drm_dev, &sys->ddp_comps[--sys->ddp_bound]);
 }
@@ -1398,24 +3318,34 @@ static const struct component_ops mml_comp_ops = {
 	.unbind = mml_unbind,
 };
 
+void *mml_sys_get_drv(struct platform_device *pdev)
+{
+	struct platform_device *mml_master_pdev = mml_get_plat_device(pdev);
+
+	if (!mml_master_pdev) {
+		mml_err("missing sys to mml driver reference");
+		return NULL;
+	}
+
+	return platform_get_drvdata(mml_master_pdev);
+}
+
 static int probe(struct platform_device *pdev)
 {
 	struct mml_sys *priv;
 
-	priv = mml_sys_create(pdev, &mml_comp_ops);
+	priv = mml_sys_create(pdev, mml_sys_get_drv(pdev), &mml_comp_ops);
 	if (IS_ERR(priv)) {
-		dev_err(&pdev->dev, "failed to init mml sys: %d\n",
+		dev_err(&pdev->dev, "failed to init mml sys: %ld\n",
 			PTR_ERR(priv));
 		return PTR_ERR(priv);
 	}
-	platform_set_drvdata(pdev, priv);
 	return 0;
 }
 
-static int remove(struct platform_device *pdev)
+static void remove(struct platform_device *pdev)
 {
 	mml_sys_destroy(pdev, platform_get_drvdata(pdev), &mml_comp_ops);
-	return 0;
 }
 
 static const struct mml_data mt6893_mml_data = {
@@ -1423,7 +3353,13 @@ static const struct mml_data mt6893_mml_data = {
 		[MML_CT_SYS] = &sys_comp_init,
 		[MML_CT_DL_IN] = &dl_comp_init,
 	},
+	.aid_sel = sys_config_aid_sel,
+	.hw_ops = &sys_hw_ops,
+	.debug_ops = &sys_debug_ops,
 	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.sysid = mml_sys_frame,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
 };
 
 static const struct mml_data mt6983_mml_data = {
@@ -1437,7 +3373,13 @@ static const struct mml_data mt6983_mml_data = {
 		[MML_CT_DL_IN] = &dl_ddp_funcs,
 		[MML_CT_DL_OUT] = &dl_ddp_funcs,
 	},
+	.aid_sel = sys_config_aid_sel,
+	.hw_ops = &sys_hw_ops,
+	.debug_ops = &sys_debug_ops,
 	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.sysid = mml_sys_frame,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
 };
 
 static const struct mml_data mt6879_mml_data = {
@@ -1446,16 +3388,271 @@ static const struct mml_data mt6879_mml_data = {
 		[MML_CT_DL_IN] = &dli_comp_init,
 		[MML_CT_DL_OUT] = &dlo_comp_init,
 	},
+	.aid_sel = sys_config_aid_sel,
+	.hw_ops = &sys_hw_ops,
+	.debug_ops = &sys_debug_ops,
 	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.sysid = mml_sys_frame,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
 };
 
-static const struct mml_data mt6895_mml_data = {
+static const struct mml_data mt6985_mml_data = {
 	.comp_inits = {
 		[MML_CT_SYS] = &sys_comp_init,
 		[MML_CT_DL_IN] = &dli_comp_init,
 		[MML_CT_DL_OUT] = &dlo_comp_init,
 	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_engine,
+	.hw_ops = &sys_hw_ops,
+	.debug_ops = &sys_debug_ops,
 	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.aidsel_mode = MML_AIDSEL_ENGINE,
+	.set_mml_uid = true,
+	.sysid = mml_sys_frame,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
+};
+
+static const struct mml_data mt6897_mml_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dlo_comp_init,
+	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_engine,
+	.hw_ops = &sys_hw_ops,
+	.debug_ops = &sys_debug_ops,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.aidsel_mode = MML_AIDSEL_ENGINE,
+	.sysid = mml_sys_frame,
+	.ddren = 0x22,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
+};
+
+static const struct mml_data mt6899_mmlt_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dl_mml_comp_init,
+	},
+	.aid_sel = sys_config_aid_sel_bits_sys,
+	.hw_ops = &sys_hw_ops_mminfra,
+	.debug_ops = &sys_debug_ops,
+	.gpr = {CMDQ_GPR_R12, CMDQ_GPR_R14},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_tile,
+	.pw_mminfra = true,
+	.ddren = 0x22,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
+};
+
+static const struct mml_data mt6899_mmlf_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dlo_comp_init,
+	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_bits_sys,
+	.hw_ops = &sys_hw_ops_mminfra,
+	.debug_ops = &sys_debug_ops,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_frame,
+	.pw_mminfra = true,
+	.ddren = 0x22,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
+};
+
+static const struct mml_data mt6989_mml_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dlo_comp_init_mt6989,
+	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_bits,
+	.hw_ops = &sys_hw_ops_mminfra,
+	.debug_ops = &sys_debug_ops,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_frame,
+	.pw_mminfra = true,
+	.ddren = 0x22,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
+};
+
+static const struct mml_data mt6991_mmlt_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dl_mml_comp_init,
+	},
+	.aid_sel = sys_config_aid_sel_bits_sys,
+#if IS_ENABLED(CONFIG_MTK_MML_AUTO_GUEST)
+	.hw_ops = &sys_auto_hw_ops_mminfra,
+#else
+	.hw_ops = &sys_hw_ops_mminfra,
+#endif
+	.debug_ops = &sys_debug_ops_mt6991_mml0,
+	.gpr = {CMDQ_GPR_R12, CMDQ_GPR_R14},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_tile,
+	.pw_mminfra = true,
+	.gce_event = true,
+	.ddren = 0x42,
+	.irq = true,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
+};
+
+static const struct mml_data mt6991_mmlf_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dl_mml_comp_init,
+		[MML_CT_DL_OUT] = &dlo_comp_init_mt6991f,
+	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_bits_sys,
+#if IS_ENABLED(CONFIG_MTK_MML_AUTO_GUEST)
+	.hw_ops = &sys_auto_hw_ops_mminfra,
+#else
+	.hw_ops = &sys_hw_ops_mminfra,
+#endif
+	.debug_ops = &sys_debug_ops_mt6991,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_frame,
+	.pw_mminfra = true,
+	.gce_event = true,
+	.ddren = 0x42,
+	.reg = sys_mt6989,
+	.sof_grp_bit = 8,
+	.irq = true,
+};
+
+static const struct mml_data mt6993_mmlt_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dlo_comp_init,
+		[MML_CT_SYS_IN] = &dl_comp_init,
+		[MML_CT_SYS_OUT] = &dl_comp_init,
+	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+		[MML_CT_SYS_IN] = &dl_ddp_funcs,
+		[MML_CT_SYS_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_bits_sys,
+	.hw_ops = &sys_hw_ops_mminfra_mt6993,
+	.debug_ops = &sys_debug_ops_mt6991,
+	.gpr = {CMDQ_GPR_R12, CMDQ_GPR_R14},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_tile,
+	.pw_mminfra = true,
+	.gce_event = true,
+	.ddren = 0x42,
+	.reg = sys_mt6993,
+	.sof_grp_bit = 12,
+	.cb_sof_grp_bit = 28,
+};
+
+static const struct mml_data mt6993_mmlf_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dlo_comp_init,
+		[MML_CT_SYS_IN] = &dl_comp_init,
+		[MML_CT_SYS_OUT] = &dl_comp_init,
+	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+		[MML_CT_SYS_IN] = &dl_ddp_funcs,
+		[MML_CT_SYS_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_bits_sys,
+	.hw_ops = &sys_hw_ops_mminfra_mt6993,
+	.debug_ops = &sys_debug_ops_mt6991,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_frame,
+	.pw_mminfra = true,
+	.gce_event = true,
+	.ddren = 0x42,
+	.reg = sys_mt6993,
+	.sof_grp_bit = 12,
+	.cb_sof_grp_bit = 28,
+};
+
+static const struct mml_data mt6993_mmld_data = {
+	.comp_inits = {
+		[MML_CT_SYS] = &sys_comp_init,
+		[MML_CT_DL_IN] = &dli_comp_init,
+		[MML_CT_DL_OUT] = &dlo_comp_init_mt6993d,
+		[MML_CT_SYS_IN] = &dl_comp_init,
+		[MML_CT_SYS_OUT] = &dl_comp_init,
+	},
+	.ddp_comp_funcs = {
+		[MML_CT_SYS] = &sys_ddp_funcs,
+		[MML_CT_DL_IN] = &dl_ddp_funcs,
+		[MML_CT_DL_OUT] = &dl_ddp_funcs,
+		[MML_CT_SYS_IN] = &dl_ddp_funcs,
+		[MML_CT_SYS_OUT] = &dl_ddp_funcs,
+	},
+	.aid_sel = sys_config_aid_sel_bits_sys,
+	.hw_ops = &sys_hw_ops_mminfra_mt6993,
+	.debug_ops = &sys_debug_ops_mt6993,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.px_per_tick = 2,
+	.aidsel_mode = MML_AIDSEL_ENGINEBITS,
+	.sysid = mml_sys_dma,
+	.pw_mminfra = true,
+	.gce_event = true,
+	.ddren = 0x42,
+	.reg = sys_mt6993,
+	.sof_grp_bit = 12,
+	.cb_sof_grp_bit = 28,
+	.irq = true,
+	.wla20 = true,
 };
 
 const struct of_device_id mtk_mml_of_ids[] = {
@@ -1473,7 +3670,43 @@ const struct of_device_id mtk_mml_of_ids[] = {
 	},
 	{
 		.compatible = "mediatek,mt6895-mml",
-		.data = &mt6895_mml_data,
+		.data = &mt6983_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6985-mml",
+		.data = &mt6985_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6886-mml",
+		.data = &mt6897_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6897-mml",
+		.data = &mt6897_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml1",
+		.data = &mt6899_mmlf_data,
+	},
+	{
+		.compatible = "mediatek,mt6989-mml",
+		.data = &mt6989_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6878-mml",
+		.data = &mt6879_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6881-mml",
+		.data = &mt6879_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml1",
+		.data = &mt6991_mmlf_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mmlsys2",
+		.data = &mt6993_mmld_data,
 	},
 	{},
 };
@@ -1484,6 +3717,22 @@ static const struct of_device_id mml_sys_of_ids[] = {
 	{
 		.compatible = "mediatek,mt6893-mml_sys",
 		.data = &mt6893_mml_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mmlsys0",
+		.data = &mt6899_mmlt_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mmlsys0",
+		.data = &mt6991_mmlt_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mmlsys0",
+		.data = &mt6993_mmlt_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mmlsys1",
+		.data = &mt6993_mmlf_data,
 	},
 	{},
 };
@@ -1539,12 +3788,12 @@ static s32 dbg_get(char *buf, const struct kernel_param *kp)
 				struct mtk_ddp_comp *ddp_comp = &sys->ddp_comps[i];
 
 				length += snprintf(buf + length, PAGE_SIZE - length,
-					"    - [%d] mml comp_id: %d.%d @%08x name: %s bound: %d\n",
-					i, comp->id, comp->sub_idx, comp->base_pa,
+					"    - [%d] mml comp_id: %d.%d @%pa name: %s bound: %d\n",
+					i, comp->id, comp->sub_idx, &comp->base_pa,
 					comp->name ? comp->name : "(null)", comp->bound);
 				length += snprintf(buf + length, PAGE_SIZE - length,
-					"    -         larb_port: %d @%08x pw: %d clk: %d\n",
-					comp->larb_port, comp->larb_base,
+					"    -         larb_port: %d @%pa pw: %d clk: %d\n",
+					comp->larb_port, &comp->larb_base,
 					comp->pw_cnt, comp->clk_cnt);
 				length += snprintf(buf + length, PAGE_SIZE - length,
 					"    -     ddp comp_id: %d bound: %d\n",

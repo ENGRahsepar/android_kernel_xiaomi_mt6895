@@ -16,6 +16,8 @@
 #include "mddp_dev.h"
 #include "mddp_if.h"
 #include "mddp_sm.h"
+#include "mddp_filter.h"
+#include <linux/in6.h>
 
 //------------------------------------------------------------------------------
 // Struct definition.
@@ -57,8 +59,9 @@ struct mddp_dev_rb_head_t {
 			_buf[_len-1] = '\0'; \
 	} while (0)
 
-#define MDDP_DSTATE_IS_VALID_ID(_id) (_id >= 0 && _id < MDDP_DSTATE_ID_NUM)
+#define MDDP_DSTATE_IS_VALID_ID(_id) (_id < MDDP_DSTATE_ID_NUM)
 #define MDDP_DSTATE_IS_ACTIVATED() (mddp_dstate_activated_s)
+#define MDDP_MD_LOG_IS_ACTIVATED() (mddp_md_log_activated_s)
 
 //------------------------------------------------------------------------------
 // Private prototype.
@@ -73,7 +76,7 @@ static ssize_t mddp_dev_write(struct file *file,
 	const char __user *buf, size_t count, loff_t *ppos);
 static long mddp_dev_ioctl(struct file *file,
 	unsigned int cmd, unsigned long arg);
-#ifdef CONFIG_COMPAT
+#if IS_ENABLED(CONFIG_COMPAT)
 static long mddp_dev_compat_ioctl(struct file *filp,
 	unsigned int cmd, unsigned long arg);
 #endif
@@ -90,7 +93,7 @@ static const struct file_operations mddp_dev_fops = {
 	.write          = &mddp_dev_write,
 	.release        = &mddp_dev_close,
 	.unlocked_ioctl = &mddp_dev_ioctl,
-#ifdef CONFIG_COMPAT
+#if IS_ENABLED(CONFIG_COMPAT)
 	.compat_ioctl   = &mddp_dev_compat_ioctl,
 #endif
 	.poll           = &mddp_dev_poll,
@@ -99,6 +102,9 @@ static const struct file_operations mddp_dev_fops = {
 static atomic_t mddp_dev_open_ref_cnt_s;
 static struct mddp_dev_rb_head_t mddp_hidl_rb_head_s;
 static struct mddp_dev_rb_head_t mddp_dstate_rb_head_s;
+static struct mddp_dev_rb_head_t mddp_md_log_rb_head_s;
+uint32_t dstate_buffer_size;
+uint32_t md_log_buffer_size;
 
 #define MDDP_CMCMD_RSP_CNT (MDDP_CMCMD_RSP_END - MDDP_CMCMD_RSP_BEGIN)
 static enum mddp_dev_evt_type_e
@@ -117,6 +123,8 @@ mddp_dev_rsp_status_mapping_s[MDDP_CMCMD_RSP_CNT][2] =  {
 uint32_t mddp_debug_log_class_s = MDDP_LC_ALL;
 uint32_t mddp_debug_log_level_s = MDDP_LL_DEFAULT;
 static bool mddp_dstate_activated_s;
+static bool mddp_md_log_activated_s;
+bool mddp_connection_base_activated_s = true;
 
 //------------------------------------------------------------------------------
 // Function Prototype.
@@ -188,10 +196,20 @@ state_show(struct device *dev, struct device_attribute *attr, char *buf)
 					app->type, app->state);
 		ret_num += scnprintf(buf + ret_num, PAGE_SIZE - ret_num,
 				"drv_reg(%d), feature(%d)\n",
-				app->drv_reg, atomic_read(&app->feature));
+				app->drv_reg, (app->feature & 0x7));
 		ret_num += scnprintf(buf + ret_num, PAGE_SIZE - ret_num,
 				"abnormal(%x), reset_cnt(%d)\n",
 				app->abnormal_flags, app->reset_cnt);
+		if (app->feature & MDDP_FEATURE_NEW_INFO) {
+			ret_num += scnprintf(buf + ret_num, PAGE_SIZE - ret_num,
+					"MD(%d.%d)\n",
+					app->mddp_feat.major_version, app->mddp_feat.minor_version);
+			ret_num += scnprintf(buf + ret_num, PAGE_SIZE - ret_num,
+					"common_feat(%x), wfc_feat(%x), wh_feat(%x)\n",
+					app->mddp_feat.common, app->mddp_feat.wfc,
+					app->mddp_feat.wh);
+		}
+
 
 		// NG. Failed to fill-in data!
 		if (ret_num <= 0)
@@ -202,15 +220,18 @@ state_show(struct device *dev, struct device_attribute *attr, char *buf)
 	/*
 	 * Detailed state.
 	 */
+	spin_lock(&list->locker);
 	entry = mddp_query_dstate(list, seq);
 	while (entry) {
-		ret_num += scnprintf(buf + ret_num, PAGE_SIZE - ret_num,
-				"%s\n",
-				((struct mddp_dstate_t *)entry->rb_data)->str);
-
+		if (entry->rb_data) {
+			ret_num += scnprintf(buf + ret_num, PAGE_SIZE - ret_num,
+					"%s\n",
+					((struct mddp_dstate_t *)entry->rb_data)->str);
+		}
 		seq += 1;
 		entry = mddp_query_dstate(list, seq);
 	}
+	spin_unlock(&list->locker);
 
 	// OK.
 	return ret_num;
@@ -255,46 +276,8 @@ wh_statistic_show(struct device *dev, struct device_attribute *attr, char *buf)
 }
 static DEVICE_ATTR_RO(wh_statistic);
 
-static ssize_t
-wh_enable_show(struct device *dev, struct device_attribute *attr, char *buf)
-{
-	struct mddp_app_t      *app;
-
-	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
-
-	if (app->sysfs_callback)
-		return app->sysfs_callback(app,
-				MDDP_SYSFS_CMD_ENABLE_READ, buf, 0);
-
-	return scnprintf(buf, PAGE_SIZE,
-				"Cannot change WH mode, mddp-wh config(%d)\n",
-				app->is_config);
-}
-
-static ssize_t
-wh_enable_store(struct device *dev,
-		struct device_attribute *attr,
-		const char *buf,
-		size_t count)
-{
-	struct mddp_app_t      *app;
-
-	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
-
-	if (app->sysfs_callback) {
-		// OK.
-		app->sysfs_callback(app, MDDP_SYSFS_CMD_ENABLE_WRITE,
-				    (char *)buf, count);
-		return count;
-	}
-
-	// NG. Failed to configure!
-	return count;
-}
-static DEVICE_ATTR_RW(wh_enable);
-
 #ifdef MDDP_EM_SUPPORT
-#define EM_CMD_BUF_SZ 32
+#define EM_CMD_BUF_SZ 512
 static uint8_t em_cmd_buf[EM_CMD_BUF_SZ];
 static int32_t em_cmd_app = -1;
 static int32_t em_cmd_status;
@@ -304,7 +287,7 @@ static int32_t em_cmd_status;
 static ssize_t
 em_test_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	return scnprintf(buf, PAGE_SIZE, "staus:%d, cmd_buf:%s\n",
+	return scnprintf(buf, PAGE_SIZE, "status:%d, cmd_buf:%s\n",
 			em_cmd_status, em_cmd_buf);
 }
 
@@ -321,7 +304,6 @@ em_test_store(struct device *dev,
 	unsigned int            str_len;
 
 	str_len = strlen(buf);
-
 	snprintf(em_cmd_buf, EM_CMD_BUF_SZ, "%.*s",
 			(int)min(count, sizeof(em_cmd_buf) - 1), buf);
 	strsep_buf_p = em_cmd_buf;
@@ -369,17 +351,92 @@ not_support_error:
 static DEVICE_ATTR_RW(em_test);
 #endif /* MDDP_EM_SUPPORT */
 
+
+static ssize_t
+md_log_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	uint32_t                    ret_num = 0;
+	uint32_t                    seq = 0;
+	struct mddp_dev_rb_head_t  *list = &mddp_md_log_rb_head_s;
+	struct mddp_dev_rb_t       *entry;
+
+	/*
+	 * Detailed state.
+	 */
+	spin_lock(&list->locker);
+	entry = mddp_query_dstate(list, seq);
+	while (entry) {
+		if (entry->rb_data) {
+			ret_num += scnprintf(buf + ret_num, PAGE_SIZE - ret_num,
+					"%s\n",	((struct mddp_md_log_t *)entry->rb_data)->str);
+		}
+
+		seq += 1;
+		entry = mddp_query_dstate(list, seq);
+	}
+	spin_unlock(&list->locker);
+
+	// OK.
+	return ret_num;
+}
+
+static ssize_t
+md_log_store(struct device *dev,
+		struct device_attribute *attr,
+		const char *buf,
+		size_t count)
+{
+	unsigned long           value;
+
+	if (!kstrtoul(buf, 0, &value)) {
+		if (value == MDDP_MD_LOG_ENABLE) {
+			mddp_md_log_activated_s = true;
+			mddp_enqueue_md_log(MDDP_MD_LOG_ID_START);
+		} else  if (value == MDDP_MD_LOG_DISABLE) {
+			mddp_enqueue_md_log(MDDP_MD_LOG_ID_STOP);
+			mddp_md_log_activated_s = false;
+		}
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(md_log);
+
+static ssize_t
+mddp_method_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE,"MDDP is %s base now\n", mddp_connection_base_activated_s? "Connection":"Packet");
+}
+
+static ssize_t
+mddp_method_store(struct device *dev,
+		struct device_attribute *attr,
+		const char *buf,
+		size_t count)
+{
+	unsigned long value;
+
+	if (!kstrtoul(buf, 0, &value)) {
+		if (value == MDDP_CONNECTION_BASE_ENABLE)
+			mddp_connection_base_activated_s = true;
+		else if (value == MDDP_CONNECTION_BASE_DISABLE)
+			mddp_connection_base_activated_s = false;
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(mddp_method);
+
 static struct attribute *mddp_attrs[] = {
 	&dev_attr_version.attr,
 	&dev_attr_state.attr,
 	&dev_attr_wh_statistic.attr,
 	&dev_attr_debug_log.attr,
-
-	&dev_attr_wh_enable.attr,
+	&dev_attr_md_log.attr,
 #ifdef MDDP_EM_SUPPORT
 	&dev_attr_em_test.attr,
 #endif
-
+	&dev_attr_mddp_method.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(mddp);
@@ -445,8 +502,6 @@ static struct mddp_dev_rb_t *mddp_dev_rb_query(
 	struct mddp_dev_rb_t     *entry = NULL;
 	uint32_t                  cnt = 0;
 
-	spin_lock(&list->locker);
-
 	entry = mddp_dev_rb_peek(list);
 	while (entry) {
 		if (seq == cnt)
@@ -461,8 +516,6 @@ static struct mddp_dev_rb_t *mddp_dev_rb_query(
 		cnt += 1;
 	}
 
-	spin_unlock(&list->locker);
-
 	return entry;
 }
 
@@ -471,13 +524,9 @@ static struct mddp_dev_rb_t *mddp_dev_rb_dequeue(
 {
 	struct mddp_dev_rb_t     *entry = NULL;
 
-	spin_lock(&list->locker);
-
 	entry = mddp_dev_rb_peek(list);
 	if (entry)
 		__mddp_dev_rb_unlink(entry, list);
-
-	spin_unlock(&list->locker);
 
 	return entry;
 }
@@ -504,13 +553,19 @@ static void mddp_clear_dstate(
 {
 	struct mddp_dev_rb_t           *entry;
 
+	spin_lock(&list->locker);
 	entry = mddp_dequeue_dstate(list);
 	while (entry) {
+		kfree(((struct mddp_md_log_t *)entry->rb_data)->str);
+		((struct mddp_md_log_t *)entry->rb_data)->str = NULL;
 		kfree(entry->rb_data);
+		entry->rb_data = NULL;
 		kfree(entry);
+		entry = NULL;
 
 		entry = mddp_dequeue_dstate(list);
 	}
+	spin_unlock(&list->locker);
 }
 
 //------------------------------------------------------------------------------
@@ -542,6 +597,7 @@ int32_t mddp_dev_init(void)
 	 */
 	mddp_dev_list_init(&mddp_hidl_rb_head_s);
 	mddp_dev_list_init(&mddp_dstate_rb_head_s);
+	mddp_dev_list_init(&mddp_md_log_rb_head_s);
 
 	/*
 	 * Create device node.
@@ -564,8 +620,11 @@ void mddp_dev_uninit(void)
 	 */
 	misc_deregister(&mddp_dev);
 
+	dstate_buffer_size = 0;
+	md_log_buffer_size = 0;
 	mddp_clear_dstate(&mddp_hidl_rb_head_s);
 	mddp_clear_dstate(&mddp_dstate_rb_head_s);
+	mddp_clear_dstate(&mddp_md_log_rb_head_s);
 }
 
 void mddp_dev_response(enum mddp_app_type_e type,
@@ -621,6 +680,8 @@ void mddp_dev_response(enum mddp_app_type_e type,
 }
 
 #define MDDP_CURR_TIME_STR_SZ 32
+#define MDDP_DSTATE_MAX_BUF_SZ 4000
+
 void mddp_enqueue_dstate(enum mddp_dstate_id_e id, ...)
 {
 	struct mddp_dev_rb_head_t  *list = &mddp_dstate_rb_head_s;
@@ -642,8 +703,15 @@ void mddp_enqueue_dstate(enum mddp_dstate_id_e id, ...)
 	if (unlikely(!dstat))
 		return;
 
+	dstat->str = kzalloc(MDDP_DSTATE_STR_SZ, GFP_ATOMIC);
+	if (unlikely(!dstat->str)) {
+		kfree(dstat);
+		return;
+	}
+
 	entry = kzalloc(sizeof(struct mddp_dev_rb_t), GFP_ATOMIC);
 	if (unlikely(!entry)) {
+		kfree(dstat->str);
 		kfree(dstat);
 		return;
 	}
@@ -661,18 +729,17 @@ void mddp_enqueue_dstate(enum mddp_dstate_id_e id, ...)
 	va_start(ap, id);
 	switch (id) {
 	case MDDP_DSTATE_ID_START:
+		dstate_buffer_size = 0;
 		mddp_clear_dstate(list);
 		snprintf(dstat->str, MDDP_DSTATE_STR_SZ,
 				mddp_dstate_temp_s[id].str, curr_time_str);
 		break;
-
 	case MDDP_DSTATE_ID_STOP:
 	case MDDP_DSTATE_ID_SUSPEND_TAG:
 	case MDDP_DSTATE_ID_RESUME_TAG:
 		snprintf(dstat->str, MDDP_DSTATE_STR_SZ,
 				mddp_dstate_temp_s[id].str, curr_time_str);
 		break;
-
 	case MDDP_DSTATE_ID_NEW_TAG:
 		ip = va_arg(ap, int);
 		port = va_arg(ap, int);
@@ -680,7 +747,6 @@ void mddp_enqueue_dstate(enum mddp_dstate_id_e id, ...)
 				mddp_dstate_temp_s[id].str, curr_time_str,
 				ip, port);
 		break;
-
 	case MDDP_DSTATE_ID_GET_OFFLOAD_STATS:
 		rx = va_arg(ap, unsigned long long);
 		tx = va_arg(ap, unsigned long long);
@@ -688,15 +754,129 @@ void mddp_enqueue_dstate(enum mddp_dstate_id_e id, ...)
 				mddp_dstate_temp_s[id].str, curr_time_str,
 				rx, tx);
 		break;
-
 	default:
 		break;
 	}
-	va_end(ap);
 
-	entry->rb_len = sizeof(struct mddp_dstate_t);
+	va_end(ap);
+	entry->rb_len = MDDP_DSTATE_STR_SZ;
 	entry->rb_data = dstat;
 	mddp_dev_rb_enqueue_tail(list, entry);
+	dstate_buffer_size += entry->rb_len;
+	while (dstate_buffer_size > MDDP_DSTATE_MAX_BUF_SZ) {
+		spin_lock(&list->locker);
+		entry = mddp_dev_rb_dequeue(list);
+		if (entry) {
+			dstate_buffer_size -= entry->rb_len;
+			kfree(((struct mddp_dstate_t *)entry->rb_data)->str);
+			((struct mddp_dstate_t *)entry->rb_data)->str = NULL;
+			kfree(entry->rb_data);
+			entry->rb_data = NULL;
+			kfree(entry);
+			entry = NULL;
+		}
+		spin_unlock(&list->locker);
+	}
+}
+
+void mddp_enqueue_md_log(enum mddp_md_log_id_e id, ...)
+{
+	struct mddp_dev_rb_head_t  *list = &mddp_md_log_rb_head_s;
+	struct mddp_dev_rb_t       *entry;
+	struct mddp_md_log_t       *log;
+	struct rtc_time             rt;
+	struct timespec64           ts;
+	char                        curr_time_str[MDDP_CURR_TIME_STR_SZ];
+	va_list                     ap;
+	char						*mdfpm_log_str;
+	uint32_t					strSize = 0;
+
+	if (!MDDP_MD_LOG_IS_ACTIVATED())
+		return;
+
+	log = kzalloc(sizeof(struct mddp_md_log_t), GFP_ATOMIC);
+	if (unlikely(!log))
+		return;
+
+	entry = kzalloc(sizeof(struct mddp_dev_rb_t), GFP_ATOMIC);
+	if (unlikely(!entry)) {
+		kfree(log);
+		return;
+	}
+
+	// Generate current time string.
+	ktime_get_real_ts64(&ts);
+	rtc_time64_to_tm(ts.tv_sec, &rt);
+	snprintf(curr_time_str, MDDP_CURR_TIME_STR_SZ,
+			"%d%02d%02d %02d:%02d:%02d.%09ld UTC",
+			rt.tm_year + 1900, rt.tm_mon + 1, rt.tm_mday,
+			rt.tm_hour, rt.tm_min, rt.tm_sec, ts.tv_nsec);
+
+	// Generate detailed state message.
+	log->id = id;
+	va_start(ap, id);
+
+	switch (id) {
+	case MDDP_MD_LOG_ID_START:
+		log->str = kzalloc(MD_LOG_START_SZ, GFP_ATOMIC);
+		if (unlikely(!(log->str))) {
+			va_end(ap);
+			kfree(log);
+			kfree(entry);
+			return;
+		}
+		md_log_buffer_size = 0;
+		mddp_clear_dstate(list);
+		snprintf(log->str, MDDP_DSTATE_STR_SZ,
+				mddp_md_log_temp_s[id].str, curr_time_str);
+		break;
+	case MDDP_MD_LOG_ID_STOP:
+		log->str = kzalloc(MD_LOG_START_SZ, GFP_ATOMIC);
+		if (unlikely(!(log->str))) {
+			va_end(ap);
+			kfree(log);
+			kfree(entry);
+			return;
+		}
+		snprintf(log->str, MDDP_DSTATE_STR_SZ,
+				mddp_md_log_temp_s[id].str, curr_time_str);
+		break;
+	case MDDP_MD_LOG_ID_GET_LOG:
+		strSize = va_arg(ap, uint32_t);
+		log->str = kzalloc(strSize + MDDP_CURR_TIME_STR_SZ + 3, GFP_ATOMIC);
+		if (unlikely(!(log->str))) {
+			va_end(ap);
+			kfree(log);
+			kfree(entry);
+			return;
+		}
+		mdfpm_log_str = va_arg(ap, char*);
+		snprintf(log->str, strSize + MDDP_CURR_TIME_STR_SZ + 3,
+				mddp_md_log_temp_s[id].str,	curr_time_str, mdfpm_log_str);
+		break;
+	default:
+		break;
+	}
+
+	va_end(ap);
+	entry->rb_len = strSize + MDDP_CURR_TIME_STR_SZ + 3;
+	entry->rb_data = log;
+	mddp_dev_rb_enqueue_tail(list, entry);
+	md_log_buffer_size += entry->rb_len;
+	while (md_log_buffer_size > MDDP_DSTATE_MAX_BUF_SZ) {
+		spin_lock(&list->locker);
+		entry = mddp_dev_rb_dequeue(list);
+		if (entry) {
+			md_log_buffer_size -= entry->rb_len;
+			kfree(((struct mddp_md_log_t *)entry->rb_data)->str);
+			((struct mddp_md_log_t *)entry->rb_data)->str = NULL;
+			kfree(entry->rb_data);
+			entry->rb_data = NULL;
+			kfree(entry);
+			entry = NULL;
+		}
+		spin_unlock(&list->locker);
+	}
 }
 
 //------------------------------------------------------------------------------
@@ -768,16 +948,22 @@ static ssize_t mddp_dev_read(struct file *file, char *buf, size_t count, loff_t 
 			ret = -EFAULT;
 		}
 
+		spin_lock(&list->locker);
 		entry = mddp_dev_rb_dequeue(list);
 		if (entry == NULL) {
 			MDDP_C_LOG(MDDP_LL_WARN,
 					"%s: unexpected dequeue fail!\n",
 					__func__);
 			ret = -EFAULT;
+			spin_unlock(&list->locker);
 			goto exit;
 		}
+
 		kfree(entry->rb_data);
+		entry->rb_data = NULL;
 		kfree(entry);
+		entry = NULL;
+		spin_unlock(&list->locker);
 	} else {
 		ret = -ENOBUFS;
 		goto exit;
@@ -810,6 +996,7 @@ static long mddp_dev_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	uint32_t                                buf_len = MDDP_MAX_GET_BUF_SZ;
 	struct mddp_dev_req_set_ct_value_t     *ct_req;
 
+	memset(&dev_req, 0, sizeof(dev_req));
 	/*
 	 * NG. copy_from_user fail!
 	 */
@@ -973,7 +1160,50 @@ static long mddp_dev_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 			}
 		}
 		break;
+	case MDDP_CMCMD_IPV4_NEW_CONNTRACK:
+	case MDDP_CMCMD_IPV4_DST_CONNTRACK:
+		if (!mddp_connection_base_activated_s)
+			break;
+		if (data_len == sizeof(struct mddp_dev_ipv4_conntrack_event_t)) {
+			struct mddp_dev_ipv4_conntrack_event_t *to, *from;
 
+			to = (struct mddp_dev_ipv4_conntrack_event_t *)&buf;
+			from = (struct mddp_dev_ipv4_conntrack_event_t *)
+				&(((struct mddp_dev_req_common_t *)arg)->data);
+			ret = copy_from_user(to, from, data_len);
+			if (ret) {
+				ret = -EFAULT;
+				goto ioctl_error;
+			}
+			ret = mddp_f_send_v4_conntrack_info(
+				(struct mddp_dev_ipv4_conntrack_event_t*)to, dev_req.msg);
+			if (ret == -1) {
+				goto ioctl_error;
+			}
+		}
+		break;
+	case MDDP_CMCMD_IPV6_NEW_CONNTRACK:
+	case MDDP_CMCMD_IPV6_DST_CONNTRACK:
+		if (!mddp_connection_base_activated_s)
+			break;
+		if (data_len == sizeof(struct mddp_dev_ipv6_conntrack_event_t)) {
+			struct mddp_dev_ipv6_conntrack_event_t *to, *from;
+
+			to = (struct mddp_dev_ipv6_conntrack_event_t *)&buf;
+			from = (struct mddp_dev_ipv6_conntrack_event_t *)
+				&(((struct mddp_dev_req_common_t *)arg)->data);
+			ret = copy_from_user(to, from, data_len);
+			if (ret) {
+				ret = -EFAULT;
+				goto ioctl_error;
+			}
+			ret = mddp_f_send_v6_conntrack_info(
+				(struct mddp_dev_ipv6_conntrack_event_t*)to, dev_req.msg);
+			if (ret == -1) {
+				goto ioctl_error;
+			}
+		}
+		break;
 	default:
 		MDDP_C_LOG(MDDP_LL_WARN, "%s: Invalid command(%d)!\n",
 				__func__, dev_req.msg);
@@ -983,12 +1213,12 @@ static long mddp_dev_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 
 ioctl_error:
 	MDDP_C_LOG(MDDP_LL_INFO,
-			"%s: cmd(%d) app_type(%d), ret (%ld).\n",
+			"%s: cmd(%d), app_type(%d), ret (%ld).\n",
 			__func__, dev_req.msg, dev_req.app_type, ret);
 	return ret;
 }
 
-#ifdef CONFIG_COMPAT
+#if IS_ENABLED(CONFIG_COMPAT)
 static long mddp_dev_compat_ioctl(struct file *filp,
 		unsigned int cmd,
 		unsigned long arg)

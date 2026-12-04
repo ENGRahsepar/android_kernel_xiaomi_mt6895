@@ -19,6 +19,7 @@ enum scmi_tinysys_protocol_cmd {
 	TINYSYS_COMMON_SET = 0x3,
 	TINYSYS_COMMON_GET = 0x4,
 	TINYSYS_POWER_STATE_NOTIFY = 0x5,
+	TINYSYS_SLBC_CTRL = 0x6,
 };
 
 struct scmi_tinysys_common_set_state {
@@ -48,6 +49,15 @@ struct scmi_tinysys_notifier_payld {
 	__le32 p2;
 	__le32 p3;
 	__le32 p4;
+};
+
+struct scmi_tinysys_slbc_ctrl_state {
+	__le32 reserv;
+	__le32 cmd;
+	__le32 slbc_resv1;
+	__le32 slbc_resv2;
+	__le32 slbc_resv3;
+	__le32 slbc_resv4;
 };
 
 struct scmi_tinysys_info {
@@ -98,9 +108,35 @@ static int scmi_tinysys_common_get(const struct scmi_protocol_handle *ph,
 	gt->p1 = cpu_to_le32(p1);
 
 	ret = ph->xops->do_xfer(ph, t);
-	if (!ret) {
+	if (!ret)
 		memcpy((void *)rvalue, (t->rx.buf), sizeof(*rvalue));
-	}
+
+	ph->xops->xfer_put(ph, t);
+	return ret;
+}
+
+static int scmi_tinysys_slbc_ctrl(const struct scmi_protocol_handle *ph,
+	u32 cmd, u32 slbc_resv1, u32 slbc_resv2, u32 slbc_resv3, u32 slbc_resv4,
+	struct scmi_tinysys_slbc_ctrl_status *rvalue)
+{
+	int ret;
+	struct scmi_xfer *t;
+	struct scmi_tinysys_slbc_ctrl_state *st;
+
+	ret = ph->xops->xfer_get_init(ph, TINYSYS_SLBC_CTRL, sizeof(*st), sizeof(*rvalue), &t);
+	if (ret)
+		return ret;
+
+	st = t->tx.buf;
+	st->cmd = cpu_to_le32(cmd);
+	st->slbc_resv1 = cpu_to_le32(slbc_resv1);
+	st->slbc_resv2 = cpu_to_le32(slbc_resv2);
+	st->slbc_resv3 = cpu_to_le32(slbc_resv3);
+	st->slbc_resv4 = cpu_to_le32(slbc_resv4);
+
+	ret = ph->xops->do_xfer(ph, t);
+	if (!ret)
+		memcpy((void *)rvalue, (t->rx.buf), sizeof(*rvalue));
 
 	ph->xops->xfer_put(ph, t);
 	return ret;
@@ -154,10 +190,10 @@ static void *scmi_tinysys_fill_custom_report(const struct scmi_protocol_handle *
 
 	r->timestamp = timestamp;
 	r->f_id = le32_to_cpu(p->f_id);
-	r->p1_status= le32_to_cpu(p->p1);
-	r->p2_status= le32_to_cpu(p->p2);
-	r->p3_status= le32_to_cpu(p->p3);
-	r->p4_status= le32_to_cpu(p->p4);
+	r->p1_status = le32_to_cpu(p->p1);
+	r->p2_status = le32_to_cpu(p->p2);
+	r->p3_status = le32_to_cpu(p->p3);
+	r->p4_status = le32_to_cpu(p->p4);
 
 	*src_id = p->f_id;
 
@@ -186,7 +222,6 @@ static int scmi_tinysys_attributes_get(const struct scmi_protocol_handle *ph,
 	return ret;
 }
 
-
 static int scmi_tinysys_get_num_sources(const struct scmi_protocol_handle *ph)
 {
 	struct scmi_tinysys_info *pinfo = ph->get_priv(ph);
@@ -208,6 +243,7 @@ static const struct scmi_event tinysys_events[] = {
 static const struct scmi_tinysys_proto_ops tinysys_proto_ops = {
 		.common_set = scmi_tinysys_common_set,
 		.common_get = scmi_tinysys_common_get,
+		.slbc_ctrl = scmi_tinysys_slbc_ctrl,
 };
 
 static const struct scmi_event_ops tinysys_event_ops = {
@@ -225,31 +261,49 @@ static const struct scmi_protocol_events tinysys_protocol_events = {
 
 static int scmi_tinysys_protocol_init(const struct scmi_protocol_handle *ph)
 {
+	int ret;
 	u32 version;
 	struct scmi_tinysys_info *pinfo;
 
-	ph->xops->version_get(ph, &version);
+	dev_dbg(ph->dev, "Tinysys protocol init Start\n");
+	ret = ph->xops->version_get(ph, &version);
+	if (ret) {
+		dev_err(ph->dev, "version get fail, %d\n", ret);
+		return ret;
+	}
 
 	dev_dbg(ph->dev, "Tinysys Protocol Version %d.%d\n",
 		PROTOCOL_REV_MAJOR(version), PROTOCOL_REV_MINOR(version));
 
 	pinfo = devm_kzalloc(ph->dev, sizeof(*pinfo), GFP_KERNEL);
-	if (!pinfo)
+	if (!pinfo) {
+		dev_err(ph->dev, "pinfo alloc fail\n");
 		return -ENOMEM;
+	}
 
-	scmi_tinysys_attributes_get(ph, pinfo);
+	ret = scmi_tinysys_attributes_get(ph, pinfo);
+	if (ret) {
+		dev_err(ph->dev, "Attribute get fail, %d\n", ret);
+		/* Free pinfo */
+		devm_kfree(ph->dev, pinfo);
+		return ret;
+	}
 
 	pinfo->version = version;
 
-	return ph->set_priv(ph, pinfo);
+	return ph->set_priv(ph, pinfo, version);
 }
 
+static char tinysys_vendor_id[SCMI_SHORT_NAME_MAX_SIZE] = "mtk";
+static char tinysys_sub_vendor_id[SCMI_SHORT_NAME_MAX_SIZE] = "mtk";
 const struct scmi_protocol scmi_tinysys_protocol = {
 	.id = SCMI_PROTOCOL_TINYSYS,
 	.owner = THIS_MODULE,
-	.init_instance = &scmi_tinysys_protocol_init,
+	.instance_init = &scmi_tinysys_protocol_init,
 	.ops = &tinysys_proto_ops,
 	.events = &tinysys_protocol_events,
+	.vendor_id = tinysys_vendor_id,
+	.sub_vendor_id = tinysys_sub_vendor_id,
 };
 
 int scmi_tinysys_register(void)
@@ -257,6 +311,10 @@ int scmi_tinysys_register(void)
 	return scmi_protocol_register(&scmi_tinysys_protocol);
 }
 
+void scmi_tinysys_unregister(void)
+{
+	scmi_protocol_unregister(&scmi_tinysys_protocol);
+}
 MODULE_DESCRIPTION("SCMI tinysys protocol");
 MODULE_LICENSE("GPL v2");
 

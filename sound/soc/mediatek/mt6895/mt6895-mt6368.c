@@ -11,7 +11,7 @@
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 
-#include "../common/mtk-afe-platform-driver.h"
+#include "../common/mtk-afe-platform-driver-mtk.h"
 #include "mt6895-afe-common.h"
 #include "mt6895-afe-clk.h"
 #include "mt6895-afe-gpio.h"
@@ -27,17 +27,16 @@
  */
 #define EXT_SPK_AMP_W_NAME "Ext_Speaker_Amp"
 
+static struct snd_soc_card mt6895_mt6368_soc_card;
+
+struct mt6895_compress_info compr_info;
+
 static const char *const mt6895_spk_type_str[] = {MTK_SPK_NOT_SMARTPA_STR,
 						  MTK_SPK_RICHTEK_RT5509_STR,
 						  MTK_SPK_MEDIATEK_MT6660_STR,
 						  MTK_SPK_RICHTEK_RT5512_STR,
-#if IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX) || IS_ENABLED(CONFIG_SND_SMARTPA_AW882XX_V11)
 						  MTK_SPK_GOODIX_TFA98XX_STR,
 						  MTK_SPK_AW_AW882XX_STR};
-#else
-						  MTK_SPK_GOODIX_TFA98XX_STR};
-#endif
-
 static const char *const
 	mt6895_spk_i2s_type_str[] = {MTK_SPK_I2S_0_STR,
 				     MTK_SPK_I2S_1_STR,
@@ -87,6 +86,63 @@ static int mt6895_spk_i2s_in_type_get(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+static int mt6895_compress_info_set(struct snd_kcontrol *kcontrol,
+				    const unsigned int __user *data,
+				    unsigned int size)
+{
+	if (copy_from_user(&compr_info,
+			   data,
+			   sizeof(struct mt6895_compress_info))) {
+		pr_info("%s() copy fail, data=%p, size=%d\n",
+			__func__, data, size);
+		return -EFAULT;
+	}
+	return 0;
+}
+
+static int mt6895_compress_info_get(struct snd_kcontrol *kcontrol,
+				    unsigned int __user *data, unsigned int size)
+{
+	struct snd_soc_card *card = &mt6895_mt6368_soc_card;
+	struct snd_card *snd_card;
+	struct snd_soc_dai_link *dai_link;
+
+	struct snd_device *snd_dev;
+	struct snd_compr *compr;
+	int ret = 0, i = 0;
+
+	snd_card = card->snd_card;
+
+	pr_info("i = %d, compr_info->id: %s\n", compr_info.device, compr_info.id);
+
+	list_for_each_entry(snd_dev, &snd_card->devices, list) {
+		if ((unsigned int)snd_dev->type == (unsigned int)SNDRV_DEV_COMPRESS) {
+			compr = snd_dev->device_data;
+			if (compr->device == compr_info.device) {
+				pr_debug("%s() compr->direction %s\n",
+					 __func__,
+					 (compr->direction) ? "Capture" : "Playback");
+				compr_info.dir = compr->direction;
+				for_each_card_prelinks(card, i, dai_link) {
+					if (i == compr_info.device) {
+						pr_debug("device = %d, dai_link->name: %s\n",
+							 i, dai_link->stream_name);
+						strscpy(compr_info.id, dai_link->stream_name,
+							sizeof(compr_info.id));
+						break;
+					}
+				}
+			}
+			break;
+		}
+	}
+	if (copy_to_user(data, &compr_info, sizeof(struct mt6895_compress_info))) {
+		pr_info("%s(), copy_to_user fail", __func__);
+		ret = -EFAULT;
+	}
+	return ret;
+}
+
 static int mt6895_mt6368_spk_amp_event(struct snd_soc_dapm_widget *w,
 					struct snd_kcontrol *kcontrol,
 					int event)
@@ -128,6 +184,9 @@ static const struct snd_kcontrol_new mt6895_mt6368_controls[] = {
 		     mt6895_spk_i2s_out_type_get, NULL),
 	SOC_ENUM_EXT("MTK_SPK_I2S_IN_TYPE_GET", mt6895_spk_type_enum[1],
 		     mt6895_spk_i2s_in_type_get, NULL),
+	SND_SOC_BYTES_TLV("MTK_COMPRESS_INFO",
+			 sizeof(struct mt6895_compress_info),
+			 mt6895_compress_info_get, mt6895_compress_info_set),
 };
 
 /*
@@ -141,7 +200,7 @@ static int mt6895_mt6368_i2s_hw_params(struct snd_pcm_substream *substream,
 	unsigned int rate = params_rate(params);
 	unsigned int mclk_fs_ratio = 128;
 	unsigned int mclk_fs = rate * mclk_fs_ratio;
-	struct snd_soc_dai *cpu_dai = asoc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 
 	return snd_soc_dai_set_sysclk(cpu_dai,
 				      0, mclk_fs, SND_SOC_CLOCK_OUT);
@@ -239,7 +298,7 @@ static int mt6895_mt6368_mtkaif_calibration(struct snd_soc_pcm_runtime *rtd)
 
 			/* handle if never test done */
 			if (++counter > 10000) {
-				dev_err(afe->dev, "%s(), test fail, cycle_1 %d, cycle_2 %d, cycle_3 %d, monitor 0x%x\n",
+				dev_info(afe->dev, "%s(), test fail, cycle_1 %d, cycle_2 %d, cycle_3 %d, monitor 0x%x\n",
 					__func__,
 					cycle_1, cycle_2, cycle_3, monitor);
 				mtkaif_calib_ok = false;
@@ -361,7 +420,7 @@ static int mt6895_mt6368_init(struct snd_soc_pcm_runtime *rtd)
 static int mt6895_i2s_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				      struct snd_pcm_hw_params *params)
 {
-	dev_info(rtd->dev, "%s(),fix format to 32bit\n", __func__);
+	dev_info(rtd->dev, "%s(), fix format to 32bit\n", __func__);
 
 	/* fix BE i2s format to 32bit, clean param mask first */
 	snd_mask_reset_range(hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT),
@@ -371,7 +430,7 @@ static int mt6895_i2s_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	return 0;
 }
 
-#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT)
+#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT) && !defined(SKIP_SB_VOW)
 static const struct snd_pcm_hardware mt6895_mt6368_vow_hardware = {
 	.info = (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_INTERLEAVED |
 		 SNDRV_PCM_INFO_MMAP_VALID),
@@ -569,18 +628,11 @@ SND_SOC_DAILINK_DEFS(ap_dmic_ch34,
 	DAILINK_COMP_ARRAY(COMP_CPU("AP_DMIC_CH34")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
-#if IS_ENABLED(CONFIG_SND_SOC_CS35L41)
 SND_SOC_DAILINK_DEFS(i2s0,
 	DAILINK_COMP_ARRAY(COMP_CPU("I2S0")),
-	DAILINK_COMP_ARRAY(COMP_CODEC("cs35l41.6-0040", "cs35l41.6-0040"),
-	                   COMP_CODEC("cs35l41.6-0041", "cs35l41.6-0041")),
+	DAILINK_COMP_ARRAY(COMP_CODEC("aw882xx_smartpa.6-0034", "aw882xx-aif-6-34"),
+					   COMP_CODEC("aw882xx_smartpa.6-0035", "aw882xx-aif-6-35")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
-#else
-SND_SOC_DAILINK_DEFS(i2s0,
-	DAILINK_COMP_ARRAY(COMP_CPU("I2S0")),
-	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_EMPTY()));
-#endif
 SND_SOC_DAILINK_DEFS(i2s1,
 	DAILINK_COMP_ARRAY(COMP_CPU("I2S1")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
@@ -589,18 +641,11 @@ SND_SOC_DAILINK_DEFS(i2s2,
 	DAILINK_COMP_ARRAY(COMP_CPU("I2S2")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
-#if IS_ENABLED(CONFIG_SND_SOC_CS35L41)
 SND_SOC_DAILINK_DEFS(i2s3,
 	DAILINK_COMP_ARRAY(COMP_CPU("I2S3")),
-	DAILINK_COMP_ARRAY(COMP_CODEC("cs35l41.6-0040", "cs35l41.6-0040"),
-	                   COMP_CODEC("cs35l41.6-0041", "cs35l41.6-0041")),
+	DAILINK_COMP_ARRAY(COMP_CODEC("aw882xx_smartpa.6-0034", "aw882xx-aif-6-34"),
+					   COMP_CODEC("aw882xx_smartpa.6-0035", "aw882xx-aif-6-35")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
-#else
-SND_SOC_DAILINK_DEFS(i2s3,
-	DAILINK_COMP_ARRAY(COMP_CPU("I2S3")),
-	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_EMPTY()));
-#endif
 SND_SOC_DAILINK_DEFS(i2s5,
 	DAILINK_COMP_ARRAY(COMP_CPU("I2S5")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
@@ -667,14 +712,14 @@ SND_SOC_DAILINK_DEFS(hostless_src_aaudio,
 	DAILINK_COMP_ARRAY(COMP_CPU("Hostless SRC AAudio DAI")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_BTCVSD)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SND_SOC_MTK_BTCVSD) && !defined(SKIP_SB_BTCVSD)
 
 SND_SOC_DAILINK_DEFS(btcvsd,
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_PLATFORM("18830000.mtk-btcvsd-snd")));
 #endif
-#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT) && !defined(SKIP_SB)
+#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT) && !defined(SKIP_SB_VOW)
 
 SND_SOC_DAILINK_DEFS(vow,
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
@@ -682,78 +727,83 @@ SND_SOC_DAILINK_DEFS(vow,
 				      "mt6368-snd-codec-vow")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 #endif
-#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY)
+#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY) && !defined(SKIP_SB_ULTRA)
 SND_SOC_DAILINK_DEFS(ultra,
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_scp_ultra")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-scp-ultra")));
 #endif
-#if (IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) \
-&& IS_ENABLED(CONFIG_SND_SOC_MTK_OFFLOAD))
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) \
+&& IS_ENABLED(CONFIG_SND_SOC_MTK_OFFLOAD) \
+&& !defined(SKIP_SB_OFFLOAD)
 
 SND_SOC_DAILINK_DEFS(dspoffload,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_offload_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("mt_soc_offload_common")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("mt-soc-offload-common")));
 #endif
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) && !defined(SKIP_SB_DSP)
 
 SND_SOC_DAILINK_DEFS(dspvoip,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_voip_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspprimary,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_primary_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspdeepbuf,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_deepbuf_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspfast,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_fast_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
-SND_SOC_DAILINK_DEFS(dspspatializer,
-	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_spatializer_dai")),
-	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspplayback,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_Playback_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspcapture1,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_capture_ul1_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspcallfinal,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_call_final_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspktv,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_ktv_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspcaptureraw,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_capture_raw_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspfmadsp,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_fm_adsp_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspa2dp,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_a2dp_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspbledl,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_bledl_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 SND_SOC_DAILINK_DEFS(dspbleul,
 	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_bleul_dai")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
-	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd_audio_dsp")));
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
+SND_SOC_DAILINK_DEFS(dspulproc,
+	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_ulproc_dai")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
+SND_SOC_DAILINK_DEFS(dspechodl,
+	DAILINK_COMP_ARRAY(COMP_CPU("audio_task_echodl_dai")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_PLATFORM("snd-audio-dsp")));
 #endif
 
 static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
@@ -1206,6 +1256,7 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 	{
 		.name = "Hostless_UL2",
 		.no_pcm = 1,
+		.dpcm_playback = 1,
 		.dpcm_capture = 1,
 		.ignore_suspend = 1,
 		SND_SOC_DAILINK_REG(hostless_ul2),
@@ -1253,7 +1304,7 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 		SND_SOC_DAILINK_REG(hostless_src_aaudio),
 	},
 	/* BTCVSD */
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_BTCVSD)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SND_SOC_MTK_BTCVSD) && !defined(SKIP_SB_BTCVSD)
 	{
 		.name = "BTCVSD",
 		.stream_name = "BTCVSD",
@@ -1261,7 +1312,7 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 	},
 #endif
 	/* VoW */
-#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT) && !defined(SKIP_SB)
+#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT) && !defined(SKIP_SB_VOW)
 	{
 		.name = "VOW_Capture",
 		.stream_name = "VOW_Capture",
@@ -1270,22 +1321,23 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 		SND_SOC_DAILINK_REG(vow),
 	},
 #endif
-#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY)
+#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY) && !defined(SKIP_SB_ULTRA)
 	{
 		.name = "SCP_ULTRA_Playback",
 		.stream_name = "SCP_ULTRA_Playback",
 		SND_SOC_DAILINK_REG(ultra),
 	},
 #endif
-#if (IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) \
-&& IS_ENABLED(CONFIG_SND_SOC_MTK_OFFLOAD))
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) \
+&& IS_ENABLED(CONFIG_SND_SOC_MTK_OFFLOAD) \
+&& !defined(SKIP_SB_OFFLOAD)
 	{
 		.name = "Offload_Playback",
 		.stream_name = "Offload_Playback",
 		SND_SOC_DAILINK_REG(dspoffload),
 	},
 #endif
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP) && !defined(SKIP_SB_DSP)
 	{
 		.name = "DSP_Playback_Voip",
 		.stream_name = "DSP_Playback_Voip",
@@ -1305,11 +1357,6 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 		.name = "DSP_Playback_Fast",
 		.stream_name = "DSP_Playback_Fast",
 		SND_SOC_DAILINK_REG(dspfast),
-	},
-	{
-		.name = "DSP_Playback_Spatializer",
-		.stream_name = "DSP_Playback_Spatializer",
-		SND_SOC_DAILINK_REG(dspspatializer),
 	},
 	{
 		.name = "DSP_Playback_Playback",
@@ -1356,6 +1403,16 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 		.stream_name = "DSP_Capture_BLE",
 		SND_SOC_DAILINK_REG(dspbleul),
 	},
+	{
+		.name = "DSP_Capture_Process",
+		.stream_name = "DSP_Capture_Process",
+		SND_SOC_DAILINK_REG(dspulproc),
+	},
+	{
+		.name = "DSP_Playback_Echoref",
+		.stream_name = "DSP_Playback_Echoref",
+		SND_SOC_DAILINK_REG(dspechodl),
+	},
 #endif
 };
 
@@ -1380,12 +1437,12 @@ static int mt6895_mt6368_dev_probe(struct platform_device *pdev)
 	int ret, i;
 	struct snd_soc_dai_link *dai_link;
 
-	dev_info(&pdev->dev, "%s()\n", __func__);
+	dev_info(&pdev->dev, "%s() successfully start\n", __func__);
 
 	/* update speaker type */
 	ret = mtk_spk_update_info(card, pdev);
 	if (ret) {
-		dev_err(&pdev->dev, "%s(), mtk_spk_update_info error\n",
+		dev_info(&pdev->dev, "%s(), mtk_spk_update_info error\n",
 			__func__);
 		return -EINVAL;
 	}
@@ -1394,7 +1451,7 @@ static int mt6895_mt6368_dev_probe(struct platform_device *pdev)
 	platform_node = of_parse_phandle(pdev->dev.of_node,
 					 "mediatek,platform", 0);
 	if (!platform_node) {
-		dev_err(&pdev->dev, "Property 'platform' missing or invalid\n");
+		dev_info(&pdev->dev, "Property 'platform' missing or invalid\n");
 		return -EINVAL;
 	}
 
@@ -1402,7 +1459,7 @@ static int mt6895_mt6368_dev_probe(struct platform_device *pdev)
 	spk_node = of_get_child_by_name(pdev->dev.of_node,
 					"mediatek,speaker-codec");
 	if (!spk_node) {
-		dev_err(&pdev->dev,
+		dev_info(&pdev->dev,
 			"spk_node of_get_child_by_name fail\n");
 		//return -EINVAL;
 	} else {
@@ -1418,7 +1475,7 @@ static int mt6895_mt6368_dev_probe(struct platform_device *pdev)
 			ret = snd_soc_of_get_dai_link_codecs(
 						&pdev->dev, spk_node, dai_link);
 			if (ret < 0) {
-				dev_err(&pdev->dev,
+				dev_info(&pdev->dev,
 					"Speaker Codec get_dai_link fail: %d\n", ret);
 				return -EINVAL;
 			}
@@ -1426,7 +1483,7 @@ static int mt6895_mt6368_dev_probe(struct platform_device *pdev)
 			ret = snd_soc_of_get_dai_link_codecs(
 						&pdev->dev, spk_node, dai_link);
 			if (ret < 0) {
-				dev_err(&pdev->dev,
+				dev_info(&pdev->dev,
 					"Speaker Codec Ref get_dai_link fail: %d\n", ret);
 				return -EINVAL;
 			}
@@ -1437,10 +1494,10 @@ static int mt6895_mt6368_dev_probe(struct platform_device *pdev)
 
 	ret = devm_snd_soc_register_card(&pdev->dev, card);
 	if (ret)
-		dev_err(&pdev->dev, "%s snd_soc_register_card fail %d\n",
+		dev_info(&pdev->dev, "%s snd_soc_register_card fail %d\n",
 			__func__, ret);
 	else
-		dev_err(&pdev->dev, "%s snd_soc_register_card pss %d\n",
+		dev_info(&pdev->dev, "%s snd_soc_register_card pss %d\n",
 				__func__, ret);
 	return ret;
 }
@@ -1473,5 +1530,5 @@ module_platform_driver(mt6895_mt6368_driver);
 /* Module information */
 MODULE_DESCRIPTION("MT6895 mt6368 ALSA SoC machine driver");
 MODULE_AUTHOR("Qinzhong Deng <qinzhong.deng@mediatek.com>");
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");
 MODULE_ALIAS("mt6895 mt6368 soc card");

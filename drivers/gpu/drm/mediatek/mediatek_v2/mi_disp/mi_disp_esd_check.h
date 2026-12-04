@@ -7,6 +7,8 @@
 #ifndef _MI_DISP_ESD_CHECK_H
 #define _MI_DISP_ESD_CHECK_H
 
+#include <linux/notifier.h>
+
 struct mi_esd_ctx {
 	struct task_struct *disp_esd_irq_chk_task;
 	wait_queue_head_t err_flag_wq;
@@ -15,7 +17,15 @@ struct mi_esd_ctx {
 	int err_flag_irq_flags;
 	int err_flag_irq;
 	bool err_flag_enabled;
+	int err_flag_irq_gpio_second;
+	int err_flag_irq_flags_second;
+	int err_flag_irq_second;
+	bool err_flag_enabled_second;
 	bool panel_init;
+	bool irq_requested, irq_second_requested;
+	bool gpio_requested, gpio_second_requested;
+	bool touch_notifier_registered;
+	struct notifier_block touch_esd_notifier;
 };
 
 void mi_disp_esd_chk_init(struct drm_crtc *crtc);

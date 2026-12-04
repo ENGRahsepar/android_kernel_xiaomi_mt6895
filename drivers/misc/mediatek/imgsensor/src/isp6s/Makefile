@@ -6,11 +6,12 @@ MTK_PLATFORM := isp6s
 MTK_SENSOR_PROJECT :=
 MTK_DERIVED_PLATFORM :=
 
-IMGSENSOR_DRIVER_PATH := $(srctree)/drivers/misc/mediatek/imgsensor/src
+IMGSENSOR_DRIVER_PATH := $(DEVICE_MODULES_PATH)/drivers/misc/mediatek/imgsensor/src
 COMMON_VERSION := v1_1
 subdir-ccflags-y += -I$(IMGSENSOR_DRIVER_PATH)/common/$(COMMON_VERSION) \
 	-I$(IMGSENSOR_DRIVER_PATH)/$(MTK_PLATFORM)/seninf/ \
-	-I$(srctree)/drivers/i2c/busses/
+	-I$(DEVICE_MODULES_PATH)/drivers/i2c/busses/ \
+	-I$(srctree)/drivers/thermal
 
 obj-$(CONFIG_MTK_IMGSENSOR) += imgsensor_isp6s.o
 imgsensor_isp6s-objs :=
@@ -23,6 +24,9 @@ imgsensor_isp6s-objs += ../common/$(COMMON_VERSION)/imgsensor_pwr_seq.o
 imgsensor_isp6s-objs += ../common/$(COMMON_VERSION)/imgsensor_sensor_list.o
 imgsensor_isp6s-objs += ../common/$(COMMON_VERSION)/seninf_clk.o
 imgsensor_isp6s-objs += ../common/$(COMMON_VERSION)/seninf.o
+
+IMG_COMMON_CODE_PATH := ../common/$(COMMON_VERSION)
+include $(IMGSENSOR_DRIVER_PATH)/common/$(COMMON_VERSION)/n3d_fsync/Makefile
 
 # for adding sensor driver
 define add_subdrv
@@ -48,6 +52,10 @@ endif
 endef
 
 $(foreach drv,$(subst $\",,$(CONFIG_CUSTOM_KERNEL_IMGSENSOR)),$(eval $(call FILTER_DRV,$(drv))))
+
+CUSTOM_KERNEL_KNOWN_DRV := $(filter-out $(unknown_drv),$(subst $\",,$(CONFIG_CUSTOM_KERNEL_IMGSENSOR)))
+CUSTOM_KERNEL_FLAGS := $(addprefix -D, $(shell echo $(CUSTOM_KERNEL_KNOWN_DRV) | tr a-z A-Z))
+subdir-ccflags-y += $(CUSTOM_KERNEL_FLAGS)
 
 ifneq ($(unknown_drv),)
 $(info unknown_drv: $(unknown_drv))
@@ -98,6 +106,7 @@ $(eval $(call add_subdrv,seninf))
 endif
 
 subdir-ccflags-y += -DNO_I2C_MTK -DNO_CLK_METER -DSENINF_USE_RPM -DDFS_CTRL_BY_OPP
+subdir-ccflags-y += -DSENINF_N3D_SUPPORT
 
-# $(info imgsensor_isp6s-objs : $(imgsensor_isp6s-objs))
-# $(info imgsensor subdir-ccflags-y : $(subdir-ccflags-y))
+$(info imgsensor_isp6s-objs : $(imgsensor_isp6s-objs))
+$(info imgsensor_isp6s subdir-ccflags-y : $(subdir-ccflags-y))

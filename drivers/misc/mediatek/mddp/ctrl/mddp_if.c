@@ -32,8 +32,7 @@
 //------------------------------------------------------------------------------
 // Private helper macro.
 //------------------------------------------------------------------------------
-#define MDDP_CHECK_APP_TYPE(_type) \
-	((_type >= 0 && _type < MDDP_APP_TYPE_CNT) ? (1) : (0))
+#define MDDP_CHECK_APP_TYPE(_type) ((_type < MDDP_APP_TYPE_CNT) ? (1) : (0))
 
 //------------------------------------------------------------------------------
 // Private functions.
@@ -65,8 +64,10 @@ static struct notifier_block mddp_netdev_notifier __read_mostly = {
 
 void mddp_netdev_notifier_init(void)
 {
-	if (register_netdevice_notifier(&mddp_netdev_notifier) == 0)
+	if (!mddp_netdev_notifier_is_init &&
+			(register_netdevice_notifier(&mddp_netdev_notifier) == 0)) {
 		mddp_netdev_notifier_is_init = 1;
+	}
 }
 
 void mddp_netdev_notifier_exit(void)
@@ -118,32 +119,11 @@ int32_t mddp_on_enable(enum mddp_app_type_e in_type)
 	for (idx = 0; idx < MDDP_MOD_CNT; idx++) {
 		type = mddp_sm_module_list_s[idx];
 		app = mddp_get_app_inst(type);
+		if (!(app->feature & MDDP_FEATURE_MDDP_WH) || !app->drv_reg)
+			continue;
 		mddp_sm_wait_pre(app);
 		mddp_sm_on_event(app, MDDP_EVT_FUNC_ENABLE);
 		mddp_sm_wait(app, MDDP_EVT_FUNC_ENABLE);
-	}
-
-	return 0;
-}
-
-int32_t mddp_on_disable(enum mddp_app_type_e in_type)
-{
-	struct mddp_app_t      *app;
-	uint32_t                type;
-	uint8_t                 idx;
-
-	if (in_type != MDDP_APP_TYPE_ALL)
-		return -EINVAL;
-
-	/*
-	 * MDDP DISABLE command.
-	 */
-	for (idx = 0; idx < MDDP_MOD_CNT; idx++) {
-		type = mddp_sm_module_list_s[idx];
-		app = mddp_get_app_inst(type);
-		mddp_sm_wait_pre(app);
-		mddp_sm_on_event(app, MDDP_EVT_FUNC_DISABLE);
-		mddp_sm_wait(app, MDDP_EVT_FUNC_DISABLE);
 	}
 
 	return 0;
@@ -160,8 +140,11 @@ int32_t mddp_on_activate(enum mddp_app_type_e type,
 
 	// NG. app is not configured!
 	app = mddp_get_app_inst(type);
-	if (!app->is_config)
+	if ((!app->is_config) || (app->state == MDDP_STATE_DISABLED))
 		return -EINVAL;
+
+	if (!(app->feature & MDDP_FEATURE_MDDP_WH) || !app->drv_reg)
+		return -ENOENT;
 
 	if (!mddp_f_dev_add_wan_dev(ul_dev_name))
 		return -EINVAL;
@@ -174,19 +157,21 @@ int32_t mddp_on_activate(enum mddp_app_type_e type,
 	/*
 	 * MDDP ACTIVATE command.
 	 */
-	strlcpy(app->ap_cfg.ul_dev_name, ul_dev_name,
+	strscpy(app->ap_cfg.ul_dev_name, ul_dev_name,
 			sizeof(app->ap_cfg.ul_dev_name));
-	strlcpy(app->ap_cfg.dl_dev_name, dl_dev_name,
+	strscpy(app->ap_cfg.dl_dev_name, dl_dev_name,
 			sizeof(app->ap_cfg.dl_dev_name));
 	MDDP_C_LOG(MDDP_LL_INFO,
 			"%s: type(%d), app(%p), ul(%s), dl(%s).\n",
 			__func__, type, app,
 			app->ap_cfg.ul_dev_name, app->ap_cfg.dl_dev_name);
 
+	init_completion(&app->work_comp);
 	mddp_sm_wait_pre(app);
 	mddp_sm_on_event(app, MDDP_EVT_FUNC_ACT);
 	mddp_sm_wait(app, MDDP_EVT_FUNC_ACT);
 	mddp_u_set_wan_iface(ul_dev_name);
+	wait_for_completion(&app->work_comp);
 
 	return 0;
 }
@@ -204,13 +189,48 @@ int32_t mddp_on_deactivate(enum mddp_app_type_e type)
 	if (!app->is_config)
 		return -EINVAL;
 
+	if (!(app->feature & MDDP_FEATURE_MDDP_WH) || !app->drv_reg)
+		return -ENOENT;
+
 	mddp_netdev_notifier_exit();
 	/*
 	 * MDDP DEACTIVATE command.
 	 */
+	init_completion(&app->work_comp);
 	mddp_sm_wait_pre(app);
 	mddp_sm_on_event(app, MDDP_EVT_FUNC_DEACT);
 	mddp_sm_wait(app, MDDP_EVT_FUNC_DEACT);
+	wait_for_completion(&app->work_comp);
+
+	return 0;
+}
+
+int32_t mddp_on_disable(enum mddp_app_type_e in_type)
+{
+	struct mddp_app_t      *app;
+	uint32_t                type;
+	uint8_t                 idx;
+
+	if (in_type != MDDP_APP_TYPE_ALL)
+		return -EINVAL;
+
+	/* If MDDP is not deactivated,
+	 * Deactivate first to avoid state machine corruption
+	 */
+	if (mddp_f_dev_is_wan_lan_dev()) {
+		mddp_on_deactivate(MDDP_APP_TYPE_WH);
+	}
+
+	/*
+	 * MDDP DISABLE command.
+	 */
+	for (idx = 0; idx < MDDP_MOD_CNT; idx++) {
+		type = mddp_sm_module_list_s[idx];
+		app = mddp_get_app_inst(type);
+		mddp_sm_wait_pre(app);
+		mddp_sm_on_event(app, MDDP_EVT_FUNC_DISABLE);
+		mddp_sm_wait(app, MDDP_EVT_FUNC_DISABLE);
+	}
 
 	return 0;
 }
@@ -220,8 +240,18 @@ int32_t mddp_on_get_offload_stats(
 		uint8_t *buf,
 		uint32_t *buf_len)
 {
+	struct mddp_app_t      *app;
+
 	if (type != MDDP_APP_TYPE_ALL)
 		return -EINVAL;
+
+	// NG. app is not configured!
+	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
+	if (!app->is_config)
+		return -EINVAL;
+
+	if (!(app->feature & MDDP_FEATURE_MDDP_WH) || !app->drv_reg)
+		return -ENOENT;
 
 	/*
 	 * MDDP GET_OFFLOAD_STATISTICS command.
@@ -236,10 +266,19 @@ int32_t mddp_on_set_data_limit(
 		uint8_t *buf,
 		uint32_t buf_len)
 {
+	struct mddp_app_t      *app;
 	int32_t                 ret;
 
 	if (type != MDDP_APP_TYPE_ALL)
 		return -EINVAL;
+
+	// NG. app is not configured!
+	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
+	if (!app->is_config)
+		return -EINVAL;
+
+	if (!(app->feature & MDDP_FEATURE_MDDP_WH) || !app->drv_reg)
+		return -ENOENT;
 
 	ret = mddp_u_set_data_limit(buf, buf_len);
 
@@ -251,10 +290,19 @@ int32_t mddp_on_set_warning_and_data_limit(
 		uint8_t *buf,
 		uint32_t buf_len)
 {
+	struct mddp_app_t      *app;
 	int32_t                 ret;
 
 	if (type != MDDP_APP_TYPE_ALL)
 		return -EINVAL;
+
+	// NG. app is not configured!
+	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
+	if (!app->is_config)
+		return -EINVAL;
+
+	if (!(app->feature & MDDP_FEATURE_MDDP_WH) || !app->drv_reg)
+		return -ENOENT;
 
 	ret = mddp_u_set_warning_and_data_limit(buf, buf_len);
 
@@ -266,10 +314,19 @@ int32_t mddp_on_set_ct_value(
 		uint8_t *buf,
 		uint32_t buf_len)
 {
+	struct mddp_app_t      *app;
 	int32_t                 ret;
 
 	if (type != MDDP_APP_TYPE_ALL)
 		return -EINVAL;
+
+	// NG. app is not configured!
+	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
+	if (!app->is_config)
+		return -EINVAL;
+
+	if (!(app->feature & MDDP_FEATURE_MDDP_WH) || !app->drv_reg)
+		return -ENOENT;
 
 	/*
 	 * MDDP GET_OFFLOAD_STATISTICS command.
@@ -282,6 +339,29 @@ int32_t mddp_on_set_ct_value(
 //------------------------------------------------------------------------------
 // Kernel functions.
 //------------------------------------------------------------------------------
+static int mddp_init_steps;
+static void mddp_exit(void)
+{
+	synchronize_net();
+
+	switch (mddp_init_steps) {
+	case 4:
+		mddp_filter_uninit();
+		fallthrough;
+	case 3:
+		mddp_dev_uninit();
+		fallthrough;
+	case 2:
+		mddp_ipc_uninit();
+		fallthrough;
+	case 1:
+		mddp_sm_uninit();
+		fallthrough;
+	default:
+		break;
+	}
+}
+
 static int __init mddp_init(void)
 {
 	int32_t         ret = 0;
@@ -290,38 +370,27 @@ static int __init mddp_init(void)
 	if (ret < 0)
 		goto _init_fail;
 
+	mddp_init_steps++;
 	ret = mddp_ipc_init();
 	if (ret < 0)
-		goto _init_fail2;
+		goto _init_fail;
 
+	mddp_init_steps++;
 	ret = mddp_dev_init();
 	if (ret < 0)
-		goto _init_fail3;
+		goto _init_fail;
 
+	mddp_init_steps++;
 	ret = mddp_filter_init();
 	if (ret < 0)
-		goto _init_fail4;
+		goto _init_fail;
 
+	mddp_init_steps++;
 	return 0;
 
-_init_fail4:
-	mddp_dev_uninit();
-_init_fail3:
-	mddp_ipc_uninit();
-_init_fail2:
-	mddp_sm_uninit();
 _init_fail:
-	return ret;
-}
-
-static void __exit mddp_exit(void)
-{
-	synchronize_net();
-
-	mddp_filter_uninit();
-	mddp_dev_uninit();
-	mddp_ipc_uninit();
-	mddp_sm_uninit();
+	mddp_exit();
+	return 0;
 }
 module_init(mddp_init);
 module_exit(mddp_exit);

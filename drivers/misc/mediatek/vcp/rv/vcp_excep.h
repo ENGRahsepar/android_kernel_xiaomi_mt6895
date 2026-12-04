@@ -42,9 +42,11 @@ extern void aed_vcp_exception_api(const int *log, int log_size,
 		const int *phy, int phy_size, const char *detail,
 		const int db_opt);
 extern void vcp_excep_cleanup(void);
+extern uint32_t vcp_dump_size_probe(struct platform_device *pdev);
 enum { r0, r1, r2, r3, r12, lr, pc, psr};
-extern int vcp_ee_enable;
+extern int vcp_excep_mode;
 extern unsigned int vcp_reset_counts;
+extern void __iomem *vcp_res_req_status_reg;
 
 extern struct vcp_status_reg *c0_m;
 extern struct vcp_status_reg *c0_t1_m;
@@ -52,7 +54,7 @@ extern struct vcp_status_reg *c1_m;
 extern struct vcp_status_reg *c1_t1_m;
 extern uint32_t vcp_reg_base_phy;
 
-enum MDUMP {
+enum MDUMP_t {
 	MDUMP_DUMMY,
 	MDUMP_L2TCM,
 	MDUMP_L1C,

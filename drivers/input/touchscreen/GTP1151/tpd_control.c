@@ -218,19 +218,11 @@ static long tpd_unlocked_ioctl(struct file *file,
 
 	long err = 0;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 	if (_IOC_DIR(cmd) & _IOC_READ)
-			err = !access_ok((void __user *)arg, _IOC_SIZE(cmd));
+		err = !access_ok((void __user *)arg, _IOC_SIZE(cmd));
 	else if (_IOC_DIR(cmd) & _IOC_WRITE)
-			err = !access_ok((void __user *)arg, _IOC_SIZE(cmd));
-#else
-	if (_IOC_DIR(cmd) & _IOC_READ)
-		err = !access_ok(VERIFY_WRITE,
-				(void __user *)arg, _IOC_SIZE(cmd));
-	else if (_IOC_DIR(cmd) & _IOC_WRITE)
-		err = !access_ok(VERIFY_READ,
-				(void __user *)arg, _IOC_SIZE(cmd));
-#endif
+		err = !access_ok((void __user *)arg, _IOC_SIZE(cmd));
+
 	if (err) {
 		TPD_DEBUG("tpd: access error: %08X, (%2d, %2d)\n",
 			cmd, _IOC_DIR(cmd), _IOC_SIZE(cmd));
@@ -367,7 +359,6 @@ static int tpd_fb_notifier_callback(
 	int blank;
 	int err = 0;
 
-	TPD_DEBUG("%s\n", __func__);
 	evdata = data;
 	/* If we aren't interested in this event, skip it immediately ... */
 	if (event != FB_EVENT_BLANK)

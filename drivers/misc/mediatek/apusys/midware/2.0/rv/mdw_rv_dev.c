@@ -12,24 +12,10 @@
 #define CREATE_TRACE_POINTS
 #include "mdw_rv_events.h"
 #include "mdw_mem_rsc.h"
+#include <linux/sched/clock.h>
 
 #define MDW_CMD_IPI_TIMEOUT (10*1000) //ms
 
-static inline void mdw_rv_dev_trace(struct mdw_rv_cmd *rc, bool done)
-{
-	trace_mdw_rv_cmd(done,
-		rc->c->pid,
-		rc->c->tgid,
-		rc->c->uid,
-		rc->c->kid,
-		rc->c->rvid,
-		rc->c->num_subcmds,
-		rc->c->num_cmdbufs,
-		rc->c->priority,
-		rc->c->softlimit,
-		rc->c->power_dtime,
-		rc->c->einfos->c.sc_rets);
-}
 
 static void mdw_rv_dev_msg_insert(struct mdw_rv_dev *mrdev,
 	struct mdw_ipi_msg_sync *s_msg)
@@ -46,29 +32,160 @@ static void mdw_rv_dev_msg_remove(struct mdw_rv_dev *mrdev,
 static struct mdw_ipi_msg_sync *mdw_rv_dev_msg_find(struct mdw_rv_dev *mrdev,
 	uint64_t sync_id)
 {
-	struct mdw_ipi_msg_sync *s_msg = NULL;
-	struct list_head *tmp = NULL, *list_ptr = NULL;
+	struct mdw_ipi_msg_sync *s_msg = NULL, *tmp = NULL;
 
 	mdw_drv_debug("get msg(0x%llx)\n", sync_id);
 
-	list_for_each_safe(list_ptr, tmp, &mrdev->s_list) {
-		s_msg = list_entry(list_ptr, struct mdw_ipi_msg_sync, ud_item);
+	list_for_each_entry_safe(s_msg, tmp, &mrdev->s_list, ud_item) {
 		if (s_msg->msg.sync_id == sync_id)
-			break;
-		s_msg = NULL;
+			return s_msg;
+	}
+	return NULL;
+}
+
+static void mdw_rv_dev_power_off(struct work_struct *wk)
+{
+	struct mdw_rv_dev *mrdev =
+		container_of(wk, struct mdw_rv_dev, power_off_wk);
+	int ret = 0;
+
+	mdw_drv_debug("worker call power off\n");
+	ret = mdw_rv_dev_power_onoff(mrdev, MDW_APU_POWER_OFF);  // power off
+	if (ret && ret != -EOPNOTSUPP)
+		mdw_drv_err("rpmsg_sendto(power off) fail(%d)\n", ret);
+}
+
+static void mdw_rv_dev_timer_callback(struct timer_list *timer)
+{
+	struct mdw_rv_dev *mrdev =
+		container_of(timer, struct mdw_rv_dev, power_off_timer);
+
+	mdw_flw_debug("dtime timer up\n");
+	schedule_work(&mrdev->power_off_wk);
+}
+
+int mdw_rv_dev_dtime_handle(struct mdw_rv_dev *mrdev, struct mdw_cmd *c)
+{
+	struct mdw_device *mdev = c->mpriv->mdev;
+	uint64_t curr_dtime_ts = 0;
+	unsigned long power_dtime = 0;
+	uint32_t activate_dtime = c->power_dtime;
+
+	/* dtime handle */
+	activate_dtime = (activate_dtime > dbg_max_dtime)? dbg_max_dtime: activate_dtime;
+	activate_dtime = (activate_dtime < dbg_min_dtime)? dbg_min_dtime: activate_dtime;
+
+	mutex_lock(&mdev->dtime_mtx);
+	curr_dtime_ts = c->end_ts + activate_dtime;
+	if (mdev->max_dtime_ts < curr_dtime_ts)
+		mdev->max_dtime_ts = curr_dtime_ts;
+	else
+		goto out;
+
+	power_dtime = msecs_to_jiffies(mdev->max_dtime_ts - c->end_ts);
+
+	/* if old timer exist then delete */
+	if (timer_pending(&mrdev->power_off_timer))
+		del_timer(&mrdev->power_off_timer);
+
+	/* timer power off according to power_dtime */
+	timer_setup(&mrdev->power_off_timer, mdw_rv_dev_timer_callback, 0);
+	mod_timer(&mrdev->power_off_timer, jiffies + power_dtime);
+
+out:
+	mutex_unlock(&mdev->dtime_mtx);
+	return 0;
+}
+
+/**
+ * mdw_rv_dev_power_onoff() - Use rpmsg_sendto to power on or off
+ * @mrdev: the struct mdw_rv_dev
+ * @power_onoff: true: power on , false: power off
+ *
+ * Return: Both of 0 and -EOPNOTSUPP on success.
+ */
+int mdw_rv_dev_power_onoff(struct mdw_rv_dev *mrdev, enum mdw_power_type power_onoff)
+{
+	struct mdw_device *mdev = mrdev->mdev;
+	uint32_t cnt = 100, i = 0, dst = 0;
+	int ret = 0, len = 0, cmd_running = 0;
+	enum mdw_power_type power_flag = MDW_APU_POWER_OFF;
+
+	mutex_lock(&mdev->power_mtx);
+	if (mdev->support_power_fast_on_off == false) {
+		mdw_drv_debug("platform does NOT support fast off/on\n");
+		ret = -EOPNOTSUPP;
+		goto out;
 	}
 
-	return s_msg;
+	/* set param */
+	if (power_onoff == MDW_APU_POWER_ON) {
+		mdw_drv_debug("fast power on\n");
+		len = 1;
+	} else {
+		dst = 1;
+		power_flag = MDW_APU_POWER_ON;
+		mdw_drv_debug("fast power off\n");
+	}
+
+	/* check cmd_running */
+	if (power_onoff == MDW_APU_POWER_OFF) {
+		cmd_running  = atomic_read(&mdev->cmd_running);
+		if (cmd_running) {
+			mdw_drv_debug("cmd_running, skip power off\n");
+			goto out;
+		}
+	}
+
+	/* send & retry */
+	for (i = 0; i < cnt; i++) {
+		/* power api */
+		if (mdev->power_state == power_flag) {
+			ret = rpmsg_sendto(mrdev->ept, NULL, len, dst);
+			if (ret && ret != -EOPNOTSUPP)
+				mdw_drv_info("rpmsg_sendto(power) fail(%d)\n", ret);
+			else
+				mdev->power_state = !power_flag;
+		} else {
+			mdw_flw_debug("skip power action power_state(%d)\n", power_flag);
+		}
+
+		/* send busy, retry */
+		if (ret == -EBUSY) {
+			if (!(i % 10))
+				mdw_drv_info("re-send power ipi (%u/%u)\n", i, cnt);
+
+			usleep_range(10000, 11000);
+			continue;
+		}
+		break;
+	}
+
+	if (ret == -EOPNOTSUPP) {
+		mdw_drv_debug("No support fast power on/off\n");
+		mdev->support_power_fast_on_off = false;
+		mdev->power_state = MDW_APU_POWER_OFF;
+	}
+
+out:
+	mutex_unlock(&mdev->power_mtx);
+	return ret;
 }
 
 static int mdw_rv_dev_send_msg(struct mdw_rv_dev *mrdev, struct mdw_ipi_msg_sync *s_msg)
 {
-	int ret = 0;
-	uint32_t cnt = 50, i = 0;
+	int ret = 0, power_ret = 0;
+	uint32_t cnt = 100, i = 0;
 
 	s_msg->msg.sync_id = (uint64_t)s_msg;
 	mdw_drv_debug("sync id(0x%llx) (0x%llx/%u)\n",
 		s_msg->msg.sync_id, s_msg->msg.c.iova, s_msg->msg.c.size);
+
+	ret = mdw_rv_dev_power_onoff(mrdev, MDW_APU_POWER_ON);  // power on
+	if (ret && ret != -EOPNOTSUPP) {
+		mdw_drv_err("rpmsg_sendto(power on) fail(%d)\n", ret);
+		goto out;
+	}
 
 	/* insert to msg list */
 	mutex_lock(&mrdev->msg_mtx);
@@ -77,18 +194,22 @@ static int mdw_rv_dev_send_msg(struct mdw_rv_dev *mrdev, struct mdw_ipi_msg_sync
 
 	/* send & retry */
 	for (i = 0; i < cnt; i++) {
-		mdw_trace_begin("%s ipi", __func__);
+		mdw_trace_begin("apumdw:send_ipi|msg:0x%llx", s_msg->msg.sync_id);
 		ret = rpmsg_send(mrdev->ept, &s_msg->msg, sizeof(s_msg->msg));
-		mdw_trace_end("%s ipi", __func__);
+		mdw_trace_end();
 
 		/* send busy, retry */
-		if (ret == -EBUSY) {
-			if (!(i % 5))
+		if (ret == -EBUSY || ret == -EAGAIN) {
+			if (!(i % 10))
 				mdw_drv_info("re-send ipi(%u/%u)\n", i, cnt);
-			msleep(20);
+			if (ret == -EAGAIN && i < 10)
+				usleep_range(200, 500);
+			else if (ret == -EAGAIN && i < 50)
+				usleep_range(1000, 2000);
+			else
+				usleep_range(10000, 11000);
 			continue;
 		}
-
 		break;
 	}
 
@@ -96,6 +217,13 @@ static int mdw_rv_dev_send_msg(struct mdw_rv_dev *mrdev, struct mdw_ipi_msg_sync
 	if (ret) {
 		mdw_drv_err("send ipi msg(0x%llx) fail(%d)\n",
 			s_msg->msg.sync_id, ret);
+
+		power_ret = mdw_rv_dev_power_onoff(mrdev, MDW_APU_POWER_OFF);  // power off
+		if (power_ret && power_ret != -EOPNOTSUPP) {
+			mdw_drv_err("rpmsg_sendto(power off) fail(%d)\n", power_ret);
+			return power_ret;
+		}
+
 		mutex_lock(&mrdev->msg_mtx);
 		if (mdw_rv_dev_msg_find(mrdev, s_msg->msg.sync_id) == s_msg) {
 			mdw_drv_warn("remove ipi msg(0x%llx)\n",
@@ -107,7 +235,7 @@ static int mdw_rv_dev_send_msg(struct mdw_rv_dev *mrdev, struct mdw_ipi_msg_sync
 		}
 		mutex_unlock(&mrdev->msg_mtx);
 	}
-
+out:
 	return ret;
 }
 
@@ -119,7 +247,7 @@ static void mdw_rv_ipi_cmplt_sync(struct mdw_ipi_msg_sync *s_msg)
 
 static int mdw_rv_dev_send_sync(struct mdw_rv_dev *mrdev, struct mdw_ipi_msg *msg)
 {
-	int ret = 0;
+	int ret = 0, power_ret = 0;
 	struct mdw_ipi_msg_sync *s_msg = NULL;
 	unsigned long timeout = msecs_to_jiffies(MDW_CMD_IPI_TIMEOUT);
 
@@ -161,6 +289,10 @@ static int mdw_rv_dev_send_sync(struct mdw_rv_dev *mrdev, struct mdw_ipi_msg *ms
 			mdw_drv_warn("up return fail(%d)\n", ret);
 	}
 
+	power_ret = mdw_rv_dev_power_onoff(mrdev, MDW_APU_POWER_OFF);  // power off
+	if (power_ret && power_ret != -EOPNOTSUPP)
+		mdw_drv_err("rpmsg_sendto(power off) fail(%d)\n", power_ret);
+
 	goto out;
 
 fail_send_sync:
@@ -177,6 +309,7 @@ static void mdw_rv_ipi_cmplt_cmd(struct mdw_ipi_msg_sync *s_msg)
 	struct mdw_rv_cmd *rc =
 		container_of(s_msg, struct mdw_rv_cmd, s_msg);
 	struct mdw_cmd *c = rc->c;
+	struct mdw_rv_dev *mrdev = (struct mdw_rv_dev *)c->mpriv->mdev->dev_specific;
 
 	switch (s_msg->msg.ret) {
 	case MDW_IPI_MSG_STATUS_BUSY:
@@ -185,6 +318,8 @@ static void mdw_rv_ipi_cmplt_cmd(struct mdw_ipi_msg_sync *s_msg)
 
 	case MDW_IPI_MSG_STATUS_ERR:
 		ret = -EREMOTEIO;
+		mdw_exception("uP mdw error, sync_id (0x%llx)\n",
+			s_msg->msg.sync_id);
 		break;
 
 	case MDW_IPI_MSG_STATUS_TIMEOUT:
@@ -199,17 +334,18 @@ static void mdw_rv_ipi_cmplt_cmd(struct mdw_ipi_msg_sync *s_msg)
 		mdw_drv_err("cmd(%p/0x%llx) ret(%d/0x%llx) time(%llu) pid(%d/%d)\n",
 			c->mpriv, c->kid, ret, c->einfos->c.sc_rets,
 			c->einfos->c.total_us, c->pid, c->tgid);
-
-	mdw_rv_dev_trace(rc, true);
-	mdw_rv_cmd_done(rc, ret);
+	c->enter_rv_cb_time = mrdev->enter_rv_cb_time;
+	c->rv_cb_time = mrdev->rv_cb_time;
+	mdw_cmd_trace(rc->c, MDW_CMD_DONE);
+	mrdev->cmd_funcs->done(rc, ret);
 }
 
 static int mdw_rv_dev_send_cmd(struct mdw_rv_dev *mrdev, struct mdw_rv_cmd *rc)
 {
 	int ret = 0;
 
-	mdw_drv_debug("pid(%d) run cmd(0x%llx/0x%llx) dva(0x%llx) size(%u)\n",
-		current->pid, rc->c->kid, rc->c->rvid,
+	mdw_drv_debug("pid(%d) run cmd(0x%llx/0x%llx) dva(0x%llx) size(%llu)\n",
+		task_pid_nr(current), rc->c->kid, rc->c->rvid,
 		rc->cb->device_va, rc->cb->size);
 
 	rc->s_msg.msg.id = MDW_IPI_APU_CMD;
@@ -217,13 +353,13 @@ static int mdw_rv_dev_send_cmd(struct mdw_rv_dev *mrdev, struct mdw_rv_cmd *rc)
 	rc->s_msg.msg.c.size = rc->cb->size;
 	rc->s_msg.msg.c.start_ts_ns = rc->start_ts_ns;
 	rc->s_msg.complete = mdw_rv_ipi_cmplt_cmd;
-	mdw_rv_dev_trace(rc, false);
 
 	/* send */
 	ret = mdw_rv_dev_send_msg(mrdev, &rc->s_msg);
+	mdw_cmd_trace(rc->c, MDW_CMD_START);
 	if (ret) {
-		mdw_rv_dev_trace(rc, true);
-		mdw_drv_err("pid(%d) send msg fail\n", current->pid);
+		mdw_cmd_trace(rc->c, MDW_CMD_DONE);
+		mdw_drv_err("pid(%d) send msg fail\n", task_pid_nr(current));
 	}
 
 	return ret;
@@ -236,9 +372,9 @@ int mdw_rv_dev_run_cmd(struct mdw_fpriv *mpriv, struct mdw_cmd *c)
 	int ret = 0;
 	uint64_t kid = c->kid, uid = c->uid;
 
-	mdw_trace_begin("%s|cmd(0x%llx/0x%llx)", __func__, kid, uid);
+	mdw_trace_begin("apumdw:dev_run|cmd:0x%llx/0x%llx", uid, kid);
 
-	rc = mdw_rv_cmd_create(mpriv, c);
+	rc = mrdev->cmd_funcs->create(mpriv, c);
 	if (!rc) {
 		ret = -EINVAL;
 		goto out;
@@ -247,13 +383,49 @@ int mdw_rv_dev_run_cmd(struct mdw_fpriv *mpriv, struct mdw_cmd *c)
 	mdw_drv_debug("run rc(0%llx)\n", (uint64_t)rc);
 	mutex_lock(&mrdev->mtx);
 	ret = mdw_rv_dev_send_cmd(mrdev, rc);
-	if (ret)
-		mdw_rv_cmd_delete(rc);
 	mutex_unlock(&mrdev->mtx);
 
 out:
-	mdw_trace_end("%s|cmd(0x%llx/0x%llx)", __func__, kid, uid);
+	mdw_trace_end();
 	return ret;
+}
+
+bool mdw_rv_dev_poll_cmd(struct mdw_rv_dev *mrdev, struct mdw_cmd *c)
+{
+	struct mdw_rv_cmd *rc = (struct mdw_rv_cmd *)c->internal_cmd;
+	bool poll_ret = false;
+
+	if (mrdev->rv_version < 4) {
+		mdw_flw_debug("not support poll cmd\n");
+		goto out;
+	}
+
+	/* poll cmd done */
+	mdw_trace_begin("apumdw:poll_cmd");
+	poll_ret = mrdev->cmd_funcs->poll(rc);
+	mdw_trace_end();
+
+	if (poll_ret) {
+		mdw_flw_debug("c(0x%llx) poll cmd done\n",
+			c->kid);
+	} else {
+		mdw_flw_debug("poll cmd c(0x%llx) is running\n",
+			c->kid);
+	}
+out:
+	return poll_ret;
+}
+
+void mdw_rv_dev_cp_execinfo(struct mdw_rv_dev *mrdev, struct mdw_cmd *c)
+{
+	struct mdw_rv_cmd *rc = (struct mdw_rv_cmd *)c->internal_cmd;
+
+	if (mrdev->rv_version < 4) {
+		mdw_flw_debug("not support cp execinfo\n");
+		return;
+	}
+	/* cp execinfo */
+	mrdev->cmd_funcs->cp_execinfo(rc);
 }
 
 static int mdw_rv_callback(struct rpmsg_device *rpdev, void *data,
@@ -262,19 +434,24 @@ static int mdw_rv_callback(struct rpmsg_device *rpdev, void *data,
 	struct mdw_ipi_msg *msg = (struct mdw_ipi_msg *)data;
 	struct mdw_ipi_msg_sync *s_msg = NULL;
 	struct mdw_rv_dev *mrdev = (struct mdw_rv_dev *)priv;
+	uint64_t ts1 = 0, ts2 = 0;
 
 	mdw_drv_debug("callback msg(%d/0x%llx)\n", msg->id, msg->sync_id);
 
+	ts1 = sched_clock();
 	mutex_lock(&mrdev->msg_mtx);
+	ts2 = sched_clock();
+	mrdev->enter_rv_cb_time = ts2 - ts1;
 	s_msg = mdw_rv_dev_msg_find(mrdev, msg->sync_id);
 	if (!s_msg) {
-		mdw_exception("get msg fail(0x%llx)", msg->sync_id);
+		mdw_exception("get ipi msg fail(0x%llx)", msg->sync_id);
 	} else {
 		memcpy(&s_msg->msg, msg, sizeof(*msg));
 		list_del(&s_msg->ud_item);
 	}
 	mutex_unlock(&mrdev->msg_mtx);
-
+	ts1 = sched_clock();
+	mrdev->rv_cb_time = ts1 - ts2;
 	/* complete callback */
 	if (s_msg)
 		s_msg->complete(s_msg);
@@ -289,10 +466,12 @@ int mdw_rv_dev_set_param(struct mdw_rv_dev *mrdev, enum mdw_info_type type, uint
 
 	if (type == MDW_INFO_KLOG) {
 		g_mdw_klog = val;
+		goto out;
 	} else if (type >= MDW_INFO_MAX) {
 		ret = -EINVAL;
 		goto out;
 	}
+	memset(&msg, 0, sizeof(msg));
 	msg.id = MDW_IPI_PARAM;
 	msg.p.type = type;
 	msg.p.dir = MDW_INFO_SET;
@@ -328,6 +507,9 @@ int mdw_rv_dev_get_param(struct mdw_rv_dev *mrdev, enum mdw_info_type type, uint
 		break;
 	case MDW_INFO_MIN_DTIME:
 	case MDW_INFO_MIN_ETIME:
+	case MDW_INFO_MAX_DTIME:
+	case MDW_INFO_RESERV_TIME_REMAIN:
+		memset(&msg, 0, sizeof(msg));
 		msg.id = MDW_IPI_PARAM;
 		msg.p.type = type;
 		msg.p.dir = MDW_INFO_GET;
@@ -369,9 +551,11 @@ static int mdw_rv_dev_handshake(struct mdw_rv_dev *mrdev)
 	memcpy(mrdev->dev_mask, &msg.h.basic.dev_bmp, sizeof(mrdev->dev_mask));
 	memcpy(mrdev->mem_mask, &msg.h.basic.mem_bmp, sizeof(mrdev->mem_mask));
 	mrdev->rv_version = msg.h.basic.version;
-	mdw_drv_warn("apusys: rv infos(%u)(0x%x/0x%llx)(0x%x/0x%llx)\n",
+	mrdev->mdev->power_gain_time_us = msg.h.basic.power_gain_time;
+	mdw_drv_warn("apusys: rv infos(%u)(0x%lx/0x%llx)(0x%lx/0x%llx) pwr(%u)\n",
 		mrdev->rv_version, mrdev->dev_mask[0],
-		msg.h.basic.dev_bmp, mrdev->mem_mask[0], msg.h.basic.mem_bmp);
+		msg.h.basic.dev_bmp, mrdev->mem_mask[0], msg.h.basic.mem_bmp,
+		mrdev->mdev->power_gain_time_us);
 
 	/* query device num */
 	type = 0;
@@ -448,6 +632,17 @@ static void mdw_rv_dev_init_func(struct work_struct *wk)
 		return;
 	}
 
+	if (mrdev->rv_version < 2) {
+		mrdev->cmd_funcs = &mdw_rv_cmd_func_v2;
+		mdw_drv_info("use cmd_v2\n");
+	} else if (mrdev->rv_version == 3) {
+		mrdev->cmd_funcs = &mdw_rv_cmd_func_v3;
+		mdw_drv_info("use cmd_v3\n");
+	} else {
+		mrdev->cmd_funcs = &mdw_rv_cmd_func_v4;
+		mdw_drv_info("use cmd_v4\n");
+	}
+
 	memcpy(mdev->dev_mask, mrdev->dev_mask, sizeof(mrdev->dev_mask));
 	mdev->inited = true;
 	mdw_drv_info("late init done\n");
@@ -486,7 +681,6 @@ int mdw_rv_dev_init(struct mdw_device *mdev)
 	}
 
 	/* Allocate stat buffer */
-
 	dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
 	mrdev->stat = dma_alloc_coherent(dev, sizeof(struct mdw_stat),
 			&mrdev->stat_iova, GFP_KERNEL);
@@ -502,6 +696,7 @@ int mdw_rv_dev_init(struct mdw_device *mdev)
 	mutex_init(&mrdev->mtx);
 	INIT_LIST_HEAD(&mrdev->s_list);
 	INIT_WORK(&mrdev->init_wk, &mdw_rv_dev_init_func);
+	INIT_WORK(&mrdev->power_off_wk, &mdw_rv_dev_power_off);
 
 	schedule_work(&mrdev->init_wk);
 
@@ -526,6 +721,8 @@ void mdw_rv_dev_deinit(struct mdw_device *mdev)
 
 	dma_free_coherent(dev, sizeof(struct mdw_stat), mrdev->stat, mrdev->stat_iova);
 	rpmsg_destroy_ept(mrdev->ept);
+	if (timer_pending(&mrdev->power_off_timer))
+		del_timer(&mrdev->power_off_timer);
 	kfree(mrdev);
 	mdev->dev_specific = NULL;
 }

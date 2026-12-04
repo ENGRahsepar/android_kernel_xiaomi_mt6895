@@ -11,6 +11,7 @@
 
 #include "mtk_drm_fbconsole.h"
 #include "mtk_log.h"
+#include "mtk_drm_ddp_comp.h"
 
 /* ------------------------------------------------------------------------- */
 
@@ -168,7 +169,7 @@ static void _mfc_scroll_up(struct MFC_CONTEXT *ctxt)
 	const UINT32 bg_color =
 		MAKE_TWO_RGB565_COLOR(MFC_BG_COLOR, MFC_BG_COLOR);
 	UINT32 *ptr = (UINT32 *)MFC_ROW_LAST;
-	int i = MFC_ROW_SIZE / sizeof(UINT32);
+	int i = DO_COMMON_DIV(MFC_ROW_SIZE, sizeof(UINT32));
 
 	memcpy(MFC_ROW_FIRST, MFC_ROW_SECOND, MFC_SCROLL_SIZE);
 
@@ -274,7 +275,7 @@ enum MFC_STATUS MFC_Open(MFC_HANDLE *handle, void *fb_addr,
 	ctxt->font_width = MFC_FONT_WIDTH;
 	ctxt->font_height = MFC_FONT_HEIGHT;
 	ctxt->filp = filp;
-
+	ctxt->buffer_size = fb_width * fb_height * fb_bpp;
 	*handle = ctxt;
 
 	return MFC_STATUS_OK;
@@ -527,8 +528,9 @@ void screen_logger_add_message(char *obj, enum message_mode mode, char *message)
 			break;
 		case MESSAGE_APPEND:
 			len = strlen(p->message) + strlen(message);
-			new = kmalloc(sizeof(char) * (len + 1), GFP_KERNEL);
-			strncpy(new, p->message, strlen(p->message));
+			new = kzalloc(sizeof(char) * (len + 1), GFP_KERNEL);
+			strncpy(new, p->message,
+				(strlen(p->message) < len) ? strlen(p->message) : len);
 			if (strlen(message) + strlen(p->message) < len)
 				strncat(new, message, strlen(message));
 			else

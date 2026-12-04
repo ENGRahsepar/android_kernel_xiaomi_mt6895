@@ -28,6 +28,12 @@ enum MDLA_IPI_TYPE_0 {
 	/* platform message */
 	MDLA_IPI_PLAT,
 
+	/* sw halt */
+	MDLA_IPI_HALT_STA,
+
+	MDLA_IPI_DBG_OPTIONS,
+	MDLA_IPI_FW_LOG_LV,
+
 	NF_MDLA_IPI_TYPE_0
 };
 
@@ -37,11 +43,13 @@ enum MDLA_IPI_ADDR_TYPE_1 {
 	MDLA_IPI_ADDR_MAIN,
 	MDLA_IPI_ADDR_DBG_DATA,
 	MDLA_IPI_ADDR_BACKUP_DATA,
+	MDLA_IPI_ADDR_RV_DATA,
 
 	MDLA_IPI_ADDR_BOOT_SZ,
 	MDLA_IPI_ADDR_MAIN_SZ,
 	MDLA_IPI_ADDR_DBG_DATA_SZ,
 	MDLA_IPI_ADDR_BACKUP_DATA_SZ,
+	MDLA_IPI_ADDR_RV_DATA_SZ,
 
 	NF_MDLA_IPI_ADDR_TYPE_1
 };
@@ -52,6 +60,9 @@ enum MDLA_IPI_INFO_TYPE_1 {
 	MDLA_IPI_INFO_REG,
 	MDLA_IPI_INFO_CMDBUF,
 	MDLA_IPI_INFO_PROF,
+	MDLA_IPI_INFO_FW,
+	MDLA_IPI_INFO_HW_VER,
+
 
 	NF_MDLA_IPI_INFO_TYPE_1
 };
@@ -59,6 +70,18 @@ enum MDLA_IPI_INFO_TYPE_1 {
 enum MDLA_IPI_MICROP_MSG_TYPE_1 {
 	MDLA_IPI_MICROP_MSG_TIMEOUT,
 	MDLA_IPI_MICROP_MSG_DBG_INFO,
+	MDLA_IPI_MICROP_MSG_DBG_CHECK_FAILED,
+	MDLA_IPI_MICROP_MSG_CMD_FAILED,
+
+	/* for MDLA5.5, WDEC can only be acquired by one physical core (HW constraint).
+	 * If multiple WDEC cmd be executed concurrently, MDLA driver will return -EBUSY to MDW and trigger
+	 * AEE_DB with this error type to identify the event occurs
+	 */
+	MDLA_IPI_MICROP_MSG_WDEC_RESOURCE_BUSY,
+	MDLA_IPI_MICROP_MSG_NPUMMU_TF,
+
+	/* For more DLA type error */
+	MDLA_IPI_MICROP_MSG_DLA_ERROR,
 
 	NF_MDLA_IPI_MICROP_MSG_TYPE_1
 };
@@ -71,6 +94,7 @@ enum MDLA_IPI_DIR_TYPE {
 
 int mdla_ipi_send(int type_0, int type_1, u64 val);
 int mdla_ipi_recv(int type_0, int type_1, u64 *val);
+void mdla_ipi_register_aee_handling(void (*handler)(u32, u64));
 int mdla_ipi_init(void);
 void mdla_ipi_deinit(void);
 

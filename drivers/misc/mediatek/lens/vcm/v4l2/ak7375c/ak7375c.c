@@ -142,7 +142,7 @@ static int ak7375c_power_off(struct ak7375c_device *ak7375c)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = ak7375c_release(ak7375c);
 	if (ret)
@@ -160,6 +160,8 @@ static int ak7375c_power_off(struct ak7375c_device *ak7375c)
 		ret = pinctrl_select_state(ak7375c->vcamaf_pinctrl,
 					ak7375c->vcamaf_off);
 
+	LOG_INF("-\n");
+
 	return ret;
 }
 
@@ -167,7 +169,7 @@ static int ak7375c_power_on(struct ak7375c_device *ak7375c)
 {
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ret = regulator_enable(ak7375c->vin);
 	if (ret < 0)
@@ -193,6 +195,8 @@ static int ak7375c_power_on(struct ak7375c_device *ak7375c)
 	ret = ak7375c_init(ak7375c);
 	if (ret < 0)
 		goto fail;
+
+	LOG_INF("-\n");
 
 	return 0;
 
@@ -233,8 +237,6 @@ static int ak7375c_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	int ret;
 	struct ak7375c_device *ak7375c = sd_to_ak7375c_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
-
 	ret = ak7375c_power_on(ak7375c);
 	if (ret < 0) {
 		LOG_INF("power on fail, ret = %d\n", ret);
@@ -247,8 +249,6 @@ static int ak7375c_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 static int ak7375c_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct ak7375c_device *ak7375c = sd_to_ak7375c_vcm(sd);
-
-	LOG_INF("%s\n", __func__);
 
 	ak7375c_power_off(ak7375c);
 
@@ -295,7 +295,7 @@ static int ak7375c_probe(struct i2c_client *client)
 	struct ak7375c_device *ak7375c;
 	int ret;
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ak7375c = devm_kzalloc(dev, sizeof(*ak7375c), GFP_KERNEL);
 	if (!ak7375c)
@@ -362,6 +362,8 @@ static int ak7375c_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto err_cleanup;
 
+	LOG_INF("-\n");
+
 	return 0;
 
 err_cleanup:
@@ -369,16 +371,16 @@ err_cleanup:
 	return ret;
 }
 
-static int ak7375c_remove(struct i2c_client *client)
+static void ak7375c_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct ak7375c_device *ak7375c = sd_to_ak7375c_vcm(sd);
 
-	LOG_INF("%s\n", __func__);
+	LOG_INF("+\n");
 
 	ak7375c_subdev_cleanup(ak7375c);
 
-	return 0;
+	LOG_INF("-\n");
 }
 
 static const struct i2c_device_id ak7375c_id_table[] = {
@@ -398,7 +400,7 @@ static struct i2c_driver ak7375c_i2c_driver = {
 		.name = AK7375C_NAME,
 		.of_match_table = ak7375c_of_table,
 	},
-	.probe_new  = ak7375c_probe,
+	.probe  = ak7375c_probe,
 	.remove = ak7375c_remove,
 	.id_table = ak7375c_id_table,
 };

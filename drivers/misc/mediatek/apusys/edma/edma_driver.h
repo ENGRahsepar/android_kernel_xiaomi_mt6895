@@ -78,6 +78,8 @@ struct edma_device {
 
 	unsigned int dbgfs_reg_core;
 	unsigned int dbg_cfg;
+
+	struct wakeup_source *ws;
 };
 
 struct edma_user {
@@ -175,5 +177,6 @@ struct edma_ext {
 int edma_initialize(struct edma_device *edma_device);
 
 int edma_rv_setup(struct apusys_core_info *info);
+void edma_rv_shutdown(void);
 
 #endif /* __EDMA_DRIVER_H__ */

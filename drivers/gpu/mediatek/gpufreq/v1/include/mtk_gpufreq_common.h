@@ -29,3 +29,4 @@ void gpu_assert(bool cond, enum g_exception_enum except_type,
 void check_pending_info(void);
 
 #endif /* __MTK_GPUFREQ_COMMON_H__ */
+

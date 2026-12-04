@@ -1,16 +1,16 @@
-/*
- * aw_spin.c spin_module
- *
+// SPDX-License-Identifier: GPL-2.0
+/* aw882xx_spin.c spin_module
  *
  * Copyright (c) 2019 AWINIC Technology CO., LTD
  *
- *  Author: Yuhui Zhao <zhaoyuhui@awinic.com.cn>
+ * Author: Nick Li <liweilei@awinic.com.cn>
  *
  * This program is free software; you can redistribute  it and/or modify it
  * under  the terms of  the GNU General  Public License as published by the
  * Free Software Foundation;  either version 2 of the  License, or (at your
  * option) any later version.
  */
+
 #include <linux/module.h>
 #include <linux/i2c.h>
 #include <sound/core.h>
@@ -28,8 +28,8 @@
 #include "aw882xx.h"
 #include "aw882xx_spin.h"
 
-static unsigned int g_spin_mode = 0;
-static unsigned int g_spin_value = 0;
+static unsigned int g_spin_mode;
+static unsigned int g_spin_value;
 
 static DEFINE_MUTEX(g_spin_lock);
 
@@ -39,7 +39,7 @@ int aw_dev_set_channal_mode(struct aw_device *aw_dev,
 	int ret;
 	struct aw_reg_ch *rx_desc = &spin_desc.rx_desc;
 
-	ret = aw_dev->ops.aw_i2c_write_bits(aw_dev, rx_desc->reg, rx_desc->mask,
+	ret = aw_dev->ops.aw_i2c_write_bits(aw_dev->i2c, rx_desc->reg, rx_desc->mask,
 					spin_desc.spin_table[spin_val].rx_val);
 	if (ret < 0) {
 		aw_dev_err(aw_dev->dev, "set rx failed");

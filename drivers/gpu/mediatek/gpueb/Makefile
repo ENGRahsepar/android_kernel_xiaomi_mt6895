@@ -11,14 +11,17 @@
 # GNU General Public License for more details.
 #
 
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/include/mt-plat/
-ccflags-y += -I$(srctree)/drivers/gpu/mediatek/gpueb/include/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat/
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpueb/include/
 
-#subdir-ccflags-y += -Wno-error
+ccflags-y += -Wno-unused-but-set-variable
 
-obj-m += gpueb.o
-gpueb-y += \
-    gpueb_init.o \
+# ifneq ($(CONFIG_MTK_GPU_LEGACY),y)
+# obj-$(CONFIG_MTK_TINYSYS_GPUEB_SUPPORT) += mtk_gpueb.o
+# endif
+
+mtk_gpueb-y += \
+    gpueb.o \
     gpueb_ipi.o \
     gpueb_logger.o \
     gpueb_plat_service.o \
@@ -26,4 +29,33 @@ gpueb-y += \
     gpueb_gpumpu.o \
     gpueb_hwvoter_dbg.o \
     gpueb_debug.o \
-    gpueb_timesync.o
+    gpueb_timesync.o \
+    ghpm_wrapper.o \
+    ghpm_debug.o
+
+mtk_ghpm_mt6991-y := \
+	ghpm_mt6991.o \
+
+mtk_ghpm_mt6993-y := \
+	ghpm_mt6993.o \
+
+mtk_ghpm_swwa-y := \
+	ghpm_swwa.o \
+
+# ifneq ($(CONFIG_MTK_GPU_LEGACY),y)
+# ifneq ($(wildcard $(src)/ghpm_mt6991.c),)
+# obj-$(CONFIG_MTK_GHPM_MT6991_SUPPORT) += mtk_ghpm_mt6991.o
+# endif
+# endif
+
+# ifneq ($(CONFIG_MTK_GPU_LEGACY),y)
+# ifneq ($(wildcard $(src)/ghpm_mt6993.c),)
+# obj-$(CONFIG_MTK_GHPM_MT6993_SUPPORT) += mtk_ghpm_mt6993.o
+# endif
+# endif
+
+# ifneq ($(CONFIG_MTK_GPU_LEGACY),y)
+# ifneq ($(wildcard $(src)/ghpm_swwa.c),)
+# obj-$(CONFIG_MTK_GHPM_MT6991_SUPPORT) += mtk_ghpm_swwa.o
+# endif
+# endif

@@ -5,6 +5,7 @@
 
 #include <drm/drm_crtc.h>
 #include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
 #include <linux/dma-buf.h>
 #include "mtk_drm_drv.h"
 #include "mtk_drm_mmp.h"
@@ -17,6 +18,7 @@
 
 static struct DRM_MMP_Events g_DRM_MMP_Events;
 static struct CRTC_MMP_Events g_CRTC_MMP_Events[MMP_CRTC_NUM];
+static struct PKT_MMP_Events g_PKT_MMP_Events[MMP_CRTC_NUM];
 
 /* need to update if add new mmp_event in DRM_MMP_Events */
 void init_drm_mmp_event(void)
@@ -45,6 +47,8 @@ void init_drm_mmp_event(void)
 		mmprofile_register_event(g_DRM_MMP_Events.ovl, "OVL2_2L");
 	g_DRM_MMP_Events.ovl3_2l =
 		mmprofile_register_event(g_DRM_MMP_Events.ovl, "OVL3_2L");
+	g_DRM_MMP_Events.dbgtp =
+		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "DBGTP");
 	g_DRM_MMP_Events.rdma =
 		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "RDMA");
 	g_DRM_MMP_Events.rdma0 =
@@ -59,24 +63,58 @@ void init_drm_mmp_event(void)
 		mmprofile_register_event(g_DRM_MMP_Events.rdma, "RDMA4");
 	g_DRM_MMP_Events.rdma5 =
 		mmprofile_register_event(g_DRM_MMP_Events.rdma, "RDMA5");
+	g_DRM_MMP_Events.gdma =
+		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "GDMA");
+	g_DRM_MMP_Events.mdp_rdma =
+		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "MDP_RDMA");
+	g_DRM_MMP_Events.mdp_rdma0 =
+		mmprofile_register_event(g_DRM_MMP_Events.mdp_rdma, "MDP_RDMA0");
+	g_DRM_MMP_Events.mdp_rdma1 =
+		mmprofile_register_event(g_DRM_MMP_Events.mdp_rdma, "MDP_RDMA1");
+	g_DRM_MMP_Events.y2r =
+		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "Y2R");
 	g_DRM_MMP_Events.wdma =
 		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "WDMA");
 	g_DRM_MMP_Events.wdma0 =
 		mmprofile_register_event(g_DRM_MMP_Events.wdma, "WDMA0");
+	g_DRM_MMP_Events.wdma1 =
+		mmprofile_register_event(g_DRM_MMP_Events.wdma, "WDMA1");
+	g_DRM_MMP_Events.wdma12 =
+		mmprofile_register_event(g_DRM_MMP_Events.wdma, "WDMA12");
+	g_DRM_MMP_Events.ufbc_wdma0 =
+		mmprofile_register_event(g_DRM_MMP_Events.wdma, "UFBC_WDMA0");
+	g_DRM_MMP_Events.ufbc_wdma1 =
+		mmprofile_register_event(g_DRM_MMP_Events.wdma, "UFBC_WDMA1");
 	g_DRM_MMP_Events.dsi =
 		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "DSI");
 	g_DRM_MMP_Events.dsi0 =
 		mmprofile_register_event(g_DRM_MMP_Events.dsi, "DSI0");
 	g_DRM_MMP_Events.dsi1 =
 		mmprofile_register_event(g_DRM_MMP_Events.dsi, "DSI1");
+	g_DRM_MMP_Events.dsi_lpc =
+		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "DSI_LPC");
+	g_DRM_MMP_Events.dsi_lpc0 =
+		mmprofile_register_event(g_DRM_MMP_Events.dsi_lpc, "DSI_LPC0");
+	g_DRM_MMP_Events.dsi_lpc0_te =
+		mmprofile_register_event(g_DRM_MMP_Events.dsi_lpc, "DSI_LPC0_TE");
 	g_DRM_MMP_Events.aal =
 		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "AAL");
 	g_DRM_MMP_Events.aal0 =
 		mmprofile_register_event(g_DRM_MMP_Events.aal, "AAL0");
 	g_DRM_MMP_Events.aal1 =
 		mmprofile_register_event(g_DRM_MMP_Events.aal, "AAL1");
+	g_DRM_MMP_Events.chist =
+		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "CHIST");
+	g_DRM_MMP_Events.chist0 =
+		mmprofile_register_event(g_DRM_MMP_Events.chist, "CHIST0");
 	g_DRM_MMP_Events.pmqos =
 		mmprofile_register_event(g_DRM_MMP_Events.drm, "PMQOS");
+	g_DRM_MMP_Events.ostdl =
+		mmprofile_register_event(g_DRM_MMP_Events.drm, "OSTDL");
+	g_DRM_MMP_Events.channel_bw =
+		mmprofile_register_event(g_DRM_MMP_Events.drm, "CHANNEL_BW");
+	g_DRM_MMP_Events.channel_write_bw =
+		mmprofile_register_event(g_DRM_MMP_Events.drm, "CHANNEL_WRITE_BW");
 	g_DRM_MMP_Events.hrt_bw =
 		mmprofile_register_event(g_DRM_MMP_Events.drm, "HRT_BW");
 	g_DRM_MMP_Events.mutex_lock =
@@ -112,9 +150,9 @@ void init_drm_mmp_event(void)
 	for (i = 0; i < DISP_MUTEX_DDP_COUNT; i++) {
 		char name[32];
 
-		snprintf(name, sizeof(name), "MUTEX%d", i);
-		g_DRM_MMP_Events.mutex[i] =
-			mmprofile_register_event(g_DRM_MMP_Events.ddp, name);
+		if (snprintf(name, sizeof(name), "MUTEX%d", i) >= 0)
+			g_DRM_MMP_Events.mutex[i] =
+				mmprofile_register_event(g_DRM_MMP_Events.ddp, name);
 	}
 
 	g_DRM_MMP_Events.postmask =
@@ -126,7 +164,7 @@ void init_drm_mmp_event(void)
 	g_DRM_MMP_Events.iova_tf =
 		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "IOVA_TF");
 	g_DRM_MMP_Events.dp_intf0 =
-		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "dp_intf0");
+		mmprofile_register_event(g_DRM_MMP_Events.IRQ, "DP_INTF0");
 }
 
 /* need to update if add new mmp_event in CRTC_MMP_Events */
@@ -153,6 +191,10 @@ void init_crtc_mmp_event(void)
 		/* init CRTC mmp events */
 		g_CRTC_MMP_Events[i].trig_loop_done = mmprofile_register_event(
 			crtc_mmp_root, "trig_loop_done");
+		g_CRTC_MMP_Events[i].event_loop_done = mmprofile_register_event(
+			crtc_mmp_root, "event_loop_done");
+		g_CRTC_MMP_Events[i].bwm_loop_done = mmprofile_register_event(
+			crtc_mmp_root, "bwm_loop_done");
 		g_CRTC_MMP_Events[i].enable =
 			mmprofile_register_event(crtc_mmp_root, "enable");
 		g_CRTC_MMP_Events[i].disable =
@@ -168,20 +210,48 @@ void init_crtc_mmp_event(void)
 		g_CRTC_MMP_Events[i].present_fence_timestamp_same =
 			mmprofile_register_event(crtc_mmp_root,
 				"present_fence_timestamp_same");
+		g_CRTC_MMP_Events[i].present_fence_timestamp =
+			mmprofile_register_event(crtc_mmp_root,
+				"present_fence_timestamp");
 		g_CRTC_MMP_Events[i].update_sf_present_fence =
 			mmprofile_register_event(crtc_mmp_root,
 				"update_sf_present_fence");
 		g_CRTC_MMP_Events[i].release_sf_present_fence =
 			mmprofile_register_event(crtc_mmp_root,
 				"release_sf_present_fence");
+		g_CRTC_MMP_Events[i].release_config_fence =
+			mmprofile_register_event(crtc_mmp_root,
+				"release_config_fence");
+		g_CRTC_MMP_Events[i].free_layer_handle =
+			mmprofile_register_event(crtc_mmp_root,
+				"free_layer_handle");
+		g_CRTC_MMP_Events[i].release_frame_done_fence =
+			mmprofile_register_event(crtc_mmp_root,
+				"release_frame_done_fence");
 		g_CRTC_MMP_Events[i].warn_sf_pf_0 =
 			mmprofile_register_event(crtc_mmp_root, "warn_sf_pf_0");
 		g_CRTC_MMP_Events[i].warn_sf_pf_2 =
 			mmprofile_register_event(crtc_mmp_root, "warn_sf_pf_2");
+		g_CRTC_MMP_Events[i].ovl_bw_monitor = mmprofile_register_event(
+			crtc_mmp_root, "ovl_bw_monitor");
+		g_CRTC_MMP_Events[i].channel_bw = mmprofile_register_event(
+			crtc_mmp_root, "channel_bw");
+		g_CRTC_MMP_Events[i].atomic_delay = mmprofile_register_event(
+			crtc_mmp_root, "atomic_delay");
+		g_CRTC_MMP_Events[i].atomic_commit = mmprofile_register_event(
+			crtc_mmp_root, "atomic_commit");
 		g_CRTC_MMP_Events[i].atomic_begin = mmprofile_register_event(
 			crtc_mmp_root, "atomic_begin");
 		g_CRTC_MMP_Events[i].atomic_flush = mmprofile_register_event(
 			crtc_mmp_root, "atomic_flush");
+		g_CRTC_MMP_Events[i].frame_cfg = mmprofile_register_event(
+			crtc_mmp_root, "frame_cfg");
+		g_CRTC_MMP_Events[i].retrig = mmprofile_register_event(
+			crtc_mmp_root, "retrig");
+		g_CRTC_MMP_Events[i].retrig_flush = mmprofile_register_event(
+			crtc_mmp_root, "retrig_flush");
+		g_CRTC_MMP_Events[i].retrig_cfg = mmprofile_register_event(
+			crtc_mmp_root, "retrig_cfg");
 		g_CRTC_MMP_Events[i].enable_vblank = mmprofile_register_event(
 			crtc_mmp_root, "enable_vblank");
 		g_CRTC_MMP_Events[i].disable_vblank = mmprofile_register_event(
@@ -190,12 +260,6 @@ void init_crtc_mmp_event(void)
 			mmprofile_register_event(crtc_mmp_root, "ESD check");
 		g_CRTC_MMP_Events[i].esd_recovery =
 			mmprofile_register_event(crtc_mmp_root, "ESD recovery");
-		g_CRTC_MMP_Events[i].leave_idle = mmprofile_register_event(
-			crtc_mmp_root, "leave_idle");
-		g_CRTC_MMP_Events[i].enter_idle = mmprofile_register_event(
-			crtc_mmp_root, "enter_idle");
-		g_CRTC_MMP_Events[i].frame_cfg =
-			mmprofile_register_event(crtc_mmp_root, "frame cfg");
 		g_CRTC_MMP_Events[i].suspend = mmprofile_register_event(
 			crtc_mmp_root, "suspend");
 		g_CRTC_MMP_Events[i].resume = mmprofile_register_event(
@@ -210,6 +274,20 @@ void init_crtc_mmp_event(void)
 			crtc_mmp_root, "backlight_grp");
 		g_CRTC_MMP_Events[i].ddic_send_cmd = mmprofile_register_event(
 			crtc_mmp_root, "ddic_send_cmd");
+		g_CRTC_MMP_Events[i].ddic_cmd_v2_interval = mmprofile_register_event(
+			crtc_mmp_root, "ddic_cmd_v2_interval");
+		g_CRTC_MMP_Events[i].ddic_cmd_v2_tag = mmprofile_register_event(
+			crtc_mmp_root, "ddic_cmd_v2_tag");
+		g_CRTC_MMP_Events[i].ddic_cmd_v2_msg = mmprofile_register_event(
+			crtc_mmp_root, "ddic_cmd_v2_msg");
+		g_CRTC_MMP_Events[i].ddic_cmd_v2_pg_chg = mmprofile_register_event(
+			crtc_mmp_root, "ddic_cmd_v2_pg_chg");
+		g_CRTC_MMP_Events[i].dsi_mode_change =
+			mmprofile_register_event(crtc_mmp_root, "dsi_mode_change");
+		g_CRTC_MMP_Events[i].cabc_event =
+			mmprofile_register_event(crtc_mmp_root, "cabc_event");
+		g_CRTC_MMP_Events[i].dsi_cmd_test = mmprofile_register_event(
+			crtc_mmp_root, "dsi_cmd_test");
 		g_CRTC_MMP_Events[i].ddic_read_cmd = mmprofile_register_event(
 			crtc_mmp_root, "ddic_read_cmd");
 		g_CRTC_MMP_Events[i].path_switch = mmprofile_register_event(
@@ -220,8 +298,21 @@ void init_crtc_mmp_event(void)
 			crtc_mmp_root, "check_trigger");
 		g_CRTC_MMP_Events[i].kick_trigger = mmprofile_register_event(
 			crtc_mmp_root, "kick_trigger");
-		g_CRTC_MMP_Events[i].atomic_commit = mmprofile_register_event(
-			crtc_mmp_root, "atomic_commit");
+		g_CRTC_MMP_Events[i].mml_dbg = mmprofile_register_event(
+			crtc_mmp_root, "mml_dbg");
+		g_CRTC_MMP_Events[i].mml_job_status = mmprofile_register_event(
+			g_CRTC_MMP_Events[i].mml_dbg, "mml_job_status");
+		g_CRTC_MMP_Events[i].dli_relay = mmprofile_register_event(
+			g_CRTC_MMP_Events[i].mml_dbg, "dli_relay");
+
+		g_CRTC_MMP_Events[i].bwm20 = mmprofile_register_event(
+			crtc_mmp_root, "bwm20");
+		g_CRTC_MMP_Events[i].pu_ddic_cmd = mmprofile_register_event(
+			crtc_mmp_root, "pu_ddic_cmd");
+		g_CRTC_MMP_Events[i].pu_final_roi = mmprofile_register_event(
+			crtc_mmp_root, "pu_final_roi");
+		g_CRTC_MMP_Events[i].pu_status_err = mmprofile_register_event(
+			crtc_mmp_root, "pu_status_err");
 		g_CRTC_MMP_Events[i].user_cmd_cb =
 			mmprofile_register_event(crtc_mmp_root, "user_cmd_cb");
 		g_CRTC_MMP_Events[i].bl_cb =
@@ -266,6 +357,11 @@ void init_crtc_mmp_event(void)
 					mmprofile_register_event(
 					g_CRTC_MMP_Events[i].cwbBmpDump,
 					"cwb_dump");
+		g_CRTC_MMP_Events[i].discrete =
+			mmprofile_register_event(crtc_mmp_root, "discrete");
+		g_CRTC_MMP_Events[i].discrete_fill =
+			mmprofile_register_event(crtc_mmp_root, "discrete_fill");
+
 		/*Msync 2.0 mmp start*/
 		g_CRTC_MMP_Events[i].ovl_status_err =
 			mmprofile_register_event(crtc_mmp_root, "ovl_status_err");
@@ -291,15 +387,137 @@ void init_crtc_mmp_event(void)
 			crtc_mmp_root, "aal_dre30_rw");
 		g_CRTC_MMP_Events[i].aal_dre20_rh = mmprofile_register_event(
 			crtc_mmp_root, "aal_dre20_rh");
-		g_CRTC_MMP_Events[i].max_hrt_layers = mmprofile_register_event(
-			crtc_mmp_root, "max_hrt_layers");
+		g_CRTC_MMP_Events[i].aal_event_ctl = mmprofile_register_event(
+			crtc_mmp_root, "aal_event_ctl");
 		/*Gamma MMP MARK*/
 		g_CRTC_MMP_Events[i].gamma_ioctl = mmprofile_register_event(
 			crtc_mmp_root, "gamma_ioctl");
 		g_CRTC_MMP_Events[i].gamma_sof = mmprofile_register_event(
 			crtc_mmp_root, "gamma_sof");
+		g_CRTC_MMP_Events[i].gamma_backlight = mmprofile_register_event(
+			crtc_mmp_root, "gamma_backlight");
+		g_CRTC_MMP_Events[i].aal_ess20_elvss = mmprofile_register_event(
+			crtc_mmp_root, "aal_ess20_elvss");
+		g_CRTC_MMP_Events[i].aal_ess20_gamma = mmprofile_register_event(
+			crtc_mmp_root, "aal_ess20_gamma");
+		g_CRTC_MMP_Events[i].aal_ess20_curve = mmprofile_register_event(
+			crtc_mmp_root, "aal_ess20_curve");
+		/*Clarity MMP MARK*/
+		g_CRTC_MMP_Events[i].clarity_set_regs = mmprofile_register_event(
+			crtc_mmp_root, "clarity_set_regs");
+		/*ODDMR mmp mark*/
+		g_CRTC_MMP_Events[i].oddmr_sof_thread = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_sof_thread");
+		g_CRTC_MMP_Events[i].oddmr_ctl = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_ctl");
+		g_CRTC_MMP_Events[i].oddmr_dmr_enable = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_enable");
+		g_CRTC_MMP_Events[i].oddmr_dmr_hw_enable = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_hw_enable");
+		g_CRTC_MMP_Events[i].oddmr_dmr_cfg_done = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_cfg_done");
+		g_CRTC_MMP_Events[i].oddmr_dmr_query_hrt_done = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_query_hrt_done");
+		g_CRTC_MMP_Events[i].oddmr_dmr_timing_state_chg = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_timing_state_chg");
+		g_CRTC_MMP_Events[i].oddmr_dmr_bin_chg = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_bin_chg");
+		g_CRTC_MMP_Events[i].oddmr_dmr_io_cmd = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_io_cmd");
+		g_CRTC_MMP_Events[i].oddmr_dmr_ch_hrt = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_ch_hrt");
+		g_CRTC_MMP_Events[i].oddmr_dmr_srt = mmprofile_register_event(
+			crtc_mmp_root, "oddmr_dmr_srt");
+		g_CRTC_MMP_Events[i].dsi_underrun_irq = mmprofile_register_event(
+			crtc_mmp_root, "dsi_underrun_irq");
+		g_CRTC_MMP_Events[i].pq_frame_config = mmprofile_register_event(
+			crtc_mmp_root, "pq_frame_config");
+		g_CRTC_MMP_Events[i].notify_backlight = mmprofile_register_event(
+			crtc_mmp_root, "notify_backlight");
+		g_CRTC_MMP_Events[i].csc_bl = mmprofile_register_event(
+			crtc_mmp_root, "csc_bl");
+		g_CRTC_MMP_Events[i].vblank_rec_thread = mmprofile_register_event(
+			crtc_mmp_root, "vblank_rec_thread");
+		g_CRTC_MMP_Events[i].bdg_gce_irq = mmprofile_register_event(
+			crtc_mmp_root, "bdg_gce_irq");
+		/*vdo ltpo*/
+		g_CRTC_MMP_Events[i].dsi_real_sof =
+			mmprofile_register_event(crtc_mmp_root, "dsi_real_sof");
+		g_CRTC_MMP_Events[i].dsi_ltpo_vsync =
+			mmprofile_register_event(crtc_mmp_root, "dsi_ltpo_vsync");
+		g_CRTC_MMP_Events[i].arp_te =
+			mmprofile_register_event(crtc_mmp_root, "arp_te");
+		g_CRTC_MMP_Events[i].bif_slbc = mmprofile_register_event(
+					crtc_mmp_root, "bif_slbc");
+		g_CRTC_MMP_Events[i].bif_src_release = mmprofile_register_event(
+					crtc_mmp_root, "bif_src_release");
+		g_CRTC_MMP_Events[i].enter_idle = mmprofile_register_event(
+			crtc_mmp_root, "enter_HS_idle");
+		g_CRTC_MMP_Events[i].leave_idle = mmprofile_register_event(
+			crtc_mmp_root, "leave_HS_idle");
+		g_CRTC_MMP_Events[i].idle_sw_async = mmprofile_register_event(
+			crtc_mmp_root, "idle_sw_async");
+		g_CRTC_MMP_Events[i].idle_async = mmprofile_register_event(
+			crtc_mmp_root, "idle_async");
+		g_CRTC_MMP_Events[i].idle_async_cb = mmprofile_register_event(
+			crtc_mmp_root, "idle_async_cb");
+		g_CRTC_MMP_Events[i].enter_vidle = mmprofile_register_event(
+			crtc_mmp_root, "enter_V_idle");
+		g_CRTC_MMP_Events[i].leave_vidle = mmprofile_register_event(
+			crtc_mmp_root, "leave_V_idle");
+		g_CRTC_MMP_Events[i].pause_vidle = mmprofile_register_event(
+			crtc_mmp_root, "pause_V_idle");
+		g_CRTC_MMP_Events[i].set_dirty = mmprofile_register_event(
+			crtc_mmp_root, "set_dirty");
+		g_CRTC_MMP_Events[i].dbi_trigger= mmprofile_register_event(
+			crtc_mmp_root, "dbi_trigger");
+		g_CRTC_MMP_Events[i].dbi_merge= mmprofile_register_event(
+			crtc_mmp_root, "dbi_merge");
+		g_CRTC_MMP_Events[i].dbi_drop= mmprofile_register_event(
+			crtc_mmp_root, "dbi_drop");
+		g_CRTC_MMP_Events[i].dbi_count_done= mmprofile_register_event(
+			crtc_mmp_root, "dbi_count_done");
+		g_CRTC_MMP_Events[i].c3d_frame_config= mmprofile_register_event(
+			crtc_mmp_root, "c3d_frame_config");
 	}
 }
+
+void init_pkt_mmp_event(void)
+{
+	int i = 0;
+	int r = 0;
+
+	for (i = 0; i < MMP_CRTC_NUM; i++) {
+		char name[32];
+		mmp_event pkt_mmp_root;
+
+		/* create i th root of PKT mmp events */
+		r = snprintf(name, sizeof(name), "pkt_crtc%d", i);
+		if (r < 0) {
+			/* Handle snprintf() error */
+			DDPPR_ERR("%s:snprintf error\n", __func__);
+			return;
+		}
+		pkt_mmp_root =
+			mmprofile_register_event(g_DRM_MMP_Events.drm, name);
+		g_DRM_MMP_Events.crtc[i] = pkt_mmp_root;
+
+		/* init PKT mmp events */
+		g_PKT_MMP_Events[i].pkt_info_new = mmprofile_register_event(
+			pkt_mmp_root, "pkt_info_new");
+		g_PKT_MMP_Events[i].pkt_info_req = mmprofile_register_event(
+			pkt_mmp_root, "pkt_info_req");
+		g_PKT_MMP_Events[i].pkt_info_rel = mmprofile_register_event(
+			pkt_mmp_root, "pkt_info_rel");
+		g_PKT_MMP_Events[i].pkt_info_buf_cnt = mmprofile_register_event(
+			pkt_mmp_root, "pkt_info_buf_cnt");
+		g_PKT_MMP_Events[i].pkt_pool = mmprofile_register_event(
+			pkt_mmp_root, "pkt_pool");
+		g_PKT_MMP_Events[i].pkt_pool_buf_cnt = mmprofile_register_event(
+			pkt_mmp_root, "pkt_pool_buf_cnt");
+	}
+}
+
 void drm_mmp_init(void)
 {
 	DDPMSG("%s\n", __func__);
@@ -309,6 +527,7 @@ void drm_mmp_init(void)
 	/* init mmp events */
 	init_drm_mmp_event();
 	init_crtc_mmp_event();
+	init_pkt_mmp_event();
 
 	/* enable all mmp events */
 	mmprofile_enable_event_recursive(g_DRM_MMP_Events.drm, 1);
@@ -324,6 +543,11 @@ struct DRM_MMP_Events *get_drm_mmp_events(void)
 struct CRTC_MMP_Events *get_crtc_mmp_events(unsigned long id)
 {
 	return &g_CRTC_MMP_Events[id];
+}
+
+struct PKT_MMP_Events *get_pkt_mmp_events(unsigned long id)
+{
+	return &g_PKT_MMP_Events[id];
 }
 
 //#include <mtk_iommu_ext.h>
@@ -385,59 +609,42 @@ int mtk_drm_check_fmt(unsigned int fmt, struct mmp_metadata_bitmap_t *bitmap)
 	}
 }
 
-int crtc_mva_map_kernel(unsigned int mva, unsigned int size,
-			unsigned long *map_va, unsigned int *map_size)
-{
-#ifdef IF_ZERO
-	struct disp_iommu_device *disp_dev = disp_get_iommu_dev();
-
-	if ((disp_dev != NULL) && (disp_dev->iommu_pdev != NULL) && (mva != 0))
-		mtk_iommu_iova_to_va(&(disp_dev->iommu_pdev->dev),
-				     mva, map_va, size);
-	else
-		DDPINFO("%s, %d, disp_dev is null\n", __func__, __LINE__);
-#endif
-
-	return 0;
-}
-
-int crtc_mva_unmap_kernel(unsigned int mva, unsigned int size,
-			  unsigned long map_va)
-{
-	vunmap((void *)(map_va & (~DISP_PAGE_MASK)));
-
-	return 0;
-}
-
-void *mtk_drm_buffer_map_kernel(struct drm_framebuffer *fb)
+void *mtk_drm_buffer_map_kernel(struct drm_framebuffer *fb, struct iosys_map *map)
 {
 	struct drm_gem_object *gem_obj = NULL;
 	struct dma_buf *dmabuf = NULL;
-	void *dma_va;
+	void *dma_va = NULL;
+	int ret;
 
 	if (!fb) {
-		DDPINFO("[MMP]fb is null\n", __func__);
+		DDPINFO("%s, [MMP]fb is null\n", __func__);
 		return 0;
 	}
 
 	gem_obj = mtk_fb_get_gem_obj(fb);
 	if (!gem_obj) {
-		DDPINFO("[MMP]gem is null\n", __func__);
+		DDPINFO("%s, [MMP]gem is null\n", __func__);
 		return 0;
 	}
 
 	dmabuf = gem_obj->import_attach->dmabuf;
 	if (!dmabuf) {
-		DDPINFO("[MMP]dmabuf is null\n", __func__);
+		DDPINFO("%s, [MMP]dmabuf is null\n", __func__);
 		return 0;
 	}
 
-	dma_va = dma_buf_vmap(dmabuf);
+	ret = dma_buf_vmap_unlocked(dmabuf, map);
+	if (ret) {
+		DDPINFO("%s, [MMP]get dma_va fail\n", __func__);
+		return 0;
+	}
+
+	dma_va = map->vaddr;
 
 	return dma_va;
 }
 
-int mtk_drm_buffer_unmap_kernel(struct drm_framebuffer *fb, void *dma_va)
+int mtk_drm_buffer_unmap_kernel(struct drm_framebuffer *fb, struct iosys_map *map)
 {
 	struct drm_gem_object *gem_obj;
 	struct dma_buf *dmabuf;
@@ -445,7 +652,7 @@ int mtk_drm_buffer_unmap_kernel(struct drm_framebuffer *fb, void *dma_va)
 	gem_obj = mtk_fb_get_gem_obj(fb);
 	dmabuf = gem_obj->import_attach->dmabuf;
 
-	dma_buf_vunmap(dmabuf, dma_va);
+	dma_buf_vunmap_unlocked(dmabuf, map);
 
 	return 0;
 }
@@ -462,8 +669,13 @@ int mtk_drm_mmp_ovl_layer(struct mtk_plane_state *state,
 	unsigned int fmt = pending->format;
 	int raw = 0;
 	int yuv = 0;
+	struct iosys_map map = {0};
 	void *dma_va;
 
+	if (crtc_idx >= MMP_CRTC_NUM) {
+		DDPINFO("%s: Invalid crtc id\n", __func__);
+		return -1;
+	}
 	if (!mtk_drm_helper_get_opt(private->helper_opt,
 				MTK_DRM_OPT_USE_M4U)) {
 		DDPPR_ERR("[MMP]display iommu is disabled\n");
@@ -550,9 +762,9 @@ int mtk_drm_mmp_ovl_layer(struct mtk_plane_state *state,
 		bitmap.down_sample_x = downSampleX;
 		bitmap.down_sample_y = downSampleY;
 
-		dma_va = mtk_drm_buffer_map_kernel(state->base.fb);
+		dma_va = mtk_drm_buffer_map_kernel(state->base.fb, &map);
 		if (!dma_va) {
-			DDPINFO("[MMP]dma_va is null\n", __func__);
+			DDPINFO("%s: [MMP]dma_va is null\n", __func__);
 			goto end;
 		}
 		bitmap.p_data = dma_va;
@@ -570,18 +782,18 @@ int mtk_drm_mmp_ovl_layer(struct mtk_plane_state *state,
 				MMPROFILE_FLAG_PULSE,
 				&bitmap);
 		}
-		mtk_drm_buffer_unmap_kernel(state->base.fb, dma_va);
+		mtk_drm_buffer_unmap_kernel(state->base.fb, &map);
 	} else {
 		mmp_event *event_base = NULL;
 
 		meta.data_type = MMPROFILE_META_RAW;
 		meta.size = pending->pitch * pending->height;
-		if (crtc_mva_map_kernel(pending->addr, bitmap.data_size,
-					(unsigned long *)&meta.p_data,
-					&meta.size) != 0) {
-			DDPINFO("%s,fail to dump rgb\n", __func__);
+		dma_va = mtk_drm_buffer_map_kernel(state->base.fb, &map);
+		if (!dma_va) {
+			DDPINFO("%s: [MMP]dma_va is null\n", __func__);
 			goto end;
 		}
+		meta.p_data = dma_va;
 
 		event_base = g_CRTC_MMP_Events[crtc_idx].layer_dump;
 		if (event_base)
@@ -589,8 +801,7 @@ int mtk_drm_mmp_ovl_layer(struct mtk_plane_state *state,
 			event_base[state->comp_state.lye_id],
 			MMPROFILE_FLAG_PULSE, &meta);
 
-		crtc_mva_unmap_kernel(pending->addr, meta.size,
-				(unsigned long)meta.p_data);
+		mtk_drm_buffer_unmap_kernel(state->base.fb, &map);
 	}
 
 end:
@@ -608,6 +819,7 @@ int mtk_drm_mmp_wdma_buffer(struct drm_crtc *crtc,
 	struct mmp_metadata_t meta;
 	unsigned int fmt = wb_fb->format->format;
 	int ret, raw = 0, yuv = 0;
+	struct iosys_map map = {0};
 	void *dma_va;
 
 	memset(&bitmap, 0, sizeof(struct mmp_metadata_bitmap_t));
@@ -619,9 +831,9 @@ int mtk_drm_mmp_wdma_buffer(struct drm_crtc *crtc,
 		raw = 1;
 
 	CRTC_MMP_EVENT_START(crtc_idx, wbBmpDump, 0, 0);
-	dma_va = mtk_drm_buffer_map_kernel(wb_fb);
+	dma_va = mtk_drm_buffer_map_kernel(wb_fb, &map);
 	if (!dma_va) {
-		DDPINFO("[MMP]dma_va is null\n", __func__);
+		DDPINFO("%s: [MMP]dma_va is null\n", __func__);
 		goto end;
 	}
 	bitmap.p_data = dma_va;
@@ -649,7 +861,7 @@ int mtk_drm_mmp_wdma_buffer(struct drm_crtc *crtc,
 
 		CRTC_MMP_META_MARK(crtc_idx, wb_dump, &meta);
 	}
-	mtk_drm_buffer_unmap_kernel(wb_fb, dma_va);
+	mtk_drm_buffer_unmap_kernel(wb_fb, &map);
 
 end:
 	CRTC_MMP_EVENT_END(crtc_idx, wbBmpDump, 0, 0);
@@ -663,7 +875,10 @@ int mtk_drm_mmp_cwb_buffer(struct drm_crtc *crtc,
 {
 	int crtc_idx = drm_crtc_index(crtc);
 	enum CWB_BUFFER_TYPE type = cwb_info->type;
+	struct drm_framebuffer *fb = cwb_info->buffer[0].fb;
+	int Bpp = mtk_get_format_bpp(fb->format->format);
 	struct mmp_metadata_bitmap_t bitmap;
+	struct mmp_metadata_t meta;
 	mmp_event event_base = 0;
 
 	memset(&bitmap, 0, sizeof(struct mmp_metadata_bitmap_t));
@@ -672,12 +887,14 @@ int mtk_drm_mmp_cwb_buffer(struct drm_crtc *crtc,
 	bitmap.height = cwb_info->copy_h;
 
 	bitmap.format = MMPROFILE_BITMAP_RGB888;
-	bitmap.bpp = 24;
+	if (Bpp == 4)
+		bitmap.format = MMPROFILE_BITMAP_BGRA8888;
+	bitmap.bpp = Bpp * 8;
 
 	CRTC_MMP_EVENT_START(crtc_idx, cwbBmpDump,
 			     0, 0);
 
-	bitmap.pitch = bitmap.width * 3;
+	bitmap.pitch = bitmap.width * Bpp;
 	bitmap.start_pos = 0;
 	bitmap.data_size = bitmap.pitch * bitmap.height;
 	bitmap.down_sample_x = 1;
@@ -689,15 +906,25 @@ int mtk_drm_mmp_cwb_buffer(struct drm_crtc *crtc,
 
 		bitmap.p_data = (void *)tmp->data.image;
 	}
-
-	event_base = g_CRTC_MMP_Events[crtc_idx].cwb_dump;
-	if (event_base)
+	if (crtc_idx >= 0 && crtc_idx < MMP_CRTC_NUM)
+		event_base = g_CRTC_MMP_Events[crtc_idx].cwb_dump;
+	if (event_base) {
 		mmprofile_log_meta_bitmap(
 			event_base,
 			MMPROFILE_FLAG_PULSE,
 			&bitmap);
+		if (Bpp == 4) {
+			memset(&meta, 0, sizeof(struct mmp_metadata_t));
+			meta.data_type = MMPROFILE_META_RAW;
+			meta.size = bitmap.data_size;
+			meta.p_data = bitmap.p_data;
+
+			mmprofile_log_meta(event_base, MMPROFILE_FLAG_PULSE, &meta);
+		}
+	}
 
 	CRTC_MMP_EVENT_END(crtc_idx, cwbBmpDump,
 			   0, 0);
 	return 0;
 }
+MODULE_IMPORT_NS(DMA_BUF);

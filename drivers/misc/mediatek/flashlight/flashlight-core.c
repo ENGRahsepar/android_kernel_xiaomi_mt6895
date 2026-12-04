@@ -19,9 +19,10 @@
 #include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/string.h>
-#ifdef __XIAOMI_CAMERA__
+#include <linux/thermal.h>
+
 #include <media/v4l2-ctrls.h>
-#endif
+
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
 #endif
@@ -36,6 +37,7 @@
 
 #ifdef CONFIG_MTK_FLASHLIGHT_DLPT
 #include "mtk_pbm.h" /* DLPT */
+#include "mtk_peak_power_budget.h"
 #endif
 
 
@@ -53,6 +55,10 @@ static struct flashlight_arg duty_current_arg;
 static int pt_low_vol = LOW_BATTERY_LEVEL_0;
 static int pt_low_bat = BATTERY_PERCENT_LEVEL_0;
 static int pt_over_cur = BATTERY_OC_LEVEL_0;
+
+static int pt_low_bat_level = LOW_BATTERY_LEVEL_2;
+static int pt_bat_pc_level = BATTERY_PERCENT_LEVEL_1;
+static int pt_bat_oc_level = BATTERY_OC_LEVEL_1;
 
 #ifdef CONFIG_MTK_FLASHLIGHT_PT_STRICT
 static int pt_strict = 1;
@@ -367,6 +373,7 @@ int flashlight_dev_register(
 			fdev->low_pt_level = -1;
 			fdev->charger_status = FLASHLIGHT_CHARGER_READY;
 			fdev->torch_status = FLASHLIGHT_TORCH_OFF;
+			fdev->cur_mW = 0;
 			list_add_tail(&fdev->node, &flashlight_list);
 			mutex_unlock(&fl_mutex);
 		}
@@ -451,6 +458,7 @@ int flashlight_dev_register_by_device_id(
 	fdev->low_pt_level = -1;
 	fdev->charger_status = FLASHLIGHT_CHARGER_READY;
 	fdev->torch_status = FLASHLIGHT_TORCH_OFF;
+	fdev->cur_mW = 0;
 	list_add_tail(&fdev->node, &flashlight_list);
 	mutex_unlock(&fl_mutex);
 
@@ -536,6 +544,32 @@ void flashlight_kicker_pbm(bool status)
 	kicker_pbm_by_flash(status);
 }
 EXPORT_SYMBOL(flashlight_kicker_pbm);
+
+void flashlight_kicker_pbm_by_device_id(
+		struct flashlight_device_id *dev_id,
+		unsigned int cur_mW)
+{
+	struct flashlight_dev *fdev;
+	unsigned int total_mW = 0;
+
+	list_for_each_entry(fdev, &flashlight_list, node) {
+		if (!fdev->ops)
+			continue;
+
+		if (fdev->dev_id.type == dev_id->type &&
+				fdev->dev_id.ct == dev_id->ct &&
+				fdev->dev_id.part == dev_id->part){
+			fdev->cur_mW = cur_mW;
+		}
+		total_mW = total_mW + fdev->cur_mW;
+	}
+
+	pr_info_ratelimited("kicker ppb (%u)mW", total_mW);
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_PPB)
+	kicker_ppb_request_power(KR_FLASHLIGHT, total_mW);
+#endif
+}
+EXPORT_SYMBOL(flashlight_kicker_pbm_by_device_id);
 #endif
 #ifdef CONFIG_MTK_FLASHLIGHT_PT
 int flashlight_pt_is_low(void)
@@ -547,17 +581,17 @@ EXPORT_SYMBOL(flashlight_pt_is_low);
 static int pt_arg_verify(int pt_low_vol, int pt_low_bat, int pt_over_cur)
 {
 	if (pt_low_vol < LOW_BATTERY_LEVEL_0 ||
-			pt_low_vol > LOW_BATTERY_LEVEL_2) {
+			pt_low_vol >= LOW_BATTERY_LEVEL_NUM) {
 		pr_info("PT low voltage (%d) is not valid\n", pt_low_vol);
 		return -1;
 	}
 	if (pt_low_bat < BATTERY_PERCENT_LEVEL_0 ||
-			pt_low_bat > BATTERY_PERCENT_LEVEL_1) {
+			pt_low_bat >= BATTERY_PERCENT_LEVEL_NUM) {
 		pr_info("PT low battery (%d) is not valid\n", pt_low_bat);
 		return -1;
 	}
 	if (pt_over_cur < BATTERY_OC_LEVEL_0 ||
-			pt_over_cur > BATTERY_OC_LEVEL_1) {
+			pt_over_cur >= BATTERY_OC_LEVEL_NUM) {
 		pr_info("PT over current (%d) is not valid\n", pt_over_cur);
 		return -1;
 	}
@@ -568,23 +602,22 @@ static int pt_arg_verify(int pt_low_vol, int pt_low_bat, int pt_over_cur)
 static int pt_is_low(int pt_low_vol, int pt_low_bat, int pt_over_cur)
 {
 	int is_low = 0;
-//__XIAOMI_CAMERA__
-/*
-	if (pt_low_bat != BATTERY_PERCENT_LEVEL_0
-			|| pt_low_vol != LOW_BATTERY_LEVEL_0
-			|| pt_over_cur != BATTERY_OC_LEVEL_0) {
+#ifndef __XIAOMI_CAMERA__
+
+	if (pt_low_vol >= pt_low_bat_level ||
+			pt_low_bat >= pt_bat_pc_level ||
+			pt_over_cur >= pt_bat_oc_level) {
 		is_low = 1;
 		if (pt_strict)
 			is_low = 2;
 	}
-*/
+#endif
 	return is_low;
 }
 
 static int pt_trigger(void)
 {
-//__XIAOMI_CAMERA__
-/*
+#ifndef __XIAOMI_CAMERA__
 	struct flashlight_dev *fdev;
 
 	mutex_lock(&fl_mutex);
@@ -608,121 +641,98 @@ static int pt_trigger(void)
 		fdev->ops->flashlight_release();
 	}
 	mutex_unlock(&fl_mutex);
-*/
+#endif
 	return 0;
 }
 
-static void pt_low_vol_callback(enum LOW_BATTERY_LEVEL_TAG level)
+static void pt_low_vol_callback(enum LOW_BATTERY_LEVEL_TAG level, void *data)
 {
-	if (level == LOW_BATTERY_LEVEL_0) {
-		pt_low_vol = LOW_BATTERY_LEVEL_0;
-	} else if (level == LOW_BATTERY_LEVEL_1) {
-		pt_low_vol = LOW_BATTERY_LEVEL_1;
+	pt_low_vol = level;
+
+	if (level >= pt_low_bat_level)
 		pt_trigger();
-	} else if (level == LOW_BATTERY_LEVEL_2) {
-		pt_low_vol = LOW_BATTERY_LEVEL_2;
-		pt_trigger();
-	} else {
-		/* unlimited cpu and gpu */
-	}
 }
 
 static void pt_low_bat_callback(enum BATTERY_PERCENT_LEVEL_TAG level)
 {
-	if (level == BATTERY_PERCENT_LEVEL_0) {
-		pt_low_bat = BATTERY_PERCENT_LEVEL_0;
-	} else if (level == BATTERY_PERCENT_LEVEL_1) {
-		pt_low_bat = BATTERY_PERCENT_LEVEL_1;
+	pt_low_bat = level;
+
+	if (level >= pt_bat_pc_level)
 		pt_trigger();
-	} else {
-		/* unlimited cpu and gpu*/
-	}
 }
 
-static void pt_oc_callback(enum BATTERY_OC_LEVEL_TAG level)
+static void pt_oc_callback(enum BATTERY_OC_LEVEL_TAG level, void *data)
 {
-	if (level == BATTERY_OC_LEVEL_0) {
-		pt_over_cur = BATTERY_OC_LEVEL_0;
-	} else if (level == BATTERY_OC_LEVEL_1) {
-		pt_over_cur = BATTERY_OC_LEVEL_1;
+	pt_over_cur = level;
+
+	if (level >= pt_bat_oc_level)
 		pt_trigger();
-	} else {
-		/* unlimited cpu and gpu*/
-	}
 }
 #endif
 
-#ifdef __XIAOMI_CAMERA__
-static int set_torch_single_front_cur_xiaomi(struct flashlight_dev *fdev, int torch_cur)
+/******************************************************************************
+ * Thermal operations
+ *****************************************************************************/
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_THERMAL)
+static int flashlight_cooling_get_max_state(
+					struct thermal_cooling_device *cdev,
+					unsigned long *state)
 {
-	struct flashlight_dev_arg fl_dev_arg;
+	struct flashlight_cooling_device *f_cdev = cdev->devdata;
 
-	if (!fdev || !fdev->ops) {
-		pr_info("Failed with no flashlight ops\n");
-		return -EINVAL;
-	}
+	*state = f_cdev->max_state;
 
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg     = V4L2_FLASH_LED_MODE_TORCH;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_FRONT_MODE,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set torch mode\n");
-		return -EFAULT;
-	}
-
-	/* ioctl */
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg     = torch_cur;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_SINGLE_TORCH_FRONT_CUR,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set flash cur\n");
-		return -EFAULT;
-	}
 	return 0;
 }
 
-static int fl_enable_single_front_xiaomi(struct flashlight_dev *fdev, int enable)
+static int flashlight_cooling_get_cur_state(
+					struct thermal_cooling_device *cdev,
+					unsigned long *state)
 {
+	struct flashlight_cooling_device *f_cdev = cdev->devdata;
+
+	*state = f_cdev->target_state;
+
+	return 0;
+}
+
+static int flashlight_cooling_set_cur_state(
+					struct thermal_cooling_device *cdev,
+					unsigned long state)
+{
+	struct flashlight_cooling_device *f_cdev = cdev->devdata;
+	struct flashlight_dev *fdev;
 	struct flashlight_dev_arg fl_dev_arg;
 
-	if (!fdev || !fdev->ops) {
-		pr_info("Failed with no flashlight ops\n");
+	/* Request state should be less than max_state */
+	if (state > f_cdev->max_state)
 		return -EINVAL;
-	}
 
-	/* consider pt status */
-#ifdef CONFIG_MTK_FLASHLIGHT_DLPT
-	kicker_pbm_by_flash(enable);
-#endif
-#ifdef CONFIG_MTK_FLASHLIGHT_PT
-	if (pt_is_low(pt_low_vol, pt_low_bat, pt_over_cur) == 2)
-		if (enable) {
-			enable = 0;
-			pr_info("Failed to enable since pt(%d,%d,%d), pt strict(%d)\n",
-					pt_low_vol, pt_low_bat,
-					pt_over_cur, pt_strict);
-		}
-#endif
-
-	if (fdev->sw_disable_status == FLASHLIGHT_SW_DISABLE_ON) {
-		pr_info("Sw disable on\n");
+	if (f_cdev->target_state == state)
 		return 0;
-	}
 
-	/* ioctl */
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg = enable;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set on/off\n");
-		return -EFAULT;
-	}
+	f_cdev->target_state = state;
+	mutex_lock(&fl_mutex);
+	list_for_each_entry(fdev, &flashlight_list, node) {
+		if (!fdev->ops)
+			continue;
 
-	/* update device status */
-	fdev->enable = enable;
+		fl_dev_arg.arg = state;
+		fl_dev_arg.channel = fdev->dev_id.channel;
+		fdev->ops->flashlight_ioctl(
+			FLASH_IOC_SET_THERMAL_CUR_STATE,
+			(unsigned long)&fl_dev_arg);
+	}
+	mutex_unlock(&fl_mutex);
 
 	return 0;
 }
+
+static struct thermal_cooling_device_ops flashlight_cooling_ops = {
+	.get_max_state		= flashlight_cooling_get_max_state,
+	.get_cur_state		= flashlight_cooling_get_cur_state,
+	.set_cur_state		= flashlight_cooling_set_cur_state,
+};
 #endif
 /******************************************************************************
  * File operations
@@ -760,8 +770,6 @@ static long _flashlight_ioctl(
 	type = fdev->dev_id.type;
 	ct = fdev->dev_id.ct;
 	part = fdev->dev_id.part;
-	pr_info("flashlight_ioctl arg (%d),channel%d),type(%d),ct(%d),part(%d),cmd (%d)",
-			fl_dev_arg.arg, fl_dev_arg.channel, type, ct, part,cmd);
 
 	if (flashlight_verify_index(type, ct, part)) {
 		pr_info("Failed with error index\n");
@@ -835,29 +843,9 @@ static long _flashlight_ioctl(
 		break;
 
 	case FLASHLIGHTIOC_X_SET_DRIVER:
-		pr_info("FLASHLIGHTIOC_X_SET_DRIVER(%d,%d,%d): %d\n",
+		pr_debug("FLASHLIGHTIOC_X_SET_DRIVER(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-#if defined(YUECHU_CAM)
-		if(type == 1){
-			list_for_each_entry(fdev, &flashlight_list, node) {
-				if (!fdev->ops)
-					continue;
-
-				pr_info("FLASHLIGHTIOC_X_SET_DRIVER flashlight_list :(%d, %d, %d), (%d)\n",
-					fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part, fdev->dev_id.decouple);
-				if (((fdev->dev_id.type == 1) && (fdev->dev_id.ct == 0)) || ((fdev->dev_id.type == 1) && (fdev->dev_id.ct == 2))) {
-					ret = fdev->ops->flashlight_set_driver(fl_arg.arg);
-					if (fdev->dev_id.decouple) {
-						fl_dev_arg.arg = FLASHLIGHT_SCENARIO_DECOUPLE;
-						fdev->ops->flashlight_ioctl(
-							FLASH_IOC_SET_SCENARIO,
-							(unsigned long)&fl_dev_arg);
-					}
-				}
-			}
-		}
-		else {
-			if (fdev->ops) {
+		if (fdev->ops) {
 			ret = fdev->ops->flashlight_set_driver(fl_arg.arg);
 			if (fdev->dev_id.decouple) {
 				fl_dev_arg.arg = FLASHLIGHT_SCENARIO_DECOUPLE;
@@ -865,29 +853,14 @@ static long _flashlight_ioctl(
 					FLASH_IOC_SET_SCENARIO,
 					(unsigned long)&fl_dev_arg);
 			}
-			} else {
-				pr_info("Failed with no flashlight ops\n");
-				return -EFAULT;
-			}
-		}
-#else
-		if (fdev->ops) {
-		ret = fdev->ops->flashlight_set_driver(fl_arg.arg);
-		if (fdev->dev_id.decouple) {
-			fl_dev_arg.arg = FLASHLIGHT_SCENARIO_DECOUPLE;
-			fdev->ops->flashlight_ioctl(
-				FLASH_IOC_SET_SCENARIO,
-				(unsigned long)&fl_dev_arg);
-		}
 		} else {
 			pr_info("Failed with no flashlight ops\n");
 			return -EFAULT;
 		}
-#endif
 		break;
 
 	case FLASH_IOC_SET_SCENARIO:
-		pr_info("FLASH_IOC_SET_SCENARIO(%d,%d,%d): %d\n",
+		pr_debug("FLASH_IOC_SET_SCENARIO(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
 		if (fdev->ops) {
 			if (fdev->dev_id.decouple)
@@ -915,7 +888,7 @@ static long _flashlight_ioctl(
 		break;
 
 	case FLASH_IOC_SET_DUTY:
-		pr_info("FLASH_IOC_SET_DUTY(%d,%d,%d): %d\n",
+		pr_debug("FLASH_IOC_SET_DUTY(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
 		mutex_lock(&fl_mutex);
 		ret = fl_set_level(fdev, fl_arg.arg);
@@ -923,28 +896,10 @@ static long _flashlight_ioctl(
 		break;
 
 	case FLASH_IOC_SET_ONOFF:
-		pr_info("FLASH_IOC_SET_ONOFF(%d,%d,%d): %d\n",
+		pr_debug("FLASH_IOC_SET_ONOFF(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
 		mutex_lock(&fl_mutex);
-#if defined(YUECHU_CAM)
-		if (type == 1) {
-			list_for_each_entry(fdev, &flashlight_list, node) {
-				if (!fdev->ops)
-					continue;
-
-				pr_info("FLASH_IOC_SET_ONOFF flashlight_list:(%d, %d, %d), (%d)\n",
-					fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part, fl_arg.arg);
-				if(((fdev->dev_id.type == 1) && (fdev->dev_id.ct == 0)) || ((fdev->dev_id.type == 1) && (fdev->dev_id.ct == 2))){
-					ret = fl_enable(fdev, fl_arg.arg);
-				}
-			}
-		}
-		else{
-			ret = fl_enable(fdev, fl_arg.arg);
-		}
-#else
 		ret = fl_enable(fdev, fl_arg.arg);
-#endif
 		mutex_unlock(&fl_mutex);
 		break;
 
@@ -967,50 +922,40 @@ static long _flashlight_ioctl(
 			return -ENOTTY;
 		}
 		break;
-
-#if defined(YUECHU_CAM)
-		case XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF:
-			pr_info("XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF(%d,%d,%d): %d,%d.%d\n",
-					type, ct, part, fl_arg.arg, fl_arg.warm_current, fl_arg.cold_current);
-			mutex_lock(&fl_mutex);
-
-			if (type == 1) {
-				list_for_each_entry(fdev, &flashlight_list, node) {
-					if (!fdev->ops)
-						continue;
-
-					pr_info("XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF flashlight_list:(%d, %d, %d), (%d)\n",
-						fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part, fl_arg.arg);
-					pr_info("XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF (%d),(%d),(%d)\n", fdev->dev_id.channel, fl_arg.warm_current,  fl_arg.cold_current);
-					if(fl_arg.arg == 1){
-						if((fdev->dev_id.type == 1) && (fdev->dev_id.channel == 1)){
-							pr_info("XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF setwarminfo\n");
-							//fdev->ops->flashlight_open();
-							//fdev->ops->flashlight_set_driver(1);
-							set_torch_single_front_cur_xiaomi(fdev, fl_arg.warm_current);
-							ret = fl_enable_single_front_xiaomi(fdev, 1);
-							//ret = fl_enable(fdev, fl_arg.arg);
-						}
-						if((fdev->dev_id.type == 1) && (fdev->dev_id.channel == 0)){
-							pr_info("XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF setcoldinfo\n");
-							//fdev->ops->flashlight_open();
-							//fdev->ops->flashlight_set_driver(1);
-							set_torch_single_front_cur_xiaomi(fdev, fl_arg.cold_current);
-							ret = fl_enable_single_front_xiaomi(fdev, 1);
-							//ret = fl_enable(fdev, fl_arg.arg);
-						}
-					}else{
-						fl_enable_single_front_xiaomi(fdev, 0);
-						fdev->ops->flashlight_set_driver(0);
-						fdev->ops->flashlight_release();
-						pr_info("XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF release\n");
-					}
-				}
+	case XIAOMI_FLASH_GET_HWINFO_STEP:
+		if (fdev->ops) {
+			pr_info("XIAOMI_FLASH_GET_HWINFO_STEP\n");
+			ret = fdev->ops->flashlight_ioctl(
+					cmd, (unsigned long)&fl_dev_arg);
+			fl_arg.arg = fl_dev_arg.arg;
+			if (copy_to_user((void __user *)arg, (void *)&fl_arg,
+					sizeof(struct flashlight_user_arg))) {
+				pr_info("Failed to copy arg to user cmd:%d\n",
+					_IOC_NR(cmd));
+				return -EFAULT;
 			}
-			mutex_unlock(&fl_mutex);
-			break;
-#endif
-
+		} else {
+			pr_info("Failed with no flashlight ops\n");
+			return -ENOTTY;
+		}
+		break;
+	case XIAOMI_FLASH_GET_HWINFO_MIN:
+		if (fdev->ops) {
+			pr_info("XIAOMI_FLASH_GET_HWINFO_MIN\n");
+			ret = fdev->ops->flashlight_ioctl(
+					cmd, (unsigned long)&fl_dev_arg);
+			fl_arg.arg = fl_dev_arg.arg;
+			if (copy_to_user((void __user *)arg, (void *)&fl_arg,
+					sizeof(struct flashlight_user_arg))) {
+				pr_info("Failed to copy arg to user cmd:%d\n",
+					_IOC_NR(cmd));
+				return -EFAULT;
+			}
+		} else {
+			pr_info("Failed with no flashlight ops\n");
+			return -ENOTTY;
+		}
+		break;
 	default:
 		if (fdev->ops)
 			ret = fdev->ops->flashlight_ioctl(
@@ -1048,8 +993,6 @@ static int flashlight_open(struct inode *inode, struct file *file)
 		if (!fdev->ops)
 			continue;
 
-		pr_info("Open(%d,%d,%d)\n", fdev->dev_id.type,
-				fdev->dev_id.ct, fdev->dev_id.part);
 		fdev->ops->flashlight_open();
 	}
 	mutex_unlock(&fl_mutex);
@@ -1066,8 +1009,6 @@ static int flashlight_release(struct inode *inode, struct file *file)
 		if (!fdev->ops)
 			continue;
 
-		pr_info("Release(%d,%d,%d)\n", fdev->dev_id.type,
-				fdev->dev_id.ct, fdev->dev_id.part);
 		fdev->ops->flashlight_release();
 	}
 	mutex_unlock(&fl_mutex);
@@ -1150,7 +1091,7 @@ static ssize_t flashlight_strobe_store(struct device *dev,
 		goto unlock;
 	}
 
-	pr_info("(%d, %d, %d), (%d, %d)\n",
+	pr_debug("(%d, %d, %d), (%d, %d)\n",
 			fl_arg.type, fl_arg.ct, fl_arg.part,
 			fl_arg.level, fl_arg.dur);
 
@@ -1258,9 +1199,9 @@ static ssize_t flashlight_pt_store(struct device *dev,
 
 	/* call callback function */
 	pt_strict = strict;
-	pt_low_vol_callback(low_vol);
+	pt_low_vol_callback(low_vol, NULL);
 	pt_low_bat_callback(low_bat);
-	pt_oc_callback(over_cur);
+	pt_oc_callback(over_cur, NULL);
 #endif
 
 	ret = size;
@@ -1386,16 +1327,13 @@ unlock:
 }
 static DEVICE_ATTR_RW(flashlight_charger);
 
-#ifdef __XIAOMI_CAMERA__
 static int fl_enable_xiaomi(struct flashlight_dev *fdev, int enable)
 {
 	struct flashlight_dev_arg fl_dev_arg;
-
 	if (!fdev || !fdev->ops) {
 		pr_info("Failed with no flashlight ops\n");
 		return -EINVAL;
 	}
-
 	/* consider pt status */
 #ifdef CONFIG_MTK_FLASHLIGHT_DLPT
 	kicker_pbm_by_flash(enable);
@@ -1409,12 +1347,10 @@ static int fl_enable_xiaomi(struct flashlight_dev *fdev, int enable)
 					pt_over_cur, pt_strict);
 		}
 #endif
-
 	if (fdev->sw_disable_status == FLASHLIGHT_SW_DISABLE_ON) {
 		pr_info("Sw disable on\n");
 		return 0;
 	}
-
 	/* ioctl */
 	fl_dev_arg.channel = fdev->dev_id.channel;
 	fl_dev_arg.arg = enable;
@@ -1423,110 +1359,17 @@ static int fl_enable_xiaomi(struct flashlight_dev *fdev, int enable)
 		pr_info("Failed to set on/off\n");
 		return -EFAULT;
 	}
-
 	/* update device status */
 	fdev->enable = enable;
-
 	return 0;
 }
-
-static int fl_enable_single_xiaomi(struct flashlight_dev *fdev, int enable)
-{
-	struct flashlight_dev_arg fl_dev_arg;
-
-	if (!fdev || !fdev->ops) {
-		pr_info("Failed with no flashlight ops\n");
-		return -EINVAL;
-	}
-
-	/* consider pt status */
-#ifdef CONFIG_MTK_FLASHLIGHT_DLPT
-	kicker_pbm_by_flash(enable);
-#endif
-#ifdef CONFIG_MTK_FLASHLIGHT_PT
-	if (pt_is_low(pt_low_vol, pt_low_bat, pt_over_cur) == 2)
-		if (enable) {
-			enable = 0;
-			pr_info("Failed to enable since pt(%d,%d,%d), pt strict(%d)\n",
-					pt_low_vol, pt_low_bat,
-					pt_over_cur, pt_strict);
-		}
-#endif
-
-	if (fdev->sw_disable_status == FLASHLIGHT_SW_DISABLE_ON) {
-		pr_info("Sw disable on\n");
-		return 0;
-	}
-
-	/* ioctl */
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg = enable;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_SINGLE_ONOFF,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set on/off\n");
-		return -EFAULT;
-	}
-
-	/* update device status */
-	fdev->enable = enable;
-
-	return 0;
-}
-
-
-static int fl_enable_front_xiaomi(struct flashlight_dev *fdev, int enable)
-{
-	struct flashlight_dev_arg fl_dev_arg;
-
-	if (!fdev || !fdev->ops) {
-		pr_info("Failed with no flashlight ops\n");
-		return -EINVAL;
-	}
-
-	/* consider pt status */
-#ifdef CONFIG_MTK_FLASHLIGHT_DLPT
-	kicker_pbm_by_flash(enable);
-#endif
-#ifdef CONFIG_MTK_FLASHLIGHT_PT
-	if (pt_is_low(pt_low_vol, pt_low_bat, pt_over_cur) == 2)
-		if (enable) {
-			enable = 0;
-			pr_info("Failed to enable since pt(%d,%d,%d), pt strict(%d)\n",
-					pt_low_vol, pt_low_bat,
-					pt_over_cur, pt_strict);
-		}
-#endif
-
-	if (fdev->sw_disable_status == FLASHLIGHT_SW_DISABLE_ON) {
-		pr_info("Sw disable on\n");
-		return 0;
-	}
-
-	/* ioctl */
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg = enable;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_FRONT_ONOFF,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set on/off\n");
-		return -EFAULT;
-	}
-
-	/* update device status */
-	fdev->enable = enable;
-
-	return 0;
-}
-
-
 static int set_flash_cur_xiaomi(struct flashlight_dev *fdev, int flash_cur, int flash_timeout)
 {
 	struct flashlight_dev_arg fl_dev_arg;
-
 	if (!fdev || !fdev->ops) {
 		pr_info("Failed with no flashlight ops\n");
 		return -EINVAL;
 	}
-
 	fl_dev_arg.channel = fdev->dev_id.channel;
 	fl_dev_arg.arg     = V4L2_FLASH_LED_MODE_FLASH;
 	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_MODE,
@@ -1534,18 +1377,15 @@ static int set_flash_cur_xiaomi(struct flashlight_dev *fdev, int flash_cur, int 
 		pr_info("Failed to set flash mode\n");
 		return -EFAULT;
 	}
-
 	/* ioctl */
 	fl_dev_arg.channel = fdev->dev_id.channel;
 	fl_dev_arg.arg     = flash_timeout;
-
 	/* set timeout */
 	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_HW_TIMEOUT,
 				(unsigned long)&fl_dev_arg)) {
 		pr_info("Failed to set flash timeout\n");
 		return -EFAULT;
 	}
-
 	/* set cur */
 	fl_dev_arg.arg     = flash_cur;
 	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_FLASH_CUR,
@@ -1555,16 +1395,13 @@ static int set_flash_cur_xiaomi(struct flashlight_dev *fdev, int flash_cur, int 
 	}
 	return 0;
 }
-
 static int set_torch_cur_xiaomi(struct flashlight_dev *fdev, int torch_cur)
 {
 	struct flashlight_dev_arg fl_dev_arg;
-
 	if (!fdev || !fdev->ops) {
 		pr_info("Failed with no flashlight ops\n");
 		return -EINVAL;
 	}
-
 	fl_dev_arg.channel = fdev->dev_id.channel;
 	fl_dev_arg.arg     = V4L2_FLASH_LED_MODE_TORCH;
 	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_MODE,
@@ -1572,7 +1409,6 @@ static int set_torch_cur_xiaomi(struct flashlight_dev *fdev, int torch_cur)
 		pr_info("Failed to set torch mode\n");
 		return -EFAULT;
 	}
-
 	/* ioctl */
 	fl_dev_arg.channel = fdev->dev_id.channel;
 	fl_dev_arg.arg     = torch_cur;
@@ -1583,101 +1419,99 @@ static int set_torch_cur_xiaomi(struct flashlight_dev *fdev, int torch_cur)
 	}
 	return 0;
 }
-
-static int set_flash_single_cur_xiaomi(struct flashlight_dev *fdev, int flash_cur, int flash_timeout)
+//for O12U single led control
+static int fl_enable_xiaomi_single_led(struct flashlight_dev *fdev,int channel_set,int enable)
 {
 	struct flashlight_dev_arg fl_dev_arg;
-
 	if (!fdev || !fdev->ops) {
 		pr_info("Failed with no flashlight ops\n");
 		return -EINVAL;
 	}
-
-	fl_dev_arg.channel = fdev->dev_id.channel;
+	/* consider pt status */
+#ifdef CONFIG_MTK_FLASHLIGHT_DLPT
+	kicker_pbm_by_flash(enable);
+#endif
+#ifdef CONFIG_MTK_FLASHLIGHT_PT
+	if (pt_is_low(pt_low_vol, pt_low_bat, pt_over_cur) == 2)
+		if (enable) {
+			enable = 0;
+			pr_info("Failed to enable since pt(%d,%d,%d), pt strict(%d)\n",
+					pt_low_vol, pt_low_bat,
+					pt_over_cur, pt_strict);
+		}
+#endif
+	if (fdev->sw_disable_status == FLASHLIGHT_SW_DISABLE_ON) {
+		pr_info("Sw disable on\n");
+		return 0;
+	}
+	/* ioctl */
+	fl_dev_arg.channel = channel_set;
+	fl_dev_arg.arg = enable;
+	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_ONOFF_SINGLE_LED,
+				(unsigned long)&fl_dev_arg)) {
+		pr_info("Failed to set on/off\n");
+		return -EFAULT;
+	}
+	/* update device status */
+	fdev->enable = enable;
+	return 0;
+}
+static int set_torch_single_cur_xiaomi(struct flashlight_dev *fdev, int channel_set,int torch_cur)
+{
+	struct flashlight_dev_arg fl_dev_arg;
+	if (!fdev || !fdev->ops) {
+		pr_info("Failed with no flashlight ops\n");
+		return -EINVAL;
+	}
+	fl_dev_arg.channel = channel_set;
+	fl_dev_arg.arg     = V4L2_FLASH_LED_MODE_TORCH;
+	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_MODE,
+				(unsigned long)&fl_dev_arg)) {
+		pr_info("Failed to set torch mode\n");
+		return -EFAULT;
+	}
+	/* ioctl */
+	fl_dev_arg.channel = channel_set;
+	fl_dev_arg.arg     = torch_cur;
+	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_TORCH_SINGLE_CUR,
+				(unsigned long)&fl_dev_arg)) {
+		pr_info("Failed to set flash cur\n");
+		return -EFAULT;
+	}
+	return 0;
+}
+static int set_flash_single_cur_xiaomi(struct flashlight_dev *fdev, int channel_set, int flash_cur, int flash_timeout)
+{
+	struct flashlight_dev_arg fl_dev_arg;
+	if (!fdev || !fdev->ops) {
+		pr_info("Failed with no flashlight ops\n");
+		return -EINVAL;
+	}
+	fl_dev_arg.channel = channel_set;
 	fl_dev_arg.arg     = V4L2_FLASH_LED_MODE_FLASH;
 	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_MODE,
 				(unsigned long)&fl_dev_arg)) {
 		pr_info("Failed to set flash mode\n");
 		return -EFAULT;
 	}
-
 	/* ioctl */
-	fl_dev_arg.channel = fdev->dev_id.channel;
+	fl_dev_arg.channel = channel_set;
 	fl_dev_arg.arg     = flash_timeout;
-
 	/* set timeout */
 	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_HW_TIMEOUT,
 				(unsigned long)&fl_dev_arg)) {
 		pr_info("Failed to set flash timeout\n");
 		return -EFAULT;
 	}
-
 	/* set cur */
 	fl_dev_arg.arg     = flash_cur;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_SINGLE_FLASH_CUR,
+	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_FLASH_SINGLE_CUR,
 				(unsigned long)&fl_dev_arg)) {
 		pr_info("Failed to set flash cur\n");
 		return -EFAULT;
 	}
 	return 0;
 }
-
-static int set_torch_single_cur_xiaomi(struct flashlight_dev *fdev, int torch_cur)
-{
-	struct flashlight_dev_arg fl_dev_arg;
-
-	if (!fdev || !fdev->ops) {
-		pr_info("Failed with no flashlight ops\n");
-		return -EINVAL;
-	}
-
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg     = V4L2_FLASH_LED_MODE_TORCH;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_MODE,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set torch mode\n");
-		return -EFAULT;
-	}
-
-	/* ioctl */
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg     = torch_cur;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_SINGLE_TORCH_CUR,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set flash cur\n");
-		return -EFAULT;
-	}
-	return 0;
-}
-
-static int set_torch_front_cur_xiaomi(struct flashlight_dev *fdev, int torch_cur)
-{
-	struct flashlight_dev_arg fl_dev_arg;
-
-	if (!fdev || !fdev->ops) {
-		pr_info("Failed with no flashlight ops\n");
-		return -EINVAL;
-	}
-
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg     = V4L2_FLASH_LED_MODE_TORCH;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_FRONT_MODE,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set torch mode\n");
-		return -EFAULT;
-	}
-
-	/* ioctl */
-	fl_dev_arg.channel = fdev->dev_id.channel;
-	fl_dev_arg.arg     = torch_cur;
-	if (fdev->ops->flashlight_ioctl(XIAOMI_IOC_SET_TORCH_FRONT_CUR,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set flash cur\n");
-		return -EFAULT;
-	}
-	return 0;
-}
-
 /* torch status sysfs */
 static ssize_t flashlight_show(
 		struct device *dev, struct device_attribute *attr, char *buf)
@@ -1686,16 +1520,12 @@ static ssize_t flashlight_show(
 	char status[FLASHLIGHT_TORCH_STATUS_BUF_SIZE];
 	char status_tmp[FLASHLIGHT_TORCH_STATUS_TMPBUF_SIZE];
 	int ret;
-
 	pr_debug("Torch status show\n");
-
 	memset(status, '\0', FLASHLIGHT_TORCH_STATUS_BUF_SIZE);
-
 	mutex_lock(&fl_mutex);
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
 			continue;
-
 		ret = snprintf(status_tmp,
 				FLASHLIGHT_TORCH_STATUS_TMPBUF_SIZE,
 				"%d %d %d %d\n", fdev->dev_id.type,
@@ -1703,25 +1533,20 @@ static ssize_t flashlight_show(
 				fdev->torch_status);
 		if (ret < 0)
 			pr_info("snprintf failed\n");
-
 		strncat(status, status_tmp,
 				FLASHLIGHT_TORCH_STATUS_TMPBUF_SIZE);
 	}
 	mutex_unlock(&fl_mutex);
-
 	return scnprintf(buf, PAGE_SIZE,
 			"[TYPE] [CT] [PART] [TORCH_STATUS]\n%s\n", status);
 }
-
 static ssize_t flashlight_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct flashlight_dev *fdev;
 	int torch_status_tmp = 0;
 	int ret;
-
 	pr_debug("Torch status store\n");
-
 	if (buf) {
 		ret = kstrtos32(buf, 10, &torch_status_tmp);
 		if (ret) {
@@ -1729,7 +1554,6 @@ static ssize_t flashlight_store(struct device *dev,
 			goto unlock;
 		}
 	}
-
 	if (torch_status_tmp < FLASHLIGHT_TORCH_OFF ||
 			torch_status_tmp > FLASHLIGHT_TORCH_ON) {
 		pr_info("Error arguments torch status(%d)\n",
@@ -1737,21 +1561,17 @@ static ssize_t flashlight_store(struct device *dev,
 		ret = -1;
 		goto unlock;
 	}
-
 	mutex_lock(&fl_mutex);
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
 			continue;
-
 	if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
 		pr_info("Error arguments\n");
 		ret = -1;
 		goto unlock;
 	}
-
 	pr_info("(%d, %d, %d), (%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
 			torch_status_tmp);
-
 	pr_info("torch status:%d\n", fdev->torch_status);
 	if (fdev->ops && (fdev->torch_status != torch_status_tmp)) {
 		if (torch_status_tmp) {
@@ -1767,32 +1587,25 @@ static ssize_t flashlight_store(struct device *dev,
 	fdev->torch_status = torch_status_tmp;
 	}
 	mutex_unlock(&fl_mutex);
-
-
 	ret = size;
 unlock:
 	return ret;
 }
 static DEVICE_ATTR_RW(flashlight);
-
 static int flash_cur_sum = 0;
-
 static ssize_t flashbrightness_show(
 		struct device *dev, struct device_attribute *attr, char *buf)
 {
 	pr_debug("flashbrightness status show\n");
 	return scnprintf(buf, PAGE_SIZE, "flash cur [%d]\n", flash_cur_sum);
 }
-
 static ssize_t flashbrightness_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct flashlight_dev *fdev;
 	int flash_mode_timeout = 400;
 	int ret;
-
 	pr_debug("flashbrightness status store\n");
-
 	if (buf) {
 		ret = kstrtos32(buf, 10, &flash_cur_sum);
 		if (ret) {
@@ -1800,31 +1613,24 @@ static ssize_t flashbrightness_store(struct device *dev,
 			goto unlock;
 		}
 	}
-
 	if (flash_cur_sum < 0 || flash_cur_sum > 3000) {
 		pr_info("Error arguments flash_cur_sum(%d)\n", flash_cur_sum);
 		flash_cur_sum = 0;
 	}
-
 	mutex_lock(&fl_mutex);
-
 	flash_cur_sum = flash_cur_sum * 1000;
-
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
 			pr_info(" Error arguments\n ");
 		break;
 	}
-
 	if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
 		pr_info("Error arguments\n");
 		ret = -1;
 		goto unlock;
 	}
-
 	pr_info("(%d, %d, %d), flash_cur_sum(%d) flash_mode_timeout(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
 			flash_cur_sum, flash_mode_timeout);
-
 	if (flash_cur_sum && flash_mode_timeout) {
 		fdev->ops->flashlight_open();
 		fdev->ops->flashlight_set_driver(1);
@@ -1835,155 +1641,12 @@ static ssize_t flashbrightness_store(struct device *dev,
 		fdev->ops->flashlight_set_driver(0);
 		fdev->ops->flashlight_release();
 	}
-
 	mutex_unlock(&fl_mutex);
-
-
 	ret = size;
 unlock:
 	return ret;
 }
 static DEVICE_ATTR_RW(flashbrightness);
-
-static int flash_led0_cur = 0;
-static ssize_t flashbrightness_led0_show(
-		struct device *dev, struct device_attribute *attr, char *buf)
-{
-	pr_debug("flashbrightness_led0 status show\n");
-	return scnprintf(buf, PAGE_SIZE, "flash led0 cur [%d]\n", flash_led0_cur);
-}
-
-static ssize_t flashbrightness_led0_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t size)
-{
-	struct flashlight_dev *fdev;
-	int flash_mode_timeout = 400;
-	int ret;
-
-	pr_debug("flashbrightness_led0 status store\n");
-
-	if (buf) {
-		ret = kstrtos32(buf, 10, &flash_led0_cur);
-		if (ret) {
-			pr_info("Error flash_led0_cur arguments\n");
-			goto unlock;
-		}
-	}
-
-	if (flash_led0_cur < 0 || flash_led0_cur > 1500) {
-		pr_info("Error arguments flash_led0_cur(%d)\n", flash_led0_cur);
-		flash_led0_cur = 0;
-	}
-
-	mutex_lock(&fl_mutex);
-
-	flash_led0_cur = flash_led0_cur * 1000;
-
-	list_for_each_entry(fdev, &flashlight_list, node) {
-		if (!fdev->ops)
-			continue;
-
-		if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
-			pr_info("Error arguments\n");
-			ret = -1;
-			goto unlock;
-		}
-
-		pr_info("(%d, %d, %d), flash_led0_cur(%d) flash_mode_timeout(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
-				flash_led0_cur, flash_mode_timeout);
-
-		if ((fdev->dev_id.type == 0) && (fdev->dev_id.ct == 0)){
-			if (flash_led0_cur && flash_mode_timeout) {
-				fdev->ops->flashlight_open();
-				fdev->ops->flashlight_set_driver(1);
-				set_flash_single_cur_xiaomi(fdev, flash_led0_cur, flash_mode_timeout);
-				fl_enable_single_xiaomi(fdev, 1);
-			} else {
-				fl_enable_single_xiaomi(fdev, 0);
-				fdev->ops->flashlight_set_driver(0);
-				fdev->ops->flashlight_release();
-			}
-		}
-	}
-	mutex_unlock(&fl_mutex);
-
-
-	ret = size;
-unlock:
-	return ret;
-}
-static DEVICE_ATTR_RW(flashbrightness_led0);
-
-static int flash_led1_cur = 0;
-static ssize_t flashbrightness_led1_show(
-		struct device *dev, struct device_attribute *attr, char *buf)
-{
-	pr_debug("flashbrightness_led1 status show\n");
-	return scnprintf(buf, PAGE_SIZE, "flash led1 cur [%d]\n", flash_led1_cur);
-}
-
-static ssize_t flashbrightness_led1_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t size)
-{
-	struct flashlight_dev *fdev;
-	int flash_mode_timeout = 400;
-	int ret;
-
-	pr_debug("flashbrightness_led1 status store\n");
-
-	if (buf) {
-		ret = kstrtos32(buf, 10, &flash_led1_cur);
-		if (ret) {
-			pr_info("Error flash_led0_cur arguments\n");
-			goto unlock;
-		}
-	}
-
-	if (flash_led1_cur < 0 || flash_led1_cur > 1500) {
-		pr_info("Error arguments flash_led0_cur(%d)\n", flash_led1_cur);
-		flash_led1_cur = 0;
-	}
-
-	mutex_lock(&fl_mutex);
-
-	flash_led1_cur = flash_led1_cur * 1000;
-
-	list_for_each_entry(fdev, &flashlight_list, node) {
-		if (!fdev->ops)
-			continue;
-
-		if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
-			pr_info("Error arguments\n");
-			ret = -1;
-			goto unlock;
-		}
-
-		pr_info("(%d, %d, %d), flash_led1_cur(%d) flash_mode_timeout(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
-				flash_led1_cur, flash_mode_timeout);
-
-		if ((fdev->dev_id.type == 0) && (fdev->dev_id.ct == 1)){
-			if (flash_led1_cur && flash_mode_timeout) {
-				fdev->ops->flashlight_open();
-				fdev->ops->flashlight_set_driver(1);
-				set_flash_single_cur_xiaomi(fdev, flash_led1_cur, flash_mode_timeout);
-				fl_enable_single_xiaomi(fdev, 1);
-			} else {
-				fl_enable_single_xiaomi(fdev, 0);
-				fdev->ops->flashlight_set_driver(0);
-				fdev->ops->flashlight_release();
-			}
-		}
-	}
-	mutex_unlock(&fl_mutex);
-
-
-	ret = size;
-unlock:
-	return ret;
-}
-static DEVICE_ATTR_RW(flashbrightness_led1);
-
-
 /* torchmode brightness set */
 static int torch_cur_sum = 0;
 static ssize_t torchbrightness_show(
@@ -1992,15 +1655,12 @@ static ssize_t torchbrightness_show(
 	pr_debug("torchbrightness status show\n");
 	return scnprintf(buf, PAGE_SIZE, "torch cur [%d]\n", torch_cur_sum);
 }
-
 static ssize_t torchbrightness_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct flashlight_dev *fdev;
 	int ret;
-
 	pr_debug("torchbrightness status store\n");
-
 	if (buf) {
 		ret = kstrtos32(buf, 10, &torch_cur_sum);
 		if (ret) {
@@ -2008,31 +1668,24 @@ static ssize_t torchbrightness_store(struct device *dev,
 			goto unlock;
 		}
 	}
-
-	if (torch_cur_sum < 0 || torch_cur_sum > 380) {
+	if (torch_cur_sum < 0 || torch_cur_sum > 1200) {
 		pr_info("Error arguments torch_cur_sum(%d)\n", torch_cur_sum);
 		torch_cur_sum = 0;
 	}
-
 	mutex_lock(&fl_mutex);
-
 	torch_cur_sum = torch_cur_sum * 1000;
-
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
 			pr_info(" Error arguments\n ");
 		break;
 	}
-
 	if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
 		pr_info("Error arguments\n");
 		ret = -1;
 		goto unlock;
 	}
-
 	pr_info("(%d, %d, %d), torch_cur_sum(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
 			torch_cur_sum);
-
 	if (torch_cur_sum) {
 		fdev->ops->flashlight_open();
 		fdev->ops->flashlight_set_driver(1);
@@ -2043,34 +1696,27 @@ static ssize_t torchbrightness_store(struct device *dev,
 		fdev->ops->flashlight_set_driver(0);
 		fdev->ops->flashlight_release();
 	}
-
 	mutex_unlock(&fl_mutex);
-
-
 	ret = size;
 unlock:
 	return ret;
 }
 static DEVICE_ATTR_RW(torchbrightness);
-
-
-/* wide flash led0 torchmode brightness set */
+/* O12U single led brightness set */
 static int torch_led0_cur = 0;
 static ssize_t torchbrightness_led0_show(
 		struct device *dev, struct device_attribute *attr, char *buf)
 {
-	pr_debug("torchbrightness status show\n");
-	return scnprintf(buf, PAGE_SIZE, "torch led0 cur [%d]\n", torch_led0_cur);
+	pr_debug("torchbrightness_led0 status show\n");
+	return scnprintf(buf, PAGE_SIZE,
+	        "[torch_led0_cur] \n%d\n", torch_led0_cur);
 }
-
 static ssize_t torchbrightness_led0_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct flashlight_dev *fdev;
 	int ret;
-
 	pr_debug("torchbrightness_led0 status store\n");
-
 	if (buf) {
 		ret = kstrtos32(buf, 10, &torch_led0_cur);
 		if (ret) {
@@ -2078,67 +1724,53 @@ static ssize_t torchbrightness_led0_store(struct device *dev,
 			goto unlock;
 		}
 	}
-
-	if (torch_led0_cur < 0 || torch_led0_cur > 188) {
-		pr_info("Error arguments torch_led0_sum(%d)\n", torch_led0_cur);
+	if (torch_led0_cur < 0 || torch_led0_cur > 600) {
+		pr_info("Error arguments torch_cur_single(%d)\n", torch_led0_cur);
 		torch_led0_cur = 0;
 	}
-
 	mutex_lock(&fl_mutex);
-
 	torch_led0_cur = torch_led0_cur * 1000;
-
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
-			continue;
-
-		if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
-			pr_info("Error arguments\n");
-			ret = -1;
-			goto unlock;
-		}
-
-		pr_info("(%d, %d, %d), torch_led0_cur(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
-				torch_led0_cur);
-		if ((fdev->dev_id.type == 0) && (fdev->dev_id.ct == 0)){
-			if (torch_led0_cur) {
-				fdev->ops->flashlight_open();
-				fdev->ops->flashlight_set_driver(1);
-				set_torch_single_cur_xiaomi(fdev, torch_led0_cur);
-				fl_enable_single_xiaomi(fdev, 1);
-			} else {
-				fl_enable_single_xiaomi(fdev, 0);
-				fdev->ops->flashlight_set_driver(0);
-				fdev->ops->flashlight_release();
-			}
-		}
+			pr_info(" Error arguments\n ");
+		break;
+	}
+	if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
+		pr_info("Error arguments\n");
+		ret = -1;
+		goto unlock;
+	}
+	pr_info("(%d, %d, %d),torch_led0_cur(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,torch_led0_cur);
+	if (torch_led0_cur) {
+		fdev->ops->flashlight_open();
+		fdev->ops->flashlight_set_driver(1);
+		set_torch_single_cur_xiaomi(fdev, 0,torch_led0_cur);
+		fl_enable_xiaomi_single_led(fdev,0,1);
+	} else {
+		fl_enable_xiaomi_single_led(fdev,0,0);
+		fdev->ops->flashlight_set_driver(0);
+		fdev->ops->flashlight_release();
 	}
 	mutex_unlock(&fl_mutex);
-
-
 	ret = size;
 unlock:
 	return ret;
 }
 static DEVICE_ATTR_RW(torchbrightness_led0);
-
-/* wide flash led1 torchmode brightness set */
 static int torch_led1_cur = 0;
 static ssize_t torchbrightness_led1_show(
 		struct device *dev, struct device_attribute *attr, char *buf)
 {
 	pr_debug("torchbrightness_led1 status show\n");
-	return scnprintf(buf, PAGE_SIZE, "torch led1 cur [%d]\n", torch_led1_cur);
+	return scnprintf(buf, PAGE_SIZE,
+	        "[torch_led1_cur] \n%d\n", torch_led1_cur);
 }
-
 static ssize_t torchbrightness_led1_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct flashlight_dev *fdev;
 	int ret;
-
-	pr_debug("torchbrightness status store\n");
-
+	pr_debug("torchbrightness_led1 status store\n");
 	if (buf) {
 		ret = kstrtos32(buf, 10, &torch_led1_cur);
 		if (ret) {
@@ -2146,261 +1778,152 @@ static ssize_t torchbrightness_led1_store(struct device *dev,
 			goto unlock;
 		}
 	}
-
-	if (torch_led1_cur < 0 || torch_led1_cur > 188) {
-		pr_info("Error arguments torch_led1_sum(%d)\n", torch_led1_cur);
+	if (torch_led1_cur < 0 || torch_led1_cur > 600) {
+		pr_info("Error arguments torch_led1_cur(%d)\n", torch_led1_cur);
 		torch_led1_cur = 0;
 	}
-
 	mutex_lock(&fl_mutex);
-
 	torch_led1_cur = torch_led1_cur * 1000;
-
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
-			continue;
-
-		if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
-			pr_info("Error arguments\n");
-			ret = -1;
-			goto unlock;
-		}
-
-		pr_info("(%d, %d, %d), torch_led1_cur(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
-				torch_led1_cur);
-		if ((fdev->dev_id.type == 0) && (fdev->dev_id.ct == 1)){
-			if (torch_led1_cur) {
-				fdev->ops->flashlight_open();
-				fdev->ops->flashlight_set_driver(1);
-				set_torch_single_cur_xiaomi(fdev, torch_led1_cur);
-				fl_enable_single_xiaomi(fdev, 1);
-			} else {
-				fl_enable_single_xiaomi(fdev, 0);
-				fdev->ops->flashlight_set_driver(0);
-				fdev->ops->flashlight_release();
-			}
-		}
+			pr_info(" Error arguments\n ");
+		break;
+	}
+	if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
+		pr_info("Error arguments\n");
+		ret = -1;
+		goto unlock;
+	}
+	pr_info("(%d, %d, %d),torch_led1_cur(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,torch_led1_cur);
+	if (torch_led1_cur) {
+		fdev->ops->flashlight_open();
+		fdev->ops->flashlight_set_driver(1);
+		set_torch_single_cur_xiaomi(fdev, 1,torch_led1_cur);
+		fl_enable_xiaomi_single_led(fdev,1,1);
+	} else {
+		fl_enable_xiaomi_single_led(fdev,1,0);
+		fdev->ops->flashlight_set_driver(0);
+		fdev->ops->flashlight_release();
 	}
 	mutex_unlock(&fl_mutex);
-
-
 	ret = size;
 unlock:
 	return ret;
 }
 static DEVICE_ATTR_RW(torchbrightness_led1);
-
-
-/* torchmode fot front_soft brightness set */
-static int torch_soft_cur_sum = 0;
-static ssize_t torch_soft_brightness_show(
+static int flash_led0_cur = 0;
+static ssize_t flashbrightness_led0_show(
 		struct device *dev, struct device_attribute *attr, char *buf)
 {
-	pr_info("torch_soft_brightness status show\n");
-	return scnprintf(buf, PAGE_SIZE, "torch soft cur [%d]\n", torch_soft_cur_sum);
+	pr_debug("flashbrightness_led0 status show\n");
+	return scnprintf(buf, PAGE_SIZE,
+	        "[flash_led0_cur] \n%d\n",flash_led0_cur);
 }
-
-static ssize_t torch_soft_brightness_store(struct device *dev,
+static ssize_t flashbrightness_led0_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct flashlight_dev *fdev;
+	int flash_mode_timeout = 400;
 	int ret;
-
-	pr_info("torch_soft_brightness status store\n");
-
+	pr_debug("flashbrightness_led0 status store\n");
 	if (buf) {
-		ret = kstrtos32(buf, 10, &torch_soft_cur_sum);
+		ret = kstrtos32(buf, 10, &flash_led0_cur);
 		if (ret) {
 			pr_info("Error arguments\n");
 			goto unlock;
 		}
 	}
-
-	if (torch_soft_cur_sum < 0 || torch_soft_cur_sum > 380) {
-		pr_info("Error arguments torch_cur_sum(%d)\n", torch_soft_cur_sum);
-		torch_soft_cur_sum = 0;
+	if (flash_led0_cur < 0 || flash_led0_cur > 1500) {
+		pr_info("Error arguments flash_led0_cur(%d)\n", flash_led0_cur);
+		flash_led0_cur = 0;
 	}
-
 	mutex_lock(&fl_mutex);
-
-	torch_soft_cur_sum = torch_soft_cur_sum * 1000;
-
+	flash_led0_cur = flash_led0_cur * 1000;
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
-			continue;
-
-		if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
-			pr_info("Error arguments\n");
-			ret = -1;
-			goto unlock;
-		}
-
-		pr_info("(%d, %d, %d), torch_cur_sum(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
-				torch_soft_cur_sum);
-		if (((fdev->dev_id.type == 1) && (fdev->dev_id.ct == 0)) || ((fdev->dev_id.type == 1) && (fdev->dev_id.ct == 2))){
-			if (torch_soft_cur_sum) {
-				fdev->ops->flashlight_open();
-				fdev->ops->flashlight_set_driver(1);
-				set_torch_front_cur_xiaomi(fdev, torch_soft_cur_sum);
-				fl_enable_front_xiaomi(fdev, 1);
-			} else {
-				fl_enable_front_xiaomi(fdev, 0);
-				fdev->ops->flashlight_set_driver(0);
-				fdev->ops->flashlight_release();
-			}
-		}
+			pr_info(" Error arguments\n ");
+		break;
+	}
+	if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
+		pr_info("Error arguments\n");
+		ret = -1;
+		goto unlock;
+	}
+	pr_info("(%d, %d, %d), flash_led0_cur(%d) flash_mode_timeout(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
+			flash_led0_cur, flash_mode_timeout);
+	if (flash_led0_cur && flash_mode_timeout) {
+		fdev->ops->flashlight_open();
+		fdev->ops->flashlight_set_driver(1);
+		set_flash_single_cur_xiaomi(fdev, 0,flash_led0_cur, flash_mode_timeout);
+		fl_enable_xiaomi_single_led(fdev,0,1);
+	} else {
+		fl_enable_xiaomi_single_led(fdev,0,0);
+		fdev->ops->flashlight_set_driver(0);
+		fdev->ops->flashlight_release();
 	}
 	mutex_unlock(&fl_mutex);
-
-
 	ret = size;
 unlock:
 	return ret;
 }
-static DEVICE_ATTR_RW(torch_soft_brightness);
-
-/* warm soft light set */
-static int warm_soft_cur_sum = 0;
-static ssize_t warm_soft_brightness_show(
+static DEVICE_ATTR_RW(flashbrightness_led0);
+static int flash_led1_cur = 0;
+static ssize_t flashbrightness_led1_show(
 		struct device *dev, struct device_attribute *attr, char *buf)
 {
-	pr_info("warm_soft_brightness status show\n");
-	return scnprintf(buf, PAGE_SIZE, "warm soft cur [%d]\n", warm_soft_cur_sum);
+	pr_debug("flashbrightness_led1 status show\n");
+	return scnprintf(buf, PAGE_SIZE,
+	        "[flash_led1_cur] \n%d\n",flash_led1_cur);
 }
-
-static ssize_t warm_soft_brightness_store(struct device *dev,
+static ssize_t flashbrightness_led1_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct flashlight_dev *fdev;
+	int flash_mode_timeout = 400;
 	int ret;
-
-	pr_info("warm_soft_brightness status store\n");
-
+	pr_debug("flashbrightness_led1 status store\n");
 	if (buf) {
-		ret = kstrtos32(buf, 10, &warm_soft_cur_sum);
+		ret = kstrtos32(buf, 10, &flash_led1_cur);
 		if (ret) {
 			pr_info("Error arguments\n");
 			goto unlock;
 		}
 	}
-
-	if (warm_soft_cur_sum < 0 || warm_soft_cur_sum > 188) {
-		pr_info("Error arguments warm_cur_sum(%d)\n", warm_soft_cur_sum);
-		warm_soft_cur_sum = 0;
+	if (flash_led1_cur < 0 || flash_led1_cur > 1500) {
+		pr_info("Error arguments flash_led1_cur(%d)\n", flash_led1_cur);
+		flash_led1_cur = 0;
 	}
-
 	mutex_lock(&fl_mutex);
-
-	warm_soft_cur_sum = warm_soft_cur_sum * 1000;
-
+	flash_led1_cur = flash_led1_cur * 1000;
 	list_for_each_entry(fdev, &flashlight_list, node) {
 		if (!fdev->ops)
-			continue;
-
-		if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
-			pr_info("Error arguments\n");
-			ret = -1;
-			goto unlock;
-		}
-
-		pr_info("(%d, %d, %d), torch_cur_sum(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
-				warm_soft_cur_sum);
-		pr_info("(%d, %d)\n", fdev->dev_id.channel, fdev->dev_id.decouple);
-
-		if ((fdev->dev_id.type == 1) && (fdev->dev_id.channel == 1)){
-			if (warm_soft_cur_sum) {
-				fdev->ops->flashlight_open();
-				fdev->ops->flashlight_set_driver(1);
-				set_torch_single_front_cur_xiaomi(fdev, warm_soft_cur_sum);
-				fl_enable_single_front_xiaomi(fdev, 1);
-			} else {
-				fl_enable_single_front_xiaomi(fdev, 0);
-				fdev->ops->flashlight_set_driver(0);
-				fdev->ops->flashlight_release();
-			}
-		}
+			pr_info(" Error arguments\n ");
+		break;
+	}
+	if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
+		pr_info("Error arguments\n");
+		ret = -1;
+		goto unlock;
+	}
+	pr_info("(%d, %d, %d), flash_led1_cur(%d) flash_mode_timeout(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
+			flash_led1_cur, flash_mode_timeout);
+	if (flash_led1_cur && flash_mode_timeout) {
+		fdev->ops->flashlight_open();
+		fdev->ops->flashlight_set_driver(1);
+		set_flash_single_cur_xiaomi(fdev, 1,flash_led1_cur, flash_mode_timeout);
+		fl_enable_xiaomi_single_led(fdev,1,1);
+	} else {
+		fl_enable_xiaomi_single_led(fdev,1,0);
+		fdev->ops->flashlight_set_driver(0);
+		fdev->ops->flashlight_release();
 	}
 	mutex_unlock(&fl_mutex);
-
-
 	ret = size;
 unlock:
 	return ret;
 }
-static DEVICE_ATTR_RW(warm_soft_brightness);
+static DEVICE_ATTR_RW(flashbrightness_led1);
 
-/* cold soft light set */
-static int cold_soft_cur_sum = 0;
-static ssize_t cold_soft_brightness_show(
-		struct device *dev, struct device_attribute *attr, char *buf)
-{
-	pr_info("cold_soft_brightness status show\n");
-	return scnprintf(buf, PAGE_SIZE, "cold soft cur [%d]\n", cold_soft_cur_sum);
-}
-
-static ssize_t cold_soft_brightness_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t size)
-{
-	struct flashlight_dev *fdev;
-	int ret;
-
-	pr_info("cold_soft_brightness status store\n");
-
-	if (buf) {
-		ret = kstrtos32(buf, 10, &cold_soft_cur_sum);
-		if (ret) {
-			pr_info("Error arguments\n");
-			goto unlock;
-		}
-	}
-
-	if (cold_soft_cur_sum < 0 || cold_soft_cur_sum > 188) {
-		pr_info("Error arguments warm_cur_sum(%d)\n", cold_soft_cur_sum);
-		cold_soft_cur_sum = 0;
-	}
-
-	mutex_lock(&fl_mutex);
-
-	cold_soft_cur_sum = cold_soft_cur_sum * 1000;
-
-	list_for_each_entry(fdev, &flashlight_list, node) {
-		if (!fdev->ops)
-			continue;
-
-		if (flashlight_verify_index(fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part)) {
-			pr_info("Error arguments\n");
-			ret = -1;
-			goto unlock;
-		}
-
-		pr_info("(%d, %d, %d), torch_cur_sum(%d)\n", fdev->dev_id.type, fdev->dev_id.ct, fdev->dev_id.part,
-				cold_soft_cur_sum);
-		pr_info("(%d, %d)\n", fdev->dev_id.channel, fdev->dev_id.decouple);
-
-		if ((fdev->dev_id.type == 1) && (fdev->dev_id.channel == 0)){
-			if (cold_soft_cur_sum) {
-				fdev->ops->flashlight_open();
-				fdev->ops->flashlight_set_driver(1);
-				set_torch_single_front_cur_xiaomi(fdev, cold_soft_cur_sum);
-				fl_enable_single_front_xiaomi(fdev, 1);
-			} else {
-				fl_enable_single_front_xiaomi(fdev, 0);
-				fdev->ops->flashlight_set_driver(0);
-				fdev->ops->flashlight_release();
-			}
-		}
-	}
-	mutex_unlock(&fl_mutex);
-
-
-	ret = size;
-unlock:
-	return ret;
-}
-static DEVICE_ATTR_RW(cold_soft_brightness);
-
-
-#endif //__XIAOMI_CAMERA__
 /* torch status sysfs */
 static ssize_t flashlight_torch_show(
 		struct device *dev, struct device_attribute *attr, char *buf)
@@ -2495,7 +2018,7 @@ static ssize_t flashlight_torch_store(struct device *dev,
 		goto unlock;
 	}
 
-	pr_info("(%d, %d, %d), (%d)\n", fl_arg.type, fl_arg.ct, fl_arg.part,
+	pr_debug("(%d, %d, %d), (%d)\n", fl_arg.type, fl_arg.ct, fl_arg.part,
 			torch_status_tmp);
 
 	/* store torch status */
@@ -2909,10 +2432,55 @@ static int fl_uninit(void)
 	return 0;
 }
 
-static int flashlight_probe(struct platform_device *dev)
+static int fl_parse_dt(struct device *dev)
 {
-	pr_info("Probe start\n");
+	struct device_node *np;
 
+	if (!dev || !dev->of_node)
+		return -ENODEV;
+
+	np = dev->of_node;
+
+	if (of_property_read_u32(np, "low-battery-level", &pt_low_bat_level))
+		pr_info("Parse no dt, low-battery-level.\n");
+	if (of_property_read_u32(np, "battery-percent-level", &pt_bat_pc_level))
+		pr_info("Parse no dt, battert-percent-level.\n");
+	if (of_property_read_u32(np, "battery-oc-level", &pt_bat_oc_level))
+		pr_info("Parse no dt, battert-oc-level.\n");
+
+	pr_info("Parse dt pt=(%u,%u,%u).\n",
+		pt_low_bat_level, pt_bat_pc_level, pt_bat_oc_level);
+
+	return 0;
+}
+
+static int flashlight_probe(struct platform_device *pdev)
+{
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_THERMAL)
+	struct flashlight_cooling_device *flash_cdev;
+	int ret;
+#endif
+	pr_debug("Probe start\n");
+
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_THERMAL)
+	flash_cdev = devm_kzalloc(&pdev->dev, sizeof(*flash_cdev), GFP_KERNEL);
+	if (flash_cdev == NULL)
+		return -ENOMEM;
+
+	ret = snprintf(flash_cdev->name, sizeof(flash_cdev->name), "%s", "flashlight_cooler");
+	if (ret < 0 || ret >= sizeof(flash_cdev->name))
+		return -EINVAL;
+
+	flash_cdev->max_state = FLASHLIGHT_COOLER_MAX_STATE;
+	flash_cdev->target_state = 0;
+
+	flash_cdev->cdev = thermal_of_cooling_device_register(pdev->dev.of_node,
+			flash_cdev->name, flash_cdev, &flashlight_cooling_ops);
+	if (IS_ERR(flash_cdev->cdev))
+		pr_info("register thermal failed\n");
+
+	platform_set_drvdata(pdev, flash_cdev);
+#endif
 	/* allocate char device number */
 	if (alloc_chrdev_region(&flashlight_devno, 0, 1, FLASHLIGHT_DEVNAME)) {
 		pr_info("Failed to allocate char device region\n");
@@ -2938,7 +2506,7 @@ static int flashlight_probe(struct platform_device *dev)
 	}
 
 	/* create class */
-	flashlight_class = class_create(THIS_MODULE, FLASHLIGHT_CORE);
+	flashlight_class = class_create(FLASHLIGHT_CORE);
 	if (IS_ERR(flashlight_class)) {
 		pr_info("Failed to create class (%d)\n",
 				(int)PTR_ERR(flashlight_class));
@@ -2994,7 +2562,6 @@ static int flashlight_probe(struct platform_device *dev)
 		pr_info("Failed to create device file(torch)\n");
 		goto err_create_torch_device_file;
 	}
-#ifdef __XIAOMI_CAMERA__
 	if (device_create_file(flashlight_device,
 				&dev_attr_flashlight)) {
 		pr_info("Failed to create device file(torch)\n");
@@ -3002,16 +2569,6 @@ static int flashlight_probe(struct platform_device *dev)
 	}
 	if (device_create_file(flashlight_device,
 				&dev_attr_flashbrightness)) {
-		pr_info("Failed to create device file(torch)\n");
-		goto err_create_xiaomi_torch_device_file;
-	}
-	if (device_create_file(flashlight_device,
-				&dev_attr_flashbrightness_led0)) {
-		pr_info("Failed to create device file(torch)\n");
-		goto err_create_xiaomi_torch_device_file;
-	}
-	if (device_create_file(flashlight_device,
-				&dev_attr_flashbrightness_led1)) {
 		pr_info("Failed to create device file(torch)\n");
 		goto err_create_xiaomi_torch_device_file;
 	}
@@ -3031,44 +2588,32 @@ static int flashlight_probe(struct platform_device *dev)
 		goto err_create_xiaomi_torch_device_file;
 	}
 	if (device_create_file(flashlight_device,
-				&dev_attr_torch_soft_brightness)) {
+				&dev_attr_flashbrightness_led0)) {
 		pr_info("Failed to create device file(torch)\n");
 		goto err_create_xiaomi_torch_device_file;
 	}
 	if (device_create_file(flashlight_device,
-				&dev_attr_warm_soft_brightness)) {
+				&dev_attr_flashbrightness_led1)) {
 		pr_info("Failed to create device file(torch)\n");
 		goto err_create_xiaomi_torch_device_file;
 	}
-	if (device_create_file(flashlight_device,
-				&dev_attr_cold_soft_brightness)) {
-		pr_info("Failed to create device file(torch)\n");
-		goto err_create_xiaomi_torch_device_file;
-	}
-
-
-#endif
+	fl_parse_dt(&pdev->dev);
 
 	/* init flashlight */
 	fl_init();
 
-	pr_info("Probe done\n");
+	pr_debug("Probe done\n");
 
 	return 0;
-
-#ifdef __XIAOMI_CAMERA__
 err_create_xiaomi_torch_device_file:
 	device_remove_file(flashlight_device, &dev_attr_flashlight);
 	device_remove_file(flashlight_device, &dev_attr_flashbrightness);
-	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led0);
-	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led1);
 	device_remove_file(flashlight_device, &dev_attr_torchbrightness);
 	device_remove_file(flashlight_device, &dev_attr_torchbrightness_led0);
 	device_remove_file(flashlight_device, &dev_attr_torchbrightness_led1);
-	device_remove_file(flashlight_device, &dev_attr_torch_soft_brightness);
-	device_remove_file(flashlight_device, &dev_attr_warm_soft_brightness);
-	device_remove_file(flashlight_device, &dev_attr_cold_soft_brightness);
-#endif
+	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led0);
+	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led1);
+
 err_create_torch_device_file:
 	device_remove_file(flashlight_device, &dev_attr_flashlight_torch);
 err_create_sw_disable_device_file:
@@ -3096,23 +2641,25 @@ err_allocate_chrdev:
 	return -1;
 }
 
-static int flashlight_remove(struct platform_device *dev)
+static void flashlight_remove(struct platform_device *pdev)
 {
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_THERMAL)
+	struct flashlight_cooling_device *f_cdev;
+#endif
 	fl_uninit();
 
+#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_THERMAL)
+	f_cdev = (struct flashlight_cooling_device *)platform_get_drvdata(pdev);
+	thermal_cooling_device_unregister(f_cdev->cdev);
+#endif
 	/* remove device file */
-#ifdef __XIAOMI_CAMERA__
 	device_remove_file(flashlight_device, &dev_attr_flashlight);
 	device_remove_file(flashlight_device, &dev_attr_flashbrightness);
-	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led0);
-	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led1);
 	device_remove_file(flashlight_device, &dev_attr_torchbrightness);
 	device_remove_file(flashlight_device, &dev_attr_torchbrightness_led0);
 	device_remove_file(flashlight_device, &dev_attr_torchbrightness_led1);
-	device_remove_file(flashlight_device, &dev_attr_torch_soft_brightness);
-	device_remove_file(flashlight_device, &dev_attr_warm_soft_brightness);
-	device_remove_file(flashlight_device, &dev_attr_cold_soft_brightness);
-#endif
+	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led0);
+	device_remove_file(flashlight_device, &dev_attr_flashbrightness_led1);
 	device_remove_file(flashlight_device, &dev_attr_flashlight_torch);
 	device_remove_file(flashlight_device, &dev_attr_flashlight_sw_disable);
 	device_remove_file(flashlight_device, &dev_attr_flashlight_fault);
@@ -3129,13 +2676,20 @@ static int flashlight_remove(struct platform_device *dev)
 	cdev_del(flashlight_cdev);
 	/* unregister char device number */
 	unregister_chrdev_region(flashlight_devno, 1);
-
-	return 0;
 }
 
-static void flashlight_shutdown(struct platform_device *dev)
+static void flashlight_shutdown(struct platform_device *pdev)
 {
-	fl_uninit();
+	struct flashlight_dev *fdev, *n;
+
+	mutex_lock(&fl_mutex);
+	list_for_each_entry_safe(fdev, n, &flashlight_list, node) {
+		/* clear node and free memory */
+		list_del(&fdev->node);
+		kfree(fdev);
+	}
+	mutex_unlock(&fl_mutex);
+
 }
 
 #ifdef CONFIG_OF
@@ -3173,7 +2727,7 @@ static int __init flashlight_init(void)
 {
 	int ret;
 
-	pr_info("Init start\n");
+	pr_debug("Init start\n");
 
 #ifndef CONFIG_OF
 	ret = platform_device_register(&flashlight_platform_device);
@@ -3191,14 +2745,14 @@ static int __init flashlight_init(void)
 
 #ifdef CONFIG_MTK_FLASHLIGHT_PT
 	register_low_battery_notify(
-			&pt_low_vol_callback, LOW_BATTERY_PRIO_FLASHLIGHT);
+			&pt_low_vol_callback, LOW_BATTERY_PRIO_FLASHLIGHT, NULL);
 	register_bp_thl_notify(
 			&pt_low_bat_callback, BATTERY_PERCENT_PRIO_FLASHLIGHT);
 	register_battery_oc_notify(
-			&pt_oc_callback, BATTERY_OC_PRIO_FLASHLIGHT);
+			&pt_oc_callback, BATTERY_OC_PRIO_FLASHLIGHT, NULL);
 #endif
 
-	pr_info("Init done\n");
+	pr_debug("Init done\n");
 
 	return 0;
 }

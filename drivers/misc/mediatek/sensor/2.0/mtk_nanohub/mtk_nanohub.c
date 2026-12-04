@@ -530,19 +530,6 @@ static void mtk_nanohub_init_sensor_info(void)
 	strlcpy(p->name, "tiltdetector", sizeof(p->name));
 	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
 
-	p = &sensor_state[SENSOR_TYPE_IN_POCKET];
-	p->sensorType = SENSOR_TYPE_IN_POCKET;
-	p->rate = SENSOR_RATE_ONESHOT;
-	p->gain = 1;
-	strlcpy(p->name, "inpocket", sizeof(p->name));
-	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
-
-	p = &sensor_state[SENSOR_TYPE_ACTIVITY];
-	p->sensorType = SENSOR_TYPE_ACTIVITY;
-	p->gain = 1;
-	strlcpy(p->name, "activity", sizeof(p->name));
-	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
-
 	p = &sensor_state[SENSOR_TYPE_GLANCE_GESTURE];
 	p->sensorType = SENSOR_TYPE_GLANCE_GESTURE;
 	p->rate = SENSOR_RATE_ONESHOT;
@@ -564,12 +551,6 @@ static void mtk_nanohub_init_sensor_info(void)
 	strlcpy(p->name, "wake", sizeof(p->name));
 	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
 
-	p = &sensor_state[SENSOR_TYPE_ANSWER_CALL];
-	p->sensorType = SENSOR_TYPE_ANSWER_CALL;
-	p->rate = SENSOR_RATE_ONESHOT;
-	p->gain = 1;
-	strlcpy(p->name, "answercall", sizeof(p->name));
-	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
 
 	p = &sensor_state[SENSOR_TYPE_STATIONARY_DETECT];
 	p->sensorType = SENSOR_TYPE_STATIONARY_DETECT;
@@ -590,27 +571,6 @@ static void mtk_nanohub_init_sensor_info(void)
 	p->rate = SENSOR_RATE_ONCHANGE;
 	p->gain = 1;
 	strlcpy(p->name, "devori", sizeof(p->name));
-	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
-
-	p = &sensor_state[SENSOR_TYPE_GEOFENCE];
-	p->sensorType = SENSOR_TYPE_GEOFENCE;
-	p->rate = SENSOR_RATE_ONCHANGE;
-	p->gain = 1;
-	strlcpy(p->name, "geofence", sizeof(p->name));
-	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
-
-	p = &sensor_state[SENSOR_TYPE_FLOOR_COUNTER];
-	p->sensorType = SENSOR_TYPE_FLOOR_COUNTER;
-	p->rate = SENSOR_RATE_ONCHANGE;
-	p->gain = 1;
-	strlcpy(p->name, "floor", sizeof(p->name));
-	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
-
-	p = &sensor_state[SENSOR_TYPE_FLAT];
-	p->sensorType = SENSOR_TYPE_FLAT;
-	p->rate = SENSOR_RATE_ONESHOT;
-	p->gain = 1;
-	strlcpy(p->name, "flat", sizeof(p->name));
 	strlcpy(p->vendor, "mtk", sizeof(p->vendor));
 
 	p = &sensor_state[SENSOR_TYPE_RGBW];
@@ -791,7 +751,7 @@ static int mtk_nanohub_send_dram_info_to_hub(void)
 {
 	struct mtk_nanohub_device *device = mtk_nanohub_dev;
 	union SCP_SENSOR_HUB_DATA data;
-	unsigned int len = 0;
+	unsigned int len __maybe_unused = 0;
 	int err = 0, retry = 0, total = 10;
 
 	device->shub_dram_phys = scp_get_reserve_mem_phys(SENS_MEM_ID);
@@ -838,7 +798,7 @@ static int mtk_nanohub_enable_rawdata_to_hub(int sensor_id,
 static int mtk_nanohub_send_timestamp_wake_locked(void)
 {
 	union SCP_SENSOR_HUB_DATA req;
-	int len;
+	int len __maybe_unused;
 	int err = 0;
 	uint64_t now_time, arch_counter;
 
@@ -910,7 +870,7 @@ int mtk_nanohub_enable_to_hub(uint8_t sensor_id, int enabledisable)
 	struct ConfigCmd cmd;
 	int ret = 0;
 
-	if (enabledisable == 1 && (READ_ONCE(scp_system_ready)))
+	if (enabledisable == 1 && (atomic_read(&power_status) == SENSOR_POWER_UP))
 		scp_register_feature(SENS_FEATURE_ID);
 	mutex_lock(&sensor_state_mtx);
 	if (sensor_id >= ID_SENSOR_MAX) {
@@ -1099,7 +1059,7 @@ int mtk_nanohub_get_data_from_hub(uint8_t sensor_id,
 {
 	union SCP_SENSOR_HUB_DATA req;
 	struct data_unit_t *data_t;
-	int len = 0, err = 0;
+	int len __maybe_unused = 0, err = 0;
 
 	if (atomic_read(&power_status) == SENSOR_POWER_DOWN) {
 		pr_err("scp power down, we can not access scp\n");
@@ -1187,7 +1147,7 @@ int mtk_nanohub_set_cmd_to_hub(uint8_t sensor_id,
 		enum CUST_ACTION action, void *data)
 {
 	union SCP_SENSOR_HUB_DATA req;
-	int len = 0, err = 0;
+	int len __maybe_unused = 0, err = 0;
 	struct SCP_SENSOR_HUB_GET_RAW_DATA *pGetRawData;
 
 	req.get_data_req.sensorType = sensor_id;
@@ -1840,7 +1800,7 @@ static int mtk_nanohub_ready_event(struct notifier_block *this,
 {
 	unsigned long flags = 0;
 
-	pr_info("notify event:%d\n", event);
+	pr_info("notify event:%lu\n", event);
 	if (event == SCP_EVENT_STOP) {
 		spin_lock_irqsave(&scp_state_lock, flags);
 		WRITE_ONCE(scp_system_ready, false);
@@ -2212,10 +2172,7 @@ static int mtk_nanohub_report_to_manager(struct data_unit_t *data)
 			break;
 		case ID_STEP_DETECTOR:
 		case ID_SIGNIFICANT_MOTION:
-		case ID_ANSWER_CALL:
-		case ID_FLAT:
 		case ID_GLANCE_GESTURE:
-		case ID_IN_POCKET:
 		case ID_MOTION_DETECT:
 		case ID_PICK_UP_GESTURE:
 		case ID_STATIONARY_DETECT:
@@ -2436,9 +2393,6 @@ static int mtk_nanohub_pm_event(struct notifier_block *notifier,
 	case PM_POST_SUSPEND:
 		pr_debug("resume ap boottime=%lld\n", ktime_get_boottime_ns());
 		WRITE_ONCE(rtc_compensation_suspend, false);
-		//Added to send flush command to light sensor.
-		pr_info("mtk_nanohub_pm_event calls Light_flush\n");
-		mtk_nanohub_flush_to_hub(type_to_id(SENSOR_TYPE_LIGHT));
 		mtk_nanohub_send_timestamp_to_hub();
 		return NOTIFY_DONE;
 	case PM_SUSPEND_PREPARE:

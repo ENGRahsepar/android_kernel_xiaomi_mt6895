@@ -9,9 +9,14 @@
 #include <linux/linear_range.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/mfd/mt6357/registers.h>
+#include <linux/mfd/mt6358/registers.h>
 #include <linux/mfd/mt6359p/registers.h>
 #include <linux/mfd/mt6363/registers.h>
+#include <linux/mfd/mt6377/registers.h>
+#include <linux/mfd/mt6661/registers.h>
 #include <linux/mfd/mt6397/core.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/pm_wakeup.h>
@@ -28,6 +33,8 @@
 #define DLPT_NOTIFY_FAST_UISOC		30
 #define	DLPT_VOLT_MIN			3100
 
+#define MT6661_TMA_UNLOCK_VALUE		0x999E
+
 struct reg_t {
 	unsigned int addr;
 	unsigned int mask;
@@ -37,7 +44,55 @@ struct reg_t {
 struct dlpt_regs_t {
 	struct reg_t rgs_chrdet;
 	struct reg_t uvlo_reg;
+	struct reg_t vbb_uvlo_reg;
+	unsigned int lock_reg;
+	unsigned int unlock_val;
 	const struct linear_range uvlo_range;
+};
+
+struct tag_bootmode {
+	u32 size;
+	u32 tag;
+	u32 bootmode;
+	u32 boottype;
+};
+
+struct dlpt_regs_t mt6357_dlpt_regs = {
+	.rgs_chrdet = {
+		MT6357_RGS_CHRDET_ADDR,
+		MT6357_RGS_CHRDET_MASK << MT6357_RGS_CHRDET_SHIFT,
+		MT6357_RGS_CHRDET_SHIFT
+	},
+	.uvlo_reg = {
+		MT6357_RG_UVLO_VTHL_ADDR,
+		MT6357_RG_UVLO_VTHL_MASK << MT6357_RG_UVLO_VTHL_SHIFT,
+		MT6357_RG_UVLO_VTHL_SHIFT
+	},
+	.uvlo_range = {
+		.min = 2500,
+		.min_sel = 0,
+		.max_sel = 8,
+		.step = 50,
+	},
+};
+
+struct dlpt_regs_t mt6358_dlpt_regs = {
+	.rgs_chrdet = {
+		MT6358_RGS_CHRDET_ADDR,
+		MT6358_RGS_CHRDET_MASK << MT6358_RGS_CHRDET_SHIFT,
+		MT6358_RGS_CHRDET_SHIFT
+	},
+	.uvlo_reg = {
+		MT6358_RG_UVLO_VTHL_ADDR,
+		MT6358_RG_UVLO_VTHL_MASK << MT6358_RG_UVLO_VTHL_SHIFT,
+		MT6358_RG_UVLO_VTHL_SHIFT
+	},
+	.uvlo_range = {
+		.min = 2500,
+		.min_sel = 0,
+		.max_sel = 8,
+		.step = 50,
+	},
 };
 
 struct dlpt_regs_t mt6359p_dlpt_regs = {
@@ -70,12 +125,63 @@ struct dlpt_regs_t mt6363_dlpt_regs = {
 		MT6363_RG_VSYS_UVLO_VTHL_MASK << MT6363_RG_VSYS_UVLO_VTHL_SHIFT,
 		MT6363_RG_VSYS_UVLO_VTHL_SHIFT
 	},
+	.vbb_uvlo_reg = {
+		MT6363_RG_VBB_UVLO_VTHL_ADDR,
+		MT6363_RG_VBB_UVLO_VTHL_MASK << MT6363_RG_VBB_UVLO_VTHL_SHIFT,
+		MT6363_RG_VBB_UVLO_VTHL_SHIFT
+	},
 	.uvlo_range = {
 		.min = 2000,
 		.min_sel = 0,
 		.max_sel = 9,
 		.step = 100,
 	},
+};
+
+struct dlpt_regs_t mt6377_dlpt_regs = {
+	.rgs_chrdet = {
+		MT6377_CHRDET_DEB_ADDR,
+		MT6377_CHRDET_DEB_MASK << MT6377_CHRDET_DEB_SHIFT,
+		MT6377_CHRDET_DEB_SHIFT
+	},
+	.uvlo_reg = {
+		MT6377_RG_VSYS_UVLO_VTHL_ADDR,
+		MT6377_RG_VSYS_UVLO_VTHL_MASK << MT6377_RG_VSYS_UVLO_VTHL_SHIFT,
+		MT6377_RG_VSYS_UVLO_VTHL_SHIFT
+	},
+	.uvlo_range = {
+		.min = 2500,
+		.min_sel = 0,
+		.max_sel = 8,
+		.step = 50,
+	},
+};
+
+
+struct dlpt_regs_t mt6661_dlpt_regs = {
+	.rgs_chrdet = {
+		MT6661_CHRDET_DEB_ADDR,
+		MT6661_CHRDET_DEB_MASK << MT6661_CHRDET_DEB_SHIFT,
+		MT6661_CHRDET_DEB_SHIFT
+	},
+	.uvlo_reg = {
+		MT6661_RG_VSYS_UVLO_VTHL_ADDR,
+		MT6661_RG_VSYS_UVLO_VTHL_MASK << MT6661_RG_VSYS_UVLO_VTHL_SHIFT,
+		MT6661_RG_VSYS_UVLO_VTHL_SHIFT
+	},
+	.vbb_uvlo_reg = {
+		MT6661_RG_VBB_UVLO_VTHL_ADDR,
+		MT6661_RG_VBB_UVLO_VTHL_MASK << MT6661_RG_VBB_UVLO_VTHL_SHIFT,
+		MT6661_RG_VBB_UVLO_VTHL_SHIFT
+	},
+	.uvlo_range = {
+		.min = 2000,
+		.min_sel = 3,
+		.max_sel = 10,
+		.step = 100,
+	},
+	.lock_reg = MT6661_TOP_TMA_KEY_L,
+	.unlock_val = MT6661_TMA_UNLOCK_VALUE,
 };
 
 struct dlpt_priv {
@@ -99,7 +205,7 @@ struct dlpt_priv {
 	struct iio_channel *chan_imix_r;
 	struct iio_channel *chan_zcv;
 	bool suspend_flag;
-
+	struct tag_bootmode *tag;
 };
 
 struct dlpt_callback_table {
@@ -119,8 +225,15 @@ static struct dlpt_callback_table dlptcb_tb[DLPTCB_MAX_NUM] = { {0} };
  */
 static void update_dlpt_imix_r(void)
 {
-	if (!PTR_ERR_OR_ZERO(dlpt.chan_imix_r))
-		iio_read_channel_raw(dlpt.chan_imix_r, &dlpt.imix_r);
+	int ret = 0;
+
+	if (!PTR_ERR_OR_ZERO(dlpt.chan_imix_r)) {
+		ret = iio_read_channel_raw(dlpt.chan_imix_r, &dlpt.imix_r);
+		if (ret < 0) {
+			pr_notice("[%s] iio_read_channel_raw error\n", __func__);
+			return;
+		}
+	}
 	pr_info("[dlpt] imix_r=%d\n", dlpt.imix_r);
 }
 
@@ -166,7 +279,7 @@ static int dlpt_adc_chan_init(struct platform_device *pdev)
 void register_dlpt_notify(dlpt_callback dlpt_cb,
 			  enum DLPT_PRIO_TAG prio_val)
 {
-	if (prio_val >= DLPTCB_MAX_NUM || prio_val < 0) {
+	if (prio_val >= DLPTCB_MAX_NUM) {
 		pr_notice("[%s] prio_val=%d, out of boundary\n",
 			  __func__, prio_val);
 		return;
@@ -181,17 +294,6 @@ void register_dlpt_notify(dlpt_callback dlpt_cb,
 	}
 }
 EXPORT_SYMBOL(register_dlpt_notify);
-
-static void exec_dlpt_callback(int dlpt_val)
-{
-	int i = 0;
-
-	for (i = 0; i < ARRAY_SIZE(dlptcb_tb); i++) {
-		if (dlptcb_tb[i].dlptcb)
-			dlptcb_tb[i].dlptcb(dlpt_val);
-	}
-	pr_debug("[%s] dlpt imix_val=%d\n", __func__, dlpt_val);
-}
 
 static int dlpt_get_rgs_chrdet(void)
 {
@@ -208,34 +310,6 @@ static int dlpt_get_rgs_chrdet(void)
 
 	return ret;
 }
-
-static int dlpt_check_power_off(void)
-{
-	int ret = 0;
-	static int dlpt_power_off_cnt;
-
-	if (dlpt.lbat_level == LOW_BATTERY_LEVEL_2) {
-		if (dlpt_power_off_cnt == 0)
-			ret = 0; /* 1st time get VBAT < 3.1V, record it */
-		else
-			ret = 1; /* 2nd time get VBAT < 3.1V */
-		dlpt_power_off_cnt++;
-		pr_info("[%s] %d ret:%d\n", __func__, dlpt_power_off_cnt, ret);
-	} else
-		dlpt_power_off_cnt = 0;
-
-	/* TODO: do we need to get system_transition_mutex */
-	if (dlpt_power_off_cnt >= 4)
-		kernel_restart("DLPT reboot system");
-	return ret;
-}
-
-#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
-static void dlpt_low_battery_cb(enum LOW_BATTERY_LEVEL_TAG level)
-{
-	dlpt.lbat_level = level;
-}
-#endif
 
 static struct power_supply *get_mtk_gauge_psy(void)
 {
@@ -256,24 +330,6 @@ static struct power_supply *get_mtk_gauge_psy(void)
 	if (!ret && prop.intval == 0)
 		return psy; /* gauge enabled */
 	return NULL;
-}
-
-static void dlpt_set_shutdown_condition(void)
-{
-	struct power_supply *psy;
-	union power_supply_propval prop;
-	int ret;
-
-	psy = get_mtk_gauge_psy();
-	/* gauge disabled */
-	if (!psy)
-		return;
-
-	prop.intval = 1;
-	ret = power_supply_set_property(psy, POWER_SUPPLY_PROP_ENERGY_EMPTY,
-					&prop);
-	if (ret)
-		pr_info("%s fail\n", __func__);
 }
 
 static void dlpt_update_imix(int imix)
@@ -393,11 +449,10 @@ static int dlpt_notify_handler(void *unused)
 
 		wait_event_interruptible(dlpt.notify_waiter,
 					 (dlpt.notify_flag == true));
+		__pm_stay_awake(dlpt.notify_ws);
 		mutex_lock(&dlpt.notify_lock);
 		if (dlpt.suspend_flag)
 			goto bypass;
-
-		__pm_stay_awake(dlpt.notify_ws);
 
 		cur_ui_soc = dlpt_get_uisoc();
 
@@ -414,24 +469,16 @@ static int dlpt_notify_handler(void *unused)
 			if (dlpt.imix > IMAX_MAX_VALUE)
 				dlpt.imix = IMAX_MAX_VALUE;
 			dlpt_update_imix(dlpt.imix);
-			exec_dlpt_callback(dlpt.imix);
 
 			pr_info("[DLPT_final] %d,%d,%d,%d\n"
 				, dlpt.imix, pre_ui_soc
 				, cur_ui_soc, IMAX_MAX_VALUE);
 		}
 		pre_ui_soc = cur_ui_soc;
-		dlpt.notify_flag = false;
-
-		/* Check low battery volt < 3.1V */
-		if (dlpt_check_power_off()) {
-			/* notify battery driver to power off by SOC=0 */
-			dlpt_set_shutdown_condition();
-			pr_info("[DLPT] notify battery SOC=0 to power off.\n");
-		}
-		__pm_relax(dlpt.notify_ws);
 bypass:
+		dlpt.notify_flag = false;
 		mutex_unlock(&dlpt.notify_lock);
+		__pm_relax(dlpt.notify_ws);
 
 		mod_timer(&dlpt.notify_timer, jiffies + dlpt_notify_interval);
 
@@ -463,11 +510,6 @@ static void dlpt_notify_init(void)
 					 "dlpt_notify_thread");
 	if (IS_ERR(dlpt.notify_thread))
 		pr_notice("Failed to create dlpt_notify_thread\n");
-
-#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
-	register_low_battery_notify(&dlpt_low_battery_cb,
-				    LOW_BATTERY_PRIO_DLPT);
-#endif
 }
 
 static int linear_range_get_selector(const struct linear_range *r,
@@ -488,38 +530,53 @@ static int linear_range_get_selector(const struct linear_range *r,
 	return 0;
 }
 
-static void pmic_uvlo_init(int uvlo_level)
+static void pmic_uvlo_init(int uvlo_level, int vbb_uvlo_level)
 {
 	int ret, val = 0;
+	unsigned int regval = 0, buf = 0;
 
+	if (dlpt.regs->lock_reg) {
+		buf = dlpt.regs->unlock_val;
+		regmap_bulk_write(dlpt.regmap, dlpt.regs->lock_reg, &buf, 2);
+	}
 	ret = linear_range_get_selector(&dlpt.regs->uvlo_range, uvlo_level, &val);
 	if (!ret) {
 		regmap_update_bits(dlpt.regmap, dlpt.regs->uvlo_reg.addr,
 				   dlpt.regs->uvlo_reg.mask,
 				   val << dlpt.regs->uvlo_reg.shift);
-		pr_info("[dlpt] UVLO_VOLT_LEVEL = %d, RG_UVLO_VTHL = 0x%x\n",
-			uvlo_level, val);
+		regmap_read(dlpt.regmap, dlpt.regs->uvlo_reg.addr, &regval);
+		pr_info("[dlpt] UVLO_VOLT_LEVEL = %d, set RG_UVLO_VTHL[0x%x] to 0x%x, read check: 0x%x\n",
+			uvlo_level, dlpt.regs->uvlo_reg.addr, val, regval);
 	} else
 		pr_notice("[dlpt] Invalid uvlo_level (%d)\n", uvlo_level);
+
+	if (vbb_uvlo_level) {
+		ret = linear_range_get_selector(&dlpt.regs->uvlo_range, vbb_uvlo_level, &val);
+		if (!ret) {
+			regmap_update_bits(dlpt.regmap, dlpt.regs->vbb_uvlo_reg.addr,
+					   dlpt.regs->vbb_uvlo_reg.mask,
+					   val << dlpt.regs->vbb_uvlo_reg.shift);
+			regmap_read(dlpt.regmap, dlpt.regs->vbb_uvlo_reg.addr, &regval);
+			pr_info("[dlpt] VBB_UVLO_VOLT_LEVEL = %d, set RG_VBB_UVLO_VTHL[0x%x] to 0x%x, read check: 0x%x\n",
+				vbb_uvlo_level, dlpt.regs->vbb_uvlo_reg.addr, val, regval);
+		} else
+			pr_notice("[dlpt] Invalid vbb_uvlo_level (%d)\n", vbb_uvlo_level);
+	}
+	if (dlpt.regs->lock_reg) {
+		buf = 0;
+		regmap_bulk_write(dlpt.regmap, dlpt.regs->lock_reg, &buf, 2);
+	}
 }
 
 static void dlpt_parse_dt(struct platform_device *pdev)
 {
-	struct device_node *np;
-	int uvlo_level;
+	struct device_node *np, *rt6160_np;
+	int uvlo_level = 0, vbb_uvlo_level;
+	int bob_check_flag = 0, bob_exist = 0;
 	int ret;
 
-	/* get power_path_support */
-	np = of_parse_phandle(pdev->dev.of_node, "mediatek,charger", 0);
-	if (!np)
-		dev_notice(&pdev->dev, "get charger node fail\n");
-	else
-		dlpt.is_power_path_supported =
-			of_property_read_bool(np, "power_path_support");
-
 	/* get dlpt device node */
-	np = of_find_node_by_name(pdev->dev.parent->of_node,
-				  "mtk_dynamic_loading_throttling");
+	np = pdev->dev.of_node;
 	if (!np)
 		dev_notice(&pdev->dev, "get dlpt node fail\n");
 	else {
@@ -530,7 +587,49 @@ static void dlpt_parse_dt(struct platform_device *pdev)
 		ret = of_property_read_u32(np, "uvlo-level", &uvlo_level);
 		if (ret)
 			uvlo_level = POWER_UVLO_VOLT_LEVEL;
-		pmic_uvlo_init(uvlo_level);
+		/* get vbb-uvlo-level */
+		ret = of_property_read_u32(np, "vbb-uvlo-level", &vbb_uvlo_level);
+		if (ret)
+			vbb_uvlo_level = 0;
+
+		ret = of_property_read_u32(np, "bob-check-flag", &bob_check_flag);
+		if (ret)
+			bob_check_flag = 0;
+		if (bob_check_flag) {
+			rt6160_np = of_find_node_by_name(NULL, "rt6160");
+			if (rt6160_np) {
+				ret = of_property_read_u32(rt6160_np, "is-existed", &bob_exist);
+				if (ret)
+					bob_exist = 0;
+				dev_notice(&pdev->dev, "bob_exist:%d\n", bob_exist);
+				if (!bob_exist) {
+					uvlo_level = 2600;
+					vbb_uvlo_level = 2500;
+				}
+			} else {
+				dev_notice(&pdev->dev, "get rt6160 node fail\n");
+			}
+		}
+		pmic_uvlo_init(uvlo_level, vbb_uvlo_level);
+
+		/* get power_path_support */
+		np = of_parse_phandle(pdev->dev.of_node, "mediatek,charger", 0);
+		if (!np)
+			dev_notice(&pdev->dev, "get charger node fail\n");
+		else
+			dlpt.is_power_path_supported =
+				of_property_read_bool(np, "power_path_support");
+
+		np = of_parse_phandle(pdev->dev.of_node, "bootmode", 0);
+		if (!np)
+			dev_notice(&pdev->dev, "get bootmode fail\n");
+		else {
+			dlpt.tag = (struct tag_bootmode *)of_get_property(np, "atag,boot", NULL);
+			if (!dlpt.tag)
+				dev_notice(&pdev->dev, "failed to get atag,boot\n");
+			else
+				dev_notice(&pdev->dev, "bootmode:0x%x\n", dlpt.tag->bootmode);
+		}
 	}
 	dev_notice(&pdev->dev, "power_path_support:%d isense_support:%d\n"
 		   , dlpt.is_power_path_supported, dlpt.is_isense_supported);
@@ -540,6 +639,7 @@ static int dlpt_probe(struct platform_device *pdev)
 {
 	struct mt6397_chip *chip;
 	int ret;
+	u32 dlpt_thread_enable;
 
 	dlpt.regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!dlpt.regmap) {
@@ -556,7 +656,19 @@ static int dlpt_probe(struct platform_device *pdev)
 	ret = dlpt_adc_chan_init(pdev);
 	if (ret)
 		return ret;
-	dlpt_notify_init();
+
+	ret = of_property_read_u32(pdev->dev.of_node,
+		"dlpt-thread-enable", &dlpt_thread_enable);
+	if (ret) {
+		dlpt_thread_enable = 0;
+		dev_notice(&pdev->dev,
+		"[%s] get dlpt-thread-enable failed ret=%d, disable dlpt thread\n",
+			__func__, ret);
+	}
+	if (dlpt_thread_enable)
+		dlpt_notify_init();
+
+	dev_notice(&pdev->dev, "[%s] dlpt-thread-enable:%d\n", __func__, dlpt_thread_enable);
 
 	return 0;
 }
@@ -586,11 +698,23 @@ static SIMPLE_DEV_PM_OPS(dlpt_pm_ops,
 
 static const struct of_device_id dynamic_loading_throttling_of_match[] = {
 	{
+		.compatible = "mediatek,mt6357-dynamic_loading_throttling",
+		.data = &mt6357_dlpt_regs,
+	}, {
+		.compatible = "mediatek,mt6358-dynamic_loading_throttling",
+		.data = &mt6358_dlpt_regs,
+	}, {
 		.compatible = "mediatek,mt6359p-dynamic_loading_throttling",
 		.data = &mt6359p_dlpt_regs,
 	}, {
 		.compatible = "mediatek,mt6363-dynamic_loading_throttling",
 		.data = &mt6363_dlpt_regs,
+	}, {
+		.compatible = "mediatek,mt6377-dynamic_loading_throttling",
+		.data = &mt6377_dlpt_regs,
+	}, {
+		.compatible = "mediatek,mt6661-dynamic_loading_throttling",
+		.data = &mt6661_dlpt_regs,
 	}, {
 		/* sentinel */
 	}

@@ -13,16 +13,20 @@
 #include <linux/io.h>
 #include "mtk-sram-manager.h"
 #include "audio_ultra_msg_id.h"
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SCP_SUPPORT)
 #include "scp.h"
+#endif
 #include "mtk-scp-ultra.h"
 
 
 int mtk_scp_ultra_reserved_dram_init(void)
 {
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SCP_SUPPORT)
 	struct mtk_base_scp_ultra *scp_ultra = get_scp_ultra_base();
 	struct audio_ultra_dram *ultra_resv_mem = &scp_ultra->ultra_reserve_dram;
 	struct audio_ultra_dram *dump_resv_mem =
 		&scp_ultra->ultra_dump.dump_resv_mem;
+	unsigned int buf_offset = ULTRA_BUF_OFFSET * 2;
 
 	ultra_resv_mem->phy_addr =
 		scp_get_reserve_mem_phys(ULTRA_MEM_ID);
@@ -32,36 +36,35 @@ int mtk_scp_ultra_reserved_dram_init(void)
 		scp_get_reserve_mem_size(ULTRA_MEM_ID);
 
 	if (!ultra_resv_mem->phy_addr) {
-		pr_err("%s(), scp ultra_resv_mem phy_addr error\n");
+		pr_info("%s(), scp ultra_resv_mem phy_addr error\n", __func__);
 		return -1;
 	}
 
 	if (!ultra_resv_mem->vir_addr) {
-		pr_err("%s(), scp ultra_resv_mem phy_addr vir_addr error\n");
+		pr_info("%s(), scp ultra_resv_mem phy_addr vir_addr error\n", __func__);
 		return -1;
 	}
 
 	if (!ultra_resv_mem->size) {
-		pr_err("%s(), scp ultra_resv_mem phy_addr size error\n");
+		pr_info("%s(), scp ultra_resv_mem phy_addr size error\n", __func__);
 		return -1;
 	}
 
 	memset_io((void *)ultra_resv_mem->vir_addr, 0, ultra_resv_mem->size);
 
 	dev_info(scp_ultra->dev,
-		 "%s(), sce reserve mem pa=0x%llx, va=0x%llx, size=0x%llx\n",
+		 "%s(), sce reserve mem pa=0x%llx, va=0x%lx, size=0x%llx\n",
 		 __func__,
 		 ultra_resv_mem->phy_addr,
-		 ultra_resv_mem->vir_addr,
+		 (unsigned long)ultra_resv_mem->vir_addr,
 		 ultra_resv_mem->size);
 
 	dump_resv_mem->phy_addr =
-		scp_get_reserve_mem_phys(ULTRA_MEM_ID);
+		scp_get_reserve_mem_phys(ULTRA_MEM_ID) + buf_offset;
 	dump_resv_mem->vir_addr =
-		(unsigned char *)scp_get_reserve_mem_virt
-				 (ULTRA_MEM_ID);
+		(unsigned char *)scp_get_reserve_mem_virt(ULTRA_MEM_ID) + buf_offset;
 	dump_resv_mem->size =
-		scp_get_reserve_mem_size(ULTRA_MEM_ID);
+		scp_get_reserve_mem_size(ULTRA_MEM_ID) - buf_offset;
 
 	if (!dump_resv_mem->phy_addr) {
 		pr_err("%s(), dump_resv_mem phy_addr error\n", __func__);
@@ -76,13 +79,17 @@ int mtk_scp_ultra_reserved_dram_init(void)
 		return -1;
 	}
 	dev_info(scp_ultra->dev,
-		 "%s(), dump pa=0x%llx, va=0x%llx, size=0x%llx\n",
+		 "%s(), dump pa=0x%llx, va=0x%lx, size=0x%llx\n",
 		 __func__,
 		 dump_resv_mem->phy_addr,
-		 dump_resv_mem->vir_addr,
+		 (unsigned long)dump_resv_mem->vir_addr,
 		 dump_resv_mem->size);
 
 	memset_io((void *)dump_resv_mem->vir_addr, 0, dump_resv_mem->size);
+#else
+	pr_info("%s(), scp not support, ignore reserve dram\n", __func__);
+#endif
 
 	return 0;
 }
+

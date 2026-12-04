@@ -44,6 +44,7 @@
 #include <linux/arm-smccc.h>
 #include <uapi/linux/sched/types.h>
 #include <linux/string.h>
+#include <linux/vmalloc.h>
 
 #define enable_code 0 /*replace #if 0*/
 
@@ -94,7 +95,7 @@ static inline ulong smc_asm(ulong r0, ulong r1, ulong r2, ulong r3)
 	return res.a0;
 }
 
-s32 trusty_fast_call32(struct device *dev, u32 smcnr, u32 a0, u32 a1, u32 a2)
+s32 gz_trusty_fast_call32(struct device *dev, u32 smcnr, u32 a0, u32 a1, u32 a2)
 {
 	struct trusty_state *s;
 
@@ -109,7 +110,7 @@ s32 trusty_fast_call32(struct device *dev, u32 smcnr, u32 a0, u32 a1, u32 a2)
 
 	return smc_asm(smcnr, a0, a1, a2);
 }
-EXPORT_SYMBOL(trusty_fast_call32);
+EXPORT_SYMBOL(gz_trusty_fast_call32);
 
 #if IS_ENABLED(CONFIG_64BIT)
 s64 trusty_fast_call64(struct device *dev, u64 smcnr, u64 a0, u64 a1, u64 a2)
@@ -151,9 +152,11 @@ static ulong trusty_std_call_inner(struct device *dev, ulong smcnr,
 	while (true) {
 		ret = smc_asm(smcnr, a0, a1, a2);
 
-		while ((s32) ret == SM_ERR_FIQ_INTERRUPTED)
-			ret = smc_asm(MTEE_SMCNR(SMCF_SC_RESTART_FIQ, dev),
-				      0, 0, 0);
+		// while ((s32) ret == SM_ERR_FIQ_INTERRUPTED)
+		// ret = smc_asm(MTEE_SMCNR(SMCF_SC_RESTART_FIQ, dev),0, 0, 0);
+		if ((s32) ret == SM_ERR_FIQ_INTERRUPTED)
+			trusty_info(dev, "[%s/%s] got FIQ interrupt, ignore it and retry\n",
+				    __func__, get_tee_name(s->tee_id));
 
 		if (!is_busy(ret) || !retry)
 			break;
@@ -212,7 +215,10 @@ static ulong trusty_std_call_helper(struct device *dev, ulong smcnr,
 		trusty_dbg(dev,
 			   "%s(0x%lx 0x%lx 0x%lx 0x%lx) busy, wait %d ms\n",
 			   __func__, smcnr, a0, a1, a2, sleep_time);
-		msleep(sleep_time);
+		if (sleep_time < 10)
+			usleep_range(sleep_time * 500, sleep_time * 1000);
+		else
+			msleep(sleep_time);
 		if (sleep_time < 1000)
 			sleep_time <<= 1;
 
@@ -241,7 +247,9 @@ static void trusty_std_call_cpu_idle(struct trusty_state *s)
 
 static int trusty_interrupted_loop(struct trusty_state *s, u32 smcnr, int ret)
 {
-	while (ret == SM_ERR_INTERRUPTED || ret == SM_ERR_CPU_IDLE) {
+	while (ret == SM_ERR_INTERRUPTED || ret == SM_ERR_CPU_IDLE ||
+	       ret == SM_ERR_FIQ_INTERRUPTED) {
+		// We should re-entry GZ when got IRQ and FIQ.
 
 		trusty_dbg(s->dev, "[%s/%s] smc:0x%x ret:%d interrupted\n",
 			   __func__, get_tee_name(s->tee_id), smcnr, ret);
@@ -261,7 +269,9 @@ static int nebula_interrupted_loop(struct trusty_state *s, u32 smcnr, int ret)
 {
 	while (ret == SM_ERR_GZ_INTERRUPTED || ret == SM_ERR_GZ_CPU_IDLE ||
 	       ret == SM_ERR_NBL_INTERRUPTED || ret == SM_ERR_NBL_CPU_IDLE ||
-	       ret == SM_ERR_INTERRUPTED || ret == SM_ERR_CPU_IDLE) {
+	       ret == SM_ERR_INTERRUPTED || ret == SM_ERR_CPU_IDLE ||
+	       ret == SM_ERR_FIQ_INTERRUPTED) {
+		// We should re-entry GZ when got IRQ and FIQ.
 
 		trusty_dbg(s->dev, "[%s/%s] smc:0x%x ret:%d interrupted\n",
 			   __func__, get_tee_name(s->tee_id), smcnr, ret);
@@ -288,7 +298,7 @@ static int nebula_interrupted_loop(struct trusty_state *s, u32 smcnr, int ret)
 	return ret;
 }
 
-s32 trusty_std_call32(struct device *dev, u32 smcnr, u32 a0, u32 a1, u32 a2)
+s32 gz_trusty_std_call32(struct device *dev, u32 smcnr, u32 a0, u32 a1, u32 a2)
 {
 	int ret;
 	struct trusty_state *s;
@@ -331,9 +341,9 @@ s32 trusty_std_call32(struct device *dev, u32 smcnr, u32 a0, u32 a1, u32 a2)
 
 	return ret;
 }
-EXPORT_SYMBOL(trusty_std_call32);
+EXPORT_SYMBOL(gz_trusty_std_call32);
 
-int trusty_call_notifier_register(struct device *dev, struct notifier_block *n)
+int gz_trusty_call_notifier_register(struct device *dev, struct notifier_block *n)
 {
 	struct trusty_state *s;
 
@@ -343,9 +353,9 @@ int trusty_call_notifier_register(struct device *dev, struct notifier_block *n)
 	s = platform_get_drvdata(to_platform_device(dev));
 	return atomic_notifier_chain_register(&s->notifier, n);
 }
-EXPORT_SYMBOL(trusty_call_notifier_register);
+EXPORT_SYMBOL(gz_trusty_call_notifier_register);
 
-int trusty_call_notifier_unregister(struct device *dev,
+int gz_trusty_call_notifier_unregister(struct device *dev,
 				    struct notifier_block *n)
 {
 	struct trusty_state *s;
@@ -356,9 +366,9 @@ int trusty_call_notifier_unregister(struct device *dev,
 	s = platform_get_drvdata(to_platform_device(dev));
 	return atomic_notifier_chain_unregister(&s->notifier, n);
 }
-EXPORT_SYMBOL(trusty_call_notifier_unregister);
+EXPORT_SYMBOL(gz_trusty_call_notifier_unregister);
 
-int trusty_callback_notifier_register(struct device *dev,
+int gz_trusty_callback_notifier_register(struct device *dev,
 				struct notifier_block *n)
 {
 	struct trusty_state *s;
@@ -369,9 +379,9 @@ int trusty_callback_notifier_register(struct device *dev,
 	s = platform_get_drvdata(to_platform_device(dev));
 	return blocking_notifier_chain_register(&s->callback, n);
 }
-EXPORT_SYMBOL(trusty_callback_notifier_register);
+EXPORT_SYMBOL(gz_trusty_callback_notifier_register);
 
-int trusty_callback_notifier_unregister(struct device *dev,
+int gz_trusty_callback_notifier_unregister(struct device *dev,
 				struct notifier_block *n)
 {
 	struct trusty_state *s;
@@ -382,9 +392,9 @@ int trusty_callback_notifier_unregister(struct device *dev,
 	s = platform_get_drvdata(to_platform_device(dev));
 	return blocking_notifier_chain_unregister(&s->callback, n);
 }
-EXPORT_SYMBOL(trusty_callback_notifier_unregister);
+EXPORT_SYMBOL(gz_trusty_callback_notifier_unregister);
 
-int trusty_adjust_task_attr(struct device *dev,
+int gz_trusty_adjust_task_attr(struct device *dev,
 				struct trusty_task_attr *manual_task_attr)
 {
 	struct trusty_state *s;
@@ -399,9 +409,9 @@ int trusty_adjust_task_attr(struct device *dev,
 
 	return 0;
 }
-EXPORT_SYMBOL(trusty_adjust_task_attr);
+EXPORT_SYMBOL(gz_trusty_adjust_task_attr);
 
-int trusty_dump_systrace(struct device *dev, void *data)
+int gz_trusty_dump_systrace(struct device *dev, void *data)
 {
 #if ENABLE_GZ_TRACE_DUMP
 	struct trusty_state *s;
@@ -416,7 +426,7 @@ int trusty_dump_systrace(struct device *dev, void *data)
 #endif
 	return 0;
 }
-EXPORT_SYMBOL(trusty_dump_systrace);
+EXPORT_SYMBOL(gz_trusty_dump_systrace);
 
 static int trusty_remove_child(struct device *dev, void *data)
 {
@@ -461,12 +471,12 @@ static void init_gz_ramconsole(struct device *dev)
 
 	trusty_info(dev,
 		"ram console: send ram console PA from kernel to GZ\n");
-	trusty_std_call32(dev, MT_SMC_SC_SET_RAMCONSOLE, low, high, 0);
+	gz_trusty_std_call32(dev, MT_SMC_SC_SET_RAMCONSOLE, low, high, 0);
 }
 #endif
 #endif
 
-const char *trusty_version_str_get(struct device *dev)
+const char *gz_trusty_version_str_get(struct device *dev)
 {
 	struct trusty_state *s;
 
@@ -476,7 +486,7 @@ const char *trusty_version_str_get(struct device *dev)
 	s = platform_get_drvdata(to_platform_device(dev));
 	return s->version_str;
 }
-EXPORT_SYMBOL(trusty_version_str_get);
+EXPORT_SYMBOL(gz_trusty_version_str_get);
 
 static void trusty_init_version(struct trusty_state *s, struct device *dev)
 {
@@ -485,7 +495,7 @@ static void trusty_init_version(struct trusty_state *s, struct device *dev)
 	int version_str_len;
 	u32 smcnr_version = MTEE_SMCNR(SMCF_FC_GET_VERSION_STR, dev);
 
-	ret = trusty_fast_call32(dev, smcnr_version, -1, 0, 0);
+	ret = gz_trusty_fast_call32(dev, smcnr_version, -1, 0, 0);
 	if (ret <= 0)
 		goto err_get_size;
 
@@ -497,7 +507,7 @@ static void trusty_init_version(struct trusty_state *s, struct device *dev)
 		goto err_nomem;
 
 	for (i = 0; i < version_str_len; i++) {
-		ret = trusty_fast_call32(dev, smcnr_version, i, 0, 0);
+		ret = gz_trusty_fast_call32(dev, smcnr_version, i, 0, 0);
 		if (ret < 0)
 			goto err_get_char;
 		s->version_str[i] = ret;
@@ -521,7 +531,7 @@ err_get_size:
 	trusty_info(dev, "failed to get version: %d\n", ret);
 }
 
-u32 trusty_get_api_version(struct device *dev)
+u32 gz_trusty_get_api_version(struct device *dev)
 {
 	struct trusty_state *s;
 
@@ -531,14 +541,14 @@ u32 trusty_get_api_version(struct device *dev)
 	s = platform_get_drvdata(to_platform_device(dev));
 	return s->api_version;
 }
-EXPORT_SYMBOL(trusty_get_api_version);
+EXPORT_SYMBOL(gz_trusty_get_api_version);
 
 static int trusty_init_api_version(struct trusty_state *s, struct device *dev)
 {
 	u32 api_version;
 	uint32_t smcnr_api = MTEE_SMCNR(SMCF_FC_API_VERSION, dev);
 
-	api_version = trusty_fast_call32(dev, smcnr_api,
+	api_version = gz_trusty_fast_call32(dev, smcnr_api,
 					 TRUSTY_API_VERSION_CURRENT,
 					 s->tee_id, 0);
 	if (api_version == SM_ERR_UNDEFINED_SMC)
@@ -578,6 +588,12 @@ static bool dequeue_nop(struct trusty_state *s, u32 *args, struct list_head *nop
 
 	spin_unlock_irqrestore(&s->nop_lock, flags);
 
+	if (nop != NULL && nop->args[0] == REE_SERVICE_CMD_NEW_THREAD) {
+		vfree(nop);
+		nop = NULL;
+		usleep_range(250, 350);
+	}
+
 	return nop;
 }
 
@@ -587,7 +603,7 @@ static void locked_nop_work_func(struct nop_task_info *nop_ti)
 	struct trusty_state *s = nop_ti->ts;
 	u32 smcnr_locked_nop = MTEE_SMCNR_TID(SMCF_SC_LOCKED_NOP, s->tee_id);
 
-	ret = trusty_std_call32(s->dev, smcnr_locked_nop, 0, 0, 0);
+	ret = gz_trusty_std_call32(s->dev, smcnr_locked_nop, 0, 0, 0);
 
 	if (ret != 0)
 		trusty_info(s->dev, "%s: SMC_SC_LOCKED_NOP failed %d\n",
@@ -611,7 +627,7 @@ static void nop_work_func(struct nop_task_info *nop_ti)
 		trusty_dbg(s->dev, "%s: %x %x %x\n",
 			   __func__, args[0], args[1], args[2]);
 
-		ret = trusty_std_call32(s->dev, smcnr_nop,
+		ret = gz_trusty_std_call32(s->dev, smcnr_nop,
 					args[0], args[1], args[2]);
 
 		if (ret == SM_ERR_NOP_INTERRUPTED)
@@ -641,7 +657,7 @@ static void nop_work_func(struct nop_task_info *nop_ti)
 
 }
 
-void trusty_enqueue_nop(struct device *dev, struct trusty_nop *nop, int cpu)
+void gz_trusty_enqueue_nop(struct device *dev, struct trusty_nop *nop, int cpu)
 {
 	unsigned long flags;
 	struct nop_task_info *nop_ti;
@@ -653,10 +669,10 @@ void trusty_enqueue_nop(struct device *dev, struct trusty_nop *nop, int cpu)
 	s = platform_get_drvdata(to_platform_device(dev));
 
 	preempt_disable();
-	if (cpu_possible(cpu))
-		nop_ti = per_cpu_ptr(s->nop_tasks_info, cpu);
-	else
+	if (cpu < 0 || !cpu_possible(cpu))
 		nop_ti = this_cpu_ptr(s->nop_tasks_info);
+	else
+		nop_ti = per_cpu_ptr(s->nop_tasks_info, cpu);
 
 	if (nop) {
 		WARN_ON(s->api_version < TRUSTY_API_VERSION_SMP_NOP);
@@ -672,9 +688,9 @@ void trusty_enqueue_nop(struct device *dev, struct trusty_nop *nop, int cpu)
 
 	return;
 }
-EXPORT_SYMBOL(trusty_enqueue_nop);
+EXPORT_SYMBOL(gz_trusty_enqueue_nop);
 
-void trusty_dequeue_nop(struct device *dev, struct trusty_nop *nop)
+void gz_trusty_dequeue_nop(struct device *dev, struct trusty_nop *nop)
 {
 	unsigned long flags;
 	struct trusty_state *s;
@@ -694,7 +710,7 @@ void trusty_dequeue_nop(struct device *dev, struct trusty_nop *nop)
 	}
 	spin_unlock_irqrestore(&s->nop_lock, flags);
 }
-EXPORT_SYMBOL(trusty_dequeue_nop);
+EXPORT_SYMBOL(gz_trusty_dequeue_nop);
 
 static int trusty_task_nop(void *data)
 {
@@ -717,6 +733,8 @@ static int trusty_task_nop(void *data)
 	trusty_info(s->dev, "tee%d/%s_%d ->\n", s->tee_id, __func__, idx);
 
 	while (!kthread_should_stop()) {
+		int current_cpu = -1;
+
 		wait_for_completion_interruptible_timeout(&nop_ti->run, timeout);
 
 		if (nop_ti->idx >= 0) {
@@ -726,7 +744,10 @@ static int trusty_task_nop(void *data)
 		} else
 			break;
 
-		if (unlikely(smp_processor_id() != idx)) {
+		preempt_disable();
+		current_cpu = smp_processor_id();
+		preempt_enable();
+		if (unlikely(current_cpu != idx)) {
 			/* self migrate */
 			if (cpu_online(idx)) {
 				struct cpumask cpu_mask;
@@ -807,7 +828,7 @@ static int trusty_nop_thread_create(struct trusty_state *s)
 			ret = PTR_ERR(ts);
 			goto err_thread_create;
 		}
-		set_user_nice(ts, PRIO_TO_NICE(MAX_USER_RT_PRIO) + 1);
+		set_user_nice(ts, PRIO_TO_NICE(MAX_RT_PRIO) + 1);
 		kthread_bind(ts, cpu);
 
 		wake_up_process(ts);
@@ -852,7 +873,7 @@ static void trusty_poll_work(struct kthread_work *work)
 	struct trusty_state *s = container_of(work, struct trusty_state, poll_work);
 	uint32_t cpu_mask;
 
-	cpu_mask = (uint32_t)trusty_fast_call32(s->dev,
+	cpu_mask = (uint32_t)gz_trusty_fast_call32(s->dev,
 						SMC_FC_GZ_GET_CPU_REQUEST,
 						0, 0, 0);
 
@@ -868,7 +889,7 @@ static void trusty_poll_work(struct kthread_work *work)
 			if ((cpu < 32) && (cpu_mask & (1 << cpu))) {
 				trusty_info(s->dev, "%s send nop for cpu %d\n",
 						__func__, cpu);
-				trusty_enqueue_nop(s->dev, NULL, cpu);
+				gz_trusty_enqueue_nop(s->dev, NULL, cpu);
 			}
 		}
 	}
@@ -881,21 +902,21 @@ static int trusty_poll_create(struct trusty_state *s)
 
 	s->poll_notifier.notifier_call = trusty_poll_notify;
 	s->poll_notifier.priority = -1;
-	/* ret = trusty_call_notifier_register(s->dev, &s->poll_notifier);
-	if (ret) {
-		trusty_info(s->dev,
-			 "%s: failed (%d) to register notifier\n",
-			 __func__, ret);
-		return ret;
-	}
-	*/
+	/* ret = gz_trusty_call_notifier_register(s->dev, &s->poll_notifier);
+	 *	if (ret) {
+	 *		trusty_info(s->dev,
+	 *			 "%s: failed (%d) to register notifier\n",
+	 *			 __func__, ret);
+	 *		return ret;
+	 *	}
+	 */
 
 	kthread_init_work(&s->poll_work, trusty_poll_work);
 	kthread_init_worker(&s->poll_worker);
 	s->poll_task = kthread_create(kthread_worker_fn, (void *)&s->poll_worker,
 				      "trusty_poll_task");
 	if (IS_ERR(s->poll_task)) {
-		trusty_info(s->dev, "%s: unable create trusty_poll_worker\n",
+		trusty_info(s->dev, "%s: unable create trusty_poll_worker %d\n",
 			    __func__, s->tee_id);
 		return PTR_ERR(s->poll_task);
 	}
@@ -913,7 +934,7 @@ static int trusty_poll_free(struct trusty_state *s)
 	kthread_flush_worker(&s->poll_worker);
 	kthread_stop(s->poll_task);
 
-	trusty_call_notifier_unregister(s->dev, &s->poll_notifier);
+	gz_trusty_call_notifier_unregister(s->dev, &s->poll_notifier);
 
 	return 0;
 }
@@ -1012,7 +1033,7 @@ err_smcall_table:
 	return ret;
 }
 
-static int trusty_remove(struct platform_device *pdev)
+static void trusty_remove(struct platform_device *pdev)
 {
 	struct trusty_state *s = platform_get_drvdata(pdev);
 
@@ -1026,8 +1047,6 @@ static int trusty_remove(struct platform_device *pdev)
 	if (s->version_str) {
 		device_remove_file(&pdev->dev, &dev_attr_trusty_version);
 	}
-
-	return 0;
 }
 
 static const struct of_device_id trusty_of_match[] = {

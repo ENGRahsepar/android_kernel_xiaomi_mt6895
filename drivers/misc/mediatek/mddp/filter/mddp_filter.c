@@ -27,6 +27,7 @@
 #include "mddp_f_proto.h"
 #include "mddp_ipc.h"
 #include "mtk_ccci_common.h"
+#include "mddp_export.h"
 
 
 #define USED_TIMEOUT 1
@@ -66,11 +67,6 @@ static const struct net_device_ops *mddp_wan_netdev_ops_save;
 //------------------------------------------------------------------------------
 // Struct definition.
 // -----------------------------------------------------------------------------
-struct mddp_f_set_ct_timeout_req_t {
-	uint32_t                udp_ct_timeout;
-	uint32_t                tcp_ct_timeout;
-	uint8_t                 rsv[4];
-};
 
 struct mddp_f_set_ct_timeout_rsp_t {
 	uint32_t                udp_ct_timeout;
@@ -126,8 +122,8 @@ static int mddp_f_e_tag_packet(
 
 	if ((neigh == NULL) || !(neigh->nud_state & NUD_VALID)) {
 		MDDP_F_LOG(MDDP_LL_WARN,
-				"%s: Add MDDP Etag Fail, neigh[%x]\n",
-				__func__, neigh);
+			"%s: Add MDDP Etag Fail, neigh is null or nud_state is not VALID\n",
+			__func__);
 		if (neigh)
 			neigh_release(neigh);
 		return -1;
@@ -402,7 +398,7 @@ int32_t mddp_f_set_ct_value(uint8_t *buf, uint32_t buf_len)
 		return -EINVAL;
 	}
 
-	md_status = exec_ccci_kern_func_by_md_id(0, ID_GET_MD_STATE, NULL, 0);
+	md_status = exec_ccci_kern_func(ID_GET_MD_STATE, NULL, 0);
 
 	if (md_status != MD_STATE_READY) {
 		MDDP_F_LOG(MDDP_LL_NOTICE,
@@ -411,7 +407,7 @@ int32_t mddp_f_set_ct_value(uint8_t *buf, uint32_t buf_len)
 		return -ENODEV;
 	}
 
-	md_msg = kzalloc(sizeof(struct mddp_md_msg_t) + sizeof(ct_req),
+	md_msg = kzalloc(sizeof(struct mddp_md_msg_t),
 			GFP_ATOMIC);
 	if (unlikely(!md_msg))
 		return -EAGAIN;
@@ -424,12 +420,63 @@ int32_t mddp_f_set_ct_value(uint8_t *buf, uint32_t buf_len)
 
 	md_msg->msg_id = IPC_MSG_ID_DPFM_SET_CT_TIMEOUT_VALUE_REQ;
 	md_msg->data_len = sizeof(ct_req);
-	memcpy(md_msg->data, &ct_req, sizeof(ct_req));
+	memcpy(&md_msg->data, &ct_req, sizeof(ct_req));
 	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
 	mddp_ipc_send_md(app, md_msg, MDFPM_USER_ID_DPFM);
 
 	return 0;
 }
+
+int32_t mddp_f_send_v4_conntrack_info(struct mddp_dev_ipv4_conntrack_event_t* buf, int32_t command)
+{
+	struct mddp_md_msg_t *md_msg;
+	struct mddp_app_t *app;
+
+	md_msg = kzalloc(sizeof(struct mddp_md_msg_t), GFP_ATOMIC);
+	if (unlikely(!md_msg))
+		return -EAGAIN;
+	if (command == MDDP_CMCMD_IPV4_NEW_CONNTRACK)
+		md_msg->msg_id = IPC_MSG_ID_DPFM_ADD_CONN_V4;
+	else if (command == MDDP_CMCMD_IPV4_DST_CONNTRACK)
+		md_msg->msg_id = IPC_MSG_ID_DPFM_DEL_CONN_V4;
+	md_msg->data_len = sizeof(struct mddp_dev_ipv4_conntrack_event_t);
+	buf->wan_netif_id = mddp_f_get_valid_netif_id();
+	if (buf->wan_netif_id == -1) {
+		kfree(md_msg);
+		return buf->wan_netif_id;
+	}
+	memcpy(&md_msg->data, buf, md_msg->data_len);
+	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
+	mddp_ipc_send_md(app, md_msg, MDFPM_USER_ID_DPFM);
+
+	return 0;
+}
+
+int32_t mddp_f_send_v6_conntrack_info(struct mddp_dev_ipv6_conntrack_event_t* buf, int32_t command)
+{
+	struct mddp_md_msg_t *md_msg;
+	struct mddp_app_t *app;
+
+	md_msg = kzalloc(sizeof(struct mddp_md_msg_t), GFP_ATOMIC);
+	if (unlikely(!md_msg))
+		return -EAGAIN;
+	if (command == MDDP_CMCMD_IPV6_NEW_CONNTRACK)
+		md_msg->msg_id = IPC_MSG_ID_DPFM_ADD_CONN_V6;
+	else if (command == MDDP_CMCMD_IPV6_DST_CONNTRACK)
+		md_msg->msg_id = IPC_MSG_ID_DPFM_DEL_CONN_V6;
+	md_msg->data_len = sizeof(struct mddp_dev_ipv6_conntrack_event_t);
+	buf->wan_netif_id = mddp_f_get_valid_netif_id();
+	if (buf->wan_netif_id == -1) {
+		kfree(md_msg);
+		return buf->wan_netif_id;
+	}
+	memcpy(&md_msg->data, buf, md_msg->data_len);
+	app = mddp_get_app_inst(MDDP_APP_TYPE_WH);
+	mddp_ipc_send_md(app, md_msg, MDFPM_USER_ID_DPFM);
+
+	return 0;
+}
+
 
 //------------------------------------------------------------------------------
 // Kernel functions.
@@ -473,20 +520,26 @@ static u16 mddp_netops_select_queue(struct net_device *dev, struct sk_buff *skb,
 	return mddp_wan_netdev_ops_save->ndo_select_queue(dev, skb, sb_dev);
 }
 
+static int mddp_netops_private_ioctl(struct net_device *dev, struct ifreq *ifr,
+					void __user *data, int cmd)
+{
+	return mddp_wan_netdev_ops_save->ndo_siocdevprivate(dev, ifr, data, cmd);
+}
+
 static const struct net_device_ops mddp_wan_netdev_ops = {
 	.ndo_open	= mddp_netops_open,
 	.ndo_stop	= mddp_netops_stop,
 	.ndo_start_xmit	= mddp_netops_start_xmit,
 	.ndo_tx_timeout	= mddp_netops_tx_timeout,
 	.ndo_do_ioctl	= mddp_netops_do_ioctl,
+	.ndo_siocdevprivate = mddp_netops_private_ioctl,
 	.ndo_change_mtu	= mddp_netops_change_mtu,
 	.ndo_select_queue = mddp_netops_select_queue,
 };
 
 static int __net_init mddp_nf_register(struct net *net)
 {
-	return nf_register_net_hooks(net, mddp_nf_ops,
-					ARRAY_SIZE(mddp_nf_ops));
+	return nf_register_net_hooks(net, mddp_nf_ops, ARRAY_SIZE(mddp_nf_ops));
 }
 
 static void __net_exit mddp_nf_unregister(struct net *net)

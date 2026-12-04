@@ -16,7 +16,7 @@
 
 #include "net_speed.h"
 
-#define DL_QUE_NUM 1
+#define DL_QUE_NUM 2
 #define UL_QUE_NUM 3
 
 #define MAX_CALL_BACK_FUNC_NUM	5
@@ -73,7 +73,8 @@ static void actions_per_1s(void)
 	u64 dl_speed[DL_QUE_NUM];
 	u64 ul_speed[UL_QUE_NUM];
 	struct speed_t *ctl;
-	int i, dl_speed_total = 0;
+	int i;
+	u64 ul_speed_total = 0, dl_speed_total = 0;
 
 	if (s_spd_cb_num_1s || s_spd_dl_cb_num_1s) {
 		/* Copy speed info */
@@ -92,6 +93,8 @@ static void actions_per_1s(void)
 				ul_speed[i] = ctl->m_speed;
 			else
 				ul_speed[i] = 0;
+
+			ul_speed_total += ul_speed[i];
 		}
 		/* Trigger call back function */
 		for (i = 0; i < s_spd_cb_num_1s; i++)
@@ -99,7 +102,7 @@ static void actions_per_1s(void)
 					ul_speed, UL_QUE_NUM);
 
 		for (i = 0; i < s_spd_dl_cb_num_1s; i++)
-			s_spd_dl_func_1s[i](dl_speed_total);
+			s_spd_dl_func_1s[i](ul_speed_total, dl_speed_total);
 
 	}
 }
@@ -374,6 +377,8 @@ again:
 	while (1) {
 		ret = wait_event_interruptible(s_spd_mon.m_speed_wq,
 				s_spd_mon.m_speed_cal_en);
+		if (ret == -ERESTARTSYS)
+			continue;
 
 		if (kthread_should_stop()) {
 			pr_info("[%s] error: kthread_should_stop.\n",
@@ -428,29 +433,38 @@ int mtk_ccci_net_spd_cfg(int toggle)
 	return s_show;
 }
 
-void mtk_ccci_register_dl_speed_1s_callback(total_spd_fun func)
+void mtk_ccci_register_speed_1s_callback(total_spd_fun func)
 {
-	if ((s_spd_dl_cb_num_1s < MAX_CALL_BACK_FUNC_NUM) && func) {
+	if (!func)
+		return;
+
+	if (s_spd_dl_cb_num_1s < MAX_CALL_BACK_FUNC_NUM) {
 		s_spd_dl_func_1s[s_spd_dl_cb_num_1s] = func;
 		s_spd_dl_cb_num_1s++;
 
 	} else
-		pr_info("[ccci][spd]1s dl callback tbl full\n");
+		pr_info("[ccci][spd] error: 1s dl callback tbl is full.\n");
 }
 
 void mtk_ccci_register_speed_callback(spd_fun func_1s, spd_fun func_500ms)
 {
-	if ((s_spd_cb_num_1s < MAX_CALL_BACK_FUNC_NUM) && func_1s) {
-		s_spd_func_1s[s_spd_cb_num_1s] = func_1s;
-		s_spd_cb_num_1s++;
-	} else
-		pr_info("[ccci][spd]1s callback tbl full\n");
+	if (func_1s) {
+		if (s_spd_cb_num_1s < MAX_CALL_BACK_FUNC_NUM) {
+			s_spd_func_1s[s_spd_cb_num_1s] = func_1s;
+			s_spd_cb_num_1s++;
 
-	if ((s_spd_cb_num_500ms < MAX_CALL_BACK_FUNC_NUM) && func_500ms) {
-		s_spd_func_500ms[s_spd_cb_num_500ms] = func_500ms;
-		s_spd_cb_num_500ms++;
-	} else
-		pr_info("[ccci][spd]500ms callback ptr full\n");
+		} else
+			pr_info("[ccci][spd] error: 1s callback tbl is full.\n");
+	}
+
+	if (func_500ms) {
+		if (s_spd_cb_num_500ms < MAX_CALL_BACK_FUNC_NUM) {
+			s_spd_func_500ms[s_spd_cb_num_500ms] = func_500ms;
+			s_spd_cb_num_500ms++;
+
+		} else
+			pr_info("[ccci][spd] error: 500ms callback tbl is full.\n");
+	}
 }
 
 int mtk_ccci_net_speed_init(void)

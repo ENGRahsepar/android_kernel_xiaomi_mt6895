@@ -234,7 +234,7 @@ parameter_checks_with_alignment_adjust(enum TRUSTED_MEM_TYPE mem_type,
 
 static int tmem_core_alloc_chunk_internal(enum TRUSTED_MEM_TYPE mem_type,
 					  u32 alignment, u32 size,
-					  u32 *refcount, u32 *sec_handle,
+					  u32 *refcount, u64 *sec_handle,
 					  u8 *owner, u32 id, u32 clean,
 					  bool do_alignment_check)
 {
@@ -242,13 +242,14 @@ static int tmem_core_alloc_chunk_internal(enum TRUSTED_MEM_TYPE mem_type,
 	struct trusted_mem_device *mem_device =
 		get_trusted_mem_device(mem_type);
 	struct trusted_mem_configs *mem_cfg;
-	struct region_mgr_desc *mgr_desc = mem_device->reg_mgr;
+	struct region_mgr_desc *mgr_desc;
 
 	if (unlikely(is_invalid_hooks(mem_device))) {
 		pr_err("%s:%d %d:mem device may not be registered!\n", __func__,
 		       __LINE__, mem_type);
 		return TMEM_OPERATION_NOT_REGISTERED;
 	}
+	mgr_desc = mem_device->reg_mgr;
 
 	if (IS_ZERO(size)) {
 		pr_err("[%d] invalid size: sz:0x%x\n", mem_type, size);
@@ -287,7 +288,7 @@ static int tmem_core_alloc_chunk_internal(enum TRUSTED_MEM_TYPE mem_type,
 
 	regmgr_region_ref_inc(mem_device->reg_mgr, mem_device->mem_type);
 
-	pr_info("[%d] alloc handle = 0x%x, size = 0x%x, inuse_count=%d\n",
+	pr_info("[%d] alloc handle = 0x%llx, size = 0x%x, inuse_count=%d\n",
 			mem_type, *sec_handle, size, mgr_desc->valid_ref_count);
 
 	return TMEM_OK;
@@ -305,6 +306,8 @@ int tmem_core_alloc_page(enum TRUSTED_MEM_TYPE mem_type, u32 size,
 	if (!buf_info)
 		return TMEM_PARAMETER_ERROR;
 
+	trusted_mem_enable_high_freq();
+
 	start = sched_clock();
 	info = ssheap_alloc_non_contig(size, 0, mem_type);
 	if (!info) {
@@ -313,8 +316,11 @@ int tmem_core_alloc_page(enum TRUSTED_MEM_TYPE mem_type, u32 size,
 		return TMEM_GENERAL_ERROR;
 	}
 	end = sched_clock();
+
+	trusted_mem_disable_high_freq();
+
 	if (end - start > 10000000ULL) {/* unit is ns */
-		pr_info("%s alloc_non_contig len: 0x%lx time: %lld ns\n",
+		pr_info("%s alloc_non_contig len: 0x%x time: %lld ns\n",
 			__func__, size, end - start);
 	}
 
@@ -322,13 +328,13 @@ int tmem_core_alloc_page(enum TRUSTED_MEM_TYPE mem_type, u32 size,
 	start = sched_clock();
 	smc_ret = mtee_assign_buffer(info, mem_type);
 	if (smc_ret) {
-		pr_err("smc_ret:%x assign buffer failed!\n", smc_ret);
+		pr_err("smc_ret:%lx assign buffer failed!\n", smc_ret);
 		ssheap_free_non_contig(info);
 		return TMEM_GENERAL_ERROR;
 	}
 	end = sched_clock();
 	if (end - start > 10000000ULL) {/* unit is ns */
-		pr_info("%s mtee assign buffer len: 0x%lx time: %lld ns\n",
+		pr_info("%s mtee assign buffer len: 0x%x time: %lld ns\n",
 			__func__, size, end - start);
 	}
 #endif
@@ -368,7 +374,7 @@ int tmem_core_unref_page(enum TRUSTED_MEM_TYPE mem_type,
 }
 
 int tmem_core_alloc_chunk(enum TRUSTED_MEM_TYPE mem_type, u32 alignment,
-			  u32 size, u32 *refcount, u32 *sec_handle, u8 *owner,
+			  u32 size, u32 *refcount, u64 *sec_handle, u8 *owner,
 			  u32 id, u32 clean)
 {
 	return tmem_core_alloc_chunk_internal(mem_type, alignment, size,
@@ -376,14 +382,14 @@ int tmem_core_alloc_chunk(enum TRUSTED_MEM_TYPE mem_type, u32 alignment,
 }
 
 int tmem_core_alloc_chunk_priv(enum TRUSTED_MEM_TYPE mem_type, u32 alignment,
-			       u32 size, u32 *refcount, u32 *sec_handle,
+			       u32 size, u32 *refcount, u64 *sec_handle,
 			       u8 *owner, u32 id, u32 clean)
 {
 	return tmem_core_alloc_chunk_internal(mem_type, alignment, size,
 				refcount, sec_handle, owner, id, clean, false);
 }
 
-int tmem_core_unref_chunk(enum TRUSTED_MEM_TYPE mem_type, u32 sec_handle,
+int tmem_core_unref_chunk(enum TRUSTED_MEM_TYPE mem_type, u64 sec_handle,
 			  u8 *owner, u32 id)
 {
 	int ret = TMEM_OK;
@@ -413,7 +419,7 @@ int tmem_core_unref_chunk(enum TRUSTED_MEM_TYPE mem_type, u32 sec_handle,
 	regmgr_region_ref_dec(mem_device->reg_mgr);
 	regmgr_offline(mem_device->reg_mgr);
 
-	pr_info("[%d] free handle = 0x%x, inuse_count=%d\n",
+	pr_info("[%d] free handle = 0x%llx, inuse_count=%d\n",
 			mem_type, sec_handle, mgr_desc->valid_ref_count);
 
 	return TMEM_OK;
@@ -549,7 +555,7 @@ u32 tmem_core_get_max_pool_size(enum TRUSTED_MEM_TYPE mem_type)
 	return mem_size;
 }
 
-bool tmem_core_get_region_info(enum TRUSTED_MEM_TYPE mem_type, u64 *pa,
+bool tmem_core_get_region_info(enum TRUSTED_MEM_TYPE mem_type, phys_addr_t *pa,
 			       u32 *size)
 {
 	struct trusted_mem_device *mem_device =
@@ -561,7 +567,7 @@ bool tmem_core_get_region_info(enum TRUSTED_MEM_TYPE mem_type, u64 *pa,
 	*pa = mem_device->peer_mgr->peer_mgr_data.mem_pa_start;
 	*size = mem_device->peer_mgr->peer_mgr_data.mem_size;
 
-	pr_debug("[%d] region pa: 0x%llx, sz: 0x%x\n", mem_type, *pa, *size);
+	pr_debug("[%d] region pa: 0x%llx, sz: 0x%x\n", mem_type, (u64)*pa, *size);
 	return true;
 }
 
@@ -610,7 +616,7 @@ int tmem_query_gz_handle_to_pa(enum TRUSTED_MEM_TYPE mem_type, u32 alignment,
 	ret = KREE_CreateSession(TZ_TA_SECMEM_UUID, &session);
 	if (ret != TZ_RESULT_SUCCESS) {
 		pr_info("KREE_CreateSession error, ret = %x\n", ret);
-		return ret;
+		return TMEM_MTEE_QUERY_PA_FAIL;
 	}
 
 	p[0].value.a = *gz_handle;
@@ -618,36 +624,43 @@ int tmem_query_gz_handle_to_pa(enum TRUSTED_MEM_TYPE mem_type, u32 alignment,
 	ret = KREE_TeeServiceCall(session, TZCMD_MEM_Query_SECUREMEM_INFO,
 			TZ_ParamTypes2(TZPT_VALUE_INPUT, TZPT_VALUE_OUTPUT), p);
 	if (ret != TZ_RESULT_SUCCESS) {
-		pr_info("[%s] query pa Fail(0x%x)\n", __func__, ret);
-		return ret;
+		pr_info("[%s] KREE_TeeServiceCall query pa Fail(0x%x)\n", __func__, ret);
+		return TMEM_MTEE_QUERY_PA_FAIL;
 	}
 
 	*phy_addr = (uint64_t)p[1].value.a << SECMEM_64BIT_PHYS_SHIFT;
-	pr_info("[%s] handle=0x%x, ok(pa=0x%lx)\n", __func__, *gz_handle, *phy_addr);
+	pr_info("[%s] handle=0x%x, ok(pa=0x%llx)\n", __func__, *gz_handle, *phy_addr);
 
 	KREE_CloseSession(session);
 
 	return ret;
+}
+#else
+int tmem_query_gz_handle_to_pa(enum TRUSTED_MEM_TYPE mem_type, u32 alignment,
+			u32 size, u32 *refcount, u32 *gz_handle,
+			u8 *owner, u32 id, u32 clean, uint64_t *phy_addr)
+{
+	return 0;
 }
 #endif
 
 #define SECMEM_PATTERN (0x3C2D37A4)
 #define SECMEM_64BIT_PHYS_SHIFT (6)
 #define SECMEM_HANDLE_TO_PA(handle)                                            \
-    ((((u64)handle) ^ SECMEM_PATTERN) << SECMEM_64BIT_PHYS_SHIFT)
+	((((u64)handle) ^ SECMEM_PATTERN) << SECMEM_64BIT_PHYS_SHIFT)
 
 #define SECMEM_HANDLE_TO_PA_NO_XOR(handle)                                     \
-    ((((u64)handle)) << SECMEM_64BIT_PHYS_SHIFT)
+	((((u64)handle)) << SECMEM_64BIT_PHYS_SHIFT)
 
 #define PMEM_PATTERN (0xD1C05A97)
 #define PMEM_64BIT_PHYS_SHIFT (10)
 #define PMEM_HANDLE_TO_PA(handle)                                              \
-    (((((u64)handle) ^ PMEM_PATTERN) << PMEM_64BIT_PHYS_SHIFT)             \
-     & ~((1 << PMEM_64BIT_PHYS_SHIFT) - 1))
+	(((((u64)handle) ^ PMEM_PATTERN) << PMEM_64BIT_PHYS_SHIFT)             \
+	& ~((1 << PMEM_64BIT_PHYS_SHIFT) - 1))
 
 #define PMEM_HANDLE_TO_PA_NO_XOR(handle)                                       \
-    (((((u64)handle)) << PMEM_64BIT_PHYS_SHIFT)             \
-     & ~((1 << PMEM_64BIT_PHYS_SHIFT) - 1))
+	(((((u64)handle)) << PMEM_64BIT_PHYS_SHIFT)             \
+	& ~((1 << PMEM_64BIT_PHYS_SHIFT) - 1))
 
 static u64 get_phy_addr_by_handle(enum TRUSTED_MEM_TYPE mem_type,
 		u32 sec_handle)

@@ -10,7 +10,6 @@
 #include <linux/regmap.h>
 #include <linux/slab.h>
 
-#include <linux/mfd/mt6360.h>
 #include <linux/extdev_io_class.h>
 #include "generic_debugfs.h"
 
@@ -18,9 +17,9 @@
 
 struct mt6360_dbg_info {
 	struct device *dev;
-	struct extdev_desc extdev_desc[MT6360_SLAVE_MAX];
-	struct extdev_io_device *extdev[MT6360_SLAVE_MAX];
-	struct dbg_info dbg_info[MT6360_SLAVE_MAX];
+	struct extdev_desc extdev_desc;
+	struct extdev_io_device *extdev;
+	struct dbg_info dbg_info;
 };
 
 static int mt6360_dbg_io_read(void *drvdata, u16 reg, void *val, u16 size)
@@ -43,88 +42,72 @@ static int mt6360_dbg_io_write(void *drvdata,
 	return ret;
 }
 
-static int mt6360_dbg_slave_register(struct device *parent,
-				     struct i2c_client *i2c,
-				     struct dbg_info *di)
-{
-	struct device *dev = &i2c->dev;
-	struct regmap *regmap = dev_get_regmap(dev, NULL);
-
-	if (IS_ERR_OR_NULL(regmap))
-		return -EINVAL;
-	di->dirname = devm_kasprintf(parent, GFP_KERNEL,
-				     "MT6360.%s", dev_name(dev));
-	di->devname = dev_name(dev);
-	di->typestr = MT6360_DBG_TYPESTR;
-	di->io_drvdata = regmap;
-	di->io_read = mt6360_dbg_io_read;
-	di->io_write = mt6360_dbg_io_write;
-	return generic_debugfs_init(di);
-}
-
 static int mt6360_dbg_probe(struct platform_device *pdev)
 {
-	struct mt6360_pmu_data *mpd = dev_get_drvdata(pdev->dev.parent);
 	struct mt6360_dbg_info *mdi;
-	int i, ret;
+	struct regmap *regmap;
+	int ret;
 
-	dev_info(&pdev->dev, "%s\n", __func__);
 	mdi = devm_kzalloc(&pdev->dev, sizeof(*mdi), GFP_KERNEL);
 	if (!mdi)
 		return -ENOMEM;
 	mdi->dev = &pdev->dev;
 	platform_set_drvdata(pdev, mdi);
 
-	for (i = 0; i < MT6360_SLAVE_MAX; i++) {
-		/* sysfs interface */
-		mdi->extdev_desc[i].dirname = devm_kasprintf(&mpd->i2c[i]->dev,
-						       GFP_KERNEL, "MT6360.%s",
-						       dev_name(&mpd->i2c[i]->dev));
-		mdi->extdev_desc[i].devname = dev_name(&mpd->i2c[i]->dev);
-		mdi->extdev_desc[i].typestr = devm_kasprintf(&pdev->dev,
-						       GFP_KERNEL, "I2C,MT6360");
-		mdi->extdev_desc[i].rmap = dev_get_regmap(&mpd->i2c[i]->dev, NULL);
-		if (mdi->extdev_desc[i].rmap == NULL)
-			dev_info(&mpd->i2c[i]->dev, "%s: regmap is null\n", __func__);
-		mdi->extdev_desc[i].io_read = mt6360_dbg_io_read;
-		mdi->extdev_desc[i].io_write = mt6360_dbg_io_write;
-		mdi->extdev[i] = devm_extdev_io_device_register(pdev->dev.parent, &mdi->extdev_desc[i]);
-		if (IS_ERR(mdi->extdev[i])) {
-			dev_err(&pdev->dev, "failed to register extdev_io device\n", __func__);
-			return PTR_ERR(mdi->extdev[i]);
-		}
-
-		/* debugfs interface */
-		ret = mt6360_dbg_slave_register(&pdev->dev,
-						mpd->i2c[i], &mdi->dbg_info[i]);
-		if (ret < 0) {
-			dev_err(&pdev->dev, "Failed to register [%d] dbg\n", i);
-			return ret;
-		}
+	regmap = dev_get_regmap(pdev->dev.parent, NULL);
+	if (!regmap) {
+		dev_dbg(&pdev->dev, "failed to allocate regmap\n");
+		return -ENODEV;
 	}
+
+	mdi->extdev_desc.dirname = devm_kasprintf(&pdev->dev,
+					       GFP_KERNEL, "MT6360.%s",
+					       dev_name(pdev->dev.parent));
+	mdi->extdev_desc.devname = dev_name(pdev->dev.parent);
+	mdi->extdev_desc.typestr = devm_kasprintf(&pdev->dev,
+					       GFP_KERNEL, "I2C,MT6360");
+	mdi->extdev_desc.rmap = regmap;
+	mdi->extdev_desc.io_read = mt6360_dbg_io_read;
+	mdi->extdev_desc.io_write = mt6360_dbg_io_write;
+	mdi->extdev = devm_extdev_io_device_register(pdev->dev.parent, &mdi->extdev_desc);
+	if (IS_ERR(mdi->extdev)) {
+		dev_dbg(&pdev->dev, "%s failed to register extdev_io device\n", __func__);
+		return PTR_ERR(mdi->extdev);
+	}
+
+	/* debugfs interface */
+	mdi->dbg_info.dirname = devm_kasprintf(&pdev->dev,
+					       GFP_KERNEL,
+					       "MT6360.%s",
+					       dev_name(pdev->dev.parent));
+	mdi->dbg_info.devname = dev_name(pdev->dev.parent);
+	mdi->dbg_info.typestr = MT6360_DBG_TYPESTR;
+	mdi->dbg_info.io_drvdata = regmap;
+	mdi->dbg_info.io_read = mt6360_dbg_io_read;
+	mdi->dbg_info.io_write = mt6360_dbg_io_write;
+	ret = generic_debugfs_register(&mdi->dbg_info);
+	if (ret < 0)
+		return ret;
 	dev_info(&pdev->dev, "%s successfully\n", __func__);
 	return 0;
 }
 
-static int mt6360_dbg_remove(struct platform_device *pdev)
+static void mt6360_dbg_remove(struct platform_device *pdev)
 {
 	struct mt6360_dbg_info *mdi = platform_get_drvdata(pdev);
-	int i;
 
-	for (i = 0; i < MT6360_SLAVE_MAX; i++)
-		generic_debugfs_exit(&mdi->dbg_info[i]);
-	return 0;
+	generic_debugfs_unregister(&mdi->dbg_info);
 }
 
 static const struct platform_device_id mt6360_dbg_id[] = {
-	{ "mt6360_dbg", 0 },
+	{ "mt6360-dbg", 0 },
 	{},
 };
 MODULE_DEVICE_TABLE(platform, mt6360_dbg_id);
 
 static struct platform_driver mt6360_dbg_driver = {
 	.driver = {
-		.name = "mt6360_dbg",
+		.name = "mt6360-dbg",
 	},
 	.probe = mt6360_dbg_probe,
 	.remove = mt6360_dbg_remove,

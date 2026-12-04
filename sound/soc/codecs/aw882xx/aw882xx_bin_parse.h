@@ -1,3 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0
+ * aw882xx_bin_parse.h
+ *
+ * Copyright (c) 2020 AWINIC Technology CO., LTD
+ *
+ * Author: Nick Li <liweilei@awinic.com.cn>
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation; either version 2 of the License, or (at your
+ * option) any later version.
+ */
+
 #ifndef __AW882XX_BIN_PARSE_H__
 #define __AW882XX_BIN_PARSE_H__
 
@@ -19,9 +32,12 @@ enum bin_header_version_enum {
 enum data_type_enum {
 	DATA_TYPE_REGISTER = 0x00000000,
 	DATA_TYPE_DSP_REG = 0x00000010,
+	DATA_TYPE_DSP_CFG_MAP = DATA_TYPE_DSP_REG,
 	DATA_TYPE_DSP_CFG = 0x00000011,
+	DATA_TYPE_DSP_UI_CFG = DATA_TYPE_DSP_CFG,
 	DATA_TYPE_SOC_REG = 0x00000020,
 	DATA_TYPE_SOC_APP = 0x00000021,
+	DATA_TYPE_DSP_FW = DATA_TYPE_SOC_APP,
 	DATA_TYPE_MULTI_BINS = 0x00002000,
 };
 
@@ -52,10 +68,10 @@ struct bin_header_info {
 };
 
 /************************************************************
-*
-* function define
-*
-************************************************************/
+ *
+ * function define
+ *
+ ************************************************************/
 struct bin_container {
 	unsigned int len; /* The size of the bin file obtained from the firmware */
 	unsigned char data[]; /* Store the bin file obtained from the firmware */

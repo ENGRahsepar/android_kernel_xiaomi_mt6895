@@ -395,7 +395,7 @@ static int goodix_load_mask(struct goodix_ts_device *ts_dev)
 	reg_val[0] = 0x01;
 	r = goodix_reg_write(ts_dev, 0x2049, reg_val, 1);
 	if (r) {
-		ts_err("Failed enbale AHB access");
+		ts_err("Failed enable AHB access");
 		goto mask_exit;
 	}
 	ts_debug("Success enable AHB access, Set 0x2049 --> 0x01");
@@ -450,7 +450,7 @@ static int goodix_load_mask(struct goodix_ts_device *ts_dev)
 	reg_val[0] = 0x00;
 	r = goodix_reg_write(ts_dev, 0x2049, reg_val, 1);
 	if (r) {
-		ts_err("Failed disbale AHB access");
+		ts_err("Failed disable AHB access");
 		goto mask_exit;
 	}
 	ts_debug("Success disable AHB access, Set 0x2049-->0x00");
@@ -574,7 +574,7 @@ static int goodix_load_isp(struct goodix_ts_device *ts_dev,
 /**
  * goodix_update_prepare - update prepare, loading ISP program
  *  and make sure the ISP is running.
- * @fwu_ctrl: pointer to fimrware control structure
+ * @fwu_ctrl: pointer to firmware control structure
  * return: 0 ok, <0 error
  */
 static int goodix_update_prepare(struct fw_update_ctrl *fwu_ctrl)
@@ -1079,7 +1079,7 @@ static int goodix_fw_update_thread(void *data)
 	int r;
 
 	if (!fwu_ctrl) {
-		ts_err("Invaild thread params");
+		ts_err("Invalid thread params");
 		goodix_unregister_ext_module(&goodix_fwu_module);
 		return 0;
 	}
@@ -1414,7 +1414,7 @@ static int goodix_fw_update_init(struct goodix_ts_core *core_data,
 
 	/* find a valid firmware image name */
 	if (ts_bdata && ts_bdata->fw_name)
-		strlcpy(fwu_ctrl->fw_name, ts_bdata->fw_name,
+		strscpy(fwu_ctrl->fw_name, ts_bdata->fw_name,
 				sizeof(fwu_ctrl->fw_name));
 	else {
 		if (gt9886_find_touch_node == 1) {

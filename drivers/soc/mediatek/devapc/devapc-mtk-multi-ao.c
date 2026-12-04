@@ -15,9 +15,6 @@
 #include <linux/uaccess.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <linux/soc/mediatek/devapc_public.h>
-#ifdef CONFIG_MTK_SABORT_HOOK
-#include <trace/hooks/fault.h>
-#endif
 #ifdef CONFIG_MTK_SERROR_HOOK
 #include <trace/hooks/traps.h>
 #endif
@@ -28,10 +25,11 @@ static struct mtk_devapc_context {
 	struct clk *devapc_infra_clk;
 	uint32_t devapc_irq[IRQ_TYPE_NUM_MAX];
 	int current_irq_type;
+	bool serror;
 
 	/* HW reg mapped addr */
 	void __iomem *devapc_pd_base[SLAVE_TYPE_NUM_MAX];
-	void __iomem *devapc_ao_base[SLAVE_TYPE_NUM_MAX];
+	void __iomem *devapc_ao_base[IRQ_TYPE_NUM_MAX];
 	void __iomem *infracfg_base;
 	void __iomem *sramrom_base;
 
@@ -39,10 +37,12 @@ static struct mtk_devapc_context {
 	struct mutex viocb_list_lock;
 	struct mtk_devapc_pd_reg pd_reg[SLAVE_TYPE_NUM_MAX];
 
-	unsigned long mmup_enabled;
+	unsigned long subsys_enabled[DEVAPC_TYPE_MAX];
 } mtk_devapc_ctx[1];
 
+static LIST_HEAD(excepcb_list);
 static LIST_HEAD(viocb_list);
+static LIST_HEAD(powercb_list);
 static DEFINE_SPINLOCK(devapc_lock);
 
 static void devapc_test_cb(void)
@@ -64,7 +64,7 @@ static struct devapc_vio_callbacks devapc_test_handle = {
 	.debug_dump_adv = devapc_test_adv_cb,
 };
 
-static bool is_matched_devapc_type(int slave_type)
+static bool is_matched_slave_type(int slave_type)
 {
 	const struct mtk_device_num *ndevices = mtk_devapc_ctx->soc->ndevices;
 	int current_irq_type = mtk_devapc_ctx->current_irq_type;
@@ -74,6 +74,87 @@ static bool is_matched_devapc_type(int slave_type)
 		ret = true;
 
 	return ret;
+}
+
+static void query_devapc_subsys_status(int devapc_type)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_DAPC_SUBSYS_GET,
+		devapc_type, 0, 0, 0, 0, 0, 0, &res);
+	mtk_devapc_ctx->subsys_enabled[devapc_type] = res.a0;
+}
+
+static bool is_devapc_subsys_enabled(int devapc_type)
+{
+	if (devapc_type >= DEVAPC_TYPE_MAX) {
+		pr_info(PFX "%s: unsupport devapc_type %d!\n", __func__, devapc_type);
+		return false;
+	}
+
+	return mtk_devapc_ctx->subsys_enabled[devapc_type];
+}
+
+static bool is_devapc_subsys_power_on(int devapc_type)
+{
+	struct devapc_power_callbacks *powercb;
+
+	if (devapc_type >= DEVAPC_TYPE_MAX) {
+		pr_info(PFX "%s: unsupport devapc_type %d!\n", __func__, devapc_type);
+		return false;
+	}
+
+	if (devapc_type != DEVAPC_TYPE_ADSP &&
+		devapc_type != DEVAPC_TYPE_MMINFRA &&
+		devapc_type != DEVAPC_TYPE_MMUP &&
+		devapc_type != DEVAPC_TYPE_GPU &&
+		devapc_type != DEVAPC_TYPE_GPU1) {
+		return true;
+	}
+
+	list_for_each_entry(powercb, &powercb_list, list) {
+		if (powercb->type == devapc_type) {
+			bool ret = false;
+			if (is_devapc_subsys_enabled(devapc_type) && powercb->query_power)
+				ret = powercb->query_power();
+			return ret;
+		}
+	}
+
+	if (is_devapc_subsys_enabled(devapc_type)) {
+		if (devapc_type == DEVAPC_TYPE_MMINFRA) {
+			// mminfra powercb hasn't registered, force dump!
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static void set_devapc_subsys_power_off(int devapc_type)
+{
+	struct devapc_power_callbacks *powercb;
+
+	if (devapc_type >= DEVAPC_TYPE_MAX) {
+		pr_info(PFX "%s: unsupport devapc_type %d!\n", __func__, devapc_type);
+		return;
+	}
+
+	if (devapc_type != DEVAPC_TYPE_ADSP &&
+		devapc_type != DEVAPC_TYPE_MMINFRA &&
+		devapc_type != DEVAPC_TYPE_MMUP &&
+		devapc_type != DEVAPC_TYPE_GPU &&
+		devapc_type != DEVAPC_TYPE_GPU1) {
+		return;
+	}
+
+	list_for_each_entry(powercb, &powercb_list, list) {
+		if (powercb->type == devapc_type) {
+			if (is_devapc_subsys_enabled(devapc_type) && powercb->power_off)
+				powercb->power_off();
+			break;
+		}
+	}
 }
 
 /*
@@ -190,10 +271,12 @@ static void mask_module_irq(int slave_type, uint32_t module, bool mask)
 		reg = mtk_devapc_pd_get(slave_type, VIO_MASK,
 				apc_register_index);
 
-		if (mask)
-			writel(readl(reg) | (1 << apc_set_index), reg);
-		else
-			writel(readl(reg) & (~(1 << apc_set_index)), reg);
+		if (reg) {
+			if (mask)
+				writel(readl(reg) | (1 << apc_set_index), reg);
+			else
+				writel(readl(reg) & (~(1 << apc_set_index)), reg);
+		}
 
 	} else
 		pr_err(PFX "%s: %s, %s:0x%x, %s:0x%x, %s:%s\n",
@@ -250,7 +333,8 @@ static int32_t clear_vio_status(int slave_type, uint32_t module)
 
 		reg = mtk_devapc_pd_get(slave_type, VIO_STA,
 				apc_register_index);
-		writel(0x1 << apc_set_index, reg);
+		if (reg)
+			writel(0x1 << apc_set_index, reg);
 
 	} else {
 		pr_err(PFX "%s: %s, %s:0x%x, %s:0x%x\n",
@@ -279,26 +363,19 @@ static const char *slave_type_to_string(uint32_t slave_type)
 		return slave_type_arr[slave_type_num];
 }
 
-static void print_vio_mask_sta(bool force)
+/*
+ * print_slave_vio_mask_sta - print vio_sta and vio_mask
+ * for a given slave type, need to make sure powering on the slave
+ * before calling this function.
+ */
+static void print_slave_vio_mask_sta(int slave_type)
 {
 	struct mtk_devapc_vio_info *vio_info = mtk_devapc_ctx->soc->vio_info;
 	uint32_t slave_type_num = mtk_devapc_ctx->soc->slave_type_num;
 	void __iomem *pd_vio_shift_sta_reg;
-	int slave_type, i;
+	int i;
 
-	for (slave_type = 0; slave_type < slave_type_num; slave_type++) {
-		/* Only dump the info of subsystem which got violation */
-		if (!is_matched_devapc_type(slave_type) && !force)
-			continue;
-
-		if (slave_type == DEVAPC_TYPE_MMUP &&
-			(!mtk_devapc_ctx->mmup_enabled || !mmup_enable_count()))
-			continue;
-
-		if (slave_type == DEVAPC_TYPE_ADSP &&
-			!is_adsp_feature_in_active())
-			continue;
-
+	if (slave_type < slave_type_num) {
 		pd_vio_shift_sta_reg = mtk_devapc_pd_get(slave_type,
 				VIO_SHIFT_STA, 0);
 
@@ -420,10 +497,22 @@ static bool check_type2_vio_status(int slave_type, int *vio_idx, int *index)
 		}
 	}
 
-	if (!mtk_devapc_ctx->soc->slave_error)
-		pr_info(PFX "%s: no violation for %s:0x%x\n", __func__,
-				"slave_type", slave_type);
 	return false;
+}
+
+static bool check_exception_vio_status(int devapc_type, int slave_type)
+{
+	bool ret = false;
+	struct devapc_excep_callbacks *excepcb;
+
+	list_for_each_entry(excepcb, &excepcb_list, list) {
+		if ((excepcb->type == devapc_type) && (excepcb->handle_excep)) {
+			ret = excepcb->handle_excep(slave_type);
+			break;
+		}
+	}
+
+	return ret;
 }
 
 /*
@@ -438,8 +527,11 @@ static uint32_t sync_vio_dbg(int slave_type, uint32_t shift_bit)
 	void __iomem *pd_vio_shift_sta_reg;
 	void __iomem *pd_vio_shift_sel_reg;
 	void __iomem *pd_vio_shift_con_reg;
+	void __iomem *reg;
 	uint32_t shift_count;
 	uint32_t sync_done;
+	uint32_t vio_sta_size = 0;
+	uint32_t i;
 
 	if (slave_type >= slave_type_num ||
 			shift_bit >= (MOD_NO_IN_1_DEVAPC * 2)) {
@@ -449,9 +541,14 @@ static uint32_t sync_vio_dbg(int slave_type, uint32_t shift_bit)
 		return 0;
 	}
 
+	vio_sta_size = mtk_devapc_ctx->soc->vio_info->vio_mask_sta_num[slave_type];
+
 	pd_vio_shift_sta_reg = mtk_devapc_pd_get(slave_type, VIO_SHIFT_STA, 0);
 	pd_vio_shift_sel_reg = mtk_devapc_pd_get(slave_type, VIO_SHIFT_SEL, 0);
 	pd_vio_shift_con_reg = mtk_devapc_pd_get(slave_type, VIO_SHIFT_CON, 0);
+
+	if (!pd_vio_shift_sta_reg || !pd_vio_shift_sel_reg || !pd_vio_shift_con_reg)
+		return 0;
 
 	pr_debug(PFX "%s:0x%x %s:0x%x\n",
 			"slave_type", slave_type,
@@ -465,12 +562,35 @@ static uint32_t sync_vio_dbg(int slave_type, uint32_t shift_bit)
 			++shift_count)
 		;
 
-	if ((readl(pd_vio_shift_con_reg) & 0x3) == 0x3)
+	if ((readl(pd_vio_shift_con_reg) & 0x3) == 0x3) {
+		pr_info(PFX "[DEBUG] sync successfully!\n");
 		sync_done = 1;
-	else {
+	} else {
 		sync_done = 0;
 		pr_info(PFX "sync failed, shift_bit:0x%x\n", shift_bit);
+
+		reg = mtk_devapc_pd_get(slave_type, VIO_SHIFT_STA, 0);
+		if (reg)
+			pr_info(PFX "sync failed, VIO_SHIFT_STA: 0x%x\n", readl(reg));
+
+		for (i = 0; i < vio_sta_size; i++) {
+			reg = mtk_devapc_pd_get(slave_type, VIO_STA, i);
+			if (reg) {
+				pr_info(PFX "sync failed, VIO_STA_%d: 0x%x\n", i, readl(reg));
+				writel(readl(reg), reg);
+			}
+		}
+
+		/*
+		 * reg = mtk_devapc_pd_get(slave_type, APC_CON, 0);
+		 * if (reg)
+		 *	pr_info(PFX "sync failed, APC_CON: 0x%x\n", readl(reg));
+		 */
 	}
+
+	reg = mtk_devapc_pd_get(slave_type, APC_CON, 0);
+	if (reg)
+		pr_info(PFX "[DEBUG] After sync, APC_CON: 0x%x\n", readl(reg));
 
 	/* Disable shift mechanism */
 	writel(0x0, pd_vio_shift_con_reg);
@@ -496,6 +616,15 @@ static const char * const perm_to_str[] = {
 	"NO_PERM_CTRL"
 };
 
+static const char * const vio_type_to_str[] = {
+	"Permission Denied",
+	"Power/clock might not enabled",
+	"SERROR",
+	"Decode error or way_en",
+	"ABNORMAL",
+	"No violation found",
+};
+
 static const char *perm_to_string(uint8_t perm)
 {
 	if (perm < 4)
@@ -504,14 +633,32 @@ static const char *perm_to_string(uint8_t perm)
 		return perm_to_str[4];
 }
 
-static void devapc_vio_reason(uint8_t perm)
+static const char *vio_type_to_string(enum devapc_vio_type vio_type)
 {
+	if (vio_type < DEVAPC_VIO_MAX)
+		return vio_type_to_str[vio_type];
+	else
+		return vio_type_to_str[DEVAPC_VIO_ABNORMAL];
+}
+
+static enum devapc_vio_type devapc_vio_reason(uint8_t perm)
+{
+	enum devapc_vio_type vio_type = DEVAPC_VIO_MAX;
+
 	pr_info(PFX "Permission setting: %s\n", perm_to_string(perm));
 
-	if (perm == 0 || perm > 3)
+	if (perm == 0) {
 		pr_info(PFX "Reason: power/clock is not enabled\n");
-	else if (perm == 1 || perm == 2 || perm == 3)
+		vio_type = DEVAPC_VIO_PWRCLK_NOT_ENABLED;
+	} else if (perm == 1 || perm == 2 || perm == 3) {
 		pr_info(PFX "Reason: might be permission denied\n");
+		vio_type = DEVAPC_VIO_PERM_DENIED;
+	} else {
+		pr_info(PFX "Reason: might be decode error or way_en\n");
+		vio_type = DEVAPC_VIO_OTHER;
+	}
+
+	return vio_type;
 }
 
 /*
@@ -524,7 +671,7 @@ static uint8_t get_permission(int slave_type, int module_index, int domain)
 	uint32_t slave_type_num = mtk_devapc_ctx->soc->slave_type_num;
 	const struct mtk_device_info **device_info;
 	const struct mtk_device_num *ndevices;
-	int sys_index, ctrl_index, vio_index, irq_type;
+	int sys_index, ctrl_index, vio_index, perm_get_type;
 	uint32_t ret, apc_set_index;
 	struct arm_smccc_res res;
 
@@ -544,7 +691,7 @@ static uint8_t get_permission(int slave_type, int module_index, int domain)
 	sys_index = device_info[slave_type][module_index].sys_index;
 	ctrl_index = device_info[slave_type][module_index].ctrl_index;
 	vio_index = device_info[slave_type][module_index].vio_index;
-	irq_type = ndevices[slave_type].irq_type;
+	perm_get_type = ndevices[slave_type].perm_get_type;
 
 	if (sys_index == -1 || ctrl_index == -1) {
 		pr_err(PFX "%s: cannot get sys_index & ctrl_index\n",
@@ -556,7 +703,7 @@ static uint8_t get_permission(int slave_type, int module_index, int domain)
 	}
 
 	arm_smccc_smc(MTK_SIP_KERNEL_DAPC_PERM_GET, slave_type, sys_index,
-			domain, ctrl_index, vio_index, irq_type, 0, &res);
+			domain, ctrl_index, vio_index, perm_get_type, 0, &res);
 	ret = res.a0;
 
 	if (ret == DEAD) {
@@ -602,10 +749,6 @@ static void mtk_devapc_vio_check(int slave_type, int *shift_bit)
 				"shift_bit", *shift_bit);
 
 	} else {
-		pr_info(PFX "%s: 0x%x is not matched with %s:%d\n",
-				"vio_shift_sta", vio_shift_sta,
-				"shift_bit", *shift_bit);
-
 		for (i = 0; i < MOD_NO_IN_1_DEVAPC * 2; i++) {
 			if (vio_shift_sta & (0x1 << i)) {
 				*shift_bit = i;
@@ -667,7 +810,6 @@ static bool mtk_devapc_dump_vio_dbg(int slave_type, int *vio_idx, int *index)
 {
 	const struct mtk_device_info **device_info;
 	const struct mtk_device_num *ndevices;
-	void __iomem *pd_vio_shift_sta_reg;
 	uint32_t shift_bit;
 	int i;
 
@@ -678,8 +820,6 @@ static bool mtk_devapc_dump_vio_dbg(int slave_type, int *vio_idx, int *index)
 
 	device_info = mtk_devapc_ctx->soc->device_info;
 	ndevices = mtk_devapc_ctx->soc->ndevices;
-
-	pd_vio_shift_sta_reg = mtk_devapc_pd_get(slave_type, VIO_SHIFT_STA, 0);
 
 	for (i = 0; i < ndevices[slave_type].vio_slave_num; i++) {
 		if (!device_info[slave_type][i].enable_vio_irq)
@@ -704,16 +844,7 @@ static bool mtk_devapc_dump_vio_dbg(int slave_type, int *vio_idx, int *index)
 		return true;
 	}
 
-	if (!mtk_devapc_ctx->soc->slave_error)
-		pr_info(PFX "check_devapc_vio_status: no violation for %s:0x%x\n",
-				"slave_type", slave_type);
 	return false;
-}
-
-static void register_devapc_violation_callback(struct devapc_vio_callbacks *viocb)
-{
-	INIT_LIST_HEAD(&viocb->list);
-	list_add_tail(&viocb->list, &viocb_list);
 }
 
 /*
@@ -728,20 +859,15 @@ static void start_devapc(void)
 	void __iomem *pd_vio_shift_sta_reg;
 	void __iomem *pd_apc_con_reg;
 	uint32_t vio_shift_sta;
-	int slave_type, i, vio_idx, index;
+	int slave_type, i, vio_idx, tmp_vio_idx, index;
 	uint32_t retry = RETRY_COUNT;
 
 	ndevices = mtk_devapc_ctx->soc->ndevices;
 	device_info = mtk_devapc_ctx->soc->device_info;
 
 	for (slave_type = 0; slave_type < slave_type_num; slave_type++) {
-		if (slave_type == DEVAPC_TYPE_MMUP &&
-			!mtk_devapc_ctx->mmup_enabled)
+		if (!is_devapc_subsys_enabled(ndevices[slave_type].devapc_type))
 			continue;
-
-		/* bypass adsp check since adsp power on after lk.
-		 * todo: add image status check from smc
-		 */
 
 		pd_apc_con_reg = mtk_devapc_pd_get(slave_type, APC_CON, 0);
 		pd_vio_shift_sta_reg = mtk_devapc_pd_get(
@@ -778,14 +904,14 @@ static void start_devapc(void)
 			if ((check_vio_status(slave_type, vio_idx) ==
 					VIOLATION_TRIGGERED) &&
 					clear_vio_status(slave_type, vio_idx)) {
-				pr_warn(PFX "%s, %s:0x%x, %s:0x%x %s:%d\n",
+				pr_warn(PFX "%s, %s:0x%x, %s:0x%x, %s:%d\n",
 					"clear vio status failed",
 					"slave_type", slave_type,
 					"vio_index", vio_idx,
 					"retry", retry);
 
 				index = i;
-				mtk_devapc_dump_vio_dbg(slave_type, &vio_idx,
+				mtk_devapc_dump_vio_dbg(slave_type, &tmp_vio_idx,
 						&index);
 
 				if (--retry)
@@ -798,24 +924,22 @@ static void start_devapc(void)
 		}
 	}
 
-	print_vio_mask_sta(false);
-
 	/* register subsys test cb */
-	register_devapc_violation_callback(&devapc_test_handle);
+	register_devapc_vio_callback(&devapc_test_handle);
 
 	pr_info(PFX "%s done\n", __func__);
 }
 
 /*
  * devapc_extra_handler -
- * 1. trigger kernel exception/kernel warning to increase devapc
+ * 1. trigger kernel exception/aee exception/kernel warning to increase devapc
  * violation severity level
  * 2. call subsys handler to get more debug information
  */
 static void devapc_extra_handler(int slave_type, const char *vio_master,
-				 uint32_t vio_index, uint32_t vio_addr)
+				 uint32_t vio_index, uint32_t vio_addr,
+				 enum devapc_vio_type vio_type)
 {
-	const struct mtk_device_info **device_info;
 	struct mtk_devapc_dbg_status *dbg_stat;
 	struct mtk_devapc_vio_info *vio_info;
 	struct devapc_vio_callbacks *viocb;
@@ -823,10 +947,13 @@ static void devapc_extra_handler(int slave_type, const char *vio_master,
 	enum infra_subsys_id id;
 	uint32_t ret_cb = 0;
 
-	device_info = mtk_devapc_ctx->soc->device_info;
 	dbg_stat = mtk_devapc_ctx->soc->dbg_stat;
 	vio_info = mtk_devapc_ctx->soc->vio_info;
 
+	if (mtk_devapc_ctx->serror)
+		vio_type = DEVAPC_VIO_SERROR;
+
+	pr_info(PFX "Violation Type: \"%s\"\n", vio_type_to_string(vio_type));
 	pr_info(PFX "%s:%d\n", "vio_trigger_times",
 			mtk_devapc_ctx->soc->vio_info->vio_trigger_times++);
 
@@ -838,7 +965,6 @@ static void devapc_extra_handler(int slave_type, const char *vio_master,
 		!strncmp(vio_master, "PERI2INFRA1_M", 13) ||
 		!strncmp(vio_master, "MCU_AP_M", 8) ||
 		!strncmp(vio_master, "AP", 2) ||
-		!strncmp(vio_master, "PCIE", 4) ||
 		!strncmp(vio_master, "others", 6) ||
 		!strncasecmp(vio_master, "UNKNOWN_MASTER", 14))
 		strncpy(dispatch_key, mtk_devapc_ctx->soc->subsys_get(
@@ -850,25 +976,34 @@ static void devapc_extra_handler(int slave_type, const char *vio_master,
 	dispatch_key[sizeof(dispatch_key) - 1] = '\0';
 
 	/* Callback func for vio master */
-	if (!strncasecmp(vio_master, "MD", 2))
+	if (!strncasecmp(vio_master, "MD", 2)) {
 		id = INFRA_SUBSYS_MD;
-
-	else if (!strncasecmp(vio_master, "CONN", 4) ||
+		ret_cb = DEVAPC_NOT_KE;
+	} else if (!strncasecmp(vio_master, "CONN", 4) ||
 			!strncasecmp(dispatch_key, "CONN", 4))
 		id = INFRA_SUBSYS_CONN;
 
-	else if (!strncasecmp(vio_master, "TINYSYS", 7))
+	else if (!strncasecmp(vio_master, "PCIE", 4) ||
+			!strncasecmp(dispatch_key, "PCIE", 4)) {
+		id = INFRA_SUBSYS_PCIE;
+		ret_cb = DEVAPC_NOT_KE;
+	} else if (!strncasecmp(vio_master, "TINYSYS", 7))
 		id = INFRA_SUBSYS_ADSP;
 
 	else if (!strncasecmp(vio_master, "GCE", 3) ||
 			!strncasecmp(dispatch_key, "GCE", 3))
 		id = INFRA_SUBSYS_GCE;
 
-	else if (!strncasecmp(vio_master, "APMCU", 5))
+	else if (!strncasecmp(vio_master, "MCU_AP_M", 8) ||
+			 !strncasecmp(vio_master, "APMCU", 5))
 		if (vio_info->domain_id == 0)
 			id = INFRA_SUBSYS_APMCU;
 		else
 			id = INFRA_SUBSYS_GZ;
+
+	else if (!strncasecmp(vio_master, "HFRP2INFRA_M", 12))
+		id = DEVAPC_SUBSYS_HFRP;
+
 	else
 		id = DEVAPC_SUBSYS_RESERVED;
 
@@ -887,29 +1022,31 @@ static void devapc_extra_handler(int slave_type, const char *vio_master,
 
 		/* always call clkmgr cb if it's registered */
 		if (viocb->id == DEVAPC_SUBSYS_CLKMGR &&
-				viocb->debug_dump)
+				viocb->debug_dump &&
+				vio_type != DEVAPC_VIO_PERM_DENIED &&
+				ret_cb != DEVAPC_NOT_KE) {
 			viocb->debug_dump();
+			dbg_stat->enable_AEE = false;
+			dbg_stat->enable_KE = true;
+		}
 	}
 
-	/* dump clock state */
-	clkchk_devapc_dump();
-
-	/* dump cmdq state */
-	if (id == INFRA_SUBSYS_GCE)
-		cmdq_util_devapc_dump();
-
+	pr_info(PFX "enable AEE:0x%x,enable KE:0x%x, enable WARN:0x%x",
+			dbg_stat->enable_AEE, dbg_stat->enable_KE, dbg_stat->enable_WARN);
+	pr_info(PFX "ret_cb = 0x%x", ret_cb);
 	/* Severity level */
-	if (dbg_stat->enable_KE && (ret_cb != DEVAPC_NOT_KE)) {
-		pr_info(PFX "Device APC Violation Issue/%s", dispatch_key);
-		BUG_ON(id != INFRA_SUBSYS_CONN);
-
-	} else if (dbg_stat->enable_AEE) {
+	if (dbg_stat->enable_AEE) {
 		/* call mtk aee_kernel_exception */
+		pr_info(PFX "[AEE] Device APC Violation Issue/%s", dispatch_key);
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 		aee_kernel_exception("[DEVAPC]",
 			"%s%s\n",
 			"CRDISPATCH_KEY:Device APC Violation Issue/",
 			dispatch_key);
-
+#endif
+	} else if (dbg_stat->enable_KE && (ret_cb != DEVAPC_NOT_KE)) {
+		pr_info(PFX "[KE] Device APC Violation Issue/%s", dispatch_key);
+		BUG_ON(id != INFRA_SUBSYS_CONN && id != INFRA_SUBSYS_PCIE);
 	} else if (dbg_stat->enable_WARN) {
 		WARN(1, "Device APC Violation Issue/%s", dispatch_key);
 	}
@@ -919,34 +1056,45 @@ static void devapc_extra_handler(int slave_type, const char *vio_master,
  * devapc_dump_info - the devapc will dump violation information
  *			  including which master violates access slave.
  */
-#if defined(CONFIG_MTK_SERROR_HOOK) || defined(CONFIG_MTK_SABORT_HOOK)
-static void devapc_dump_info(void)
+static void devapc_dump_info(bool booting)
 {
 	uint32_t slave_type_num = mtk_devapc_ctx->soc->slave_type_num;
 	const struct mtk_device_info **device_info;
+	const struct mtk_device_num *ndevices;
 	struct mtk_devapc_vio_info *vio_info;
-	int slave_type, vio_idx, index;
+	int slave_type, devapc_type, vio_idx, index;
 	const char *vio_master;
 	uint8_t perm;
+	enum devapc_vio_type vio_type = DEVAPC_VIO_ABNORMAL;
 
+	ndevices = mtk_devapc_ctx->soc->ndevices;
 	device_info = mtk_devapc_ctx->soc->device_info;
 	vio_info = mtk_devapc_ctx->soc->vio_info;
 	vio_idx = index = -1;
 
 	/* There are multiple DEVAPC_PD */
 	for (slave_type = 0; slave_type < slave_type_num; slave_type++) {
-		if (slave_type == DEVAPC_TYPE_MMUP &&
-			(!mtk_devapc_ctx->mmup_enabled || !mmup_enable_count()))
-			continue;
+		devapc_type = ndevices[slave_type].devapc_type;
 
-		if (slave_type == DEVAPC_TYPE_ADSP &&
-			!is_adsp_feature_in_active())
-			continue;
-
-		if (!check_type2_vio_status(slave_type, &vio_idx, &index))
-			if (!mtk_devapc_dump_vio_dbg(slave_type, &vio_idx,
-						&index))
+		if (booting) {
+			if (!is_devapc_subsys_enabled(devapc_type))
 				continue;
+		} else {
+			if (!is_devapc_subsys_power_on(devapc_type))
+				continue;
+		}
+
+		if (!check_type2_vio_status(slave_type, &vio_idx, &index)) {
+			if (!mtk_devapc_dump_vio_dbg(slave_type, &vio_idx, &index))
+				vio_type = DEVAPC_VIO_NO_VIO_FOUND;
+		}
+
+		if (vio_type == DEVAPC_VIO_NO_VIO_FOUND) {
+			pr_info(PFX "no violation for slave:0x%x\n", slave_type);
+			if (false == booting)
+				set_devapc_subsys_power_off(ndevices[slave_type].devapc_type);
+			continue;
+		}
 
 		/* Ensure that violation info are written before
 		 * further operations
@@ -989,15 +1137,16 @@ static void devapc_dump_info(void)
 				"access violation slave:",
 				device_info[slave_type][index].device);
 
-		devapc_vio_reason(perm);
+		vio_type = devapc_vio_reason(perm);
 
 		devapc_extra_handler(slave_type, vio_master, vio_idx,
-				vio_info->vio_addr);
-
+				vio_info->vio_addr, vio_type);
 		mask_module_irq(slave_type, vio_idx, false);
+
+		if (!booting)
+			set_devapc_subsys_power_off(ndevices[slave_type].devapc_type);
 	}
 }
-#endif
 
 /*
  * devapc_violation_irq - the devapc Interrupt Service Routine (ISR) will dump
@@ -1009,66 +1158,81 @@ static irqreturn_t devapc_violation_irq(int irq_number, void *dev_id)
 	uint32_t slave_type_num = mtk_devapc_ctx->soc->slave_type_num;
 	uint32_t irq_type_num = IRQ_TYPE_NUM_DEFAULT;
 	const struct mtk_device_info **device_info;
+	const struct mtk_device_num *ndevices;
 	struct mtk_devapc_vio_info *vio_info;
-	int slave_type, vio_idx, index;
-	int irq_type;
+	int irq_type, slave_type, devapc_type, vio_idx, index;
 	const char *vio_master;
 	unsigned long flags;
 	uint8_t perm;
-	bool normal;
+	enum devapc_vio_type vio_type = DEVAPC_VIO_ABNORMAL;
 
 	spin_lock_irqsave(&devapc_lock, flags);
-
-	pr_info(PFX "irq_number: %d\n", irq_number);
 
 	if (mtk_devapc_ctx->soc->irq_type_num)
 		irq_type_num = mtk_devapc_ctx->soc->irq_type_num;
 
 	for (irq_type = 0; irq_type < irq_type_num; irq_type++) {
 		if (irq_number == mtk_devapc_ctx->devapc_irq[irq_type]) {
-			pr_info(PFX "irq_type: %d\n", irq_type);
 			mtk_devapc_ctx->current_irq_type = irq_type;
+			break;
 		}
 	}
 
 #ifdef CONFIG_MTK_SERROR_HOOK
-	if (mtk_devapc_ctx->soc->slave_error) {
+	if (mtk_devapc_ctx->serror) {
 		spin_unlock_irqrestore(&devapc_lock, flags);
 		return IRQ_HANDLED;
 	}
 #endif
 
-	print_vio_mask_sta(false);
-
 	device_info = mtk_devapc_ctx->soc->device_info;
+	ndevices = mtk_devapc_ctx->soc->ndevices;
 	vio_info = mtk_devapc_ctx->soc->vio_info;
-	normal = false;
 	vio_idx = index = -1;
+
+	for (slave_type = 0; slave_type < slave_type_num; slave_type++) {
+		devapc_type = ndevices[slave_type].devapc_type;
+
+		if (!is_matched_slave_type(slave_type))
+			continue;
+
+		if (check_exception_vio_status(devapc_type, slave_type))
+			goto out;
+	}
+
+	pr_info(PFX "devapc irq type: %d\n", mtk_devapc_ctx->current_irq_type);
 
 	/* There are multiple DEVAPC_PD */
 	for (slave_type = 0; slave_type < slave_type_num; slave_type++) {
+		devapc_type = ndevices[slave_type].devapc_type;
+
 		/* Only dump the info of subsystem which got violation */
-		if (!is_matched_devapc_type(slave_type))
+		if (!is_matched_slave_type(slave_type))
 			continue;
 
-		if (slave_type == DEVAPC_TYPE_MMUP &&
-			(!mtk_devapc_ctx->mmup_enabled || !mmup_enable_count()))
+		if (!is_devapc_subsys_power_on(devapc_type))
 			continue;
 
-		if (slave_type == DEVAPC_TYPE_ADSP &&
-			!is_adsp_feature_in_active())
-			continue;
+		if (check_exception_vio_status(devapc_type, slave_type))
+			goto out;
 
-		if (!check_type2_vio_status(slave_type, &vio_idx, &index))
-			if (!mtk_devapc_dump_vio_dbg(slave_type, &vio_idx,
-						&index))
-				continue;
+		if (!check_type2_vio_status(slave_type, &vio_idx, &index)) {
+			vio_type = DEVAPC_VIO_ABNORMAL;
+			if (!mtk_devapc_dump_vio_dbg(slave_type, &vio_idx, &index))
+				vio_type = DEVAPC_VIO_NO_VIO_FOUND;
+		}
+
+		if (vio_type == DEVAPC_VIO_NO_VIO_FOUND) {
+			set_devapc_subsys_power_off(ndevices[slave_type].devapc_type);
+			continue;
+		}
+
+		print_slave_vio_mask_sta(slave_type);
 
 		/* Ensure that violation info are written before
 		 * further operations
 		 */
 		smp_mb();
-		normal = true;
 
 		mask_module_irq(slave_type, vio_idx, true);
 
@@ -1106,27 +1270,47 @@ static irqreturn_t devapc_violation_irq(int irq_number, void *dev_id)
 				"access violation slave:",
 				device_info[slave_type][index].device);
 
-		devapc_vio_reason(perm);
+		vio_type = devapc_vio_reason(perm);
 
+		set_devapc_subsys_power_off(devapc_type);
+		break;
+	}
+
+	if (vio_type < DEVAPC_VIO_ABNORMAL) {
 		devapc_extra_handler(slave_type, vio_master, vio_idx,
-				vio_info->vio_addr);
-
+			vio_info->vio_addr,vio_type);
 		mask_module_irq(slave_type, vio_idx, false);
+	} else if (vio_type == DEVAPC_VIO_NO_VIO_FOUND) {
+		pr_info(PFX "WARNING: No violation found in irq_type: %d\n", mtk_devapc_ctx->current_irq_type);
+	} else {
+		pr_info(PFX "WARNING: Abnormal status in irq_type: %d\n", mtk_devapc_ctx->current_irq_type);
 	}
 
-	if (normal) {
-		spin_unlock_irqrestore(&devapc_lock, flags);
-		return IRQ_HANDLED;
-	}
-
-	/* It's an abnormal status */
-	pr_info(PFX "WARNING: Abnormal Status\n");
-	print_vio_mask_sta(false);
-	BUG_ON(1);
-
+out:
 	spin_unlock_irqrestore(&devapc_lock, flags);
 	return IRQ_HANDLED;
 }
+
+void register_devapc_exception_callback(struct devapc_excep_callbacks *excepcb)
+{
+	INIT_LIST_HEAD(&excepcb->list);
+	list_add_tail(&excepcb->list, &excepcb_list);
+}
+EXPORT_SYMBOL(register_devapc_exception_callback);
+
+void register_devapc_vio_callback(struct devapc_vio_callbacks *viocb)
+{
+	INIT_LIST_HEAD(&viocb->list);
+	list_add_tail(&viocb->list, &viocb_list);
+}
+EXPORT_SYMBOL(register_devapc_vio_callback);
+
+void register_devapc_power_callback(struct devapc_power_callbacks *powercb)
+{
+	INIT_LIST_HEAD(&powercb->list);
+	list_add_tail(&powercb->list, &powercb_list);
+}
+EXPORT_SYMBOL(register_devapc_power_callback);
 
 /*
  * devapc_ut - There are two UT commands to support
@@ -1143,19 +1327,24 @@ static void devapc_ut(uint32_t cmd)
 		pr_info(PFX "%s, cmd(0x%x) not supported\n", __func__, cmd);
 		return;
 	}
-
 	pr_info(PFX "%s, cmd:0x%x\n", __func__, cmd);
 
-	irq_type = cmd - 1;
-	dapc_ao_base = mtk_devapc_ctx->devapc_ao_base[irq_type];
-
-	pr_info(PFX "%s, irq_type:0x%x\n", __func__, irq_type);
-
 	if (cmd == DEVAPC_UT_DAPC_INFRA_VIO ||
+		cmd == DEVAPC_UT_DAPC_PERI_VIO ||
 		cmd == DEVAPC_UT_DAPC_VLP_VIO ||
 		cmd == DEVAPC_UT_DAPC_ADSP_VIO ||
 		cmd == DEVAPC_UT_DAPC_MMINFRA_VIO ||
-		cmd == DEVAPC_UT_DAPC_MMUP_VIO) {
+		cmd == DEVAPC_UT_DAPC_MMUP_VIO ||
+		cmd == DEVAPC_UT_DAPC_GPU_VIO) {
+		irq_type = cmd - 1;
+		if (irq_type >= IRQ_TYPE_NUM_MAX) {
+			pr_info(PFX "%s, invalid parameter\n", __func__);
+			return;
+		}
+
+		dapc_ao_base = mtk_devapc_ctx->devapc_ao_base[irq_type];
+		pr_info(PFX "%s, irq_type:0x%x\n", __func__, irq_type);
+
 		if (unlikely(dapc_ao_base == NULL)) {
 			pr_err(PFX "%s:%d NULL pointer\n", __func__, __LINE__);
 			return;
@@ -1186,7 +1375,7 @@ static void devapc_ut(uint32_t cmd)
  * mtk_devapc_dbg_read - dump status of struct mtk_devapc_dbg_status.
  * Currently, we have 5 debug status:
  * 1. enable_ut: enable/disable devapc ut commands
- * 2~4. enable_KE/enable_WARN
+ * 2~4. enable_KE/enable_AEE/enable_WARN
  * 5. enable_dapc: enable/disable dump access permission control
  *
  */
@@ -1207,6 +1396,7 @@ ssize_t mtk_devapc_dbg_read(struct file *file, char __user *buffer,
 	devapc_log(p, msg_buf, "DEVAPC debug status:\n");
 	devapc_log(p, msg_buf, "\tenable_ut = %d\n", dbg_stat->enable_ut);
 	devapc_log(p, msg_buf, "\tenable_KE = %d\n", dbg_stat->enable_KE);
+	devapc_log(p, msg_buf, "\tenable_AEE = %d\n", dbg_stat->enable_AEE);
 	devapc_log(p, msg_buf, "\tenable_WARN = %d\n", dbg_stat->enable_WARN);
 	devapc_log(p, msg_buf, "\tenable_dapc = %d\n", dbg_stat->enable_dapc);
 	devapc_log(p, msg_buf, "\tviolation count = %d\n",
@@ -1222,7 +1412,7 @@ ssize_t mtk_devapc_dbg_read(struct file *file, char __user *buffer,
  * mtk_devapc_dbg_write - control status of struct mtk_devapc_dbg_status.
  * There are 7 nodes we can control:
  * 1. enable_ut
- * 2~4. enable_KE/enable_WARN
+ * 2~4. enable_KE/enable_AEE/enable_WARN
  * 5. enable_dapc
  * 6. devapc_ut
  * 7. dump_apc
@@ -1288,6 +1478,17 @@ ssize_t mtk_devapc_dbg_write(struct file *file, const char __user *buffer,
 			dbg_stat->enable_KE = (param != 0);
 			pr_info(PFX "debapc_dbg_stat->enable_KE = %s\n",
 					dbg_stat->enable_KE ?
+					"enable" : "disable");
+		} else
+			pr_info(PFX "devapc_ut is not enabled\n");
+
+		return count;
+
+	} else if (!strncmp(cmd_str, "enable_AEE", sizeof("enable_AEE"))) {
+		if (dbg_stat->enable_ut) {
+			dbg_stat->enable_AEE = (param != 0);
+			pr_info(PFX "debapc_dbg_stat->enable_AEE = %s\n",
+					dbg_stat->enable_AEE ?
 					"enable" : "disable");
 		} else
 			pr_info(PFX "devapc_ut is not enabled\n");
@@ -1493,25 +1694,17 @@ static DRIVER_ATTR_RW(set_swp_addr);
 
 #ifdef CONFIG_MTK_SERROR_HOOK
 static void devapc_arm64_serror_panic_hook(void *data,
-		struct pt_regs *regs, unsigned int esr)
+		struct pt_regs *regs, unsigned long esr)
 {
-	mtk_devapc_ctx->soc->slave_error = true;
-	mtk_devapc_ctx->soc->dbg_stat->enable_KE = false;
-	devapc_dump_info();
-}
-#endif
+	struct devapc_vio_callbacks *viocb;
 
-#ifdef CONFIG_MTK_SABORT_HOOK
-static void devapc_do_sea_hook(void *data,
-		struct pt_regs *regs, unsigned int esr,
-		unsigned long addr, const char *msg)
-{
-	if (mtk_devapc_ctx->soc->abort_error)
-		return;
-
-	mtk_devapc_ctx->soc->abort_error = true;
+	mtk_devapc_ctx->serror = true;
 	mtk_devapc_ctx->soc->dbg_stat->enable_KE = false;
-	devapc_dump_info();
+	devapc_dump_info(false);
+	list_for_each_entry(viocb, &viocb_list, list) {
+		if (viocb->id == DEVAPC_SUBSYS_CLKM && viocb->debug_dump)
+			viocb->debug_dump();
+	}
 }
 #endif
 
@@ -1567,7 +1760,8 @@ static void devapc_hre_deinit(void)
 static void devapc_hre_backup(int slave_type)
 {
 	struct mtk_devapc_vio_info *vio_info = mtk_devapc_ctx->soc->vio_info;
-	size_t size = vio_info->vio_mask_sta_num[slave_type] * sizeof(uint32_t);
+	uint32_t size = vio_info->vio_mask_sta_num[slave_type];
+	uint32_t i;
 
 	mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg0_reg =
 		readl(mtk_devapc_pd_get(slave_type, VIO_DBG0, 0));
@@ -1585,37 +1779,62 @@ static void devapc_hre_backup(int slave_type)
 		readl(mtk_devapc_pd_get(slave_type, VIO_SHIFT_SEL, 0));
 	mtk_devapc_ctx->pd_reg[slave_type].pd_vio_shift_con_reg =
 		readl(mtk_devapc_pd_get(slave_type, VIO_SHIFT_CON, 0));
-	memcpy_fromio(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_mask_reg,
-		      mtk_devapc_pd_get(slave_type, VIO_MASK, 0), size);
-	memcpy_fromio(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_sta_reg,
-		      mtk_devapc_pd_get(slave_type, VIO_STA, 0), size);
+	for (i = 0; i < size; i++) {
+		mtk_devapc_ctx->pd_reg[slave_type].pd_vio_mask_reg[i] =
+			readl(mtk_devapc_pd_get(slave_type, VIO_MASK, i));
+		mtk_devapc_ctx->pd_reg[slave_type].pd_vio_sta_reg[i] =
+			readl(mtk_devapc_pd_get(slave_type, VIO_STA, i));
+	}
 }
 
 static void devapc_hre_restore(int slave_type)
 {
 	struct mtk_devapc_vio_info *vio_info = mtk_devapc_ctx->soc->vio_info;
-	size_t size = vio_info->vio_mask_sta_num[slave_type] * sizeof(uint32_t);
+	uint32_t size = vio_info->vio_mask_sta_num[slave_type];
+	uint32_t i;
+	void __iomem *reg;
 
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg0_reg,
-		mtk_devapc_pd_get(slave_type, VIO_DBG0, 0));
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg1_reg,
-		mtk_devapc_pd_get(slave_type, VIO_DBG1, 0));
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg2_reg,
-		mtk_devapc_pd_get(slave_type, VIO_DBG2, 0));
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg3_reg,
-		mtk_devapc_pd_get(slave_type, VIO_DBG3, 0));
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_apc_con_reg,
-		mtk_devapc_pd_get(slave_type, APC_CON, 0));
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_shift_sta_reg,
-		mtk_devapc_pd_get(slave_type, VIO_SHIFT_STA, 0));
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_shift_sel_reg,
-		mtk_devapc_pd_get(slave_type, VIO_SHIFT_SEL, 0));
-	writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_shift_con_reg,
-		mtk_devapc_pd_get(slave_type, VIO_SHIFT_CON, 0));
-	memcpy_toio(mtk_devapc_pd_get(slave_type, VIO_MASK, 0),
-		    mtk_devapc_ctx->pd_reg[slave_type].pd_vio_mask_reg, size);
-	memcpy_toio(mtk_devapc_pd_get(slave_type, VIO_STA, 0),
-		    mtk_devapc_ctx->pd_reg[slave_type].pd_vio_sta_reg, size);
+	reg = mtk_devapc_pd_get(slave_type, VIO_DBG0, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg0_reg, reg);
+
+	reg = mtk_devapc_pd_get(slave_type, VIO_DBG1, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg1_reg, reg);
+
+	reg = mtk_devapc_pd_get(slave_type, VIO_DBG2, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg2_reg, reg);
+
+	reg = mtk_devapc_pd_get(slave_type, VIO_DBG3, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_dbg3_reg, reg);
+
+	reg = mtk_devapc_pd_get(slave_type, APC_CON, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_apc_con_reg, reg);
+
+	reg = mtk_devapc_pd_get(slave_type, VIO_SHIFT_STA, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_shift_sta_reg, reg);
+
+	reg =mtk_devapc_pd_get(slave_type, VIO_SHIFT_SEL, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_shift_sel_reg, reg);
+
+	reg = mtk_devapc_pd_get(slave_type, VIO_SHIFT_CON, 0);
+	if (reg)
+		writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_shift_con_reg, reg);
+
+	for (i = 0; i < size; i++) {
+		reg = mtk_devapc_pd_get(slave_type, VIO_MASK, i);
+		if (reg)
+			writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_mask_reg[i], reg);
+
+		reg = mtk_devapc_pd_get(slave_type, VIO_STA, i);
+		if (reg)
+			writel(mtk_devapc_ctx->pd_reg[slave_type].pd_vio_sta_reg[i], reg);
+	}
 }
 
 int devapc_suspend_noirq(struct device *dev)
@@ -1626,6 +1845,7 @@ int devapc_suspend_noirq(struct device *dev)
 	devapc_hre_backup(DEVAPC_TYPE_VLP);
 	return 0;
 }
+EXPORT_SYMBOL(devapc_suspend_noirq);
 
 int devapc_resume_noirq(struct device *dev)
 {
@@ -1635,16 +1855,17 @@ int devapc_resume_noirq(struct device *dev)
 	devapc_hre_restore(DEVAPC_TYPE_VLP);
 	return 0;
 }
+EXPORT_SYMBOL(devapc_resume_noirq);
 
 int mtk_devapc_probe(struct platform_device *pdev,
 		struct mtk_devapc_soc *soc)
 {
 	struct device_node *node = pdev->dev.of_node;
-	struct arm_smccc_res res;
 	uint32_t slave_type_num;
 	uint32_t irq_type_num = IRQ_TYPE_NUM_DEFAULT;
 	uint32_t dt_index;
 	int slave_type;
+	int devapc_type;
 	int irq_type;
 	int ret;
 
@@ -1657,18 +1878,6 @@ int mtk_devapc_probe(struct platform_device *pdev,
 		pr_info(PFX "register android_rvh_arm64_serror_panic failed!\n");
 #endif
 
-#ifdef CONFIG_MTK_SABORT_HOOK
-	ret = register_trace_android_rvh_do_sea(
-			devapc_do_sea_hook, NULL);
-	if (ret)
-		pr_info(PFX "register android_rvh_do_sea failed!\n");
-#endif
-
-	arm_smccc_smc(MTK_SIP_KERNEL_DAPC_MMUP_GET,
-			0, 0, 0, 0, 0, 0, 0, &res);
-	mtk_devapc_ctx->mmup_enabled = res.a0;
-	pr_info(PFX "mmup enabled: %lu\n", mtk_devapc_ctx->mmup_enabled);
-
 	if (IS_ERR(node)) {
 		pr_err(PFX "cannot find device node\n");
 		return -ENODEV;
@@ -1679,10 +1888,13 @@ int mtk_devapc_probe(struct platform_device *pdev,
 	if (mtk_devapc_ctx->soc->irq_type_num)
 		irq_type_num = mtk_devapc_ctx->soc->irq_type_num;
 
+	for (devapc_type = 0; devapc_type < DEVAPC_TYPE_MAX; devapc_type++) {
+		query_devapc_subsys_status(devapc_type);
+		pr_info(PFX "subsys_enabled[%d]:%lu\n", devapc_type,
+			mtk_devapc_ctx->subsys_enabled[devapc_type]);
+	}
+
 	for (slave_type = 0; slave_type < slave_type_num; slave_type++) {
-		if (slave_type == DEVAPC_TYPE_MMUP &&
-			!mtk_devapc_ctx->mmup_enabled)
-			continue;
 		mtk_devapc_ctx->devapc_pd_base[slave_type] = of_iomap(node,
 				slave_type);
 		if (unlikely(mtk_devapc_ctx->devapc_pd_base[slave_type]
@@ -1712,40 +1924,6 @@ int mtk_devapc_probe(struct platform_device *pdev,
 		return -EINVAL;
 	}
 
-	for (irq_type = 0; irq_type < irq_type_num; irq_type++) {
-		mtk_devapc_ctx->devapc_irq[irq_type] = irq_of_parse_and_map(node,
-			irq_type);
-		if (!mtk_devapc_ctx->devapc_irq[irq_type]) {
-			pr_err(PFX "parse and map the interrupt[%d] failed\n",
-				irq_type);
-			return -EINVAL;
-		}
-	}
-
-	for (slave_type = 0; slave_type < slave_type_num; slave_type++) {
-		if (slave_type == DEVAPC_TYPE_MMUP &&
-			!mtk_devapc_ctx->mmup_enabled)
-			continue;
-		pr_debug(PFX "%s:0x%x %s:%pa\n",
-				"slave_type", slave_type,
-				"devapc_pd_base",
-				mtk_devapc_ctx->devapc_pd_base[slave_type]);
-	}
-
-	for (irq_type = 0; irq_type < irq_type_num; irq_type++)
-		pr_info(PFX " IRQ[%d]:%d\n", irq_type,
-			mtk_devapc_ctx->devapc_irq[irq_type]);
-
-	/* CCF (Common Clock Framework) */
-	mtk_devapc_ctx->devapc_infra_clk = devm_clk_get(&pdev->dev,
-			"devapc-infra-clock");
-
-	if (IS_ERR(mtk_devapc_ctx->devapc_infra_clk))
-		pr_info(PFX "(Infra) Cannot get devapc clock from CCF (%d)\n",
-				PTR_ERR(mtk_devapc_ctx->devapc_infra_clk));
-
-	proc_create("devapc_dbg", 0664, NULL, &devapc_dbg_fops);
-
 #ifdef CONFIG_DEVAPC_SWP_SUPPORT
 	devapc_swp_ctx->devapc_swp_base = of_iomap(node, dt_index + 1);
 	ret = driver_create_file(pdev->dev.driver,
@@ -1758,11 +1936,16 @@ int mtk_devapc_probe(struct platform_device *pdev,
 	if (unlikely(mtk_devapc_ctx->sramrom_base == NULL))
 		pr_info(PFX "parse sramrom_base failed\n");
 
-	if (!IS_ERR(mtk_devapc_ctx->devapc_infra_clk)) {
-		if (clk_prepare_enable(mtk_devapc_ctx->devapc_infra_clk)) {
-			pr_err(PFX " Cannot enable devapc clock\n");
+	for (irq_type = 0; irq_type < irq_type_num; irq_type++) {
+		mtk_devapc_ctx->devapc_irq[irq_type] = irq_of_parse_and_map(node,
+			irq_type);
+		if (!mtk_devapc_ctx->devapc_irq[irq_type]) {
+			pr_err(PFX "parse and map the interrupt[%d] failed\n",
+				irq_type);
 			return -EINVAL;
 		}
+		pr_info(PFX "IRQ[%d]:%d\n", irq_type,
+			mtk_devapc_ctx->devapc_irq[irq_type]);
 	}
 
 	for (irq_type = 0; irq_type < irq_type_num; irq_type++) {
@@ -1770,10 +1953,24 @@ int mtk_devapc_probe(struct platform_device *pdev,
 			mtk_devapc_ctx->devapc_irq[irq_type],
 			(irq_handler_t)devapc_violation_irq,
 			IRQF_TRIGGER_NONE, "devapc", NULL);
-		if (ret) {
-			pr_err(PFX "request devapc irq[%d] failed, ret:%d\n",
+		if (ret)
+			pr_info(PFX "request devapc irq[%d] failed, ret:%d\n",
 				irq_type, ret);
-			return ret;
+	}
+
+	/* CCF (Common Clock Framework) */
+	mtk_devapc_ctx->devapc_infra_clk = devm_clk_get(&pdev->dev,
+			"devapc-infra-clock");
+	if (IS_ERR(mtk_devapc_ctx->devapc_infra_clk))
+		pr_info(PFX "(Infra) Cannot get devapc clock from CCF (%ld)\n",
+				PTR_ERR(mtk_devapc_ctx->devapc_infra_clk));
+
+	proc_create("devapc_dbg", 0664, NULL, &devapc_dbg_fops);
+
+	if (!IS_ERR(mtk_devapc_ctx->devapc_infra_clk)) {
+		if (clk_prepare_enable(mtk_devapc_ctx->devapc_infra_clk)) {
+			pr_err(PFX " Cannot enable devapc clock\n");
+			return -EINVAL;
 		}
 	}
 
@@ -1783,10 +1980,12 @@ int mtk_devapc_probe(struct platform_device *pdev,
 		return ret;
 	}
 
+	devapc_dump_info(true);
 	start_devapc();
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(mtk_devapc_probe);
 
 int mtk_devapc_remove(struct platform_device *dev)
 {
@@ -1796,7 +1995,8 @@ int mtk_devapc_remove(struct platform_device *dev)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(mtk_devapc_remove);
 
 MODULE_DESCRIPTION("Mediatek Device APC Driver");
-MODULE_AUTHOR("Neal Liu <neal.liu@mediatek.com>");
+MODULE_AUTHOR("Jackson Chang <jackson-kt.chang@mediatek.com>");
 MODULE_LICENSE("GPL");

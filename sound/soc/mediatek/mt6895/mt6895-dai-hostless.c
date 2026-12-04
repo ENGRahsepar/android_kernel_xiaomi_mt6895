@@ -173,7 +173,7 @@ static int mtk_dai_hostless_startup(struct snd_pcm_substream *substream,
 	ret = snd_pcm_hw_constraint_integer(runtime,
 					    SNDRV_PCM_HW_PARAM_PERIODS);
 	if (ret < 0)
-		dev_err(afe->dev, "snd_pcm_hw_constraint_integer failed\n");
+		dev_info(afe->dev, "snd_pcm_hw_constraint_integer failed\n");
 	return ret;
 }
 
@@ -372,6 +372,13 @@ static struct snd_soc_dai_driver mtk_dai_hostless_driver[] = {
 			.rates = MTK_HOSTLESS_RATES,
 			.formats = MTK_HOSTLESS_FORMATS,
 		},
+		.playback = {
+			.stream_name = "Hostless_UL2 DL",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = MTK_HOSTLESS_RATES,
+			.formats = MTK_HOSTLESS_FORMATS,
+		},
 		.ops = &mtk_dai_hostless_ops,
 	},
 	{
@@ -447,7 +454,7 @@ int mt6895_dai_hostless_register(struct mtk_base_afe *afe)
 {
 	struct mtk_base_afe_dai *dai;
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info(afe->dev, "%s() successfully start\n", __func__);
 
 	dai = devm_kzalloc(afe->dev, sizeof(*dai), GFP_KERNEL);
 	if (!dai)

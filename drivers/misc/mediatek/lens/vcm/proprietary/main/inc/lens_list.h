@@ -25,6 +25,20 @@ extern int AK7371AF_PowerDown(struct i2c_client *pstAF_I2Cclient,
 				int *pAF_Opened);
 extern int AK7371AF_GetFileName(unsigned char *pFileName);
 
+#define AK7316AF_SetI2Cclient AK7316AF_SetI2Cclient_Main
+#define AK7316AF_Ioctl AK7316AF_Ioctl_Main
+#define AK7316AF_Release AK7316AF_Release_Main
+#define AK7316AF_PowerDown AK7316AF_PowerDown_Main
+#define AK7316AF_GetFileName AK7316AF_GetFileName_Main
+extern int AK7316AF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
+				 spinlock_t *pAF_SpinLock, int *pAF_Opened);
+extern long AK7316AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
+			   unsigned long a_u4Param);
+extern int AK7316AF_Release(struct inode *a_pstInode, struct file *a_pstFile);
+extern int AK7316AF_PowerDown(struct i2c_client *pstAF_I2Cclient,
+				int *pAF_Opened);
+extern int AK7316AF_GetFileName(unsigned char *pFileName);
+
 #define BU6424AF_SetI2Cclient BU6424AF_SetI2Cclient_Main
 #define BU6424AF_Ioctl BU6424AF_Ioctl_Main
 #define BU6424AF_Release BU6424AF_Release_Main
@@ -119,6 +133,32 @@ extern long DW9718TAF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
 			   unsigned long a_u4Param);
 extern int DW9718TAF_Release(struct inode *a_pstInode, struct file *a_pstFile);
 extern int DW9718TAF_GetFileName(unsigned char *pFileName);
+
+
+#define GT9772AF_SetI2Cclient GT9772AF_SetI2Cclient_Main
+#define GT9772AF_Ioctl GT9772AF_Ioctl_Main
+#define GT9772AF_Release GT9772AF_Release_Main
+#define GT9772AF_GetFileName GT9772AF_GetFileName_Main
+extern int GT9772AF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
+				 spinlock_t *pAF_SpinLock, int *pAF_Opened);
+extern long GT9772AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
+			   unsigned long a_u4Param);
+extern int GT9772AF_Release(struct inode *a_pstInode, struct file *a_pstFile);
+extern int GT9772AF_GetFileName(unsigned char *pFileName);
+
+
+#define GT9768AF_SetI2Cclient GT9768AF_SetI2Cclient_Main
+#define GT9768AF_Ioctl GT9768AF_Ioctl_Main
+#define GT9768AF_Release GT9768AF_Release_Main
+#define GT9768AF_GetFileName GT9768AF_GetFileName_Main
+extern int GT9768AF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
+				 spinlock_t *pAF_SpinLock, int *pAF_Opened);
+extern long GT9768AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
+			   unsigned long a_u4Param);
+extern int GT9768AF_Release(struct inode *a_pstInode, struct file *a_pstFile);
+extern int GT9768AF_GetFileName(unsigned char *pFileName);
+
+
 
 #define DW9763AF_SetI2Cclient DW9763AF_SetI2Cclient_Main
 #define DW9763AF_Ioctl DW9763AF_Ioctl_Main
@@ -229,51 +269,6 @@ extern int GT9764AF_Release(struct inode *a_pstInode, struct file *a_pstFile);
 extern int GT9764AF_PowerDown(struct i2c_client *pstAF_I2Cclient,
 				int *pAF_Opened);
 extern int GT9764AF_GetFileName(unsigned char *pFileName);
-
-#define LC898122AF_SetI2Cclient LC898122AF_SetI2Cclient_Main
-#define LC898122AF_Ioctl LC898122AF_Ioctl_Main
-#define LC898122AF_Release LC898122AF_Release_Main
-#define LC898122AF_GetFileName LC898122AF_GetFileName_Main
-extern int LC898122AF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
-				   spinlock_t *pAF_SpinLock, int *pAF_Opened);
-extern long LC898122AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
-			     unsigned long a_u4Param);
-extern int LC898122AF_Release(struct inode *a_pstInode, struct file *a_pstFile);
-extern int LC898122AF_GetFileName(unsigned char *pFileName);
-
-#define LC898212AF_SetI2Cclient LC898212AF_SetI2Cclient_Main
-#define LC898212AF_Ioctl LC898212AF_Ioctl_Main
-#define LC898212AF_Release LC898212AF_Release_Main
-#define LC898212AF_GetFileName LC898212AF_GetFileName_Main
-extern int LC898212AF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
-				   spinlock_t *pAF_SpinLock, int *pAF_Opened);
-extern long LC898212AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
-			     unsigned long a_u4Param);
-extern int LC898212AF_Release(struct inode *a_pstInode, struct file *a_pstFile);
-extern int LC898212AF_GetFileName(unsigned char *pFileName);
-
-#define LC898212XDAF_SetI2Cclient LC898212XDAF_SetI2Cclient_Main
-#define LC898212XDAF_Ioctl LC898212XDAF_Ioctl_Main
-#define LC898212XDAF_Release LC898212XDAF_Release_Main
-#define LC898212XDAF_GetFileName LC898212XDAF_GetFileName_Main
-extern int LC898212XDAF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
-				     spinlock_t *pAF_SpinLock, int *pAF_Opened);
-extern long LC898212XDAF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
-			       unsigned long a_u4Param);
-extern int LC898212XDAF_Release(struct inode *a_pstInode,
-				struct file *a_pstFile);
-extern int LC898212XDAF_GetFileName(unsigned char *pFileName);
-
-#define LC898214AF_SetI2Cclient LC898214AF_SetI2Cclient_Main
-#define LC898214AF_Ioctl LC898214AF_Ioctl_Main
-#define LC898214AF_Release LC898214AF_Release_Main
-#define LC898214AF_GetFileName LC898214AF_GetFileName_Main
-extern int LC898214AF_SetI2Cclient(struct i2c_client *pstAF_I2Cclient,
-				   spinlock_t *pAF_SpinLock, int *pAF_Opened);
-extern long LC898214AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
-			     unsigned long a_u4Param);
-extern int LC898214AF_Release(struct inode *a_pstInode, struct file *a_pstFile);
-extern int LC898214AF_GetFileName(unsigned char *pFileName);
 
 #define LC898217AF_SetI2Cclient LC898217AF_SetI2Cclient_Main
 #define LC898217AF_Ioctl LC898217AF_Ioctl_Main

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+// SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2021 MediaTek Inc.
  * Author: Chris-YC Chen <chris-yc.chen@mediatek.com>
@@ -51,6 +51,8 @@
 #define RSZ_DEMO_IN_VMASK		0x074
 #define RSZ_DEMO_OUT_HMASK		0x078
 #define RSZ_DEMO_OUT_VMASK		0x07c
+#define RSZ_CONTROL_3			0x084
+#define RSZ_CG_CFG			0x098
 #define RSZ_SHADOW_CTRL			0x0f0
 #define RSZ_ATPG			0x0fc
 #define RSZ_PAT1_GEN_SET		0x100
@@ -83,59 +85,136 @@
 
 #define RSZ_WAIT_TIMEOUT_MS 5000
 
-int mml_rsz_fw_comb = 1;
-module_param(mml_rsz_fw_comb, int, 0644);
+int mml_rsz_fw = 1;
+module_param(mml_rsz_fw, int, 0644);
+
+int mml_force_rsz;
+module_param(mml_force_rsz, int, 0644);
+
+enum rsz_dbg_ver {
+	RSZ_DBG_MT6985 = 0,
+	RSZ_DBG_MT6989,
+};
+
+enum rsz_tput_ver {
+	RSZ_TPUT_MT6993 = 1,
+};
 
 struct rsz_data {
 	u32 tile_width;
-	bool add_ddp;
-	bool aal_crop;
+	u8 rsz_dbg;
+	u8 rsz_tput;
+	u8 px_per_tick;
+	bool aal_crop_disable;	/* WA: crop aal loss from rsz */
+	bool wrot_pending;	/* WA: enable wrot yuv422/420 pending zero */
+	bool alpha_rsz_crop;	/* WA: align rdma crop size when alpha resize */
 };
 
 static const struct rsz_data mt6893_rsz_data = {
 	.tile_width = 544,
-	.aal_crop = true,
 };
 
 static const struct rsz_data mt6983_rsz_data = {
 	.tile_width = 1636,
-	.add_ddp = true,
-	.aal_crop = true,
 };
 
 static const struct rsz_data mt6879_rsz_data = {
 	.tile_width = 1360,
-	.aal_crop = true,
 };
 
 static const struct rsz_data mt6895_rsz0_data = {
 	.tile_width = 1300,
-	.add_ddp = true,
-	.aal_crop = true,
 };
 
 static const struct rsz_data mt6895_rsz1_data = {
 	.tile_width = 836,
-	.add_ddp = true,
-	.aal_crop = true,
 };
 
 static const struct rsz_data mt6895_rsz_data = {
 	.tile_width = 520,
-	.add_ddp = true,
-	.aal_crop = true,
 };
 
 static const struct rsz_data mt6985_rsz_data = {
 	.tile_width = 1674,
-	.add_ddp = true,
-	.aal_crop = false,
+	.aal_crop_disable = true,
 };
 
 static const struct rsz_data mt6985_rsz2_data = {
 	.tile_width = 544,
-	.add_ddp = true,
-	.aal_crop = false,
+	.aal_crop_disable = true,
+};
+
+static const struct rsz_data mt6897_rsz_data = {
+	.tile_width = 1674,
+};
+
+static const struct rsz_data mt6897_rsz2_data = {
+	.tile_width = 544,
+};
+
+static const struct rsz_data mt6989_rsz_data = {
+	.tile_width = 3348,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.px_per_tick = 2,
+	.wrot_pending = true,
+	.alpha_rsz_crop = true,
+};
+
+static const struct rsz_data mt6989_rsz2_data = {
+	.tile_width = 544,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.px_per_tick = 2,
+	.wrot_pending = true,
+	.alpha_rsz_crop = true,
+};
+
+static const struct rsz_data mt6878_rsz_data = {
+	.tile_width = 544,
+};
+
+
+static const struct rsz_data mt6991_mmlt_rsz_data = {
+	.tile_width = 576,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.px_per_tick = 2,
+	.wrot_pending = true,
+	.alpha_rsz_crop = true,
+};
+
+static const struct rsz_data mt6991_mmlf_rsz_data = {
+	.tile_width = 3872,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.px_per_tick = 4,
+	.wrot_pending = true,
+	.alpha_rsz_crop = true,
+};
+
+static const struct rsz_data mt6991_mmlf_rsz2_data = {
+	.tile_width = 544,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.px_per_tick = 4,
+	.wrot_pending = true,
+	.alpha_rsz_crop = true,
+};
+
+static const struct rsz_data mt6993_mmlt_rsz2_data = {
+	.tile_width = 1080,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.px_per_tick = 2,
+};
+
+static const struct rsz_data mt6993_mmlf_rsz2_data = {
+	.tile_width = 3872,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.rsz_tput = RSZ_TPUT_MT6993,
+	.px_per_tick = 4,
+};
+
+static const struct rsz_data mt6993_mmlf_rsz3_data = {
+	.tile_width = 544,
+	.rsz_dbg = RSZ_DBG_MT6989,
+	.rsz_tput = RSZ_TPUT_MT6993,
+	.px_per_tick = 4,
 };
 
 struct mml_comp_rsz {
@@ -147,6 +226,10 @@ struct mml_comp_rsz {
 
 /* meta data for each different frame config */
 struct rsz_frame_data {
+	u32 line_bubble;
+	struct mml_frame_size in_size;
+	struct mml_frame_size max_size;
+
 	bool relay_mode:1;
 	bool use121filter:1;
 	struct rsz_fw_out fw_out;
@@ -162,36 +245,44 @@ static inline struct mml_comp_rsz *comp_to_rsz(struct mml_comp *comp)
 	return container_of(comp, struct mml_comp_rsz, comp);
 }
 
-static bool rsz_can_relay(struct mml_frame_config *cfg,
-			  const struct mml_frame_data *src,
+static bool rsz_can_relay(const struct mml_frame_config *cfg,
+			  const struct mml_comp_rsz *rsz,
 			  const struct mml_frame_dest *dest,
-			  u32 out_idx)
+			  const struct mml_crop *crop,
+			  const struct mml_frame_size *frame_out)
 {
+	const u32 in_w = cfg->frame_tile_sz.width;
+	const u32 in_h = cfg->frame_tile_sz.height;
+
+	mml_msg("%s force:%d aal_crop_dis:%d dest_cnt:%d s:%dx%d c:%dx%d d:%dx%d",
+		__func__, mml_force_rsz, rsz->data->aal_crop_disable && dest->pq_config.en_dre,
+		cfg->info.dest_cnt, in_w, in_h, crop->r.width, crop->r.height,
+		frame_out->width, frame_out->height);
+	if (mml_force_rsz)
+		return false;
+	if (rsz->data->aal_crop_disable && dest->pq_config.en_dre)
+		return false;
 	if (cfg->info.dest_cnt > 1)
 		return false;
 
-	if (dest->crop.r.width == src->width &&
-	    src->width == cfg->frame_out[out_idx].width &&
-	    dest->crop.r.height == src->height &&
-	    src->height == cfg->frame_out[out_idx].height &&
-	    dest->crop.x_sub_px == 0 && dest->crop.y_sub_px == 0 &&
-	    dest->crop.w_sub_px == 0 && dest->crop.h_sub_px == 0 &&
-	    dest->data.width == dest->compose.width &&
-	    dest->data.height == dest->compose.height)
-		return true;
-
+	if (crop->r.width == in_w && in_w == frame_out->width &&
+	    crop->r.height == in_h && in_h == frame_out->height &&
+	    crop->x_sub_px == 0 && crop->y_sub_px == 0 &&
+	    crop->w_sub_px == 0 && crop->h_sub_px == 0)
+		return (rsz->data->wrot_pending) ||
+			(dest->data.width == dest->compose.width &&
+			dest->data.height == dest->compose.height);
 	return false;
 }
 
 static s32 rsz_prepare(struct mml_comp *comp, struct mml_task *task,
 		       struct mml_comp_config *ccfg)
 {
-	struct mml_frame_config *cfg = task->config;
+	const struct mml_frame_config *cfg = task->config;
 	const struct mml_frame_data *src = &cfg->info.src;
-	const struct mml_frame_dest *dest =
-		&cfg->info.dest[ccfg->node->out_idx];
-	const struct mml_frame_size *frame_out =
-		&cfg->frame_out[ccfg->node->out_idx];
+	const struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
+	const struct mml_frame_size *frame_out = &cfg->frame_out[ccfg->node->out_idx];
+	const struct mml_crop *crop = &cfg->frame_in_crop[ccfg->node->out_idx];
 	struct rsz_frame_data *rsz_frm;
 	struct mml_comp_rsz *rsz = comp_to_rsz(comp);
 	s32 ret = 0;
@@ -201,33 +292,27 @@ static s32 rsz_prepare(struct mml_comp *comp, struct mml_task *task,
 
 	rsz_frm = kzalloc(sizeof(*rsz_frm), GFP_KERNEL);
 	ccfg->data = rsz_frm;
-	if (!rsz_frm) {
-		mml_trace_ex_end();
-		return -ENOMEM;
-	}
-	if (!rsz->data->aal_crop && dest->pq_config.en_dre)
-		rsz_frm->relay_mode = false;
-	else
-		rsz_frm->relay_mode = rsz_can_relay(cfg, src, dest, ccfg->node->out_idx);
+	rsz_frm->relay_mode = rsz_can_relay(cfg, rsz, dest, crop, frame_out);
 	/* C42 conversion: drop if source is YUV422 or YUV420 */
 	rsz_frm->use121filter = !MML_FMT_H_SUBSAMPLE(src->format);
 
 	if (!rsz_frm->relay_mode) {
-		if (mml_rsz_fw_comb) {
-			fw_in.in_width = dest->crop.r.width;
-			fw_in.in_height = dest->crop.r.height;
+		if (mml_rsz_fw) {
+			fw_in.in_width = cfg->frame_tile_sz.width;
+			fw_in.in_height = cfg->frame_tile_sz.height;
 			fw_in.out_width = frame_out->width;
 			fw_in.out_height = frame_out->height;
-			fw_in.crop = dest->crop;
-
-			if (MML_FMT_10BIT(src->format) ||
-			    MML_FMT_10BIT(dest->data.format))
-				fw_in.power_saving = false;
-			else
-				fw_in.power_saving = true;
-
+			fw_in.crop = *crop;
+			fw_in.power_saving = false;
 			fw_in.use121filter = rsz_frm->use121filter;
 
+			mml_msg("rsz fw in %u %u crop %u.%u %u.%u %u.%u %u.%u out %u %u",
+				fw_in.in_width, fw_in.in_height,
+				crop->r.left, crop->x_sub_px,
+				crop->r.top, crop->y_sub_px,
+				crop->r.width, crop->w_sub_px,
+				crop->r.height, crop->h_sub_px,
+				fw_in.out_width, fw_in.out_height);
 			rsz_fw(&fw_in, &rsz_frm->fw_out, dest->pq_config.en_ur);
 		} else {
 			mml_pq_msg("%s pipe_id[%d] engine_id[%d]", __func__,
@@ -235,6 +320,9 @@ static s32 rsz_prepare(struct mml_comp *comp, struct mml_task *task,
 			ret = mml_pq_set_tile_init(task);
 		}
 	}
+
+	if (ret >= 0)
+		ret = (s32)sizeof(*rsz_frm);
 
 	mml_trace_ex_end();
 	return ret;
@@ -245,8 +333,8 @@ static struct mml_pq_tile_init_result *get_tile_init_result(struct mml_task *tas
 	return task->pq_task->tile_init.result;
 }
 
-static s32 prepare_tile_data(struct rsz_tile_data *data, struct mml_task *task,
-			     struct mml_comp_config *ccfg)
+static void prepare_tile_data(struct rsz_tile_data *data, struct mml_task *task,
+			      struct mml_comp_config *ccfg)
 {
 	struct mml_pq_tile_init_result *result;
 	struct mml_pq_rsz_tile_init_param *init_param;
@@ -256,9 +344,10 @@ static s32 prepare_tile_data(struct rsz_tile_data *data, struct mml_task *task,
 	if (!ret) {
 		result = get_tile_init_result(task);
 		if (result && ccfg->node->out_idx < result->rsz_param_cnt) {
-			mml_msg("%s read rsz param index: %d job_id[%d]",
+			mml_log("%s read rsz param index: %d job_id[%d]",
 				__func__, ccfg->node->out_idx, task->job.jobid);
 			init_param = &(result->rsz_param[ccfg->node->out_idx]);
+
 			data->coeff_step_x = init_param->coeff_step_x;
 			data->coeff_step_y = init_param->coeff_step_y;
 			data->precision_x = init_param->precision_x;
@@ -284,7 +373,25 @@ static s32 prepare_tile_data(struct rsz_tile_data *data, struct mml_task *task,
 		mml_err("get rsz param timeout: %d in %dms, job_id[%d]",
 			ret, RSZ_WAIT_TIMEOUT_MS, task->job.jobid);
 	}
-	return 0;
+}
+
+static void prepare_tile_data_fw(struct rsz_tile_data *data,
+				 const struct rsz_fw_out *fw_out)
+{
+	data->coeff_step_x = fw_out->hori_step;
+	data->coeff_step_y = fw_out->vert_step;
+	data->precision_x = fw_out->precision_x;
+	data->precision_y = fw_out->precision_y;
+	data->crop.r.left = fw_out->hori_int_ofst;
+	data->crop.x_sub_px = fw_out->hori_sub_ofst;
+	data->crop.r.top = fw_out->vert_int_ofst;
+	data->crop.y_sub_px = fw_out->vert_sub_ofst;
+	data->hor_scale = fw_out->hori_scale;
+	data->hor_algo = fw_out->hori_algo;
+	data->ver_scale = fw_out->vert_scale;
+	data->ver_algo = fw_out->vert_algo;
+	data->ver_first = fw_out->vert_first;
+	data->ver_cubic_trunc = fw_out->vert_cubic_trunc;
 }
 
 static s32 rsz_tile_prepare(struct mml_comp *comp, struct mml_task *task,
@@ -292,34 +399,22 @@ static s32 rsz_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 			    struct tile_func_block *func,
 			    union mml_tile_data *data)
 {
-	struct rsz_frame_data *rsz_frm = rsz_frm_data(ccfg);
-	struct mml_frame_config *cfg = task->config;
-	const struct mml_frame_data *src = &cfg->info.src;
+	const struct rsz_frame_data *rsz_frm = rsz_frm_data(ccfg);
+	const struct mml_frame_config *cfg = task->config;
 	const struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
-	struct mml_comp_rsz *rsz = comp_to_rsz(comp);
-	u32 in_crop_w, in_crop_h;
+	const struct mml_frame_size *frame_in = &cfg->frame_in;
+	const struct mml_frame_size *frame_out = &cfg->frame_out[ccfg->node->out_idx];
+	const struct mml_crop *crop = &cfg->frame_in_crop[ccfg->node->out_idx];
+	const struct mml_comp_rsz *rsz = comp_to_rsz(comp);
+	const u8 rotate = cfg->out_rotate[ccfg->node->out_idx];
 
 	mml_trace_ex_begin("%s", __func__);
 
-	data->rsz.crop = dest->crop;
+	data->rsz.crop = *crop;
 	if (!rsz_frm->relay_mode) {
 		data->rsz.use_121filter = rsz_frm->use121filter;
-		if (mml_rsz_fw_comb) {
-			data->rsz.coeff_step_x = rsz_frm->fw_out.hori_step;
-			data->rsz.coeff_step_y = rsz_frm->fw_out.vert_step;
-			data->rsz.precision_x = rsz_frm->fw_out.precision_x;
-			data->rsz.precision_y = rsz_frm->fw_out.precision_y;
-			data->rsz.crop.r.left = rsz_frm->fw_out.hori_int_ofst;
-			data->rsz.crop.x_sub_px = rsz_frm->fw_out.hori_sub_ofst;
-			data->rsz.crop.r.top = rsz_frm->fw_out.vert_int_ofst;
-			data->rsz.crop.y_sub_px = rsz_frm->fw_out.vert_sub_ofst;
-			data->rsz.hor_scale = rsz_frm->fw_out.hori_scale;
-			data->rsz.hor_algo = rsz_frm->fw_out.hori_algo;
-			data->rsz.ver_scale = rsz_frm->fw_out.vert_scale;
-			data->rsz.ver_algo = rsz_frm->fw_out.vert_algo;
-			data->rsz.ver_first = rsz_frm->fw_out.vert_first;
-			data->rsz.ver_cubic_trunc =
-				rsz_frm->fw_out.vert_cubic_trunc;
+		if (mml_rsz_fw) {
+			prepare_tile_data_fw(&data->rsz, &rsz_frm->fw_out);
 		} else {
 			mml_pq_msg("%s pipe_id[%d] engine_id[%d]", __func__,
 				ccfg->pipe, comp->id);
@@ -327,6 +422,7 @@ static s32 rsz_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 		}
 	}
 	data->rsz.max_width = rsz->data->tile_width;
+	data->rsz.crop_aal_tile_loss = rsz->data->aal_crop_disable && dest->pq_config.en_dre;
 	/* RSZ support crop capability */
 	func->type = TILE_TYPE_CROP_EN;
 	func->init_func = tile_prz_init;
@@ -336,34 +432,39 @@ static s32 rsz_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 
 	func->enable_flag = !rsz_frm->relay_mode;
 
-	in_crop_w = dest->crop.r.width;
-	in_crop_h = dest->crop.r.height;
-	if (in_crop_w + dest->crop.r.left > src->width)
-		in_crop_w = src->width - dest->crop.r.left;
-	if (in_crop_h + dest->crop.r.top > src->height)
-		in_crop_h = src->height - dest->crop.r.top;
 	if ((cfg->info.dest_cnt == 1 ||
-	     !memcmp(&cfg->info.dest[0].crop,
-		     &cfg->info.dest[1].crop,
-		     sizeof(struct mml_crop))) &&
-	    (dest->crop.r.width != src->width ||
-	    dest->crop.r.height != src->height)) {
-		func->full_size_x_in = in_crop_w;
-		func->full_size_y_in = in_crop_h;
-		data->rsz.crop.r.left -= dest->crop.r.left;
-		data->rsz.crop.r.top -= dest->crop.r.top;
+	    !memcmp(&cfg->info.dest[0].crop, &cfg->info.dest[1].crop,
+		    sizeof(struct mml_crop))) &&
+	    (crop->r.width != frame_in->width || crop->r.height != frame_in->height)) {
+		func->full_size_x_in = cfg->frame_tile_sz.width;
+		func->full_size_y_in = cfg->frame_tile_sz.height;
+		data->rsz.crop.r.left -= crop->r.left;
+		if (rsz->data->alpha_rsz_crop && cfg->info.alpha &&
+		    cfg->info.mode != MML_MODE_DIRECT_LINK)
+			data->rsz.crop.r.left += crop->r.left & 1;
+		data->rsz.crop.r.top -= crop->r.top;
 	} else {
-		func->full_size_x_in = src->width;
-		func->full_size_y_in = src->height;
+		func->full_size_x_in = frame_in->width;
+		func->full_size_y_in = frame_in->height;
 	}
-	if (dest->rotate == MML_ROT_90 ||
-	    dest->rotate == MML_ROT_270) {
+	if (rsz->data->wrot_pending) {
+		func->full_size_x_out = frame_out->width;
+		func->full_size_y_out = frame_out->height;
+	} else if (rotate == MML_ROT_90 || rotate == MML_ROT_270) {
 		func->full_size_x_out = dest->data.height;
 		func->full_size_y_out = dest->data.width;
 	} else {
 		func->full_size_x_out = dest->data.width;
 		func->full_size_y_out = dest->data.height;
 	}
+
+	mml_msg("%s rsz full in %u %u crop %u.%u %u.%u %u.%u %u.%u",
+		__func__,
+		func->full_size_x_in, func->full_size_y_in,
+		data->rsz.crop.r.left, data->rsz.crop.x_sub_px,
+		data->rsz.crop.r.top, data->rsz.crop.y_sub_px,
+		data->rsz.crop.r.width, data->rsz.crop.w_sub_px,
+		data->rsz.crop.r.height, data->rsz.crop.h_sub_px);
 
 	mml_trace_ex_end();
 	return 0;
@@ -373,11 +474,12 @@ static const struct mml_comp_tile_ops rsz_tile_ops = {
 	.prepare = rsz_tile_prepare,
 };
 
-static void rsz_init(struct cmdq_pkt *pkt, const phys_addr_t base_pa)
+static void rsz_init(struct cmdq_pkt *pkt, const phys_addr_t base_pa, bool shadow)
 {
 	cmdq_pkt_write(pkt, NULL, base_pa + RSZ_ENABLE, 0x1, U32_MAX);
 	/* Enable shadow */
-	cmdq_pkt_write(pkt, NULL, base_pa + RSZ_SHADOW_CTRL, 0x2, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, base_pa + RSZ_SHADOW_CTRL,
+		(shadow ? 0 : 1) | 0x2, U32_MAX);
 }
 
 static void rsz_relay(struct cmdq_pkt *pkt, const phys_addr_t base_pa)
@@ -389,7 +491,7 @@ static void rsz_relay(struct cmdq_pkt *pkt, const phys_addr_t base_pa)
 static s32 rsz_config_init(struct mml_comp *comp, struct mml_task *task,
 			   struct mml_comp_config *ccfg)
 {
-	rsz_init(task->pkts[ccfg->pipe], comp->base_pa);
+	rsz_init(task->pkts[ccfg->pipe], comp->base_pa, task->config->shadow);
 	return 0;
 }
 
@@ -400,16 +502,21 @@ static s32 rsz_config_frame(struct mml_comp *comp, struct mml_task *task,
 	const phys_addr_t base_pa = comp->base_pa;
 	struct rsz_frame_data *rsz_frm = rsz_frm_data(ccfg);
 	struct mml_pq_tile_init_result *result;
+	u32 con3 = task->config->info.alpha ? 1 << 10 | rsz_frm->fw_out.con3 : 0;
 
-	mml_msg("%s is called", __func__);
+	mml_msg("%s relay:%s", __func__, rsz_frm->relay_mode ? "true" : "false");
 	cmdq_pkt_write(pkt, NULL, base_pa + RSZ_ETC_CONTROL, 0x0, U32_MAX);
+
+	cmdq_pkt_write(pkt, NULL, base_pa + RSZ_CONTROL_3, con3, U32_MAX);
 
 	if (rsz_frm->relay_mode) {
 		rsz_relay(pkt, base_pa);
+		cmdq_pkt_write(pkt, NULL, base_pa + RSZ_CG_CFG, 0x17, U32_MAX);
 		return 0;
-	}
+	} else
+		cmdq_pkt_write(pkt, NULL, base_pa + RSZ_CG_CFG, 0x1f, U32_MAX);
 
-	if (mml_rsz_fw_comb) {
+	if (mml_rsz_fw) {
 		cmdq_pkt_write(pkt, NULL, base_pa + RSZ_ETC_CONTROL,
 			       rsz_frm->fw_out.etc_ctrl, U32_MAX);
 		cmdq_pkt_write(pkt, NULL, base_pa + RSZ_ETC_SWITCH_MAX_MIN_1,
@@ -478,12 +585,13 @@ static s32 rsz_config_frame(struct mml_comp *comp, struct mml_task *task,
 static s32 rsz_config_tile(struct mml_comp *comp, struct mml_task *task,
 			   struct mml_comp_config *ccfg, u32 idx)
 {
+	const struct mml_comp_rsz *rsz = comp_to_rsz(comp);
 	struct mml_frame_config *cfg = task->config;
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct rsz_frame_data *rsz_frm = rsz_frm_data(ccfg);
 
 	/* frame data should not change between each tile */
-	const struct rsz_frame_data *rsz_frm = rsz_frm_data(ccfg);
-	const struct mml_frame_dest *dest = &cfg->info.dest[ccfg->node->out_idx];
+	const struct mml_frame_size *frame_out = &cfg->frame_out[ccfg->node->out_idx];
 	const phys_addr_t base_pa = comp->base_pa;
 
 	struct mml_tile_engine *tile = config_get_tile(cfg, ccfg, idx);
@@ -495,33 +603,26 @@ static s32 rsz_config_tile(struct mml_comp *comp, struct mml_task *task,
 	u32 rsz_input_h;
 	u32 rsz_output_w;
 	u32 rsz_output_h;
+	u32 bubble;
+	u32 px_per_tick = rsz->data->px_per_tick ? rsz->data->px_per_tick : 1;
 
 	mml_msg("%s idx[%d]", __func__, idx);
 
-	/* Odd coordinate, should pad 1 column */
+	/* YUV444 to YUV422 downsampler
+	 * 0: odd coordinate, should pad 1 column
+	 * 1: even coordinate, no padding required
+	 */
 	drs_padding_dis = tile->in.xe & 0x1;
-
 	drs_lclip_en = rsz_frm->use121filter && tile->in.xs;
+	/* YUV422 to YUV444 upsampler */
+	urs_clip_en = tile->out.xe < frame_out->width - 1;
 
 	rsz_input_w = tile->in.xe - tile->in.xs + 1;
 	rsz_input_h = tile->in.ye - tile->in.ys + 1;
 	rsz_output_w = tile->out.xe - tile->out.xs + 1;
 	rsz_output_h = tile->out.ye - tile->out.ys + 1;
 
-	/* YUV422 to YUV444 upsampler */
-	if (dest->rotate == MML_ROT_90 || dest->rotate == MML_ROT_270) {
-		if (tile->out.xe >= dest->data.height - 1)
-			urs_clip_en = false;
-		else
-			urs_clip_en = true;
-	} else {
-		if (tile->out.xe >= dest->data.width - 1)
-			urs_clip_en = false;
-		else
-			urs_clip_en = true;
-	}
-
-	if (mml_rsz_fw_comb)
+	if (mml_rsz_fw)
 		cmdq_pkt_write(pkt, NULL, base_pa + RSZ_CON_2,
 			       (rsz_frm->fw_out.con2 & (~0x00003800)) +
 			       (drs_lclip_en << 11) +
@@ -552,6 +653,39 @@ static s32 rsz_config_tile(struct mml_comp *comp, struct mml_task *task,
 	cmdq_pkt_write(pkt, NULL, base_pa + RSZ_OUTPUT_IMAGE,
 		       (rsz_output_h << 16) + rsz_output_w, U32_MAX);
 
+	if (rsz_input_w < rsz_output_w)
+		bubble = (rsz_input_w - ((rsz_frm->fw_out.hori_step * rsz_output_w) >> 15)) /
+			px_per_tick + 3;
+	else
+		bubble = 2;
+	rsz_frm->line_bubble += bubble;
+	rsz_frm->in_size.width += rsz_input_w;
+	rsz_frm->in_size.height = max_t(u32, rsz_input_h, rsz_frm->in_size.height);
+	rsz_frm->max_size.width += max_t(u32, rsz_input_w, rsz_output_w);
+	rsz_frm->max_size.height = max_t(u32, rsz_input_h, rsz_output_h);
+
+	return 0;
+}
+
+static s32 rsz_post(struct mml_comp *comp, struct mml_task *task, struct mml_comp_config *ccfg)
+{
+	const struct mml_comp_rsz *rsz = comp_to_rsz(comp);
+	struct mml_pipe_cache *cache = &task->config->cache[ccfg->pipe];
+	struct rsz_frame_data *rsz_frm = rsz_frm_data(ccfg);
+
+	struct mml_frame_config *cfg = task->config;
+	struct mml_dev *mml = cfg->mml;
+
+	if (rsz->data->rsz_tput == RSZ_TPUT_MT6993)
+		dvfs_cache_sz_rsz(cache, rsz->data->px_per_tick,
+			rsz_frm->in_size.width, rsz_frm->in_size.height,
+			cfg->frame_out[ccfg->node->out_idx].width, cfg->frame_out[ccfg->node->out_idx].height,
+			rsz_frm->line_bubble, 0);
+	else
+		dvfs_cache_sz(mml, cache, rsz_frm->max_size.width / rsz->data->px_per_tick,
+			rsz_frm->max_size.height, rsz_frm->line_bubble, 0);
+	dvfs_cache_log(cache, comp, "rsz");
+
 	return 0;
 }
 
@@ -560,28 +694,17 @@ static const struct mml_comp_config_ops rsz_cfg_ops = {
 	.init = rsz_config_init,
 	.frame = rsz_config_frame,
 	.tile = rsz_config_tile,
+	.post = rsz_post,
 };
-
-static void rsz_task_done_callback(struct mml_comp *comp, struct mml_task *task,
-					 struct mml_comp_config *ccfg)
-{
-	struct mml_frame_config *cfg = task->config;
-	const uint8_t dest_cnt = cfg->info.dest_cnt;
-
-	if (dest_cnt == MML_MAX_OUTPUTS &&
-	    ccfg->node->out_idx == MML_MAX_OUTPUTS - 1) {
-		mml_pq_trace_ex_begin("%s", __func__);
-		mml_msg("%s out_idx[%d] id[%d]", __func__,
-			ccfg->node->out_idx, comp->id);
-		mml_pq_rsz_callback(task);
-		mml_pq_trace_ex_end();
-	}
-}
 
 static const struct mml_comp_hw_ops rsz_hw_ops = {
 	.clk_enable = &mml_comp_clk_enable,
 	.clk_disable = &mml_comp_clk_disable,
-	.task_done = rsz_task_done_callback,
+};
+
+static const struct mml_comp_hw_ops rsz_auto_hw_ops = {
+	.clk_enable = &mml_auto_clk_enable,
+	.clk_disable = &mml_auto_clk_disable,
 };
 
 const char *get_rsz_state(const u32 state)
@@ -598,14 +721,31 @@ const char *get_rsz_state(const u32 state)
 	}
 }
 
+const char *get_rsz_state2(const u32 state)
+{
+	/* in_valid, in_ready, out_valid, out_ready */
+
+	switch (state) {
+	case 0x5:
+		/* 0,1,0,1 */
+		return "upstream hang";
+	case 0xa:
+		/* 1,0,1,0 */
+		return "downstream hang";
+	default:
+		return "";
+	}
+}
+
 static void rsz_debug_dump(struct mml_comp *comp)
 {
+	const struct mml_comp_rsz *rsz = comp_to_rsz(comp);
 	void __iomem *base = comp->base;
-	u32 value[30];
-	u32 debug[8];
+	u32 value[32];
 	u32 state;
 	u32 request[4];
 	u32 shadow_ctrl;
+	u32 i;
 
 	mml_err("rsz component %u dump:", comp->id);
 
@@ -644,28 +784,13 @@ static void rsz_debug_dump(struct mml_comp *comp)
 	value[27] = readl(base + RSZ_ETC_SIM_PROT_GAINCON_2);
 	value[28] = readl(base + RSZ_ETC_SIM_PROT_GAINCON_3);
 	value[29] = readl(base + RSZ_ETC_BLEND);
-
-	writel(0x1, base + RSZ_DEBUG_SEL);
-	debug[0] = readl(base + RSZ_DEBUG);
-	writel(0x2, base + RSZ_DEBUG_SEL);
-	debug[1] = readl(base + RSZ_DEBUG);
-	writel(0x3, base + RSZ_DEBUG_SEL);
-	debug[2] = readl(base + RSZ_DEBUG);
-	writel(0x9, base + RSZ_DEBUG_SEL);
-	debug[3] = readl(base + RSZ_DEBUG);
-	writel(0xa, base + RSZ_DEBUG_SEL);
-	debug[4] = readl(base + RSZ_DEBUG);
-	writel(0xb, base + RSZ_DEBUG_SEL);
-	debug[5] = readl(base + RSZ_DEBUG);
-	writel(0xd, base + RSZ_DEBUG_SEL);
-	debug[6] = readl(base + RSZ_DEBUG);
-	writel(0xe, base + RSZ_DEBUG_SEL);
-	debug[7] = readl(base + RSZ_DEBUG);
+	value[30] = readl(base + RSZ_CONTROL_3);
+	value[31] = readl(base + RSZ_CG_CFG);
 
 	mml_err("RSZ_ENABLE %#010x RSZ_CON_1 %#010x RSZ_CON_2 %#010x RSZ_INT_FLAG %#010x",
 		value[0], value[1], value[2], value[3]);
-	mml_err("RSZ_INPUT_IMAGE %#010x RSZ_OUTPUT_IMAGE %#010x",
-		value[4], value[5]);
+	mml_err("RSZ_INPUT_IMAGE %#010x RSZ_OUTPUT_IMAGE %#010x RSZ_CONTROL_3 %#010x",
+		value[4], value[5], value[30]);
 	mml_err("RSZ_HOR_COEFF_STEP %#010x RSZ_VER_COEFF_STEP %#010x",
 		value[6], value[7]);
 	mml_err("RSZ_LUMA_HOR_INT_OFFSET %#010x RSZ_LUMA_HOR_SUB_OFFSET %#010x",
@@ -686,20 +811,39 @@ static void rsz_debug_dump(struct mml_comp *comp)
 		value[23], value[24], value[25]);
 	mml_err("RSZ_ETC_SIM_PROT_GAINCON_1 %#010x RSZ_ETC_SIM_PROT_GAINCON_2 %#010x RSZ_ETC_SIM_PROT_GAINCON_3 %#010x",
 		value[26], value[27], value[28]);
-	mml_err("RSZ_DEBUG_1 %#010x RSZ_DEBUG_2 %#010x RSZ_DEBUG_3 %#010x",
-		debug[0], debug[1], debug[2]);
-	mml_err("RSZ_DEBUG_9 %#010x RSZ_DEBUG_10 %#010x RSZ_DEBUG_11 %#010x",
-		debug[3], debug[4], debug[5]);
-	mml_err("RSZ_DEBUG_13 %#010x RSZ_DEBUG_14 %#010x",
-		debug[6], debug[7]);
+	mml_err("RSZ_CG_CFG %#010x ", value[31]);
 
-	state = debug[1] & 0xf;
+	writel(0x1, base + RSZ_DEBUG_SEL);
+	value[0] = readl(base + RSZ_DEBUG);
+	writel(0x2, base + RSZ_DEBUG_SEL);
+	value[1] = readl(base + RSZ_DEBUG);
+	writel(0x3, base + RSZ_DEBUG_SEL);
+	value[2] = readl(base + RSZ_DEBUG);
+	state = value[1] & 0xf;
+	mml_err("RSZ_DEBUG_1 %#010x RSZ_DEBUG_2 %#010x RSZ_DEBUG_3 %#010x",
+		value[0], value[1], value[2]);
+
+	for (i = 4; i < 16; i += 3) {
+		writel(i, base + RSZ_DEBUG_SEL);
+		value[0] = readl(base + RSZ_DEBUG);
+		writel(i + 1, base + RSZ_DEBUG_SEL);
+		value[1] = readl(base + RSZ_DEBUG);
+		writel(i + 2, base + RSZ_DEBUG_SEL);
+		value[2] = readl(base + RSZ_DEBUG);
+		mml_err("RSZ_DEBUG_%u %#010x RSZ_DEBUG_%u %#010x RSZ_DEBUG_%u %#010x",
+			i, value[0], i + 1, value[1], i + 2, value[2]);
+	}
+
 	request[0] = state & 0x1;
-	request[1] = (state & (0x1 << 1)) >> 1;
-	request[2] = (state & (0x1 << 2)) >> 2;
-	request[3] = (state & (0x1 << 3)) >> 3;
-	mml_err("RSZ inRdy,inRsq,outRdy,outRsq: %d,%d,%d,%d (%s)",
-		request[3], request[2], request[1], request[0], get_rsz_state(state));
+	request[1] = (state >> 1) & 0x1;
+	request[2] = (state >> 2) & 0x1;
+	request[3] = (state >> 3) & 0x1;
+	if (rsz->data->rsz_dbg == RSZ_DBG_MT6989)
+		mml_err("RSZ in_valid,in_ready,out_valid,out_ready: %d,%d,%d,%d (%s)",
+			request[3], request[2], request[1], request[0], get_rsz_state2(state));
+	else
+		mml_err("RSZ inRdy,inRsq,outRdy,outRsq: %d,%d,%d,%d (%s)",
+			request[3], request[2], request[1], request[0], get_rsz_state(state));
 }
 
 static const struct mml_comp_debug_ops rsz_debug_ops = {
@@ -746,9 +890,6 @@ static const struct component_ops mml_comp_ops = {
 	.unbind = mml_unbind,
 };
 
-static const struct mtk_ddp_comp_funcs ddp_comp_funcs = {
-};
-
 static struct mml_comp_rsz *dbg_probed_components[6];
 static int dbg_probed_count;
 
@@ -757,7 +898,7 @@ static int probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct mml_comp_rsz *priv;
 	s32 ret;
-	bool add_ddp = true;
+	struct mml_dev *mml = auto_get_mml_dev();
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
@@ -774,34 +915,23 @@ static int probe(struct platform_device *pdev)
 	/* assign ops */
 	priv->comp.tile_ops = &rsz_tile_ops;
 	priv->comp.config_ops = &rsz_cfg_ops;
-	priv->comp.hw_ops = &rsz_hw_ops;
+	if (mml_drv_auto_guest_support(mml))
+		priv->comp.hw_ops = &rsz_auto_hw_ops;
+	else
+		priv->comp.hw_ops = &rsz_hw_ops;
 	priv->comp.debug_ops = &rsz_debug_ops;
-
-	if (priv->data->add_ddp) {
-		ret = mml_ddp_comp_init(dev, &priv->ddp_comp, &priv->comp,
-					&ddp_comp_funcs);
-		if (ret) {
-			mml_log("failed to init ddp component: %d", ret);
-			add_ddp = false;
-		}
-	}
 
 	dbg_probed_components[dbg_probed_count++] = priv;
 
-	ret = component_add(dev, &mml_comp_ops);
-	if (add_ddp)
-		ret = component_add(dev, &mml_comp_ops);
-	if (ret)
-		dev_err(dev, "Failed to add component: %d\n", ret);
+	ret = mml_comp_add(priv->comp.id, dev, &mml_comp_ops);
 
 	return ret;
 }
 
-static int remove(struct platform_device *pdev)
+static void remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &mml_comp_ops);
 	component_del(&pdev->dev, &mml_comp_ops);
-	return 0;
 }
 
 const struct of_device_id mml_rsz_driver_dt_match[] = {
@@ -844,6 +974,70 @@ const struct of_device_id mml_rsz_driver_dt_match[] = {
 	{
 		.compatible = "mediatek,mt6886-mml_rsz",
 		.data = &mt6895_rsz0_data,
+	},
+	{
+		.compatible = "mediatek,mt6897-mml_rsz",
+		.data = &mt6897_rsz_data,
+	},
+	{
+		.compatible = "mediatek,mt6897-mml_rsz2",
+		.data = &mt6897_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml0_rsz",
+		.data = &mt6989_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml1_rsz",
+		.data = &mt6989_rsz_data,
+	},
+	{
+		.compatible = "mediatek,mt6899-mml1_rsz2",
+		.data = &mt6989_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6989-mml_rsz",
+		.data = &mt6989_rsz_data,
+	},
+	{
+		.compatible = "mediatek,mt6989-mml_rsz2",
+		.data = &mt6989_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6878-mml_rsz",
+		.data = &mt6878_rsz_data,
+	},
+	{
+		.compatible = "mediatek,mt6881-mml_rsz",
+		.data = &mt6878_rsz_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml0_rsz",
+		.data = &mt6991_mmlt_rsz_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml0_rsz2",
+		.data = &mt6989_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml1_rsz",
+		.data = &mt6991_mmlf_rsz_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml1_rsz2",
+		.data = &mt6991_mmlf_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mml0_rsz2",
+		.data = &mt6993_mmlt_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mml1_rsz2",
+		.data = &mt6993_mmlf_rsz2_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mml1_rsz3",
+		.data = &mt6993_mmlf_rsz3_data,
 	},
 	{},
 };
@@ -893,12 +1087,12 @@ static s32 dbg_get(char *buf, const struct kernel_param *kp)
 			struct mml_comp *comp = &dbg_probed_components[i]->comp;
 
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  - [%d] mml comp_id: %d.%d @%08x name: %s bound: %d\n", i,
-				comp->id, comp->sub_idx, comp->base_pa,
+				"  - [%d] mml comp_id: %d.%d @%pa name: %s bound: %d\n", i,
+				comp->id, comp->sub_idx, &comp->base_pa,
 				comp->name ? comp->name : "(null)", comp->bound);
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  -         larb_port: %d @%08x pw: %d clk: %d\n",
-				comp->larb_port, comp->larb_base,
+				"  -         larb_port: %d @%pa pw: %d clk: %d\n",
+				comp->larb_port, &comp->larb_base,
 				comp->pw_cnt, comp->clk_cnt);
 			length += snprintf(buf + length, PAGE_SIZE - length,
 				"  -     ddp comp_id: %d bound: %d\n",

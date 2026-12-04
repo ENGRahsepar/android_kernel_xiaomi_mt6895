@@ -18,8 +18,8 @@
 #include <mtk-dsp-common.h>
 #endif
 #include <linux/kobject.h>
-#include <base.h>
 #include "richtek_spm_cls.h"
+#include "mtk-sp-spk-amp.h"
 
 enum {
 	RICHTEK_SPM_DEV_TMAX,
@@ -66,10 +66,10 @@ enum {
 static struct class *richtek_spm_class;
 static int cali_status;
 
-static ssize_t richtek_spm_class_attr_show(struct class *,
-					   struct class_attribute *, char *);
-static ssize_t richtek_spm_class_attr_store(struct class *,
-				struct class_attribute *, const char *, size_t);
+static ssize_t richtek_spm_class_attr_show(const struct class *,
+					   const struct class_attribute *, char *);
+static ssize_t richtek_spm_class_attr_store(const struct class *,
+				const struct class_attribute *, const char *, size_t);
 static const struct class_attribute richtek_spm_class_attrs[] = {
 	__ATTR(status, 0664, richtek_spm_class_attr_show,
 	       richtek_spm_class_attr_store),
@@ -78,13 +78,13 @@ static const struct class_attribute richtek_spm_class_attrs[] = {
 	__ATTR_NULL,
 };
 
-static ssize_t richtek_spm_class_attr_show(struct class *cls,
-					struct class_attribute *attr, char *buf)
+static ssize_t richtek_spm_class_attr_show(const struct class *cls,
+					const struct class_attribute *attr, char *buf)
 {
 	const ptrdiff_t offset = attr - richtek_spm_class_attrs;
 	int ret = 0;
 
-	pr_info("%s: %d\n", __func__, offset);
+	pr_info("%s: %ld\n", __func__, offset);
 
 	switch (offset) {
 	case RICHTEK_SPM_CLASS_STATUS:
@@ -109,7 +109,7 @@ static int rt_spm_trigger_calibration(struct device *dev, void *data)
 
 	ric.type = RTK_IPI_TYPE_CALIBRATION;
 	ric.id = rdc->id;
-	if (tmp < 0 || tmp >= RTK_IPI_CMD_NR)
+	if (tmp >= RTK_IPI_CMD_NR)
 		return -EINVAL;
 	rdc->calib_running = cali_status = 1;
 	switch (tmp) {
@@ -223,15 +223,15 @@ static int rt_spm_trigger_calibration(struct device *dev, void *data)
 	return 0;
 }
 
-static ssize_t richtek_spm_class_attr_store(struct class *cls,
-					    struct class_attribute *attr,
+static ssize_t richtek_spm_class_attr_store(const struct class *cls,
+					    const struct class_attribute *attr,
 					    const char *buf, size_t cnt)
 {
 	const ptrdiff_t offset = attr - richtek_spm_class_attrs;
 	u32 tmp = 0;
 	int ret = 0;
 
-	pr_info("%s: %d\n", __func__, offset);
+	pr_info("%s: %ld\n", __func__, offset);
 	switch (offset) {
 	case RICHTEK_SPM_CLASS_STATUS:
 		ret = kstrtou32(buf, 0, &tmp);
@@ -376,7 +376,7 @@ static ssize_t richtek_spm_dev_attr_show(struct device *dev,
 	const ptrdiff_t offset = attr - richtek_spm_dev_attrs;
 	int ret = -EINVAL;
 
-	dev_info(dev, "%s: %d\n", __func__, offset);
+	dev_info(dev, "%s: %ld\n", __func__, offset);
 
 	mutex_lock(&rdc->var_lock);
 	switch (offset) {
@@ -539,12 +539,13 @@ static int rt_spm_classdev_ampoff(struct richtek_spm_classdev *rdc)
 	rdc->xmax = ric.data[2];
 	rdc->xmaxcnt = ric.data[3];
 
+	pr_info("%s richtek tmax = %d, tmaxcnt = %d, xmax = %d, xmaxcnt = %d\n",
+		__func__, rdc->tmax, rdc->tmaxcnt, rdc->xmax, rdc->xmaxcnt);
+
 	mutex_lock(&rdc->var_lock);
 	rdc->boot_on_xmax = max(rdc->xmax, rdc->boot_on_xmax);
 	rdc->boot_on_tmax = max(rdc->tmax, rdc->boot_on_tmax);
 	mutex_unlock(&rdc->var_lock);
-	pr_info("%s richtek tmax = %d, tmaxcnt = %d, xmax = %d, xmaxcnt = %d\n",
-		__func__, rdc->tmax, rdc->tmaxcnt, rdc->xmax, rdc->xmaxcnt);
 	return (ret < 0) ? ret : 0;
 }
 
@@ -581,13 +582,13 @@ static int __init richtek_spm_init(void)
 {
 	int i = 0, ret = 0;
 
-	richtek_spm_class = class_create(THIS_MODULE, "richtek_spm");
+	richtek_spm_class = class_create("richtek_spm");
 	if (IS_ERR(richtek_spm_class))
 		return PTR_ERR(richtek_spm_class);
 	richtek_spm_class->pm = &richtek_spm_class_pm_ops;
 	for (i = 0; richtek_spm_class_attrs[i].attr.name; i++) {
-		ret = sysfs_create_file_ns(&richtek_spm_class->p->subsys.kobj,
-					   &richtek_spm_class_attrs[i].attr,
+		ret = class_create_file_ns(richtek_spm_class,
+					   &richtek_spm_class_attrs[i],
 					   NULL);
 		if (ret < 0)
 			goto out_cls_attr;
@@ -596,8 +597,8 @@ static int __init richtek_spm_init(void)
 	return 0;
 out_cls_attr:
 	while (--i >= 0) {
-		sysfs_remove_file_ns(&richtek_spm_class->p->subsys.kobj,
-				     &richtek_spm_class_attrs[i].attr, NULL);
+		class_remove_file_ns(richtek_spm_class,
+				     &richtek_spm_class_attrs[i], NULL);
 	}
 	class_destroy(richtek_spm_class);
 	return ret;
@@ -609,8 +610,8 @@ static void __exit richtek_spm_exit(void)
 	int i = 0;
 
 	for (i = 0; richtek_spm_class_attrs[i].attr.name; i++) {
-		sysfs_remove_file_ns(&richtek_spm_class->p->subsys.kobj,
-				     &richtek_spm_class_attrs[i].attr, NULL);
+		class_remove_file_ns(richtek_spm_class,
+				     &richtek_spm_class_attrs[i], NULL);
 	}
 	class_destroy(richtek_spm_class);
 }

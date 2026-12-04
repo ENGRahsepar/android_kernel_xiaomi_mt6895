@@ -5,23 +5,9 @@
 
 #if !defined(_TRACE_HOOK_POWER_H) || defined(TRACE_HEADER_MULTI_READ)
 #define _TRACE_HOOK_POWER_H
-#include <linux/tracepoint.h>
 #include <trace/hooks/vendor_hooks.h>
-/*
- * Following tracepoints are not exported in tracefs and provide a
- * mechanism for vendor modules to hook and extend functionality
- */
-#ifdef __GENKSYMS__
-enum freq_qos_req_type;
-struct freq_constraints;
-struct freq_qos_request;
+
 struct task_struct;
-#else
-/* enum freq_qos_req_type, struct freq_constraints, struct freq_qos_request */
-#include <linux/pm_qos.h>
-/* struct task_struct */
-#include <linux/sched.h>
-#endif /* __GENKSYMS__ */
 DECLARE_HOOK(android_vh_try_to_freeze_todo,
 	TP_PROTO(unsigned int todo, unsigned int elapsed_msecs, bool wq_busy),
 	TP_ARGS(todo, elapsed_msecs, wq_busy));
@@ -30,6 +16,13 @@ DECLARE_HOOK(android_vh_try_to_freeze_todo_unfrozen,
 	TP_PROTO(struct task_struct *p),
 	TP_ARGS(p));
 
+DECLARE_HOOK(android_vh_try_to_freeze_abort,
+	TP_PROTO(unsigned int elapsed_msecs),
+	TP_ARGS(elapsed_msecs));
+
+enum freq_qos_req_type;
+struct freq_qos_request;
+struct freq_constraints;
 
 DECLARE_HOOK(android_vh_freq_qos_add_request,
 	TP_PROTO(struct freq_constraints *qos, struct freq_qos_request *req,
@@ -44,7 +37,21 @@ DECLARE_HOOK(android_vh_freq_qos_remove_request,
 		TP_PROTO(struct freq_qos_request *req),
 		TP_ARGS(req));
 
-/* macro versions of hooks are no longer required */
+struct task_struct;
+struct seq_file;
+DECLARE_HOOK(android_vh_update_uid_stats,
+		TP_PROTO(u64 *combine_data, u64 *usw_data,
+			struct task_struct *task, int type),
+		TP_ARGS(combine_data, usw_data, task, type));
+
+DECLARE_HOOK(android_vh_append_total_power,
+		TP_PROTO(struct seq_file *m, uid_t uid, u64 total_utime,
+			u64 total_stime, u64 total_power),
+		TP_ARGS(m, uid, total_utime, total_stime, total_power));
+
+DECLARE_HOOK(android_vh_fas_gpu_qos_update_tracer,
+		TP_PROTO(struct freq_qos_request *req, s32 *value),
+		TP_ARGS(req, value));
 
 #endif /* _TRACE_HOOK_POWER_H */
 /* This part must be outside protection */

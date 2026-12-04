@@ -12,10 +12,14 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/thermal.h>
 #include <linux/types.h>
+#include <linux/string.h>
+#include "thermal_core.h"
 /*=============================================================
  *Local variable definition
  *=============================================================
@@ -63,7 +67,7 @@ static int pmic_raw_to_temp(struct pmic_tz_cali_data *cali_data, int tz_id,
 	int y_curr = val;
 
 	t_current = cali_data[tz_id].intercept +
-		((cali_data[tz_id].slope1 * y_curr) / (cali_data[tz_id].slope2));
+		div_s64(((int64_t)cali_data[tz_id].slope1 * y_curr) ,(cali_data[tz_id].slope2));
 
 	return t_current;
 }
@@ -83,29 +87,29 @@ static void pmic_get_temp_convert_params(struct pmic_temp_info *data)
 		cali[i].slope1 = (100 * 1000 * 10);	/* 1000 is for 0.001 degree */
 
 		if (tz_data->o_slope_sign == 0)
-			cali[i].slope2 = -(factor + tz_data->o_slope);
+			cali[i].slope2 = -(factor + tz_data->o_slope * 10);
 		else
-			cali[i].slope2 = -(factor - tz_data->o_slope);
+			cali[i].slope2 = -(factor - tz_data->o_slope * 10);
 
-		vbe_t = (-1) * ((((cali[i].o_vts) * tz_data->pullup_volt)) / 4096) * 1000;
+		vbe_t = (-1) * div_s64((((int64_t)(cali[i].o_vts) * tz_data->pullup_volt)), 4096) * 1000;
 
 		if (tz_data->o_slope_sign == 0)
-			cali[i].intercept = (vbe_t * 1000) / (-(factor + tz_data->o_slope * 10));
+			cali[i].intercept = div_s64(((int64_t)vbe_t * 1000), (-(factor + tz_data->o_slope * 10)));
 		/*0.001 degree */
 		else
-			cali[i].intercept = (vbe_t * 1000) / (-(factor - tz_data->o_slope * 10));
+			cali[i].intercept = div_s64(((int64_t)vbe_t * 1000), (-(factor - tz_data->o_slope * 10)));
 		/*0.001 degree */
 
-		cali[i].intercept = cali[i].intercept + (tz_data->degc_cali * (1000 / 2));
+		cali[i].intercept = cali[i].intercept + (tz_data->degc_cali * div_s64(1000, 2));
 		/* 1000 is for 0.1 degree */
 	}
 }
 
-static int pmic_get_temp(void *data, int *temp)
+static int __used pmic_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	int val = 0;
 	int ret;
-	struct pmic_temp_tz *pmic_tz = (struct pmic_temp_tz *)data;
+	struct pmic_temp_tz *pmic_tz = (struct pmic_temp_tz *)tz->devdata;
 	struct pmic_temp_info *temp_info = pmic_tz->pmic_tz_info;
 	struct pmic_tz_data *tz_data = temp_info->efuse_data;
 	struct pmic_tz_cali_data *cali_data = tz_data->cali_data;
@@ -123,7 +127,7 @@ static int pmic_get_temp(void *data, int *temp)
 	return 0;
 }
 
-static const struct thermal_zone_of_device_ops pmic_temp_ops = {
+static const struct thermal_zone_device_ops pmic_temp_ops = {
 	.get_temp = pmic_get_temp,
 };
 static int pmic_temp_parse_iio_channel(struct device *dev,
@@ -161,7 +165,7 @@ static int pmic_register_thermal_zones(struct pmic_temp_info *pmic_info)
 
 		pmic_tz->tz_id = i;
 		pmic_tz->pmic_tz_info = pmic_info;
-		tzdev = devm_thermal_zone_of_sensor_register(dev, pmic_tz->tz_id,
+		tzdev = devm_thermal_of_zone_register(dev, pmic_tz->tz_id,
 				pmic_tz, &pmic_temp_ops);
 
 		if (IS_ERR(tzdev)) {
@@ -179,6 +183,7 @@ static int pmic_register_thermal_zones(struct pmic_temp_info *pmic_info)
 static int pmic_temp_probe(struct platform_device *pdev)
 {
 	struct pmic_temp_info *pmic_info;
+	const struct pmic_tz_data *template;
 	int ret;
 
 	if (!pdev->dev.of_node) {
@@ -191,8 +196,18 @@ static int pmic_temp_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	pmic_info->dev = &pdev->dev;
-	pmic_info->efuse_data = (struct pmic_tz_data *)
-		of_device_get_match_data(&pdev->dev);
+	template = of_device_get_match_data(&pdev->dev);
+	if (!template || template->sensor_num <= 0)
+		return -EINVAL;
+	pmic_info->efuse_data = devm_kmemdup(&pdev->dev, template,
+					  sizeof(*template), GFP_KERNEL);
+	if (!pmic_info->efuse_data)
+		return -ENOMEM;
+	pmic_info->efuse_data->cali_data = devm_kmemdup(&pdev->dev,
+		template->cali_data,
+		sizeof(*template->cali_data) * template->sensor_num, GFP_KERNEL);
+	if (!pmic_info->efuse_data->cali_data)
+		return -ENOMEM;
 	ret = pmic_temp_parse_iio_channel(&pdev->dev, pmic_info);
 	if (ret < 0)
 		return ret;
@@ -203,11 +218,12 @@ static int pmic_temp_probe(struct platform_device *pdev)
 
 	pmic_get_temp_convert_params(pmic_info);
 
-	platform_set_drvdata(pdev, pmic_info);
 
 	ret = pmic_register_thermal_zones(pmic_info);
 	if (ret)
 		return ret;
+
+	platform_set_drvdata(pdev, pmic_info);
 
 	return 0;
 }
@@ -273,7 +289,7 @@ static int mt6363_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data
 	int i = 0;
 	struct pmic_tz_cali_data *cali_data = tz_data->cali_data;
 
-	cell_1 = devm_nvmem_cell_get(dev, "mt6363_e_data");
+	cell_1 = nvmem_cell_get(dev, "mt6363_e_data");
 	if (IS_ERR(cell_1)) {
 		dev_info(dev, "Error: Failed to get nvmem cell %s\n",
 			"mt6363_e_data");
@@ -284,8 +300,10 @@ static int mt6363_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data
 
 	if (IS_ERR(efuse_buff))
 		return PTR_ERR(efuse_buff);
-	if (len != 8)
+	if (len != 8) {
+		kfree(efuse_buff);
 		return -EINVAL;
+	}
 
 	tz_data->adc_cali_en = (efuse_buff[0] & BIT(6)) >> 6;
 	if (tz_data->adc_cali_en == 0)
@@ -318,6 +336,63 @@ out:
 	return 0;
 }
 
+static int mt6366_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data)
+{
+	size_t len = 0;
+	unsigned short *efuse_buff;
+	struct nvmem_cell *cell_1;
+	int i = 0;
+	struct pmic_tz_cali_data *cali_data = tz_data->cali_data;
+
+	cell_1 = devm_nvmem_cell_get(dev, "mt6366_e_data");
+	if (IS_ERR(cell_1)) {
+		dev_info(dev, "Error: Failed to get nvmem cell %s\n",
+			"mt6366_e_data");
+		return PTR_ERR(cell_1);
+	}
+	efuse_buff = (unsigned short *)nvmem_cell_read(cell_1, &len);
+	nvmem_cell_put(cell_1);
+
+	if (IS_ERR(efuse_buff))
+		return PTR_ERR(efuse_buff);
+	if (len != 12)
+		return -EINVAL;
+
+	tz_data->adc_cali_en = (efuse_buff[0] & BIT(8)) >> 8;
+	if (tz_data->adc_cali_en == 0)
+		goto out;
+
+	cali_data[0].o_vts = (efuse_buff[1] & GENMASK(12, 0));
+	cali_data[1].o_vts = (efuse_buff[4] & GENMASK(12, 0));
+	cali_data[2].o_vts = (efuse_buff[5] & GENMASK(12, 0));
+	cali_data[3].o_vts = ((efuse_buff[3] & GENMASK(15, 5)) >> 5);
+
+	tz_data->degc_cali = (efuse_buff[0] & GENMASK(5, 0));
+	tz_data->o_slope_sign = ((efuse_buff[2] & BIT(8)) >> 8);
+	tz_data->o_slope = (efuse_buff[2] & GENMASK(5, 0));
+	tz_data->id = ((efuse_buff[3] & BIT(4)) >> 4);
+
+	if (tz_data->id == 0)
+		tz_data->o_slope = 0;
+
+	if (tz_data->degc_cali < 38 || tz_data->degc_cali > 60)
+		tz_data->degc_cali = 53;
+
+out:
+	for (i = 0; i < tz_data->sensor_num; i++)
+		dev_info(dev, "[pmic6366_debug] tz_id=%d, o_vts = 0x%x\n", i, cali_data[i].o_vts);
+
+	dev_info(dev, "[pmic6366_debug] degc_cali= 0x%x\n", tz_data->degc_cali);
+	dev_info(dev, "[pmic6366_debug] adc_cali_en        = 0x%x\n", tz_data->adc_cali_en);
+	dev_info(dev, "[pmic6366_debug] o_slope        = 0x%x\n", tz_data->o_slope);
+	dev_info(dev, "[pmic6366_debug] o_slope_sign        = 0x%x\n", tz_data->o_slope_sign);
+	dev_info(dev, "[pmic6366_debug] id        = 0x%x\n", tz_data->id);
+	kfree(efuse_buff);
+
+	return 0;
+
+}
+
 static int mt6368_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data)
 {
 	size_t len = 0;
@@ -326,7 +401,7 @@ static int mt6368_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data
 	int i = 0;
 	struct pmic_tz_cali_data *cali_data = tz_data->cali_data;
 
-	cell_1 = devm_nvmem_cell_get(dev, "mt6368_e_data");
+	cell_1 = nvmem_cell_get(dev, "mt6368_e_data");
 	if (IS_ERR(cell_1)) {
 		dev_info(dev, "Error: Failed to get nvmem cell %s\n",
 			"mt6368_e_data");
@@ -339,8 +414,10 @@ static int mt6368_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data
 		return PTR_ERR(efuse_buff);
 
 
-	if (len != 10)
+	if (len != 10) {
+		kfree(efuse_buff);
 		return -EINVAL;
+	}
 
 	tz_data->adc_cali_en = (efuse_buff[0] & BIT(14)) >> 14;
 	if (tz_data->adc_cali_en == 0)
@@ -392,7 +469,7 @@ static int mt6369_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data
 
 	if (IS_ERR(efuse_buff))
 		return PTR_ERR(efuse_buff);
-	if (len != 8)
+	if (len != 10)
 		return -EINVAL;
 
 	tz_data->adc_cali_en = (efuse_buff[0] & BIT(6)) >> 6;
@@ -429,45 +506,50 @@ out:
 
 static int mt6373_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data)
 {
-	size_t len = 0;
-	unsigned short *efuse_buff;
-	struct nvmem_cell *cell_1;
 	int i = 0;
 	struct pmic_tz_cali_data *cali_data = tz_data->cali_data;
+	struct device_node *cell_np;
+	struct platform_device *pmic_pdev = NULL;
+	struct regmap *map = NULL;
+	unsigned int pmic_val = 0;
 
-	cell_1 = devm_nvmem_cell_get(dev, "mt6373_e_data");
-	if (IS_ERR(cell_1)) {
-		dev_info(dev, "Error: Failed to get nvmem cell %s\n",
-			"mt6373_e_data");
-		return PTR_ERR(cell_1);
+	cell_np = of_parse_phandle(dev->of_node, "nvmem-cells", 0);
+	if (cell_np) {
+		pmic_pdev = of_find_device_by_node(cell_np->parent);
+		if (pmic_pdev)
+			map = dev_get_regmap(pmic_pdev->dev.parent, NULL);
 	}
-	efuse_buff = (unsigned short *)nvmem_cell_read(cell_1, &len);
-	nvmem_cell_put(cell_1);
 
-	if (IS_ERR(efuse_buff))
-		return PTR_ERR(efuse_buff);
+	if (map) {
+		regmap_read(map, 0x11de, &pmic_val);
+		tz_data->adc_cali_en = (pmic_val & BIT(6)) >> 6;
+		if (tz_data->adc_cali_en) {
+			tz_data->degc_cali = pmic_val & GENMASK(5, 0);
+			if (tz_data->degc_cali < 38 || tz_data->degc_cali > 60)
+				tz_data->degc_cali = 53;
 
-	if (len != 10)
-		return -EINVAL;
+			regmap_read(map, 0x11df, &pmic_val);
+			cali_data[0].o_vts = pmic_val & GENMASK(7, 0);
+			regmap_read(map, 0x11e0, &pmic_val);
+			cali_data[0].o_vts |= ((pmic_val & GENMASK(4, 0)) << 8);
 
-	tz_data->adc_cali_en = (efuse_buff[0] & BIT(14)) >> 14;
-	if (tz_data->adc_cali_en == 0)
-		goto out;
+			cali_data[1].o_vts = (pmic_val & GENMASK(7, 5)) << 3;
+			regmap_read(map, 0x11e1, &pmic_val);
+			cali_data[1].o_vts |= (pmic_val & GENMASK(7, 0));
+			regmap_read(map, 0x11e3, &pmic_val);
+			cali_data[1].o_vts |= ((pmic_val & GENMASK(6, 5)) << 6);
 
-	cali_data[0].o_vts = efuse_buff[1] & GENMASK(12, 0);
-	cali_data[1].o_vts = (efuse_buff[2] & GENMASK(7, 0))
-		| (((efuse_buff[1] & GENMASK(15, 13)) >> 13) << 8)
-		| (((efuse_buff[3] & GENMASK(6, 5)) >> 5) << 11);
-	cali_data[2].o_vts = ((efuse_buff[2] & GENMASK(15, 8)) >> 8)
-		| ((efuse_buff[3] & GENMASK(4, 0)) << 8);
-	cali_data[3].o_vts = ((efuse_buff[3] & GENMASK(15, 8)) >> 8)
-		| ((efuse_buff[4] & GENMASK(4, 0)) << 8);
-	tz_data->degc_cali = ((efuse_buff[0] & GENMASK(13, 8)) >> 8);
+			cali_data[2].o_vts = (pmic_val & GENMASK(4, 0)) << 8;
+			regmap_read(map, 0x11e2, &pmic_val);
+			cali_data[2].o_vts |= (pmic_val & GENMASK(7, 0));
 
-	if (tz_data->degc_cali < 38 || tz_data->degc_cali > 60)
-		tz_data->degc_cali = 53;
+			regmap_read(map, 0x11e4, &pmic_val);
+			cali_data[3].o_vts = pmic_val & GENMASK(7, 0);
+			regmap_read(map, 0x11e5, &pmic_val);
+			cali_data[3].o_vts |= ((pmic_val & GENMASK(4, 0)) << 8);
+		}
+	}
 
-out:
 	for (i = 0; i < tz_data->sensor_num; i++)
 		dev_info(dev, "[pmic6373_debug] tz_id=%d, o_vts = 0x%x\n", i, cali_data[i].o_vts);
 
@@ -476,7 +558,6 @@ out:
 	dev_info(dev, "[pmic6373_debug] o_slope        = 0x%x\n", tz_data->o_slope);
 	dev_info(dev, "[pmic6373_debug] o_slope_sign        = 0x%x\n", tz_data->o_slope_sign);
 	dev_info(dev, "[pmic6373_debug] id        = 0x%x\n", tz_data->id);
-	kfree(efuse_buff);
 
 	return 0;
 }
@@ -521,6 +602,86 @@ out:
 	return 0;
 }
 
+static int mt6661_get_cali_data(struct device *dev, struct pmic_tz_data *tz_data)
+{
+	size_t len = 0;
+	unsigned short *efuse_buff;
+	struct nvmem_cell *cell_1;
+	int i = 0;
+	struct pmic_tz_cali_data *cali_data = tz_data->cali_data;
+	char pmic_name[11];
+
+	if ( !cali_data[0].iio_chan_name) {
+		dev_info(dev, "Error: Failed to get iio_chan_name\n");
+		return -EINVAL;
+	}
+	strscpy(pmic_name, cali_data[0].iio_chan_name, sizeof(pmic_name));
+
+	if (strcmp(pmic_name, "pmic6661_5") == 0) {
+		cell_1 = devm_nvmem_cell_get(dev, "mt6661-5-e-data");
+	}else if(strcmp(pmic_name, "pmic6661_6") == 0) {
+		cell_1 = devm_nvmem_cell_get(dev, "mt6661-6-e-data");
+	}else{
+		dev_info(dev, "Error: Failed to get pmic_name\n");
+		return -ENODEV;
+	}
+
+	if (IS_ERR(cell_1)) {
+		dev_info(dev, "Error: Failed to get nvmem cell %s e-data\n",
+			pmic_name);
+		return PTR_ERR(cell_1);
+	}
+	efuse_buff = (unsigned short *)nvmem_cell_read(cell_1, &len);
+	nvmem_cell_put(cell_1);
+
+	if (IS_ERR(efuse_buff))
+		return PTR_ERR(efuse_buff);
+
+	if (len != 14){
+		kfree(efuse_buff);
+		return -EINVAL;
+	}
+
+	tz_data->adc_cali_en = ((efuse_buff[0] & BIT(0)));
+	if (tz_data->adc_cali_en == 0)
+		goto out;
+
+	cali_data[0].o_vts = ((efuse_buff[2] & GENMASK(15, 8)) >> 8)
+	| ((efuse_buff[3] & GENMASK(4, 0)) << 8);
+
+	cali_data[1].o_vts = ((efuse_buff[3] & GENMASK(15, 8)) >> 8)
+	| ((efuse_buff[4] & GENMASK(4, 0)) << 8);
+
+	cali_data[2].o_vts = ((efuse_buff[4] & GENMASK(15, 8)) >> 8)
+	| ((efuse_buff[5] & GENMASK(4, 0)) << 8);
+
+	cali_data[3].o_vts = ((efuse_buff[5] & GENMASK(15, 8)) >> 8)
+	| ((efuse_buff[6] & GENMASK(4, 0)) << 8);
+
+	tz_data->degc_cali = ((efuse_buff[0] & GENMASK(14, 9)) >> 9);
+	tz_data->o_slope_sign = ((efuse_buff[1] & BIT(0)));
+	tz_data->o_slope = ((efuse_buff[0] & GENMASK(14, 9)) >> 9);
+	tz_data->id = ((efuse_buff[2] & BIT(7)) >> 7);
+
+	if (tz_data->id == 0)
+		tz_data->o_slope = 0;
+
+	if (tz_data->degc_cali < 38 || tz_data->degc_cali > 60)
+		tz_data->degc_cali = 53;
+
+out:
+	for (i = 0; i < tz_data->sensor_num; i++)
+		dev_info(dev, "[%s_debug] tz_id=%d, o_vts = 0x%x\n", pmic_name, i, cali_data[i].o_vts);
+
+	dev_info(dev, "[%s_debug] degc_cali= 0x%x\n", pmic_name, tz_data->degc_cali);
+	dev_info(dev, "[%s_debug] adc_cali_en        = 0x%x\n", pmic_name, tz_data->adc_cali_en);
+	dev_info(dev, "[%s_debug] o_slope        = 0x%x\n", pmic_name, tz_data->o_slope);
+	dev_info(dev, "[%s_debug] o_slope_sign        = 0x%x\n", pmic_name, tz_data->o_slope_sign);
+	dev_info(dev, "[%s_debug] id        = 0x%x\n", pmic_name, tz_data->id);
+	kfree(efuse_buff);
+
+	return 0;
+}
 
 static struct pmic_tz_cali_data mt6359_cali_data[] = {
 	[0] = {
@@ -565,6 +726,29 @@ static struct pmic_tz_cali_data mt6363_cali_data[] = {
 		.cali_factor = 1863,
 		.o_vts = 1600,
 		.iio_chan_name = "pmic6363_ts4",
+	}
+};
+
+static struct pmic_tz_cali_data mt6366_cali_data[] = {
+	[0] = {
+		.cali_factor = 1681,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6366_ts1",
+	},
+	[1] = {
+		.cali_factor = 1863,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6366_ts2",
+	},
+	[2] = {
+		.cali_factor = 1863,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6366_ts3",
+	},
+	[3] = {
+		.cali_factor = 1863,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6366_ts4",
 	}
 };
 
@@ -645,6 +829,52 @@ static struct pmic_tz_cali_data mt6338_cali_data[] = {
 	}
 };
 
+static struct pmic_tz_cali_data mt6661_5_cali_data[] = {
+	[0] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_5_ts1",
+	},
+	[1] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_5_ts2",
+	},
+	[2] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_5_ts3",
+	},
+	[3] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_5_ts4",
+	}
+};
+
+static struct pmic_tz_cali_data mt6661_6_cali_data[] = {
+	[0] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_6_ts1",
+	},
+	[1] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_6_ts2",
+	},
+	[2] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_6_ts3",
+	},
+	[3] = {
+		.cali_factor = 1903,
+		.o_vts = 1600,
+		.iio_chan_name = "pmic6661_6_ts4",
+	}
+};
+
 static struct pmic_tz_data mt6359_pmic_tz_data = {
 	.degc_cali = 50,
 	.adc_cali_en = 0,
@@ -667,6 +897,18 @@ static struct pmic_tz_data mt6363_pmic_tz_data = {
 	.pullup_volt = 1840,
 	.cali_data = mt6363_cali_data,
 	.get_cali_data = mt6363_get_cali_data,
+};
+
+static struct pmic_tz_data mt6366_pmic_tz_data = {
+	.degc_cali = 50,
+	.adc_cali_en = 0,
+	.o_slope = 0,
+	.o_slope_sign = 0,
+	.id = 0,
+	.sensor_num = 4,
+	.pullup_volt = 1800,
+	.cali_data = mt6366_cali_data,
+	.get_cali_data = mt6366_get_cali_data,
 };
 
 static struct pmic_tz_data mt6368_pmic_tz_data = {
@@ -717,6 +959,30 @@ static struct pmic_tz_data mt6338_pmic_tz_data = {
 	.get_cali_data = mt6338_get_cali_data,
 };
 
+static struct pmic_tz_data mt6661_5_pmic_tz_data = {
+	.degc_cali = 50,
+	.adc_cali_en = 0,
+	.o_slope = 0,
+	.o_slope_sign = 0,
+	.id = 0,
+	.sensor_num = 4,
+	.pullup_volt = 1840,
+	.cali_data = mt6661_5_cali_data,
+	.get_cali_data = mt6661_get_cali_data,
+};
+
+static struct pmic_tz_data mt6661_6_pmic_tz_data = {
+	.degc_cali = 50,
+	.adc_cali_en = 0,
+	.o_slope = 0,
+	.o_slope_sign = 0,
+	.id = 0,
+	.sensor_num = 4,
+	.pullup_volt = 1840,
+	.cali_data = mt6661_6_cali_data,
+	.get_cali_data = mt6661_get_cali_data,
+};
+
 /*==================================================
  * Support chips
  *==================================================
@@ -730,6 +996,10 @@ static const struct of_device_id pmic_temp_of_match[] = {
 	{
 		.compatible = "mediatek,mt6363-pmic-temp",
 		.data = (void *)&mt6363_pmic_tz_data,
+	},
+	{
+		.compatible = "mediatek,mt6366-pmic-temp",
+		.data = (void *)&mt6366_pmic_tz_data,
 	},
 	{
 		.compatible = "mediatek,mt6368-pmic-temp",
@@ -746,6 +1016,14 @@ static const struct of_device_id pmic_temp_of_match[] = {
 	{
 		.compatible = "mediatek,mt6338-pmic-temp",
 		.data = (void *)&mt6338_pmic_tz_data,
+	},
+	{
+		.compatible = "mediatek,mt6661-5-pmic-temp",
+		.data = (void *)&mt6661_5_pmic_tz_data,
+	},
+	{
+		.compatible = "mediatek,mt6661-6-pmic-temp",
+		.data = (void *)&mt6661_6_pmic_tz_data,
 	},
 	{},
 };

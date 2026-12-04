@@ -8,12 +8,12 @@
 #include "port_udc.h"
 #include "port_smem.h"
 
-extern atomic_t udc_status;
-
 #define MAX_QUEUE_LENGTH 16
 
 #define Min(a, b) (a < b ? a : b)
 #define MAX_PACKET_SIZE 2555872 /* 2.4375*1024*1024 -32 */
+
+atomic_t udc_status = ATOMIC_INIT(0);
 
 struct ap_md_rw_index *rw_index;
 unsigned char *comp_data_buf_base, *uncomp_data_buf_base;
@@ -39,7 +39,6 @@ void set_udc_status(struct sk_buff *skb)
 int udc_resp_msg_to_md(struct port_t *port,
 	struct sk_buff *skb, int handle_udc_ret)
 {
-	int md_id = port->md_id;
 	int data_len, ret;
 	struct ccci_udc_cmd_rsp_t *udc_cmd_rsp =
 		(struct ccci_udc_cmd_rsp_t *)skb->data;
@@ -50,7 +49,7 @@ int udc_resp_msg_to_md(struct port_t *port,
 	data_len = sizeof(*udc_cmd_rsp);
 	if (handle_udc_ret < 0) {
 		udc_cmd_rsp->rslt = UDC_CMD_RSLT_ERROR;
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"rsp ins%d cmd:0x%x,rslt:%d\n",
 			udc_cmd_rsp->udc_inst_id,
 			udc_cmd_rsp->udc_cmd, udc_cmd_rsp->rslt);
@@ -58,7 +57,7 @@ int udc_resp_msg_to_md(struct port_t *port,
 		udc_cmd_rsp->rslt = UDC_CMD_RSLT_OK;
 
 	/* resize skb */
-	CCCI_DEBUG_LOG(md_id, UDC,
+	CCCI_DEBUG_LOG(0, UDC,
 		"data_len:%d,skb->len:%d\n", data_len, skb->len);
 	if (data_len > skb->len)
 		skb_put(skb, data_len - skb->len);
@@ -67,7 +66,7 @@ int udc_resp_msg_to_md(struct port_t *port,
 	/* update CCCI header */
 	udc_cmd_rsp->header.channel = CCCI_UDC_TX;
 	udc_cmd_rsp->header.data[1] = data_len;
-	CCCI_DEBUG_LOG(md_id, UDC,
+	CCCI_DEBUG_LOG(0, UDC,
 		"Write %d/%d, %08X, %08X, %08X, %08X, op_id=0x%x\n",
 		skb->len, data_len, udc_cmd_rsp->header.data[0],
 		udc_cmd_rsp->header.data[1], udc_cmd_rsp->header.channel,
@@ -75,7 +74,7 @@ int udc_resp_msg_to_md(struct port_t *port,
 	/* switch to Tx request */
 	ret = port_send_skb_to_md(port, skb, 1);
 
-	CCCI_DEBUG_LOG(md_id, UDC,
+	CCCI_DEBUG_LOG(0, UDC,
 		"send_skb_to_md:%d,rsp ins%d cmd:0x%x,rslt:%d\n",
 		ret, udc_cmd_rsp->udc_inst_id,
 		udc_cmd_rsp->udc_cmd, udc_cmd_rsp->rslt);
@@ -87,7 +86,6 @@ void udc_cmd_check(struct port_t *port,
 	struct sk_buff **skb_tmp, struct sk_buff **skb,
 	u32 inst_id, struct udc_state_ctl *ctl)
 {
-	int md_id = port->md_id;
 	unsigned long flags;
 	struct ccci_udc_deactv_param_t *ccci_udc_deactv;
 	struct ccci_udc_actv_param_t *ccci_udc_actv;
@@ -115,13 +113,13 @@ void udc_cmd_check(struct port_t *port,
 			ctl->curr_state = UDC_IDLE;
 			break;
 		}
-		CCCI_DEBUG_LOG(md_id, UDC,
+		CCCI_DEBUG_LOG(0, UDC,
 			"high prio kick0 come in\n");
 		if (!skb_queue_empty(&port->rx_skb_list)) {
 			skb_len = (*skb)->len;
 			skb_tmp_len = (*skb_tmp)->len;
 			 /* resize skb */
-			 CCCI_DEBUG_LOG(md_id, UDC,
+			 CCCI_DEBUG_LOG(0, UDC,
 				"skb_len:%d,skb_tmp_len:%d\n",
 				skb_len, skb_tmp_len);
 			if (skb_len > skb_tmp_len)
@@ -149,7 +147,7 @@ void udc_cmd_check(struct port_t *port,
 				skb_tmp1 = ccci_alloc_skb(
 					sizeof(*ccci_udc_actv), 1, 1);
 				if (unlikely(!skb_tmp1)) {
-					CCCI_ERROR_LOG(md_id, UDC,
+					CCCI_ERROR_LOG(0, UDC,
 						"alloc skb_tmp1 fail\n");
 					return;
 				}
@@ -161,7 +159,7 @@ void udc_cmd_check(struct port_t *port,
 			skb_len = (*skb)->len;
 			skb_tmp_len = (*skb_tmp)->len;
 			/* resize skb */
-			CCCI_DEBUG_LOG(md_id, UDC,
+			CCCI_DEBUG_LOG(0, UDC,
 				"skb_len:%d,skb_tmp_len:%d\n",
 				skb_len, skb_tmp_len);
 			if (skb_len > skb_tmp_len)
@@ -175,6 +173,12 @@ void udc_cmd_check(struct port_t *port,
 			spin_lock_irqsave(&port->rx_skb_list.lock, flags);
 			/* dequeue */
 			*skb = __skb_dequeue(&port->rx_skb_list);
+			if ((*skb) == NULL) {
+				CCCI_ERROR_LOG(0, UDC,
+					"%s:__skb_dequeue fail\n", __func__);
+				spin_unlock_irqrestore(&port->rx_skb_list.lock, flags);
+				return;
+			}
 			spin_unlock_irqrestore(&port->rx_skb_list.lock, flags);
 			ccci_udc_deactv
 				= (struct ccci_udc_deactv_param_t *)
@@ -219,7 +223,7 @@ void udc_cmd_check(struct port_t *port,
 			skb_len = (*skb)->len;
 			skb_tmp_len = (*skb_tmp)->len;
 			/* resize skb */
-			CCCI_DEBUG_LOG(md_id, UDC,
+			CCCI_DEBUG_LOG(0, UDC,
 				"skb_len:%d,skb_tmp_len:%d\n",
 				skb_len, skb_tmp_len);
 			if (skb_len > skb_tmp_len)
@@ -243,18 +247,18 @@ void udc_cmd_check(struct port_t *port,
 		break;
 	}
 	default:
-		CCCI_ERROR_LOG(md_id, UDC,
+		CCCI_ERROR_LOG(0, UDC,
 			"[Error]Unknown UDC STATUS (0x%08X)\n",
 			atomic_read(&udc_status));
 		break;
 	}
 	if (ctl->last_state != ctl->curr_state)
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"udc_status:from %d to %d by %s\n",
 			ctl->last_state, ctl->curr_state, __func__);
 	return;
 err:
-	CCCI_ERROR_LOG(md_id, UDC,
+	CCCI_ERROR_LOG(0, UDC,
 		"udc_status%d:skb list is empty\n", ctl->curr_state);
 	atomic_set(&udc_status, UDC_IDLE);
 	ctl->curr_state = UDC_IDLE;
@@ -351,8 +355,6 @@ int udc_deactv_handler(struct z_stream_s *zcpr, u32 inst_id)
 				break;
 			}
 			rslt_des = rslt_des_base + ap_write;
-			rslt_des->sdu_idx = rslt_des->sdu_idx;
-			rslt_des->sit_type = rslt_des->sit_type;
 			rslt_des->udc = 0;
 
 			ap_write = (ap_write + 1) % 512;
@@ -472,7 +474,10 @@ static int check_cmp_buf(u32 inst_id,
 		ap_write = rw_index->ap_resp_ins1.write;
 		md_read = rw_index->ap_resp_ins1.read;
 	}
-
+	if (!rslt_des_base) {
+		CCCI_ERROR_LOG(-1, UDC, "rslt_des_base  null\n");
+		return -1;
+	}
 	md_read_len = (rslt_des_base + md_read)->cmp_addr
 		+ (rslt_des_base + md_read)->cmp_len;
 	if (total_comp_size < md_read_len) {
@@ -525,6 +530,12 @@ static int cal_udc_param(struct z_stream_s *zcpr, u32 inst_id,
 
 	if (*max_output_size == 0) {
 		req_des_tmp = req_des_base + ap_read;
+		if (!req_des_tmp) {
+			CCCI_ERROR_LOG(-1, UDC,
+				"%s:req_des_base&ap_read is null\n",
+				__func__);
+			return -1;
+		}
 		if (req_des_tmp->con == 0)
 			*max_output_size = deflateBound_cb(zcpr,
 			req_des_tmp->seg_len);
@@ -602,7 +613,6 @@ int udc_deflate(struct z_stream_s *zcpr, u32 inst_id, u32 con,
 int udc_kick_handler(struct port_t *port, struct z_stream_s *zcpr,
 	u32 inst_id, unsigned char **comp_data)
 {
-	int md_id = port->md_id;
 	int ret = 0;
 	static int max_output_size;
 	int max_packet_size = MAX_PACKET_SIZE;
@@ -635,9 +645,9 @@ int udc_kick_handler(struct port_t *port, struct z_stream_s *zcpr,
 
 	/* check if cmp_rslt table is full */
 	if ((ap_write+1) == md_read) {
-		CCCI_ERROR_LOG(md_id, UDC,
+		CCCI_ERROR_LOG(0, UDC,
 			"cmp_rslt table is full\n");
-		CCCI_ERROR_LOG(md_id, UDC,
+		CCCI_ERROR_LOG(0, UDC,
 			"ins%d:md r:%d,md w:%d,ap r:%d,ap w:%d\n",
 			inst_id, ap_read, md_write, md_read, ap_write);
 		return -CMP_RSLT_FULL;
@@ -645,11 +655,11 @@ int udc_kick_handler(struct port_t *port, struct z_stream_s *zcpr,
 	/* req_des table is only 4kb */
 	req_des = req_des_base + ap_read;
 	if (req_des == NULL) {
-		CCCI_ERROR_LOG(md_id, UDC, "invalid req_des");
+		CCCI_ERROR_LOG(0, UDC, "invalid req_des");
 		return -CMP_INST_ID_ERR;
 	}
 	/* dump req_des */
-	CCCI_NORMAL_LOG(md_id, UDC,
+	CCCI_NORMAL_LOG(0, UDC,
 		"req%d:sdu_idx(%d),buf_type(%d),seg_len(%d),phy_offset(%#x)\n",
 		inst_id, req_des->sdu_idx, req_des->buf_type,
 		req_des->seg_len, req_des->seg_phy_addr);
@@ -667,7 +677,7 @@ int udc_kick_handler(struct port_t *port, struct z_stream_s *zcpr,
 
 	if (req_des->rst == 1) {
 		is_rst = 1;
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"kick req%d:rst(%d),sdu_idx(%d),md r(%d)\n",
 			inst_id, req_des->rst, req_des->sdu_idx, ap_read);
 		deflateReset_cb(zcpr);
@@ -687,7 +697,7 @@ int udc_kick_handler(struct port_t *port, struct z_stream_s *zcpr,
 	/* deinit comp_data to reduce memcpy */
 	if (total_comp_size >= rsvd_len ||
 		(total_comp_size + max_output_size) > max_packet_size) {
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"ins%d total_cmp_size:%d,deflateBound:%d,rsvd_len:%d\n",
 			inst_id, total_comp_size, max_output_size, rsvd_len);
 		*comp_data = comp_data_buf_base;
@@ -716,14 +726,14 @@ int udc_kick_handler(struct port_t *port, struct z_stream_s *zcpr,
 		rslt_des->cmp_addr = *comp_data - comp_data_buf_base;
 		rslt_des->cmp_len = comp_len;
 
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"rslt%d:sdu_idx(%d),rst(%d),comp_len(%d),offset(%d),chsm(%d),ap_write(%d)\n",
 			inst_id, rslt_des->sdu_idx, rslt_des->rst,
 			comp_len, rslt_des->cmp_addr, rslt_des->cksm, ap_write);
 
 		if (comp_len == 0) {
 			/* if no check comp_len,ke will happen */
-			CCCI_ERROR_LOG(md_id, UDC,
+			CCCI_ERROR_LOG(0, UDC,
 				"kick%d comp_len = 0\n", inst_id);
 			return -CMP_ZERO_LEN;
 		}
@@ -753,7 +763,6 @@ int udc_restore_skb(struct port_t *port,
 {
 	struct ccci_udc_actv_param_t *ccci_udc_actv;
 	int ret = 0;
-	int md_id = port->md_id;
 
 	ctl->last_state = ctl->curr_state;
 	/* ctl->curr_state = atomic_read(&udc_status); */
@@ -766,7 +775,7 @@ int udc_restore_skb(struct port_t *port,
 	{
 		*skb = ccci_alloc_skb(sizeof(*ccci_udc_actv), 1, 1);
 		if (unlikely(!(*skb))) {
-			CCCI_ERROR_LOG(md_id, UDC,
+			CCCI_ERROR_LOG(0, UDC,
 				"%s:alloc skb fail\n", __func__);
 			return ret;
 		}
@@ -787,13 +796,13 @@ int udc_restore_skb(struct port_t *port,
 	case UDC_DEACTV:
 		break;
 	default:
-		CCCI_ERROR_LOG(md_id, UDC,
+		CCCI_ERROR_LOG(0, UDC,
 			"[Error]%s:Unknown UDC STATUS (0x%08X)\n",
 			__func__, atomic_read(&udc_status));
 		break;
 	}
 	if (ctl->last_state != ctl->curr_state)
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"udc_status:from %d to %d by %s\n",
 			ctl->last_state, ctl->curr_state, __func__);
 	return ret;
@@ -801,7 +810,6 @@ int udc_restore_skb(struct port_t *port,
 
 void udc_cmd_handler(struct port_t *port, struct sk_buff *skb)
 {
-	int md_id = port->md_id;
 	struct ccci_smem_region *region;
 	int ret = 0;
 	unsigned int udc_cmd = 0;
@@ -817,7 +825,7 @@ void udc_cmd_handler(struct port_t *port, struct sk_buff *skb)
 
 	skb_tmp = ccci_alloc_skb(sizeof(*ccci_udc_actv), 1, 1);
 	if (!skb_tmp) {
-		CCCI_ERROR_LOG(md_id, UDC,
+		CCCI_ERROR_LOG(0, UDC,
 			"%s:alloc skb_tmp fail\n", __func__);
 		return;
 	}
@@ -826,7 +834,7 @@ void udc_cmd_handler(struct port_t *port, struct sk_buff *skb)
 
 	ccci_udc_actv = (struct ccci_udc_actv_param_t *)skb->data;
 	udc_cmd = ccci_udc_actv->udc_cmd;
-	CCCI_DEBUG_LOG(md_id, UDC,
+	CCCI_DEBUG_LOG(0, UDC,
 		"%s++ udc_cmd:%d\n", __func__, udc_cmd);
 
 	switch (udc_cmd) {
@@ -836,7 +844,7 @@ void udc_cmd_handler(struct port_t *port, struct sk_buff *skb)
 		enum udc_dict_opt_e dic_option = ccci_udc_actv->dict_opt;
 		unsigned int inst_id  = ccci_udc_actv->udc_inst_id;
 
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"udc_actv ins%d:cmd:%d,buf_sz:%d,dict_opt:%d\n",
 			inst_id, udc_cmd, buffer_size, dic_option);
 
@@ -849,8 +857,7 @@ void udc_cmd_handler(struct port_t *port, struct sk_buff *skb)
 		if (ret < 0)
 			goto end;
 		/* get sharememory info */
-		region = ccci_md_get_smem_by_user_id(md_id,
-					SMEM_USER_RAW_UDC_DATA);
+		region = ccci_md_get_smem_by_user_id(SMEM_USER_RAW_UDC_DATA);
 		if (region) {
 			uncomp_data_buf_base = (unsigned char *)
 				region->base_ap_view_vir;
@@ -859,19 +866,18 @@ void udc_cmd_handler(struct port_t *port, struct sk_buff *skb)
 			rw_index = (struct ap_md_rw_index *)
 				(region->base_ap_view_vir + 0x500000);
 			comp_data = comp_data_buf_base;
-			CCCI_NORMAL_LOG(md_id, UDC,
+			CCCI_NORMAL_LOG(0, UDC,
 				"base_md_view_phy:0x%lx,base_ap_view_phy:0x%lx\n",
 				(unsigned long)region->base_md_view_phy,
 				(unsigned long)region->base_ap_view_phy);
-			CCCI_NORMAL_LOG(md_id, UDC,
+			CCCI_NORMAL_LOG(0, UDC,
 				"uncomp_base:%p,comp_base:%p\n",
 				uncomp_data_buf_base, comp_data_buf_base);
 		} else
-			CCCI_ERROR_LOG(md_id, UDC,
+			CCCI_ERROR_LOG(0, UDC,
 				"can not find region:SMEM_USER_RAW_UDC_DATA\n");
 
-		region = ccci_md_get_smem_by_user_id(md_id,
-					SMEM_USER_RAW_UDC_DESCTAB);
+		region = ccci_md_get_smem_by_user_id(SMEM_USER_RAW_UDC_DESCTAB);
 		if (region) {
 			uncomp_cache_data_base =
 				(unsigned char *)region->base_ap_view_vir;
@@ -884,10 +890,10 @@ void udc_cmd_handler(struct port_t *port, struct sk_buff *skb)
 				(region->base_ap_view_vir + 0xC000 + 0x2000);
 			rslt_des_1_base = (struct udc_comp_rslt_t *)
 				(region->base_ap_view_vir + 0xC000 + 0x3000);
-			CCCI_NORMAL_LOG(md_id, UDC, "uncomp_cache_base:%p\n",
+			CCCI_NORMAL_LOG(0, UDC, "uncomp_cache_base:%p\n",
 				uncomp_cache_data_base);
 		} else
-			CCCI_ERROR_LOG(md_id, UDC,
+			CCCI_ERROR_LOG(0, UDC,
 				"can not find region:SMEM_USER_RAW_UDC_DESCTAB\n");
 		break;
 	}
@@ -901,7 +907,7 @@ deactive_exit:
 
 		udc_cmd = ccci_udc_deactv->udc_cmd;
 		inst_id = ccci_udc_deactv->udc_inst_id;
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"deactv ins%d:udc_cmd:%d\n",
 			inst_id, udc_cmd);
 
@@ -919,7 +925,7 @@ deactive_exit:
 		/* the continuous input is unprocessed, it maybe return -3 */
 		if (deflate_end_flag < 0 && deflate_end_flag != -3) {
 			ret = deflate_end_flag;
-			CCCI_ERROR_LOG(md_id, UDC, "deflateEnd_ins%d,ret:%d\n",
+			CCCI_ERROR_LOG(0, UDC, "deflateEnd_ins%d,ret:%d\n",
 				inst_id, deflate_end_flag);
 		}
 
@@ -943,7 +949,7 @@ discard_req:
 		udc_cmd = ccci_udc_disc->udc_cmd;
 		new_req_r = ccci_udc_disc->new_req_r;
 		inst_id = ccci_udc_disc->udc_inst_id;
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"disc ins%d:udc_cmd:%d,new_req_r:%d\n",
 			inst_id, udc_cmd, new_req_r);
 
@@ -951,14 +957,14 @@ discard_req:
 			ap_read = rw_index->md_des_ins0.read;
 			rw_index->md_des_ins0.read =
 				ccci_udc_disc->new_req_r;
-			CCCI_NORMAL_LOG(md_id, UDC,
+			CCCI_NORMAL_LOG(0, UDC,
 				"ins%d update ap read:from %d to %d\n",
 				inst_id, ap_read, rw_index->md_des_ins0.read);
 		} else if (inst_id == 1) {
 			ap_read = rw_index->md_des_ins1.read;
 			rw_index->md_des_ins1.read =
 				ccci_udc_disc->new_req_r;
-			CCCI_NORMAL_LOG(md_id, UDC,
+			CCCI_NORMAL_LOG(0, UDC,
 				"ins%d update ap read:from %d to %d\n",
 				inst_id, ap_read, rw_index->md_des_ins1.read);
 		}
@@ -984,7 +990,7 @@ retry_kick:
 		/* to do exp_timer does not work now */
 		exp_timer = ccci_udc_kick->exp_tmr;
 
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"kick ins%d:udc_cmd:%d,exp_timer:%d\n",
 			inst_id, udc_cmd, exp_timer);
 		if (inst_id == 0) {
@@ -1003,7 +1009,7 @@ retry_kick:
 				ret = udc_kick_handler(port, &zcpr0,
 						inst_id, &comp_data);
 				if (ret < 0) {
-					CCCI_ERROR_LOG(port->md_id, UDC,
+					CCCI_ERROR_LOG(0, UDC,
 					"udc kick fail ret:%d!!\n", ret);
 					goto end;
 				}
@@ -1014,13 +1020,13 @@ retry_kick:
 						UDC_DEACTV_DONE ||
 						ctl->curr_state ==
 						UDC_KICKDEACTV) {
-						CCCI_NORMAL_LOG(md_id, UDC,
+						CCCI_NORMAL_LOG(0, UDC,
 						"ins%d:goto deactive_exit\n",
 						inst_id);
 						goto deactive_exit;
 					} else if (ctl->curr_state ==
 						UDC_DISC_DONE) {
-						CCCI_NORMAL_LOG(md_id, UDC,
+						CCCI_NORMAL_LOG(0, UDC,
 						"ins%d:goto discard_req\n",
 						inst_id);
 						goto discard_req;
@@ -1035,7 +1041,7 @@ retry_kick:
 				ret = udc_kick_handler(port, &zcpr1,
 						inst_id, &comp_data);
 				if (ret < 0) {
-					CCCI_ERROR_LOG(port->md_id, UDC,
+					CCCI_ERROR_LOG(0, UDC,
 					"udc kick fail ret:%d!!\n", ret);
 					goto end;
 				}
@@ -1044,7 +1050,7 @@ retry_kick:
 						&skb, inst_id, ctl);
 					if (ctl->curr_state ==
 						UDC_HandleHighKick) {
-						CCCI_NORMAL_LOG(md_id, UDC,
+						CCCI_NORMAL_LOG(0, UDC,
 						"ins%d:goto retry_kick\n",
 						inst_id);
 						goto retry_kick;
@@ -1052,13 +1058,13 @@ retry_kick:
 						UDC_DEACTV_DONE ||
 						ctl->curr_state ==
 						UDC_KICKDEACTV) {
-						CCCI_NORMAL_LOG(md_id, UDC,
+						CCCI_NORMAL_LOG(0, UDC,
 						"ins%d:goto deactive_exit\n",
 						inst_id);
 						goto deactive_exit;
 					} else if (ctl->curr_state ==
 						UDC_DISC_DONE) {
-						CCCI_NORMAL_LOG(md_id, UDC,
+						CCCI_NORMAL_LOG(0, UDC,
 						"ins%d:goto discard_req\n",
 						inst_id);
 						goto discard_req;
@@ -1074,7 +1080,7 @@ retry_kick:
 		break;
 	}
 	default:
-		CCCI_ERROR_LOG(md_id, UDC,
+		CCCI_ERROR_LOG(0, UDC,
 			"[Error]Unknown Operation ID (0x%08X)\n",
 			ccci_udc_actv->udc_cmd);
 		break;
@@ -1083,19 +1089,19 @@ end:
 	/* resp_to_md */
 	ret = udc_resp_msg_to_md(port, skb, ret);
 	if (ret < 0)
-		CCCI_ERROR_LOG(port->md_id, UDC,
+		CCCI_ERROR_LOG(0, UDC,
 			"send udc msg to md fail ret:%d!!\n", ret);
-	CCCI_DEBUG_LOG(md_id, UDC,
+	CCCI_DEBUG_LOG(0, UDC,
 		"%s-- udc_cmd:%d\n", __func__, udc_cmd);
 	/* dump read write index */
-	CCCI_NORMAL_LOG(md_id, UDC,
+	CCCI_NORMAL_LOG(0, UDC,
 		"ins0:md rw:%d %d,ap rw:%d %d,ins1:md rw:%d %d,ap rw:%d %d\n",
 		rw_index->md_des_ins0.read, rw_index->md_des_ins0.write,
 		rw_index->ap_resp_ins0.read, rw_index->ap_resp_ins0.write,
 		rw_index->md_des_ins1.read, rw_index->md_des_ins1.write,
 		rw_index->ap_resp_ins1.read, rw_index->ap_resp_ins1.write);
 	if (udc_restore_skb(port, ctl, &skb_tmp, &skb)) {
-		CCCI_NORMAL_LOG(md_id, UDC,
+		CCCI_NORMAL_LOG(0, UDC,
 			"restore_skb:goto retry_kick\n");
 		goto retry_kick;
 	}
@@ -1105,7 +1111,7 @@ end:
 
 static int port_udc_init(struct port_t *port)
 {
-	CCCI_DEBUG_LOG(port->md_id, PORT,
+	CCCI_DEBUG_LOG(0, PORT,
 		"kernel port %s is initializing\n", port->name);
 	port->skb_handler = &udc_cmd_handler;
 	port->private_data = kthread_run(port_kthread_handler,

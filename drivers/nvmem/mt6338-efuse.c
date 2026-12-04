@@ -141,6 +141,7 @@ static int mt6338_efuse_probe(struct platform_device *pdev)
 	struct mt6338_efuse *efuse;
 	int ret;
 
+	dev_info(&pdev->dev, "%s successfully start\n", __func__);
 	efuse = devm_kzalloc(&pdev->dev, sizeof(*efuse), GFP_KERNEL);
 	if (!efuse)
 		return -ENOMEM;
@@ -169,6 +170,7 @@ static int mt6338_efuse_probe(struct platform_device *pdev)
 	econfig.reg_read = mt6338_efuse_read;
 	econfig.priv = efuse;
 	econfig.dev = &pdev->dev;
+	econfig.add_legacy_fixed_of_cells = true;
 
 	nvmem = devm_nvmem_register(&pdev->dev, &econfig);
 	if (IS_ERR(nvmem)) {
@@ -177,7 +179,7 @@ static int mt6338_efuse_probe(struct platform_device *pdev)
 		mutex_destroy(&efuse->lock);
 		return PTR_ERR(nvmem);
 	}
-	dev_info(&pdev->dev, "%s done\n", __func__);
+	dev_info(&pdev->dev, "%s successfully done\n", __func__);
 	return 0;
 }
 static const struct efuse_chip_data mt6338_efuse_data = {

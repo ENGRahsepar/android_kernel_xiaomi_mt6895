@@ -11,11 +11,15 @@
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 
-#include "../common/mtk-afe-platform-driver.h"
+#include "../common/mtk-afe-platform-driver-mtk.h"
 #include "mt6853-afe-common.h"
 #include "mt6853-afe-clk.h"
 #include "mt6853-afe-gpio.h"
-#include "../../codecs/mt6359.h"
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_SND_SOC_MT6359P)
+#include "../../codecs/mt6359p.h"
+#elif IS_ENABLED(CONFIG_DEVICE_MODULES_SND_SOC_MT6359)
+#include "../../codecs/mt6359-mtk.h"
+#endif
 #if IS_ENABLED(CONFIG_SND_SOC_MT6359P_ACCDET)
 #include "../../codecs/mt6359p-accdet.h"
 #endif
@@ -133,7 +137,7 @@ static int mt6853_mt6359p_i2s_hw_params(struct snd_pcm_substream *substream,
 	unsigned int rate = params_rate(params);
 	unsigned int mclk_fs_ratio = 128;
 	unsigned int mclk_fs = rate * mclk_fs_ratio;
-	struct snd_soc_dai *cpu_dai = asoc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 
 	return snd_soc_dai_set_sysclk(cpu_dai,
 				      0, mclk_fs, SND_SOC_CLOCK_OUT);
@@ -220,7 +224,7 @@ static int mt6853_mt6359p_mtkaif_calibration(struct snd_soc_pcm_runtime *rtd)
 
 			/* handle if never test done */
 			if (++counter > 10000) {
-				dev_err(afe->dev, "%s(), test fail, cycle_1 %d, cycle_2 %d, cycle_3 %d, monitor 0x%x\n",
+				dev_info(afe->dev, "%s(), test fail, cycle_1 %d, cycle_2 %d, cycle_3 %d, monitor 0x%x\n",
 					__func__,
 					cycle_1, cycle_2, cycle_3, monitor);
 				mtkaif_calib_ok = false;
@@ -1158,12 +1162,12 @@ static int mt6853_mt6359p_dev_probe(struct platform_device *pdev)
 	int ret, i;
 	struct snd_soc_dai_link *dai_link;
 
-	dev_info(&pdev->dev, "%s()\n", __func__);
+	dev_info(&pdev->dev, "%s() card %p\n", __func__, card);
 
 	/* update speaker type */
 	ret = mtk_spk_update_info(card, pdev);
 	if (ret) {
-		dev_err(&pdev->dev, "%s(), mtk_spk_update_info error\n",
+		dev_info(&pdev->dev, "%s(), mtk_spk_update_info error\n",
 			__func__);
 		return -EINVAL;
 	}
@@ -1172,7 +1176,7 @@ static int mt6853_mt6359p_dev_probe(struct platform_device *pdev)
 	platform_node = of_parse_phandle(pdev->dev.of_node,
 					 "mediatek,platform", 0);
 	if (!platform_node) {
-		dev_err(&pdev->dev, "Property 'platform' missing or invalid\n");
+		dev_info(&pdev->dev, "Property 'platform' missing or invalid\n");
 		return -EINVAL;
 	}
 
@@ -1180,7 +1184,7 @@ static int mt6853_mt6359p_dev_probe(struct platform_device *pdev)
 	spk_node = of_get_child_by_name(pdev->dev.of_node,
 					"mediatek,speaker-codec");
 	if (!spk_node) {
-		dev_err(&pdev->dev,
+		dev_info(&pdev->dev,
 			"spk_node of_get_child_by_name fail\n");
 		return -EINVAL;
 	}
@@ -1193,7 +1197,7 @@ static int mt6853_mt6359p_dev_probe(struct platform_device *pdev)
 			ret = snd_soc_of_get_dai_link_codecs(
 						&pdev->dev, spk_node, dai_link);
 			if (ret < 0) {
-				dev_err(&pdev->dev,
+				dev_info(&pdev->dev,
 					"Speaker Codec get_dai_link fail: %d\n", ret);
 				return -EINVAL;
 			}
@@ -1201,7 +1205,7 @@ static int mt6853_mt6359p_dev_probe(struct platform_device *pdev)
 			ret = snd_soc_of_get_dai_link_codecs(
 						&pdev->dev, spk_node, dai_link);
 			if (ret < 0) {
-				dev_err(&pdev->dev,
+				dev_info(&pdev->dev,
 					"Speaker Codec Ref get_dai_link fail: %d\n", ret);
 				return -EINVAL;
 			}
@@ -1212,7 +1216,7 @@ static int mt6853_mt6359p_dev_probe(struct platform_device *pdev)
 
 	ret = devm_snd_soc_register_card(&pdev->dev, card);
 	if (ret)
-		dev_err(&pdev->dev, "%s snd_soc_register_card fail %d\n",
+		dev_info(&pdev->dev, "%s snd_soc_register_card fail %d\n",
 			__func__, ret);
 	return ret;
 }
@@ -1245,5 +1249,5 @@ module_platform_driver(mt6853_mt6359p_driver);
 /* Module information */
 MODULE_DESCRIPTION("MT6853 MT6359p ALSA SoC machine driver");
 MODULE_AUTHOR("Shane Chien <shane.chien@mediatek.com>");
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");
 MODULE_ALIAS("mt6853 mt6359p soc card");

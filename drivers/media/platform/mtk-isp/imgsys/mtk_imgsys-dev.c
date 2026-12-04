@@ -9,12 +9,14 @@
 #include <linux/dma-buf.h>
 #include <linux/dma-direction.h>
 #include <linux/dma-mapping.h>
+#include <linux/hashtable.h>
 #include <linux/platform_device.h>
 #include <media/videobuf2-dma-contig.h>
 #include <media/v4l2-event.h>
 #include "mtk_imgsys-dev.h"
 #include "mtk-img-ipi.h"
 #include "mtk_header_desc.h"
+#include "mtk_imgsys-requesttrack.h"
 #include "mtk_imgsys-trace.h"
 
 struct fd_kva_list_t fd_kva_info_list = {
@@ -23,6 +25,12 @@ struct fd_kva_list_t fd_kva_info_list = {
 };
 
 unsigned int nodes_num;
+
+#define	MTK_IMGSYS_VIDEO_NODE_SIGDEV_NORM_OUT	     (nodes_num - 1)
+#define	MTK_IMGSYS_VIDEO_NODE_SIGDEV_OUT	     (nodes_num - 2)
+#define	MTK_IMGSYS_VIDEO_NODE_CTRLMETA_FROM_USER_OUT (nodes_num - 3)
+#define	MTK_IMGSYS_VIDEO_NODE_CTRLMETA_OUT	     (nodes_num - 4)
+#define	MTK_IMGSYS_VIDEO_NODE_TUNING_OUT	     (nodes_num - 5)
 
 int mtk_imgsys_pipe_init(struct mtk_imgsys_dev *imgsys_dev,
 				struct mtk_imgsys_pipe *pipe,
@@ -172,7 +180,7 @@ void mtk_imgsys_pipe_remove_job(struct mtk_imgsys_request *req)
 	dev_dbg(req->imgsys_pipe->imgsys_dev->dev,
 		"%s:%s:req->id(%d),num of running jobs(%d) entry(0x%lx)\n", __func__,
 		req->imgsys_pipe->desc->name, req->id,
-		req->imgsys_pipe->num_jobs, entry);
+		req->imgsys_pipe->num_jobs, (unsigned long)entry);
 }
 
 void mtk_imgsys_pipe_debug_job(struct mtk_imgsys_pipe *pipe,
@@ -257,11 +265,9 @@ void mtk_imgsys_pipe_job_finish(struct mtk_imgsys_request *req,
 		return;
 	}
 #endif
-	dev_dbg(pipe->imgsys_dev->dev, "%s: req %d 0x%lx state(%d)",
-			__func__, req->tstate.req_fd, &req->req, req->req.state);
 	if (req->req.state != MEDIA_REQUEST_STATE_QUEUED) {
 		dev_info(pipe->imgsys_dev->dev, "%s: req %d 0x%lx flushed in state(%d)", __func__,
-					req->tstate.req_fd, &req->req, req->req.state);
+					req->tstate.req_fd, (unsigned long)&req->req, req->req.state);
 		goto done;
 	}
 
@@ -299,7 +305,9 @@ void mtk_imgsys_pipe_job_finish(struct mtk_imgsys_request *req,
 			vb2_buffer_index, vbf_state);
 	}
 done:
+#ifdef REQ_TIMESTAMP
 	req->tstate.time_notify2vb2done = ktime_get_boottime_ns()/1000;
+#endif
 	complete(&req->done);
 		dev_dbg(pipe->imgsys_dev->dev,
 			"[KT]%s:%d:%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld,%6lld\n",
@@ -526,6 +534,33 @@ int is_singledev_mode(struct mtk_imgsys_request *req)
 	return ret;
 }
 
+bool mtk_imgsys_is_smvr(struct mtk_imgsys_request *req)
+{
+	struct mtk_imgsys_dev_buffer *devbuf = NULL;
+	int b = is_singledev_mode(req);
+	bool is_smvr = false;
+
+	if (!b)
+		devbuf = req->buf_map[MTK_IMGSYS_VIDEO_NODE_CTRLMETA_OUT];
+	else
+		devbuf = req->buf_map[b];
+
+	switch (devbuf->dev_fmt->format) {
+	default:
+	case V4L2_META_FMT_MTISP_DESC_NORM:
+	case V4L2_META_FMT_MTISP_SDNORM:
+		is_smvr = false;
+		break;
+	case V4L2_META_FMT_MTISP_DESC:
+	case V4L2_META_FMT_MTISP_SD:
+		is_smvr = true;
+		break;
+		pr_info("%s unknown format\n", __func__);
+	}
+
+	return is_smvr;
+}
+
 bool is_desc_fmt(const struct mtk_imgsys_dev_format *dev_fmt)
 {
 
@@ -545,7 +580,7 @@ bool is_desc_fmt(const struct mtk_imgsys_dev_format *dev_fmt)
 
 	return !std_fmt;
 }
-static u64 mtk_imgsys_get_iova(struct dma_buf *dma_buf, s32 ionFd,
+u64 mtk_imgsys_get_iova(struct dma_buf *dma_buf, s32 ionFd,
 				struct mtk_imgsys_dev *imgsys_dev,
 				struct mtk_imgsys_dev_buffer *dev_buf)
 {
@@ -579,12 +614,12 @@ static u64 mtk_imgsys_get_iova(struct dma_buf *dma_buf, s32 ionFd,
 	}
 
 	if (IS_ERR(dma_buf)) {
-		dev_dbg(imgsys_dev->dev, "%s: dma_buf 0x%xlx",
-							__func__, dma_buf);
+		dev_dbg(imgsys_dev->dev, "%s: dma_buf 0x%lx",
+						__func__, (unsigned long)dma_buf);
 		return 0;
 	}
 
-	dev = imgsys_dev->dev;
+	dev = imgsys_dev->smmu_dev;
 
 	attach = dma_buf_attach(dma_buf, dev);
 
@@ -600,7 +635,7 @@ static u64 mtk_imgsys_get_iova(struct dma_buf *dma_buf, s32 ionFd,
 
 	dev_dbg(imgsys_dev->dev,
 		"%s - sg_dma_address : ionFd(%d)-dma_addr:%lx\n",
-		__func__, ionFd, dma_addr);
+		__func__, ionFd, (unsigned long)dma_addr);
 
 	//add dma_buf_info_list to req for GCECB put it back
 	//add dmainfo to ionmaplist
@@ -614,7 +649,7 @@ static u64 mtk_imgsys_get_iova(struct dma_buf *dma_buf, s32 ionFd,
 		ion->attach = attach;
 		ion->sgt = sgt;
 		pr_debug("mtk_imgsys_dma_buf_iova_get_info:dma_buf:%lx,attach:%lx,sgt:%lx\n",
-				ion->dma_buf, ion->attach, ion->sgt);
+			(unsigned long)ion->dma_buf, (unsigned long)ion->attach, (unsigned long)ion->sgt);
 
 		// add data to list head
 		spin_lock(&dev_buf->iova_map_table.lock);
@@ -647,11 +682,12 @@ void mtk_imgsys_put_dma_buf(struct dma_buf *dma_buf,
 	}
 }
 
-void *get_kva(struct mtk_imgsys_dev_buffer *buf)
+void *get_kva(struct mtk_imgsys_dev_buffer *buf, struct iosys_map *imap)
 {
 	struct dma_buf *dmabuf;
-	void *vaddr;
+	struct iosys_map map;
 	struct header_desc *desc;
+	int ret = 0;
 
 	int fd = buf->vbb.vb2_buf.planes[0].m.fd;
 
@@ -661,22 +697,24 @@ void *get_kva(struct mtk_imgsys_dev_buffer *buf)
 	}
 	dmabuf = dma_buf_get(buf->vbb.vb2_buf.planes[0].m.fd);
 	if (IS_ERR(dmabuf)) {
-		pr_info("dmabuf %lx", dmabuf);
+		pr_info("dmabuf %lx", (unsigned long)dmabuf);
 		goto ERROR_PUT;
 	}
 
 	dma_buf_begin_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
-	vaddr = dma_buf_vmap(dmabuf);
-	desc = (struct header_desc *)vaddr;
-
-	if (IS_ERR(vaddr))
+	ret = dma_buf_vmap(dmabuf, &map);
+	if (ret) {
+		pr_info("%s, map kernel va failed\n", __func__);
+		ret = -ENOMEM;
 		goto ERROR;
-
+	}
+	desc = (struct header_desc *)map.vaddr;
+	*imap = map;
 	//Keep dmabuf used in latter for put kva
 	buf->dma_buf_putkva = dmabuf;
 
 
-	return vaddr;
+	return (void *)map.vaddr;
 
 ERROR:
 	dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
@@ -694,7 +732,7 @@ static void put_kva(struct buf_va_info_t *buf_va_info)
 
 	dmabuf = buf_va_info->dma_buf_putkva;
 	if (!IS_ERR(dmabuf)) {
-		dma_buf_vunmap(dmabuf, (void *)buf_va_info->kva);
+		dma_buf_vunmap(dmabuf, &buf_va_info->map);
 		dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
 		dma_buf_unmap_attachment(buf_va_info->attach, buf_va_info->sgt,
 			DMA_BIDIRECTIONAL);
@@ -758,14 +796,14 @@ static void mtk_imgsys_desc_fill_dmabuf(struct mtk_imgsys_pipe *pipe,
 	for (i = 0; i < FRAME_BUF_MAX; i++) {
 		for (j = 0; j < fparams->bufs[i].buf.num_planes; j++) {
 			plane = &fparams->bufs[i].buf.planes[j];
-			if (plane->m.dma_buf.fd == 0)
+			if (plane->m.dma_buf.fd <= 0)
 				continue;
 			/* get dma_buf first */
 			dbuf = dma_buf_get(plane->m.dma_buf.fd);
 			if (IS_ERR(dbuf)) {
 				plane->reserved[0] = 0;
 				plane->reserved[1] = 0;
-				pr_info("%s: dma_buf:%lx fd:%d", __func__, dbuf,
+				pr_info("%s: dma_buf:%lx fd:%d", __func__, (unsigned long)dbuf,
 									plane->m.dma_buf.fd);
 				continue;
 			}
@@ -788,6 +826,7 @@ static void mtk_imgsys_kva_cache(struct mtk_imgsys_dev_buffer *dev_buf)
 	struct list_head *ptr = NULL;
 	bool find = false;
 	struct buf_va_info_t *buf_va_info;
+	struct iosys_map map;
 
 	mutex_lock(&(fd_kva_info_list.mymutex));
 	list_for_each(ptr, &(fd_kva_info_list.mylist)) {
@@ -804,20 +843,22 @@ static void mtk_imgsys_kva_cache(struct mtk_imgsys_dev_buffer *dev_buf)
 			"%s : fd(%d), find kva(0x%lx), offset(0x%x) -> (0x%lx)\n",
 				__func__, dev_buf->vbb.vb2_buf.planes[0].m.fd,
 				buf_va_info->kva, dev_buf->dataofst,
-				dev_buf->va_daddr[0]);
+				(unsigned long)dev_buf->va_daddr[0]);
 	} else {
 		mutex_unlock(&(fd_kva_info_list.mymutex));
-		dev_buf->va_daddr[0] = (u64)get_kva(dev_buf);
+		dev_buf->va_daddr[0] = (u64)get_kva(dev_buf, &map);
 
 		buf_va_info = (struct buf_va_info_t *)
 			vzalloc(sizeof(vlist_type(struct buf_va_info_t)));
-		INIT_LIST_HEAD(vlist_link(buf_va_info, struct buf_va_info_t));
 		if (buf_va_info == NULL) {
 			pr_info("%s: null buf_va_info\n", __func__);
 			return;
 		}
+		INIT_LIST_HEAD(vlist_link(buf_va_info, struct buf_va_info_t));
+
 		buf_va_info->buf_fd = dev_buf->vbb.vb2_buf.planes[0].m.fd;
 		buf_va_info->kva = dev_buf->va_daddr[0];
+		buf_va_info->map = map;
 		buf_va_info->dma_buf_putkva = (void *)dev_buf->dma_buf_putkva;
 
 		mutex_lock(&(fd_kva_info_list.mymutex));
@@ -827,7 +868,7 @@ static void mtk_imgsys_kva_cache(struct mtk_imgsys_dev_buffer *dev_buf)
 		pr_info(
 			"%s : fd(%d), base kva(0x%lx), offset(0x%x), dma_buf_putkva(%p)\n",
 				__func__, dev_buf->vbb.vb2_buf.planes[0].m.fd,
-				dev_buf->va_daddr[0],
+				(unsigned long)dev_buf->va_daddr[0],
 				dev_buf->dataofst, dev_buf->dma_buf_putkva);
 
 		dev_buf->va_daddr[0] += dev_buf->dataofst;
@@ -842,8 +883,6 @@ static void mtk_imgsys_desc_iova(struct mtk_imgsys_pipe *pipe,
 	unsigned int i = 0, j = 0;
 	struct dma_buf *dmabuf;
 
-	IMGSYS_SYSTRACE_BEGIN("%s\n", __func__);
-
 	for (i = 0; i < FRAME_BUF_MAX; i++) {
 		for (j = 0; j < fparams->bufs[i].buf.num_planes; j++) {
 			if (fparams->bufs[i].buf.planes[j].m.dma_buf.fd == 0)
@@ -851,8 +890,8 @@ static void mtk_imgsys_desc_iova(struct mtk_imgsys_pipe *pipe,
 
 			dmabuf = (struct dma_buf *)fparams->bufs[i].buf.planes[j].reserved[0];
 			if (IS_ERR_OR_NULL(dmabuf)) {
-				pr_info("%s bad dmabuf(0x%llx)", __func__,
-									dmabuf);
+				pr_info("%s bad dmabuf(0x%lx)", __func__,
+								(unsigned long)dmabuf);
 				continue;
 			}
 			fparams->bufs[i].buf.planes[j].reserved[0] =
@@ -866,8 +905,6 @@ static void mtk_imgsys_desc_iova(struct mtk_imgsys_pipe *pipe,
 				fparams->bufs[i].buf.planes[j].reserved[0]);
 		}
 	}
-
-	IMGSYS_SYSTRACE_END();
 
 }
 
@@ -960,6 +997,7 @@ void mtk_imgsys_desc_ipi_params_config(struct mtk_imgsys_request *req)
 	struct mtk_imgsys_dev_buffer *buf_dma;
 	int i = 0;
 	bool isMENode = false;
+
 	dev_dbg(dev, "%s:%s: pipe-job id(%d)\n", __func__,
 		pipe->desc->name, req->id);
 
@@ -1063,7 +1101,7 @@ static void mtk_imgsys_desc_set(struct mtk_imgsys_pipe *pipe,
 }
 
 static void mtk_imgsys_desc_set_skip(struct mtk_imgsys_pipe *pipe,
-				int dma,
+				unsigned int dma,
 				void *src,
 				struct header_desc *dst,
 				bool iova_need,
@@ -1149,9 +1187,11 @@ void mtk_imgsys_desc_map_iova(struct mtk_imgsys_request *req)
 	struct header_desc *desc;
 	void *desc_dma = NULL;
 	bool need_iova = true;
+#ifdef REQ_TIMESTAMP
 	unsigned int s, e;
 
 	s = ktime_get_boottime_ns()/1000;
+#endif
 	for (i = 0; i < pipe->desc->total_queues; i++) {
 
 		buf_dma = req->buf_map[i];
@@ -1183,15 +1223,20 @@ void mtk_imgsys_desc_map_iova(struct mtk_imgsys_request *req)
 		}
 
 		desc_dma = (void *)buf_dma->va_daddr[0];
+
 		mtk_imgsys_desc_set(pipe, desc_dma, desc, need_iova, buf_dma);
 	}
+#ifdef REQ_TIMESTAMP
 	e = ktime_get_boottime_ns()/1000;
 	pr_debug("%s takes %d ms\n", __func__, (e - s));
+#endif
 }
 
 void mtk_imgsys_sd_desc_map_iova(struct mtk_imgsys_request *req)
 {
+#ifndef MTK_IOVA_SINK2KERNEL
 	unsigned int i;
+#endif
 	struct mtk_imgsys_pipe *pipe = req->imgsys_pipe;
 	struct mtk_imgsys_dev_buffer *buf_sd;
 	struct img_ipi_frameparam *dip_param = req->working_buf->frameparam.vaddr;
@@ -1215,13 +1260,16 @@ void mtk_imgsys_sd_desc_map_iova(struct mtk_imgsys_request *req)
 	default:
 	case V4L2_META_FMT_MTISP_SD:
 		desc_sd = (struct singlenode_desc *)buf_sd->va_daddr[0];
+		req->req_stat = &desc_sd->req_state;
 		break;
 	case V4L2_META_FMT_MTISP_SDNORM:
 		desc_sd_norm =
 			(struct singlenode_desc_norm *)buf_sd->va_daddr[0];
+		req->req_stat = &desc_sd_norm->req_state;
 		break;
 	}
 
+#ifndef MTK_IOVA_SINK2KERNEL
 	for (i = 0; i < IMG_MAX_HW_DMAS; i++) {
 
 		if (desc_sd)
@@ -1239,6 +1287,7 @@ void mtk_imgsys_sd_desc_map_iova(struct mtk_imgsys_request *req)
 
 		mtk_imgsys_desc_set_skip(pipe, i, src, dst, 1, buf_sd);
 	}
+#endif
 
 	/* tuning */
 	if (desc_sd)
@@ -1250,6 +1299,8 @@ void mtk_imgsys_sd_desc_map_iova(struct mtk_imgsys_request *req)
 		dst = NULL;
 	else
 		dst = &dip_param->tuning_meta;
+
+
 	mtk_imgsys_desc_set_skip(pipe,
 		MTK_IMGSYS_VIDEO_NODE_TUNING_OUT, src, dst, 1, buf_sd);
 
@@ -1488,7 +1539,7 @@ static void mtk_imgsys_singledevice_fill_ipi_param(struct mtk_imgsys_pipe *pipe,
 	}
 }
 
-static void mtk_imgsys_sd_fill_dmas(struct mtk_imgsys_pipe *pipe, int dma,
+static void mtk_imgsys_sd_fill_dmas(struct mtk_imgsys_pipe *pipe, unsigned int dma,
 					void *sd_dma,
 					struct mtk_imgsys_dev_buffer *dev_buf,
 					bool isMENode)
@@ -1552,7 +1603,8 @@ void mtk_imgsys_singledevice_ipi_params_config(struct mtk_imgsys_request *req)
 	struct mtk_imgsys_dev_buffer *buf_in;
 	struct singlenode_desc *singledevice_desc_dma = NULL;
 	struct singlenode_desc_norm *singledevice_desc_norm = NULL;
-	void *tuning_meta, *ctrl_meta;
+	union request_track *req_track;
+	void *tuning_meta, *ctrl_meta, *ctrl_meta_from_user;
 	int i = 0;
 	bool isMENode = false;
 
@@ -1593,6 +1645,8 @@ void mtk_imgsys_singledevice_ipi_params_config(struct mtk_imgsys_request *req)
 			(struct singlenode_desc *)buf_in->va_daddr[0];
 		tuning_meta = (void *) &singledevice_desc_dma->tuning_meta;
 		ctrl_meta = (void *) &singledevice_desc_dma->ctrl_meta;
+		ctrl_meta_from_user = (void *) &singledevice_desc_dma->ctrl_meta_from_user;
+		req->req_stat = &singledevice_desc_dma->req_state;
 		break;
 	/* NORM */
 	default:
@@ -1601,7 +1655,13 @@ void mtk_imgsys_singledevice_ipi_params_config(struct mtk_imgsys_request *req)
 			(struct singlenode_desc_norm *)buf_in->va_daddr[0];
 		tuning_meta = (void *) &singledevice_desc_norm->tuning_meta;
 		ctrl_meta = (void *) &singledevice_desc_norm->ctrl_meta;
+		ctrl_meta_from_user = (void *) &singledevice_desc_norm->ctrl_meta_from_user;
+		req->req_stat = &singledevice_desc_norm->req_state;
 		break;
+	}
+	{
+		req_track = (union request_track *)req->req_stat;
+		req_track->mainflow_to = REQUEST_FROM_IMGSTREAM_TO_KERNEL;
 	}
 	mtk_imgsys_sd_fill_dmas(pipe,
 			MTK_IMGSYS_VIDEO_NODE_TUNING_OUT,
@@ -1612,6 +1672,11 @@ void mtk_imgsys_singledevice_ipi_params_config(struct mtk_imgsys_request *req)
 			ctrl_meta,
 			buf_in, 1);
 
+	mtk_imgsys_singledevice_fill_ipi_param(pipe,
+			ctrl_meta_from_user,
+			buf_in, 1);
+
+#ifndef MTK_IOVA_SINK2KERNEL
 	for (i = 0; i < IMG_MAX_HW_DMAS; i++) {
 
 		if (singledevice_desc_dma)
@@ -1623,6 +1688,7 @@ void mtk_imgsys_singledevice_ipi_params_config(struct mtk_imgsys_request *req)
 				(void *)&singledevice_desc_norm->dmas[i],
 				buf_in, isMENode);
 	}
+#endif
 }
 
 void mtk_imgsys_pipe_try_enqueue(struct mtk_imgsys_pipe *pipe)
@@ -1658,3 +1724,4 @@ void mtk_imgsys_pipe_try_enqueue(struct mtk_imgsys_pipe *pipe)
 		__func__, pipe->desc->name, pipe->num_pending_jobs,
 		pipe->num_jobs);
 }
+MODULE_IMPORT_NS(DMA_BUF);

@@ -246,9 +246,7 @@ static signed int ConfigWPEHW(struct WPE_Config *pWpeConfig);
 static void WPE_ScheduleWork(struct work_struct *data);
 
 /*For GKI 2.0*/
-static int CG_IMG1_ON = 0;
-static int CG_IMG_LARB11_ON = 0;
-static int GKI_IMG1_LARB_ON = 0;
+static int CG_DUAL_WPE_ON;
 
 typedef irqreturn_t(*IRQ_CB) (signed int, void *);
 
@@ -2409,11 +2407,11 @@ static bool Check_WPE_Is_Busy(void)
 static signed int WPE_DumpReg(void)
 {
 	signed int  Ret = 0;
-	unsigned int  i, j;
-	/*  */
+	/*unsigned int  i, j;  */
+
 	cmdq_util_err("- E.");
 	/*  */
-	cmdq_util_err("WPE Registers Info\n");
+	cmdq_util_err("WPE (IMG2) Registers Info\n");
 	/* WPE Config0 */
 	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
 		(unsigned int)(WPE_WPE_START_HW),
@@ -2593,189 +2591,189 @@ static signed int WPE_DumpReg(void)
 		(unsigned int)(WPE_VEC3I_ERR_STAT_HW),
 		(unsigned int)WPE_RD32(WPE_VEC3I_ERR_STAT_REG));
 
- if (CG_IMG_LARB11_ON == CG_ENABLE) {
-	cmdq_util_err("WPE B Registers Info\n");
-	/* WPE Config0 */
-	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_WPE_START_HW),
-		(unsigned int)WPE_RD32(WPE_B_WPE_START_REG),
-		(unsigned int)(WPE_B_CTL_MOD_EN_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_MOD_EN_REG),
-		(unsigned int)(WPE_B_CTL_DMA_EN_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DMA_EN_REG),
-		(unsigned int)(WPE_B_CTL_CFG_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_CFG_REG));
-	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_CTL_FMT_SEL_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_FMT_SEL_REG),
-		(unsigned int)(WPE_B_CTL_INT_EN_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_INT_EN_REG),
-		(unsigned int)(WPE_B_CTL_INT_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_INT_STATUS_REG),
-		(unsigned int)(WPE_B_CTL_INT_STATUSX_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_INT_STATUSX_REG));
-	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_CTL_TDR_TILE_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_TDR_TILE_REG),
-		(unsigned int)(WPE_B_CTL_TDR_DBG_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_TDR_DBG_STATUS_REG),
-		(unsigned int)(WPE_B_CTL_TDR_TCM_EN_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_TDR_TCM_EN_REG));
-	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_CTL_WPE_DCM_DIS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_WPE_DCM_DIS_REG),
-		(unsigned int)(WPE_B_CTL_DMA_DCM_DIS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DMA_DCM_DIS_REG),
-		(unsigned int)(WPE_B_CTL_WPE_DCM_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_WPE_DCM_STATUS_REG),
-		(unsigned int)(WPE_B_CTL_DMA_DCM_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DMA_DCM_STATUS_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_CTL_DBG_R_BW_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DBG_R_BW_REG),
-		(unsigned int)(WPE_B_CTL_DBG_W_BW_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DBG_W_BW_REG),
-		(unsigned int)(WPE_B_CTL_DBG_RUNTIME_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DBG_RUNTIME_REG),
-		(unsigned int)(WPE_B_RDMA1_PEND_DATA_CNT_HW),
-		(unsigned int)WPE_RD32(WPE_B_RDMA1_PEND_DATA_CNT_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_CTL_WPE_REQ_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_WPE_REQ_STATUS_REG),
-		(unsigned int)(WPE_B_CTL_DMA_REQ_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DMA_REQ_STATUS_REG),
-		(unsigned int)(WPE_B_CTL_WPE_RDY_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_WPE_RDY_STATUS_REG),
-		(unsigned int)(WPE_B_CTL_DMA_RDY_STATUS_HW),
-		(unsigned int)WPE_RD32(WPE_B_CTL_DMA_RDY_STATUS_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_VGEN_CTL_HW),
-		(unsigned int)WPE_RD32(WPE_B_VGEN_CTL_REG),
-		(unsigned int)(WPE_B_VGEN_IN_IMG_HW),
-		(unsigned int)WPE_RD32(WPE_B_VGEN_IN_IMG_REG),
-		(unsigned int)(WPE_B_VGEN_OUT_IMG_HW),
-		(unsigned int)WPE_RD32(WPE_B_VGEN_OUT_IMG_REG),
-		(unsigned int)(WPE_B_VGEN_HORI_STEP_HW),
-		(unsigned int)WPE_RD32(WPE_B_VGEN_HORI_STEP_REG),
-		(unsigned int)(WPE_B_VGEN_VERT_STEP_HW),
-		(unsigned int)WPE_RD32(WPE_B_VGEN_VERT_STEP_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_VFIFO_CTL_HW),
-		(unsigned int)WPE_RD32(WPE_B_VFIFO_CTL_REG),
-		(unsigned int)(WPE_B_CFIFO_CTL_HW),
-		(unsigned int)WPE_RD32(WPE_B_CFIFO_CTL_REG),
-		(unsigned int)(WPE_B_C24_TILE_EDGE_HW),
-		(unsigned int)WPE_RD32(WPE_B_C24_TILE_EDGE_REG),
-		(unsigned int)(WPE_B_MDP_CROP_X_HW),
-		(unsigned int)WPE_RD32(WPE_B_MDP_CROP_X_REG),
-		(unsigned int)(WPE_B_MDP_CROP_Y_HW),
-		(unsigned int)WPE_RD32(WPE_B_MDP_CROP_Y_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_ISPCROP_CON1_HW),
-		(unsigned int)WPE_RD32(WPE_B_ISPCROP_CON1_REG),
-		(unsigned int)(WPE_B_ISPCROP_CON2_HW),
-		(unsigned int)WPE_RD32(WPE_B_ISPCROP_CON2_REG),
-		(unsigned int)(WPE_B_PSP_CTL_HW),
-		(unsigned int)WPE_RD32(WPE_B_PSP_CTL_REG),
-		(unsigned int)(WPE_B_PSP2_CTL_HW),
-		(unsigned int)WPE_RD32(WPE_B_PSP2_CTL_REG),
-		(unsigned int)(WPE_B_PSP_BORDER_HW),
-		(unsigned int)WPE_RD32(WPE_B_PSP_BORDER_REG));
-	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_ADDR_GEN_SOFT_RSTSTAT_0_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_SOFT_RSTSTAT_0_REG),
-		(unsigned int)(WPE_B_ADDR_GEN_BASE_ADDR_0_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_BASE_ADDR_0_REG),
-		(unsigned int)(WPE_B_ADDR_GEN_OFFSET_ADDR_0_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_OFFSET_ADDR_0_REG),
-		(unsigned int)(WPE_B_ADDR_GEN_STRIDE_0_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_STRIDE_0_REG));
-	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_ADDR_GEN_SOFT_RSTSTAT_1_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_SOFT_RSTSTAT_1_REG),
-		(unsigned int)(WPE_B_ADDR_GEN_BASE_ADDR_1_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_BASE_ADDR_1_REG),
-		(unsigned int)(WPE_B_ADDR_GEN_OFFSET_ADDR_1_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_OFFSET_ADDR_1_REG),
-		(unsigned int)(WPE_B_ADDR_GEN_STRIDE_1_HW),
-		(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_STRIDE_1_REG));
-	cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_DMA_SOFT_RSTSTAT_HW),
-		(unsigned int)WPE_RD32(WPE_B_DMA_SOFT_RSTSTAT_REG),
-		(unsigned int)(WPE_B_TDRI_BASE_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_TDRI_BASE_ADDR_REG),
-		(unsigned int)(WPE_B_TDRI_OFST_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_TDRI_OFST_ADDR_REG),
-		(unsigned int)(WPE_B_TDRI_XSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_TDRI_XSIZE_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_WPEO_BASE_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_WPEO_BASE_ADDR_REG),
-		(unsigned int)(WPE_B_WPEO_OFST_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_WPEO_OFST_ADDR_REG),
-		(unsigned int)(WPE_B_WPEO_XSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_WPEO_XSIZE_REG),
-		(unsigned int)(WPE_B_WPEO_YSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_WPEO_YSIZE_REG),
-		(unsigned int)(WPE_B_WPEO_STRIDE_HW),
-		(unsigned int)WPE_RD32(WPE_B_WPEO_STRIDE_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X][ 0x%08X %08X]\n",
-		(unsigned int)(WPE_B_VECI_BASE_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_VECI_BASE_ADDR_REG),
-		(unsigned int)(WPE_B_VECI_OFST_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_VECI_OFST_ADDR_REG),
-		(unsigned int)(WPE_B_VECI_XSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VECI_XSIZE_REG),
-		(unsigned int)(WPE_B_VECI_YSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VECI_YSIZE_REG),
-		(unsigned int)(WPE_B_VECI_STRIDE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VECI_STRIDE_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_VEC2I_BASE_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC2I_BASE_ADDR_REG),
-		(unsigned int)(WPE_B_VEC2I_OFST_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC2I_OFST_ADDR_REG),
-		(unsigned int)(WPE_B_VEC2I_XSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC2I_XSIZE_REG),
-		(unsigned int)(WPE_B_VEC2I_YSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC2I_YSIZE_REG),
-		(unsigned int)(WPE_B_VEC2I_STRIDE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC2I_STRIDE_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_VEC3I_BASE_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC3I_BASE_ADDR_REG),
-		(unsigned int)(WPE_B_VEC3I_OFST_ADDR_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC3I_OFST_ADDR_REG),
-		(unsigned int)(WPE_B_VEC3I_XSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC3I_XSIZE_REG),
-		(unsigned int)(WPE_B_VEC3I_YSIZE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC3I_YSIZE_REG),
-		(unsigned int)(WPE_B_VEC3I_STRIDE_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC3I_STRIDE_REG));
-	cmdq_util_err(
-		"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
-		(unsigned int)(WPE_B_DMA_ERR_CTRL_HW),
-		(unsigned int)WPE_RD32(WPE_B_DMA_ERR_CTRL_REG),
-		(unsigned int)(WPE_B_WPEO_ERR_STAT_HW),
-		(unsigned int)WPE_RD32(WPE_B_WPEO_ERR_STAT_REG),
-		(unsigned int)(WPE_B_VECI_ERR_STAT_HW),
-		(unsigned int)WPE_RD32(WPE_B_VECI_ERR_STAT_REG),
-		(unsigned int)(WPE_B_VEC2I_ERR_STAT_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC2I_ERR_STAT_REG),
-		(unsigned int)(WPE_B_VEC3I_ERR_STAT_HW),
-		(unsigned int)WPE_RD32(WPE_B_VEC3I_ERR_STAT_REG));
-}
+	if (CG_DUAL_WPE_ON == CG_ENABLE) {
+		cmdq_util_err("DUAL WPE (IMG1) Registers Info\n");
+		/* WPE Config0 */
+		cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_WPE_START_HW),
+			(unsigned int)WPE_RD32(WPE_B_WPE_START_REG),
+			(unsigned int)(WPE_B_CTL_MOD_EN_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_MOD_EN_REG),
+			(unsigned int)(WPE_B_CTL_DMA_EN_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DMA_EN_REG),
+			(unsigned int)(WPE_B_CTL_CFG_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_CFG_REG));
+		cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_CTL_FMT_SEL_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_FMT_SEL_REG),
+			(unsigned int)(WPE_B_CTL_INT_EN_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_INT_EN_REG),
+			(unsigned int)(WPE_B_CTL_INT_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_INT_STATUS_REG),
+			(unsigned int)(WPE_B_CTL_INT_STATUSX_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_INT_STATUSX_REG));
+		cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_CTL_TDR_TILE_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_TDR_TILE_REG),
+			(unsigned int)(WPE_B_CTL_TDR_DBG_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_TDR_DBG_STATUS_REG),
+			(unsigned int)(WPE_B_CTL_TDR_TCM_EN_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_TDR_TCM_EN_REG));
+		cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_CTL_WPE_DCM_DIS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_WPE_DCM_DIS_REG),
+			(unsigned int)(WPE_B_CTL_DMA_DCM_DIS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DMA_DCM_DIS_REG),
+			(unsigned int)(WPE_B_CTL_WPE_DCM_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_WPE_DCM_STATUS_REG),
+			(unsigned int)(WPE_B_CTL_DMA_DCM_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DMA_DCM_STATUS_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_CTL_DBG_R_BW_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DBG_R_BW_REG),
+			(unsigned int)(WPE_B_CTL_DBG_W_BW_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DBG_W_BW_REG),
+			(unsigned int)(WPE_B_CTL_DBG_RUNTIME_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DBG_RUNTIME_REG),
+			(unsigned int)(WPE_B_RDMA1_PEND_DATA_CNT_HW),
+			(unsigned int)WPE_RD32(WPE_B_RDMA1_PEND_DATA_CNT_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_CTL_WPE_REQ_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_WPE_REQ_STATUS_REG),
+			(unsigned int)(WPE_B_CTL_DMA_REQ_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DMA_REQ_STATUS_REG),
+			(unsigned int)(WPE_B_CTL_WPE_RDY_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_WPE_RDY_STATUS_REG),
+			(unsigned int)(WPE_B_CTL_DMA_RDY_STATUS_HW),
+			(unsigned int)WPE_RD32(WPE_B_CTL_DMA_RDY_STATUS_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_VGEN_CTL_HW),
+			(unsigned int)WPE_RD32(WPE_B_VGEN_CTL_REG),
+			(unsigned int)(WPE_B_VGEN_IN_IMG_HW),
+			(unsigned int)WPE_RD32(WPE_B_VGEN_IN_IMG_REG),
+			(unsigned int)(WPE_B_VGEN_OUT_IMG_HW),
+			(unsigned int)WPE_RD32(WPE_B_VGEN_OUT_IMG_REG),
+			(unsigned int)(WPE_B_VGEN_HORI_STEP_HW),
+			(unsigned int)WPE_RD32(WPE_B_VGEN_HORI_STEP_REG),
+			(unsigned int)(WPE_B_VGEN_VERT_STEP_HW),
+			(unsigned int)WPE_RD32(WPE_B_VGEN_VERT_STEP_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_VFIFO_CTL_HW),
+			(unsigned int)WPE_RD32(WPE_B_VFIFO_CTL_REG),
+			(unsigned int)(WPE_B_CFIFO_CTL_HW),
+			(unsigned int)WPE_RD32(WPE_B_CFIFO_CTL_REG),
+			(unsigned int)(WPE_B_C24_TILE_EDGE_HW),
+			(unsigned int)WPE_RD32(WPE_B_C24_TILE_EDGE_REG),
+			(unsigned int)(WPE_B_MDP_CROP_X_HW),
+			(unsigned int)WPE_RD32(WPE_B_MDP_CROP_X_REG),
+			(unsigned int)(WPE_B_MDP_CROP_Y_HW),
+			(unsigned int)WPE_RD32(WPE_B_MDP_CROP_Y_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_ISPCROP_CON1_HW),
+			(unsigned int)WPE_RD32(WPE_B_ISPCROP_CON1_REG),
+			(unsigned int)(WPE_B_ISPCROP_CON2_HW),
+			(unsigned int)WPE_RD32(WPE_B_ISPCROP_CON2_REG),
+			(unsigned int)(WPE_B_PSP_CTL_HW),
+			(unsigned int)WPE_RD32(WPE_B_PSP_CTL_REG),
+			(unsigned int)(WPE_B_PSP2_CTL_HW),
+			(unsigned int)WPE_RD32(WPE_B_PSP2_CTL_REG),
+			(unsigned int)(WPE_B_PSP_BORDER_HW),
+			(unsigned int)WPE_RD32(WPE_B_PSP_BORDER_REG));
+		cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_ADDR_GEN_SOFT_RSTSTAT_0_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_SOFT_RSTSTAT_0_REG),
+			(unsigned int)(WPE_B_ADDR_GEN_BASE_ADDR_0_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_BASE_ADDR_0_REG),
+			(unsigned int)(WPE_B_ADDR_GEN_OFFSET_ADDR_0_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_OFFSET_ADDR_0_REG),
+			(unsigned int)(WPE_B_ADDR_GEN_STRIDE_0_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_STRIDE_0_REG));
+		cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_ADDR_GEN_SOFT_RSTSTAT_1_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_SOFT_RSTSTAT_1_REG),
+			(unsigned int)(WPE_B_ADDR_GEN_BASE_ADDR_1_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_BASE_ADDR_1_REG),
+			(unsigned int)(WPE_B_ADDR_GEN_OFFSET_ADDR_1_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_OFFSET_ADDR_1_REG),
+			(unsigned int)(WPE_B_ADDR_GEN_STRIDE_1_HW),
+			(unsigned int)WPE_RD32(WPE_B_ADDR_GEN_STRIDE_1_REG));
+		cmdq_util_err("[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_DMA_SOFT_RSTSTAT_HW),
+			(unsigned int)WPE_RD32(WPE_B_DMA_SOFT_RSTSTAT_REG),
+			(unsigned int)(WPE_B_TDRI_BASE_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_TDRI_BASE_ADDR_REG),
+			(unsigned int)(WPE_B_TDRI_OFST_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_TDRI_OFST_ADDR_REG),
+			(unsigned int)(WPE_B_TDRI_XSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_TDRI_XSIZE_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_WPEO_BASE_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_WPEO_BASE_ADDR_REG),
+			(unsigned int)(WPE_B_WPEO_OFST_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_WPEO_OFST_ADDR_REG),
+			(unsigned int)(WPE_B_WPEO_XSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_WPEO_XSIZE_REG),
+			(unsigned int)(WPE_B_WPEO_YSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_WPEO_YSIZE_REG),
+			(unsigned int)(WPE_B_WPEO_STRIDE_HW),
+			(unsigned int)WPE_RD32(WPE_B_WPEO_STRIDE_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X][ 0x%08X %08X]\n",
+			(unsigned int)(WPE_B_VECI_BASE_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_VECI_BASE_ADDR_REG),
+			(unsigned int)(WPE_B_VECI_OFST_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_VECI_OFST_ADDR_REG),
+			(unsigned int)(WPE_B_VECI_XSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VECI_XSIZE_REG),
+			(unsigned int)(WPE_B_VECI_YSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VECI_YSIZE_REG),
+			(unsigned int)(WPE_B_VECI_STRIDE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VECI_STRIDE_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_VEC2I_BASE_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC2I_BASE_ADDR_REG),
+			(unsigned int)(WPE_B_VEC2I_OFST_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC2I_OFST_ADDR_REG),
+			(unsigned int)(WPE_B_VEC2I_XSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC2I_XSIZE_REG),
+			(unsigned int)(WPE_B_VEC2I_YSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC2I_YSIZE_REG),
+			(unsigned int)(WPE_B_VEC2I_STRIDE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC2I_STRIDE_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_VEC3I_BASE_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC3I_BASE_ADDR_REG),
+			(unsigned int)(WPE_B_VEC3I_OFST_ADDR_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC3I_OFST_ADDR_REG),
+			(unsigned int)(WPE_B_VEC3I_XSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC3I_XSIZE_REG),
+			(unsigned int)(WPE_B_VEC3I_YSIZE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC3I_YSIZE_REG),
+			(unsigned int)(WPE_B_VEC3I_STRIDE_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC3I_STRIDE_REG));
+		cmdq_util_err(
+			"[0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X] [0x%08X %08X]\n",
+			(unsigned int)(WPE_B_DMA_ERR_CTRL_HW),
+			(unsigned int)WPE_RD32(WPE_B_DMA_ERR_CTRL_REG),
+			(unsigned int)(WPE_B_WPEO_ERR_STAT_HW),
+			(unsigned int)WPE_RD32(WPE_B_WPEO_ERR_STAT_REG),
+			(unsigned int)(WPE_B_VECI_ERR_STAT_HW),
+			(unsigned int)WPE_RD32(WPE_B_VECI_ERR_STAT_REG),
+			(unsigned int)(WPE_B_VEC2I_ERR_STAT_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC2I_ERR_STAT_REG),
+			(unsigned int)(WPE_B_VEC3I_ERR_STAT_HW),
+			(unsigned int)WPE_RD32(WPE_B_VEC3I_ERR_STAT_REG));
+	}
 
-
+/*
 	for (i = 0; i < _SUPPORT_MAX_WPE_REQUEST_RING_SIZE_; i++) {
 		LOG_INF(
 			"WPE Req:State:%d, procID:0x%08X, callerID:0x%08X, enqReqNum:%d, FraWRIdx:%d, FraRDIdx:%d\n",
@@ -2804,72 +2802,60 @@ static signed int WPE_DumpReg(void)
 		}
 
 	}
+*/
 
 	cmdq_util_err("- X.");
 	/*  */
 	return Ret;
 }
+
 #ifndef __WPE_EP_NO_CLKMGR__  /*CCF*/
 static inline void WPE_Prepare_Enable_ccf_clock(void)
 {
 	int ret;
-	/* enable through smi API */
+
 	pm_runtime_get_sync(WPE_devs->dev);
+
 	/* In 6873, 6853, larb9 here  is IMG2 larb11*/
-	LOG_INF("larb9 %p", WPE_devs->larb9);
-	ret = mtk_smi_larb_get(WPE_devs->larb9);
-	if (ret)
-		LOG_ERR("mtk_smi_larb_get larb9 fail %d\n", ret);
+	LOG_INF("WPE Prepare Enable CCF clock");
 
-//!#ifdef WPE_GKI_IMG1_LARB_ON
-	/* In 6873, 6853, larb11 here is IMG1 larb9*/
-	if(GKI_IMG1_LARB_ON == CG_ENABLE) {
-	LOG_INF("larb11 %p", WPE_devs->larb11);
-	ret = mtk_smi_larb_get(WPE_devs->larb11);
-	if (ret)
-		LOG_ERR("mtk_smi_larb_get larb11 fail %d\n", ret);
-}
-//!#endif
-	
-	ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_LARB9);
-	if (ret)
-		LOG_INF("cannot prepare and enable IMG_LARB9 clock\n");
-		
-	LOG_INF("get CG_IMGSYS_LARB9 OK");		
-
-	ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_WPE_A);
-	if (ret)
-		LOG_INF("cannot prepare CG_IMGSYS_WPE_A clock\n");
-
-	LOG_INF("get CG_IMGSYS_WPE_A OK");
-
-if (CG_IMG1_ON == CG_ENABLE) {
-	ret = clk_prepare_enable(wpe_clk.CG_IMGSYS1);
-	if (ret) {
-		LOG_INF("cannot prepare and enable IMGSYS1 clock\n");
+	if (wpe_clk.CG_IMGSYS_LARB9 != NULL) {
+		ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_LARB9);
+		if (ret)
+			LOG_ERR("cannot prepare and enable IMG_LARB9 clock\n");
+		//LOG_DBG("get CG_IMGSYS_LARB9 OK");
 	}
-}
 
-if ( CG_IMG_LARB11_ON == CG_ENABLE) {
+	if (wpe_clk.CG_IMGSYS_WPE_A != NULL) {
+		ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_WPE_A);
+		if (ret)
+			LOG_ERR("cannot prepare CG_IMGSYS_WPE_A clock\n");
+		//LOG_DBG("get CG_IMGSYS_WPE_A OK");
+	}
 
-	ret = mtk_smi_larb_get(WPE_devs->larb11);
-	if (ret)
-		LOG_ERR("mtk_smi_larb_get larb9 fail %d\n", ret);
+	if (wpe_clk.CG_IMGSYS1 != NULL) {
+		ret = clk_prepare_enable(wpe_clk.CG_IMGSYS1);
+		if (ret) {
+			LOG_ERR("cannot prepare and enable IMGSYS1 clock\n");
+		}
+		//LOG_DBG("get wpe_clk.CG_IMGSYS1 OK");
+	}
 
-	ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_LARB11);
-	if (ret)
-		LOG_INF("cannot prepare and enable IMG_LARB11 clock\n");
-		
-	LOG_INF("get CG_IMGSYS_LARB11 OK");	
+	if (wpe_clk.CG_IMGSYS_LARB11 != NULL) {
+		ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_LARB11);
+		if (ret)
+			LOG_ERR("cannot prepare and enable IMG_LARB11 clock\n");
+		//LOG_DBG("get CG_IMGSYS_LARB11 OK");
+	}
 
-	ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_WPE_B);
-	if (ret)
-		LOG_INF("cannot prepare and enable CG_IMGSYS_WPE_B clock\n");
-		
-	LOG_INF("get CG_IMGSYS_WPE_B OK");		
-}
+	if (wpe_clk.CG_IMGSYS_WPE_B != NULL) {
+		ret = clk_prepare_enable(wpe_clk.CG_IMGSYS_WPE_B);
+		if (ret)
+			LOG_ERR("cannot prepare and enable CG_IMGSYS_WPE_B clock\n");
+		//LOG_DBG("get CG_IMGSYS_WPE_B OK");
+	}
 
-LOG_INF("CG_IMG_LARB11_ON = %d,CG_IMG1_ON = %d, GKI_IMG1_LARB_ON= %d \n",CG_IMG_LARB11_ON,CG_IMG1_ON,GKI_IMG1_LARB_ON);	
+	//LOG_DBG("CG_DUAL_WPE_ON = %d\n",CG_DUAL_WPE_ON);
 }
 
 static inline void WPE_Disable_Unprepare_ccf_clock(void)
@@ -2877,28 +2863,30 @@ static inline void WPE_Disable_Unprepare_ccf_clock(void)
 	/* must keep this clk close order:*/
 	/*WPE clk -> CG_SCP_SYS_ISP -> */
 	/*CG_MM_SMI_COMMON -> CG_SCP_SYS_DIS */
-if (CG_IMG1_ON == CG_ENABLE) {
-	clk_disable_unprepare(wpe_clk.CG_IMGSYS1);
-	CG_IMG1_ON = CG_DISABLE;
-}	
-	clk_disable_unprepare(wpe_clk.CG_IMGSYS_WPE_A);
+	LOG_INF("WPE Disable UnPrepare CCF clock");
+
+	if (wpe_clk.CG_IMGSYS1 != NULL)
+		clk_disable_unprepare(wpe_clk.CG_IMGSYS1);
+
+	if (wpe_clk.CG_IMGSYS_WPE_A != NULL)
+		clk_disable_unprepare(wpe_clk.CG_IMGSYS_WPE_A);
+
 	/* In 6873, 6853, larb9 here is IMG2 larb11*/
-	clk_disable_unprepare(wpe_clk.CG_IMGSYS_LARB9);
+	if (wpe_clk.CG_IMGSYS_LARB9 != NULL)
+		clk_disable_unprepare(wpe_clk.CG_IMGSYS_LARB9);
 
-	mtk_smi_larb_put(WPE_devs->larb9);
-if (CG_IMG_LARB11_ON == CG_ENABLE) {
 	/* In 6873, 6853, larb11 here is IMG1 larb9*/
-	mtk_smi_larb_put(WPE_devs->larb11);
 
-	clk_disable_unprepare(wpe_clk.CG_IMGSYS_WPE_B);
-	clk_disable_unprepare(wpe_clk.CG_IMGSYS_LARB11);
-	mtk_smi_larb_put(WPE_devs->larb11);
-	CG_IMG_LARB11_ON = CG_DISABLE;
-	GKI_IMG1_LARB_ON = CG_DISABLE;
-}
+	if (wpe_clk.CG_IMGSYS_WPE_B != NULL)
+		clk_disable_unprepare(wpe_clk.CG_IMGSYS_WPE_B);
+	if (wpe_clk.CG_IMGSYS_LARB11 != NULL)
+		clk_disable_unprepare(wpe_clk.CG_IMGSYS_LARB11);
+
+	CG_DUAL_WPE_ON = CG_DISABLE;
+
 	pm_runtime_put_sync(WPE_devs->dev);
 
-	LOG_INF("[WPE_Disable_Unprepare_ccf_clock]CG_IMG_LARB11_ON = %d,CG_IMG1_ON = %d ,GKI_IMG1_LARB_ON =%d \n",CG_IMG_LARB11_ON,CG_IMG1_ON,GKI_IMG1_LARB_ON);	
+	//LOG_DBG("CG_DUAL_WPE_ON = %d\n",CG_DUAL_WPE_ON);
 }
 #endif
 
@@ -2922,15 +2910,6 @@ static void WPE_EnableClock(bool En)
 		case 0:
 #ifndef __WPE_EP_NO_CLKMGR__ /*CCF*/
 			WPE_Prepare_Enable_ccf_clock();
-#else
-			enable_clock(MT_CG_DOWE0_SMI_COMMON, "CAMERA");
-			enable_clock(MT_CG_IMAGE_CAM_SMI, "CAMERA");
-			enable_clock(MT_CG_IMAGE_CAM_CAM, "CAMERA");
-			enable_clock(MT_CG_IMAGE_SEN_TG, "CAMERA");
-			enable_clock(MT_CG_IMAGE_SEN_CAM, "CAMERA");
-			enable_clock(MT_CG_IMAGE_CAM_SV, "CAMERA");
-			/* enable_clock(MT_CG_IMAGE_FD, "CAMERA"); */
-			enable_clock(MT_CG_IMAGE_LARB5_SMI, "CAMERA");
 #endif
 			break;
 		default:
@@ -2939,7 +2918,7 @@ static void WPE_EnableClock(bool En)
 		g_u4EnableClockCount++;
 		mutex_unlock(&gWpeClkMutex);
 #ifdef CONFIG_MTK_IOMMU_V2
-		LOG_INF("get CONFIG_MTK_IOMMU_V2 enable");	
+		LOG_INF("get CONFIG_MTK_IOMMU_V2 enable");
 		if (g_u4EnableClockCount == 1) {
 			ret = m4u_control_iommu_port();
 			if (ret)
@@ -2956,16 +2935,6 @@ static void WPE_EnableClock(bool En)
 		case 0:
 #ifndef __WPE_EP_NO_CLKMGR__ /*CCF*/
 			WPE_Disable_Unprepare_ccf_clock();
-#else
-			/* do disable clock */
-			disable_clock(MT_CG_IMAGE_CAM_SMI, "CAMERA");
-			disable_clock(MT_CG_IMAGE_CAM_CAM, "CAMERA");
-			disable_clock(MT_CG_IMAGE_SEN_TG, "CAMERA");
-			disable_clock(MT_CG_IMAGE_SEN_CAM, "CAMERA");
-			disable_clock(MT_CG_IMAGE_CAM_SV, "CAMERA");
-			/* disable_clock(MT_CG_IMAGE_FD, "CAMERA"); */
-			disable_clock(MT_CG_IMAGE_LARB5_SMI, "CAMERA");
-			disable_clock(MT_CG_DOWE0_SMI_COMMON, "CAMERA");
 #endif
 			break;
 		default:
@@ -4391,8 +4360,8 @@ static long WPE_ioctl(struct file *pFile,
 		if (copy_from_user(&ion_mem_info,
 			(void *)Param,
 			sizeof(struct WPE_ION_MEM_INFO)) == 0) {
-			if (ion_mem_info.buf_fd == 0) {
-				LOG_ERR("buf fd equal 0\n");
+			if (ion_mem_info.buf_fd <= 0) {
+				LOG_ERR("buf fd equal or less than 0\n");
 				Ret = -EFAULT;
 				goto EXIT;
 			}
@@ -4418,7 +4387,7 @@ static long WPE_ioctl(struct file *pFile,
 				wpe_ion_list->buf = dma_buf_get(ion_mem_info.buf_fd);
 				wpe_ion_list->attach = dma_buf_attach(wpe_ion_list->buf,
 						WPE_devs->dev);
-				wpe_ion_list->sgt = dma_buf_map_attachment(wpe_ion_list->attach,
+				wpe_ion_list->sgt = dma_buf_map_attachment_unlocked(wpe_ion_list->attach,
 						DMA_BIDIRECTIONAL);
 				wpe_ion_list->dma_addr =
 					(unsigned int)sg_dma_address(wpe_ion_list->sgt->sgl);
@@ -4446,8 +4415,8 @@ static long WPE_ioctl(struct file *pFile,
 		if (copy_from_user(&fd,
 			(void *)Param,
 			sizeof(unsigned int)) == 0) {
-			if (fd == 0) {
-				LOG_ERR("wpe buf fd equal 0\n");
+			if (fd <= 0) {
+				LOG_ERR("wpe buf fd equal or less than 0\n");
 				Ret = -EFAULT;
 				goto EXIT;
 			}
@@ -4458,7 +4427,7 @@ static long WPE_ioctl(struct file *pFile,
 				wpe_ion_list = list_entry(pos, struct wpe_fd_list_template, list);
 				if (fd == wpe_ion_list->fd) {
 					if (wpe_ion_list->buf) {
-						dma_buf_unmap_attachment(wpe_ion_list->attach,
+						dma_buf_unmap_attachment_unlocked(wpe_ion_list->attach,
 								wpe_ion_list->sgt,
 								DMA_BIDIRECTIONAL);
 						dma_buf_detach(wpe_ion_list->buf,
@@ -4512,6 +4481,7 @@ EXIT:
 /***********************************************************************
  *
  ***********************************************************************/
+/*
 static int compat_get_WPE_read_register_data(
 		struct compat_WPE_REG_IO_STRUCT __user *data32,
 		struct WPE_REG_IO_STRUCT __user *data)
@@ -4532,11 +4502,9 @@ static int compat_put_WPE_read_register_data(
 		struct WPE_REG_IO_STRUCT __user *data)
 {
 	compat_uint_t count;
-	/*compat_uptr_t uptr; */
+
 	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->pData); */
-	/* err |= put_user(uptr, &data32->pData); */
+
 	err |= get_user(count, &data->Count);
 	err |= put_user(count, &data32->Count);
 	return err;
@@ -4563,11 +4531,9 @@ static int compat_put_WPE_enque_req_data(
 		struct WPE_Request __user *data)
 {
 	compat_uint_t count;
-	/*compat_uptr_t uptr; */
+
 	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pDpeConfig); */
-	/* err |= put_user(uptr, &data32->m_pDpeConfig); */
+
 	err |= get_user(count, &data->m_ReqNum);
 	err |= put_user(count, &data32->m_ReqNum);
 	return err;
@@ -4595,20 +4561,18 @@ static int compat_put_WPE_deque_req_data(
 		struct WPE_Request __user *data)
 {
 	compat_uint_t count;
-	/*compat_uptr_t uptr; */
+
 	int err = 0;
-	/* Assume data pointer is unchanged. */
-	/* err = get_user(compat_ptr(uptr), &data->m_pDpeConfig); */
-	/* err |= put_user(uptr, &data32->m_pDpeConfig); */
+
 	err |= get_user(count, &data->m_ReqNum);
 	err |= put_user(count, &data32->m_ReqNum);
 	return err;
 }
-
+*/
 static long WPE_ioctl_compat(
 		struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	long ret;
+	long ret = 0;
 
 
 	if (!filp->f_op || !filp->f_op->unlocked_ioctl) {
@@ -4618,6 +4582,8 @@ static long WPE_ioctl_compat(
 	switch (cmd) {
 	case COMPAT_WPE_READ_REGISTER:
 		{
+#ifdef WPE_K61
+
 			struct compat_WPE_REG_IO_STRUCT __user *data32;
 			struct WPE_REG_IO_STRUCT __user *data;
 			int err;
@@ -4644,13 +4610,17 @@ static long WPE_ioctl_compat(
 					);
 				return err;
 			}
+#endif
 			return ret;
 		}
 	case COMPAT_WPE_WRITE_REGISTER:
 		{
+#ifdef WPE_K61
+
 			struct compat_WPE_REG_IO_STRUCT __user *data32;
 			struct WPE_REG_IO_STRUCT __user *data;
 			int err;
+
 
 			data32 = compat_ptr(arg);
 			data = compat_alloc_user_space(sizeof(*data));
@@ -4665,10 +4635,13 @@ static long WPE_ioctl_compat(
 			ret =
 			    filp->f_op->unlocked_ioctl(filp, WPE_WRITE_REGISTER,
 						       (unsigned long)data);
+#endif
 			return ret;
 		}
 	case COMPAT_WPE_ENQUE_REQ:
 		{
+#ifdef WPE_K61
+
 			struct compat_WPE_Request __user *data32;
 			struct WPE_Request __user *data;
 			int err;
@@ -4691,10 +4664,14 @@ static long WPE_ioctl_compat(
 				LOG_INF("COMPAT_WPE_WPE_ENQUE_REQ error!!!\n");
 				return err;
 			}
+#endif
+
 			return ret;
 		}
 	case COMPAT_WPE_DEQUE_REQ:
 		{
+#ifdef WPE_K61
+
 			struct compat_WPE_Request __user *data32;
 			struct WPE_Request __user *data;
 			int err;
@@ -4717,10 +4694,15 @@ static long WPE_ioctl_compat(
 				LOG_INF("COMPAT_WPE_WPE_DEQUE_REQ error!!!\n");
 				return err;
 			}
+#endif
+
 			return ret;
+
 		}
 	case COMPAT_WPE_DEQUE_DONE:
 		{
+#ifdef WPE_K61
+
 			struct compat_WPE_Request __user *data32;
 			struct WPE_Request __user *data;
 			int err;
@@ -4743,6 +4725,8 @@ static long WPE_ioctl_compat(
 				LOG_INF("COMPAT_WPE_WPE_DEQUE_REQ error!!!\n");
 				return err;
 			}
+#endif
+
 			return ret;
 		}
 	case COMPAT_WPE_WAIT_DEQUE:
@@ -4882,7 +4866,7 @@ EXIT:
  ***********************************************************************/
 static signed int WPE_release(struct inode *pInode, struct file *pFile)
 {
-	struct WPE_USER_INFO_STRUCT *pUserInfo;
+	struct WPE_USER_INFO_STRUCT *pUserInfo __maybe_unused;
 	/*MUINT32 Reg; */
 
 	LOG_DBG("- E. UserCount: %d.", WPEInfo.UserCount);
@@ -5067,6 +5051,68 @@ EXIT:
 	return Ret;
 }
 
+static void WPE_add_device_link(struct platform_device *pDev)
+{
+	char mtk_larb_str[32];
+	int i = 0, mtk_larb = 0, mtk_larbs = 0, larb_num = 0;
+	unsigned int larb_id = 0;
+	struct device_node *larb_node;
+	struct device_link *link;
+	struct platform_device *larb_pdev;
+
+	mtk_larb = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larb", NULL);
+	mtk_larbs = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larbs", NULL);
+
+	if (mtk_larb > mtk_larbs) {
+		larb_num = mtk_larb;
+		strncpy(mtk_larb_str, "mediatek,larb", 14);
+		} else {
+		larb_num = mtk_larbs;
+		strncpy(mtk_larb_str, "mediatek,larbs", 15);
+		}
+
+		LOG_INF("WPE larb_num: %d; (%d, %d)\n", larb_num, mtk_larb, mtk_larbs);
+
+		if (larb_num <= 0) {
+			LOG_ERR("WPE %s: find no larb", pDev->dev.of_node->name);
+			return;
+			}
+
+		for (i = 0; i < larb_num; i++) {
+			larb_node = of_parse_phandle(pDev->dev.of_node, mtk_larb_str, i);
+
+			if (!larb_node) {
+				LOG_ERR("WPE %s: [%d]: failed to get larb from %s\n",
+					pDev->dev.of_node->name, i, mtk_larb_str);
+				continue;
+				}
+
+			larb_pdev = of_find_device_by_node(larb_node);
+
+			if (WARN_ON(!larb_pdev)) {
+				of_node_put(larb_node);
+				LOG_ERR("WPE %s: failed to get larb pdev\n", pDev->dev.of_node->name);
+				continue;
+				}
+
+			if (of_property_read_u32(larb_node, "mediatek,larb-id", &larb_id))
+				LOG_INF(" WPE Error: get larb id from DTS fail!!\n");
+			else
+				LOG_INF("WPE %s gets larb_id=%d\n",
+				pDev->dev.of_node->name, larb_id);
+
+			of_node_put(larb_node);
+
+			link = device_link_add(&pDev->dev, &larb_pdev->dev,
+				DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+
+			if (!link)
+				LOG_INF("WPE %s: [%d]: unable to link smi larb %d\n",
+				pDev->dev.of_node->name, i, larb_id);
+		}
+}
+
+
 /***********************************************************************
  *
  ***********************************************************************/
@@ -5079,12 +5125,10 @@ static signed int WPE_probe(struct platform_device *pDev)
 	unsigned int irq_info[3];/* Record interrupts info from device tree */
 	struct device *dev = NULL;
 	struct WPE_device *_wpe_dev;
+
 #ifdef CONFIG_OF
 	struct WPE_device *WPE_dev;
-	struct device_node *node_larb9;
-	struct platform_device *pdev_larb9;
-	struct device_node *node_larb11;
-	struct platform_device *pdev_larb11;
+
 #endif
 
 
@@ -5123,7 +5167,12 @@ static signed int WPE_probe(struct platform_device *pDev)
 	}
 	if (nr_WPE_devs == 1) {
 		pm_runtime_enable(WPE_devs->dev);
+		if (!pm_runtime_enabled(WPE_devs->dev)){
+			LOG_ERR("[ERROR] WPE pm runtime enabled failed");
+			goto EXIT;
+		}
 		/* parse larb node*/
+#ifdef WPE_PARSE_LARB
 		node_larb9 = of_parse_phandle(pDev->dev.of_node, "mediatek,larb", 0);
 		if (!node_larb9)
 			return -EINVAL;
@@ -5136,23 +5185,23 @@ static signed int WPE_probe(struct platform_device *pDev)
 		of_node_put(node_larb9);
 		WPE_devs->larb9 = &pdev_larb9->dev;
 		LOG_INF("larb 9 %p", WPE_devs->larb9);
-//!#ifdef WPE_GKI_IMG1_LARB_ON
+/*!#ifdef WPE_GKI_IMG1_LARB_ON*/
 		/* parse larb node*/
 		/* In 6873, 6853, larb11 here  is IMG1 larb9*/
 		node_larb11 = of_parse_phandle(pDev->dev.of_node, "mediatek,larb", 1);
 		if (!node_larb11)
 			return -EINVAL;
-	
+
 		pdev_larb11 = of_find_device_by_node(node_larb11);
 		if (WARN_ON(!pdev_larb11)) {
 			of_node_put(node_larb11);
 			return -EINVAL;
-		} else {
-			GKI_IMG1_LARB_ON = CG_ENABLE;
 		}
+
 		of_node_put(node_larb11);
 		WPE_devs->larb11 = &pdev_larb11->dev;
 		LOG_INF("larb11 %p", WPE_devs->larb11);
+#endif
 //!#endif
 	}
 
@@ -5226,6 +5275,8 @@ static signed int WPE_probe(struct platform_device *pDev)
 	}
 #endif
 
+	WPE_add_device_link(pDev);
+
 	/* Only register char driver in the 1st time */
 	if (nr_WPE_devs == 1) {
 
@@ -5244,33 +5295,31 @@ static signed int WPE_probe(struct platform_device *pDev)
 		LOG_INF("devm_clk_get CG_IMGSYS_LARB9");
 
 		if (IS_ERR(wpe_clk.CG_IMGSYS_LARB9)) {
+			wpe_clk.CG_IMGSYS_LARB9 = NULL;
 			LOG_INF("cannot get CG_IMGSYS_LARB9 clock\n");
-			//return PTR_ERR(wpe_clk.CG_IMGSYS_LARB9);
 		}
 
 		wpe_clk.CG_IMGSYS_WPE_A =
 			devm_clk_get(&pDev->dev, "WPE_CLK_IMG_WPE_A");
-
-		if (IS_ERR(wpe_clk.CG_IMGSYS_WPE_A)) {
-			LOG_INF("cannot get CG_IMGSYS_WPE_A clock\n");
-			//return PTR_ERR(wpe_clk.CG_IMGSYS_WPE_A);
-		}
 		LOG_INF("devm_clk_get WPE_CLK_IMG_WPE_A");
 
+		if (IS_ERR(wpe_clk.CG_IMGSYS_WPE_A)) {
+			wpe_clk.CG_IMGSYS_WPE_A = NULL;
+			LOG_INF("cannot get CG_IMGSYS_WPE_A clock\n");
+		}
 
-			wpe_clk.CG_IMGSYS1 =
+		wpe_clk.CG_IMGSYS1 =
 				devm_clk_get(&pDev->dev, "WPE_CLK_IMG");
 				LOG_INF("devm_clk_get CG_IMGSYS1");
 
-			if (IS_ERR(wpe_clk.CG_IMGSYS1)) {
-				LOG_INF("cannot get CG_IMGSYS1 clock\n");
-				//!return PTR_ERR(wpe_clk.CG_IMGSYS1);
-			} else {
-					CG_IMG1_ON = CG_ENABLE;
-			}
+		if (IS_ERR(wpe_clk.CG_IMGSYS1)) {
+			LOG_INF("cannot get CG_IMGSYS1 clock\n");
+			wpe_clk.CG_IMGSYS1 = NULL;
+		}
+
 #endif
 		/* Create class register */
-		pWPEClass = class_create(THIS_MODULE, "WPEdrv");
+		pWPEClass = class_create("WPEdrv");
 		if (IS_ERR(pWPEClass)) {
 			Ret = PTR_ERR(pWPEClass);
 			LOG_ERR("Unable to create class, err = %d", Ret);
@@ -5326,26 +5375,24 @@ static signed int WPE_probe(struct platform_device *pDev)
 #ifdef EP_NO_CLKMGR
 
 #else
-
 		 /*CCF*/
 		wpe_clk.CG_IMGSYS_LARB11 =
 			devm_clk_get(&pDev->dev, "WPE_CLK_IMG_LARB11");
 
 		if (IS_ERR(wpe_clk.CG_IMGSYS_LARB11)) {
 			LOG_ERR("cannot get CG_IMGSYS_LARB11 clock\n");
-			//return PTR_ERR(wpe_clk.CG_IMGSYS_LARB11);
-		} else {
-			LOG_INF("get CG_IMGSYS_LARB11 clock");
-			CG_IMG_LARB11_ON = CG_ENABLE;
+			wpe_clk.CG_IMGSYS_LARB11 = NULL;
 		}
 
 		wpe_clk.CG_IMGSYS_WPE_B =
 			devm_clk_get(&pDev->dev, "WPE_CLK_IMG_WPE_B");
-			LOG_INF("devm_clk_get WPE_CLK_IMG_WPE_B");
 
 		if (IS_ERR(wpe_clk.CG_IMGSYS_WPE_B)) {
-			LOG_ERR("cannot get CG_IMGSYS_WPE_B clock\n");
-			//return PTR_ERR(wpe_clk.CG_IMGSYS_WPE_B);
+			LOG_ERR("cannot get CG_DUAL_WPE_B clock\n");
+			wpe_clk.CG_IMGSYS_WPE_B = NULL;
+		}else {
+			LOG_INF("get CG_DUAL_WPE_B clock");
+			CG_DUAL_WPE_ON = CG_ENABLE;
 		}
 #endif
 	}
@@ -5355,8 +5402,7 @@ EXIT:
 	if (Ret < 0)
 		WPE_UnregCharDev();
 
-	LOG_INF("[WPE_probe]CG_IMG_LARB11_ON = %d,CG_IMG1_ON = %d,GKI_IMG1_LARB_ON =%d \n",CG_IMG_LARB11_ON,CG_IMG1_ON,GKI_IMG1_LARB_ON);	
-	LOG_INF("- X. WPE driver probe.");
+	LOG_INF("- X. WPE driver probe.[CG_DUAL_WPE_ON] = %d\n",CG_DUAL_WPE_ON);
 
 	return Ret;
 }
@@ -5364,7 +5410,7 @@ EXIT:
 /***********************************************************************
  * Called when the device is being detached from the driver
  ***********************************************************************/
-static signed int WPE_remove(struct platform_device *pDev)
+static void WPE_remove(struct platform_device *pDev)
 {
 	/*struct resource *pRes; */
 	signed int IrqNum;
@@ -5388,8 +5434,6 @@ static signed int WPE_remove(struct platform_device *pDev)
 	/*  */
 	class_destroy(pWPEClass);
 	pWPEClass = NULL;
-	/*  */
-	return 0;
 }
 
 /***********************************************************************
@@ -5562,7 +5606,7 @@ static int proc_wpe_dump_open(struct inode *inode, struct file *file)
 	return single_open(file, wpe_dump_read, NULL);
 }
 
-static const struct file_operations WPE_dump_proc_fops = {
+static const struct file_operations WPE_dump_proc_fops __maybe_unused = {
 	.owner = THIS_MODULE,
 	.open = proc_wpe_dump_open,
 	.read = seq_read,
@@ -5622,7 +5666,7 @@ static ssize_t wpe_reg_write(
 
 		} else {
 			if (strlen(addrSzBuf) > 2) {
-				if (sscanf(addrSzBuf + 2, "%x", &addr) != 1)
+				if (kstrtoint(addrSzBuf + 2, 16, &addr) != 0)
 					LOG_ERR(
 					"scan hexadecimal addr is wrong !!:%s",
 					addrSzBuf);
@@ -5644,7 +5688,7 @@ static ssize_t wpe_reg_write(
 
 		} else {
 			if (strlen(valSzBuf) > 2) {
-				if (sscanf(valSzBuf + 2, "%x", &val) != 1)
+				if (kstrtoint(valSzBuf + 2, 16, &val) != 0)
 					LOG_ERR(
 					"scan hexadecimal value is wrong !!:%s",
 					valSzBuf);
@@ -5665,8 +5709,8 @@ static ssize_t wpe_reg_write(
 			     addr, val);
 		}
 
-	} else if (sscanf(desc, "%23s", addrSzBuf)
-								== 1) {
+	} else {
+		strscpy(addrSzBuf, desc, sizeof(addrSzBuf));
 		pszTmp = strstr(addrSzBuf, "0x");
 		if (pszTmp == NULL) {
 			/*if (1 != sscanf(addrSzBuf, "%d", &addr)) */
@@ -5680,7 +5724,7 @@ static ssize_t wpe_reg_write(
 
 		} else {
 			if (strlen(addrSzBuf) > 2) {
-				if (sscanf(addrSzBuf + 2, "%x", &addr) != 1)
+				if (kstrtoint(addrSzBuf + 2, 16, &addr) != 0)
 					LOG_ERR(
 					"scan hexadecimal addr is wrong !!:%s",
 					addrSzBuf);
@@ -5709,7 +5753,7 @@ static int proc_wpe_reg_open(struct inode *inode, struct file *file)
 	return single_open(file, wpe_reg_read, NULL);
 }
 
-static const struct file_operations WPE_reg_proc_fops = {
+static const struct file_operations WPE_reg_proc_fops __maybe_unused = {
 	.owner = THIS_MODULE,
 	.open = proc_wpe_reg_open,
 	.read = seq_read,
@@ -5770,11 +5814,10 @@ static signed int __init WPE_Init(void)
 	/* FIX-ME: linux-3.10 procfs API changed */
 
 	int i;
-	
+
 	/*for GKI 2.0 */
-	CG_IMG1_ON = CG_DISABLE;
-	CG_IMG_LARB11_ON = CG_DISABLE;
-	GKI_IMG1_LARB_ON = CG_DISABLE;
+	CG_DUAL_WPE_ON = CG_DISABLE;
+
 	/*  */
 	LOG_INF("- E. WPE_Init");
 	/*  */
@@ -5784,7 +5827,7 @@ static signed int __init WPE_Init(void)
 		LOG_ERR("platform_driver_register fail");
 		return Ret;
 	}
-LOG_INF("- platform_driver_register OK");
+	LOG_INF("- platform_driver_register OK");
 	/* proc_entry = */
 	/*	proc_create("pll_test", S_IRUGO | */
 	/*		S_IWUSR, isp_wpe_dir, &pll_test_proc_fops); */
@@ -5840,10 +5883,10 @@ LOG_INF("- platform_driver_register OK");
 #ifndef EP_CODE_MARK_CMDQ
 	LOG_INF("register wpe callback for CMDQ");
 	cmdqCoreRegisterCB(mdp_get_group_wpe(),
-			   WPE_ClockOnCallback,
-			   WPE_DumpCallback,
-			   WPE_ResetCallback,
-			   WPE_ClockOffCallback);
+					WPE_ClockOnCallback,
+					WPE_DumpCallback,
+					WPE_ResetCallback,
+					WPE_ClockOffCallback);
 #endif
 
 #if IS_ENABLED(CONFIG_PM)
@@ -5854,7 +5897,7 @@ LOG_INF("- platform_driver_register OK");
 	}
 #endif
 
-	LOG_INF("[WPE_init]CG_IMG_LARB11_ON = %d ,CG_IMG1_ON = %d , GKI_IMG1_LARB_ON = %d \n",CG_IMG_LARB11_ON, CG_IMG1_ON, GKI_IMG1_LARB_ON);
+	LOG_INF("- X. CG_DUAL_WPE_ON = %d\n",CG_DUAL_WPE_ON);
 	LOG_DBG("- X. Ret: %d.", Ret);
 	return Ret;
 }
@@ -6001,4 +6044,5 @@ module_init(WPE_Init);
 module_exit(WPE_Exit);
 MODULE_DESCRIPTION("Camera WPE driver");
 MODULE_AUTHOR("MM3SW5");
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL");

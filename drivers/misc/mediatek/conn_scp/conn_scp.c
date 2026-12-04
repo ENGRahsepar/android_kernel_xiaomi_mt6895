@@ -21,10 +21,18 @@
 #include <conap_scp.h>
 #include <linux/poll.h>
 
+#if IS_ENABLED(CONFIG_MTK_AOL_DEBUG)
+#define AOLTEST_SUPPORT
+#endif
+
 #include "conap_scp_priv.h"
 #ifdef AOLTEST_SUPPORT
 #include "aoltest_core.h"
+#include "aoltestv2_core.h"
+#include "conn_scp_dbg.h"
 #endif
+#include "aol_flp.h"
+#include "aol_geofence.h"
 
 #define CONN_SCP_DEVNAME            "connscp"
 
@@ -70,7 +78,7 @@ int conn_scp_init(void)
 		pr_info("cdev_add fail: %d\n", err);
 		goto err_out;
 	}
-	g_conn_scp_dev->cls = class_create(THIS_MODULE, "conn_scp");
+	g_conn_scp_dev->cls = class_create("conn_scp");
 	if (IS_ERR(g_conn_scp_dev->cls)) {
 		pr_info("Unable to create class, err = %d\n", (int)PTR_ERR(g_conn_scp_dev->cls));
 		goto err_out;
@@ -86,12 +94,16 @@ int conn_scp_init(void)
 	}
 	pr_info("CONN SCP device init Done\n");
 
-	/*****************************************/
+	/* Modules init */
 	conap_scp_init();
 
 #ifdef AOLTEST_SUPPORT
 	aoltest_core_init();
+	aoltestv2_core_init();
+	conn_scp_dbg_init();
 #endif
+	aol_flp_init();
+	aol_geofence_init();
 
 	return 0;
 
@@ -112,11 +124,16 @@ void conn_scp_exit(void)
 {
 
 	pr_info("Unregistering conn_scp test chardev\n");
-	conap_scp_deinit();
+
+	aol_flp_deinit();
+	aol_geofence_deinit();
 
 #ifdef AOLTEST_SUPPORT
 	aoltest_core_deinit();
+	aoltestv2_core_deinit();
+	conn_scp_dbg_deinit();
 #endif
+	conap_scp_deinit();
 
 	cdev_del(&g_conn_scp_dev->chdev);
 	unregister_chrdev_region(g_conn_scp_dev->devno, 1);

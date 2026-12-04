@@ -5,14 +5,22 @@
  */
 
 #include <linux/component.h>
+#include <linux/clk.h>
 #include <linux/module.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <mtk_drm_ddp_comp.h>
 
+#include "mtk-mml-dpc.h"
 #include "mtk-mml-core.h"
 #include "mtk-mml-driver.h"
 #include "mtk-mml-dle-adaptor.h"
+#include "mtk-mml-drm-adaptor.h"
+#include "mtk-mml-mmp.h"
+
+#define MUTEX_INTEN	0x000
+#define MUTEX_INSTA	0x004
+#define MUTEX_CFG	0x008
 
 #define MUTEX_MAX_MOD_REGS	((MML_MAX_COMPONENTS + 31) >> 5)
 
@@ -20,38 +28,26 @@
 #define MUTEX_EN(id)		(0x20 + (id) * 0x20)
 #define MUTEX_SHADOW_CTRL(id)	(0x24 + (id) * 0x20)
 #define MUTEX_MOD(id, offset)	((offset) + (id) * 0x20)
-#define MUTEX_SOF(id)		(0x2c + (id) * 0x20)
+#define MUTEX_SOF(id, offset)	((offset) + (id) * 0x20)
+#define MUTEX_RST(mux_id, offset)	((offset) + (mux_id) * 0x20)
+
+int mml_mutex_dl_sof;
+module_param(mml_mutex_dl_sof, int, 0644);
 
 struct mutex_data {
 	/* Count of display mutex HWs */
 	u32 mutex_cnt;
 	/* Offsets and count of MUTEX_MOD registers per mutex */
 	u32 mod_offsets[MUTEX_MAX_MOD_REGS];
+	u32 sof_offset;
+	u32 rst_offset;
 	u32 mod_cnt;
-};
+	bool sofgrp_assign;
+	u8 gpr[MML_PIPE_CNT];
 
-static const struct mutex_data mt6893_mutex_data = {
-	.mutex_cnt = 16,
-	.mod_offsets = {0x30, 0x34},
-	.mod_cnt = 2,
-};
-
-static const struct mutex_data mt6983_mutex_data = {
-	.mutex_cnt = 16,
-	.mod_offsets = {0x30, 0x34},
-	.mod_cnt = 2,
-};
-
-static const struct mutex_data mt6879_mutex_data = {
-	.mutex_cnt = 16,
-	.mod_offsets = {0x30, 0x34},
-	.mod_cnt = 2,
-};
-
-static const struct mutex_data mt6895_mutex_data = {
-	.mutex_cnt = 16,
-	.mod_offsets = {0x30, 0x34},
-	.mod_cnt = 2,
+	const struct mml_comp_config_ops *config_ops;
+	u32 (*get_mutex_sof)(struct mml_mutex_ctl *ctl);
+	irqreturn_t (*handler)(int irq, void *dev_id);
 };
 
 struct mutex_module {
@@ -66,9 +62,27 @@ struct mml_mutex {
 	struct mtk_ddp_comp ddp_comp;
 	struct mml_comp comp;
 	const struct mutex_data *data;
+	u32 idx;
+	void *mml;
 	bool ddp_bound;
+	bool irq;
+	atomic_t connect[MML_PIPE_CNT];
+	enum mml_mode connected_mode;
+	struct list_head isr_nodes;
+
+	u16 event_pipe0_mml;
+	u16 event_pipe1_mml;
+	u16 event_stream_sof;
+	u16 event_prete;
 
 	struct mutex_module modules[MML_MAX_COMPONENTS];
+
+	void *dispao_base;
+};
+
+struct mutex_frame_data {
+	bool isr_en;
+	bool src_reset;
 };
 
 static inline struct mml_mutex *comp_to_mutex(struct mml_comp *comp)
@@ -76,58 +90,170 @@ static inline struct mml_mutex *comp_to_mutex(struct mml_comp *comp)
 	return container_of(comp, struct mml_mutex, comp);
 }
 
+static inline struct mutex_frame_data *mutex_frm_data(struct mml_comp_config *ccfg)
+{
+	return ccfg->data;
+}
+
+static s32 mutex_prepare(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	ccfg->data = kzalloc(sizeof(struct mutex_frame_data), GFP_KERNEL);
+	if (!ccfg->data)
+		return -ENOMEM;
+
+	return (s32)sizeof(struct mutex_frame_data);
+}
+
 static s32 mutex_enable(struct mml_mutex *mutex, struct cmdq_pkt *pkt,
-			const struct mml_topology_path *path, u32 mutex_sof)
+			const struct mml_topology_path *path, u32 mutex_sof,
+			enum mml_mode mode, bool mod_en, bool sof_en, bool irq_en,
+			u8 cfg_thread)
 {
 	const phys_addr_t base_pa = mutex->comp.base_pa;
+	const u32 sof_off = mutex->data->sof_offset;
 	s32 mutex_id = -1;
 	u32 mutex_mod[MUTEX_MAX_MOD_REGS] = {0};
 	u32 i;
 
 	for (i = 0; i < path->node_cnt; i++) {
 		struct mutex_module *mod = &mutex->modules[path->nodes[i].id];
+		if (mutex->comp.sysid != path->nodes[i].comp->sysid)
+			continue;
 
 		if (mod->select)
 			mutex_id = mod->mutex_id;
 		if (mod->trigger)
 			mutex_mod[mod->index] |= 1 << mod->field;
 	}
-	/* TODO: get sof group0 shift from dts */
-	mutex_mod[1] |= 1 << (24 + path->mux_group);
+
+	if (mutex->data->sofgrp_assign) {
+		/* TODO: get sof group0 shift from dts */
+		mutex_mod[1] |= 1 << (24 + path->mux_group);
+	} else {
+		/* use mutex stream to trigger related sof group */
+		mutex_id = path->mux_group;
+	}
 
 	if (mutex_id < 0)
 		return -EINVAL;
 
-	for (i = 0; i < mutex->data->mod_cnt; i++) {
-		u32 offset = mutex->data->mod_offsets[i];
+	cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_INTEN,
+		irq_en ? BIT(path->mux_group) : 0, BIT(path->mux_group));
 
-		cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_MOD(mutex_id, offset),
-			       mutex_mod[i], U32_MAX);
+	/* Do config mutex mod only in dc mode.
+	 * For direct link mode, config from mml side (which mutex_sof is empty),
+	 * since mml flow has correct topology.
+	 */
+	if (mod_en) {
+		mml_mmp(mutex_mod[cfg_thread], MMPROFILE_FLAG_PULSE,
+			mode, mutex->data->mod_cnt);
+
+		for (i = 0; i < mutex->data->mod_cnt; i++) {
+			u32 offset = mutex->data->mod_offsets[i];
+
+			cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_MOD(mutex_id, offset),
+				       mutex_mod[i], U32_MAX);
+
+			mml_mmp(mutex_mod[cfg_thread], MMPROFILE_FLAG_PULSE,
+				mutex_id, mutex_mod[i]);
+		}
 	}
-	cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_SOF(mutex_id),
-		       mutex_sof, U32_MAX);
-	cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_EN(mutex_id), 0x1, U32_MAX);
+
+	/* Enable mutex for dc mode, which trigger directly.
+	 * For DL mode enable mutex from disp addon
+	 * (which mutex_sof contains disp signal bit) and wait disp signal.
+	 */
+	if (sof_en) {
+		cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_SOF(mutex_id, sof_off),
+			mutex_sof, U32_MAX);
+		cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_EN(mutex_id), 0x1, U32_MAX);
+	}
+
+	mml_mmp(mutex_en[cfg_thread],
+		MMPROFILE_FLAG_PULSE, mode, mutex_sof);
+
 	return 0;
 }
 
 static s32 mutex_disable(struct mml_mutex *mutex, struct cmdq_pkt *pkt,
-			 const struct mml_topology_path *path)
+			 const struct mml_topology_path *path,
+			 struct mutex_frame_data *mutex_frm, u8 cfg_thread)
 {
 	const phys_addr_t base_pa = mutex->comp.base_pa;
 	s32 mutex_id = -1;
 	u32 i;
 
-	for (i = 0; i < path->node_cnt; i++) {
-		struct mutex_module *mod = &mutex->modules[path->nodes[i].id];
+	if (mutex->data->sofgrp_assign) {
+		for (i = 0; i < path->node_cnt; i++) {
+			struct mutex_module *mod = &mutex->modules[path->nodes[i].id];
 
-		if (mod->select)
-			mutex_id = mod->mutex_id;
+			if (mod->select)
+				mutex_id = mod->mutex_id;
+		}
+	} else {
+		/* use mutex stream to trigger related sof group */
+		mutex_id = path->mux_group;
 	}
 
 	if (mutex_id < 0)
 		return -EINVAL;
 
 	cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_EN(mutex_id), 0x0, U32_MAX);
+
+	for (i = 0; i < mutex->data->mod_cnt; i++) {
+		u32 offset = mutex->data->mod_offsets[i];
+
+		cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_MOD(mutex_id, offset), 0, U32_MAX);
+	}
+
+	/* also disable irq */
+	if (mutex->irq)
+		cmdq_pkt_write(pkt, NULL, base_pa + MUTEX_INTEN, 0, BIT(mutex_id));
+
+	mml_mmp(mutex_dis[cfg_thread], MMPROFILE_FLAG_PULSE, mutex->comp.id, mutex_id);
+
+	return 0;
+}
+
+static s32 mutex_reset(struct mml_mutex *mutex, struct cmdq_pkt *pkt,
+	const struct mml_topology_path *path,
+	struct mutex_frame_data *mutex_frm,
+	u8 cfg_thread)
+{
+	const phys_addr_t base_pa = mutex->comp.base_pa;
+	const u32 rst_off = mutex->data->rst_offset;
+	u32 offset;
+	s32 mutex_id = -1;
+	u32 i;
+
+	if (!mutex_frm || !mutex_frm->src_reset)
+		return 0;
+
+	if (mutex->data->sofgrp_assign) {
+		for (i = 0; i < path->node_cnt; i++) {
+			struct mutex_module *mod = &mutex->modules[path->nodes[i].id];
+
+			if (mod->select)
+				mutex_id = mod->mutex_id;
+		}
+	} else {
+		/* use mutex stream to trigger related sof group */
+		mutex_id = path->mux_group;
+	}
+
+	if (mutex_id < 0)
+		return -EINVAL;
+
+	offset = MUTEX_RST(mutex_id, rst_off);
+	cmdq_pkt_write(pkt, NULL, base_pa + offset, 1, U32_MAX);
+	cmdq_pkt_write(pkt, NULL, base_pa + offset, 0, U32_MAX);
+	mml_msg("%s comp %u reset mutex %#x mutex id %d src %#x path id %u",
+		__func__, mutex->comp.id,
+		offset, mutex_id, mutex_frm->src_reset, path->path_id);
+
+	mml_mmp(mutex_rst[cfg_thread], MMPROFILE_FLAG_PULSE, mutex->comp.id, mutex_id);
+
 	return 0;
 }
 
@@ -135,14 +261,484 @@ static s32 mutex_trigger(struct mml_comp *comp, struct mml_task *task,
 			 struct mml_comp_config *ccfg)
 {
 	struct mml_mutex *mutex = comp_to_mutex(comp);
-	const struct mml_topology_path *path = task->config->path[ccfg->pipe];
+	struct mutex_frame_data *mutex_frm = mutex_frm_data(ccfg);
+	struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	u32 mutex_src = 0;
+	bool sof_en = true, irq_en = false;
+	s32 ret;
+
+	/* DL mode and dpc off case, mutex sof control by dsi src */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		if (cfg->disp_vdo) {
+			if (mutex_dl_perf_en && ccfg->pipe == 0 && comp == path->mutex)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_prete);
+
+			if (comp->sysid == path->mmlsys->sysid) {
+				u16 event_disp_done = mml_ir_get_disp_done_event(cfg->mml);
+				u16 event_config = mml_ir_get_config_event(cfg->mml);
+
+				if (event_config)
+					cmdq_pkt_clear_event(pkt, event_config);
+
+				if (event_disp_done)
+					cmdq_pkt_wfe(pkt, event_disp_done);
+			}
+		} else {
+			if (mutex_dl_disp_en) {
+				/* mutex en in disp pkt */
+				sof_en = false;
+			} else if (comp == path->mutex) {
+				if (mutex->event_prete) {
+					/* wait pre-te in first mutex trigger */
+					cmdq_pkt_clear_event(pkt, mutex->event_prete);
+					cmdq_pkt_wait_no_clear(pkt, mutex->event_prete);
+				}
+			}
+
+			if (mutex_dl_perf_en && ccfg->pipe == 0 && comp == path->mutex)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_prete);
+		}
+	}
+
+	/* DL mode config sof only, other modes enable to trigger directly */
+	if (mml_irq && cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		mutex->irq && path->sof_irq && mutex->mml) {
+		irq_en = true;
+		mutex_frm->isr_en = true;
+		cfg->isr_count++;
+	}
+	ret = mutex_enable(mutex, pkt, path, mutex_src, cfg->info.mode, true,
+		sof_en, irq_en, cfg->info.cfg_thread);
+
+	/* asume path->mmlsys2, which is mmlsys0 always put after mmlsys1,
+	 * do disp/mml event sync after both mutex called mutex_enable
+	 */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		(!path->mmlsys2 || comp->sysid == path->mmlsys2->sysid)) {
+		if (ccfg->pipe == 0) {
+			if (cfg->dual) {
+				cmdq_pkt_set_event(pkt, mutex->event_pipe0_mml);
+				cmdq_pkt_wfe(pkt, mutex->event_pipe1_mml);
+			}
+
+			if (!cfg->disp_vdo) {
+				cmdq_pkt_set_event(pkt, mml_ir_get_mml_ready_event(cfg->mml));
+				cmdq_pkt_wfe(pkt, mml_ir_get_disp_ready_event(cfg->mml));
+				cmdq_pkt_backup_cpr(pkt, &task->disp_fence_id, CMDQ_CPR_MML_DISP_FENCE);
+			}
+
+			if (cfg->disp_vdo) {
+				u16 event_config = mml_ir_get_config_event(cfg->mml);
+
+				if (event_config)
+					cmdq_pkt_set_event(pkt, event_config);
+			}
+
+			/* Note insert disp ready stamp after disp ready event in last mutex,
+			 * but update and retrieve data in first mutex.
+			 */
+			if (mutex_dl_perf_en)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_dispready);
+		} else {
+			cmdq_pkt_set_event(pkt, mutex->event_pipe1_mml);
+			cmdq_pkt_wfe(pkt, mutex->event_pipe0_mml);
+		}
+	}
+
+	return ret;
+}
+
+static s32 mutex_wait_sof(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg, u32 idx)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	const struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
 	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
 
-	return mutex_enable(mutex, pkt, path, 0x0);
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		if (mutex->event_stream_sof) {
+			cmdq_pkt_wfe(pkt, mutex->event_stream_sof + path->mux_group);
+			if (mutex_dl_perf_en && comp == path->mutex && ccfg->pipe == 0)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_sof);
+		}
+	}
+
+	return 0;
+}
+
+static s32 mutex_off(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	const struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct mutex_frame_data *mutex_frm = mutex_frm_data(ccfg);
+
+	mutex_disable(mutex, pkt, path, mutex_frm, cfg->info.cfg_thread);
+
+	return 0;
+}
+
+static s32 mutex_post(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	const struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	struct mutex_frame_data *mutex_frm = mutex_frm_data(ccfg);
+
+	mutex_reset(mutex, pkt, path, mutex_frm, cfg->info.cfg_thread);
+
+	return 0;
+}
+
+static s32 mutex_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	const struct mml_topology_path *path = task->config->path[ccfg->pipe];
+
+	if (mutex_dl_perf_en && comp == path->mutex && ccfg->pipe == 0 &&
+		task->perf_prete.inst_offset) {
+		cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->perf_prete);
+		cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->perf_dispready);
+		cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->perf_sof);
+	}
+
+	if (task->disp_fence_id.inst_offset)
+		cmdq_pkt_backup_update(task->pkts[ccfg->pipe], &task->disp_fence_id);
+
+	return 0;
 }
 
 static const struct mml_comp_config_ops mutex_config_ops = {
-	.mutex = mutex_trigger
+	.prepare = mutex_prepare,
+	.mutex = mutex_trigger,
+	.wait_sof = mutex_wait_sof,
+	.mutex_off = mutex_off,
+	.post = mutex_post,
+	.reframe = mutex_reconfig_frame,
+};
+
+static s32 mutex_trigger_mt6993f(struct mml_comp *comp, struct mml_task *task,
+			 struct mml_comp_config *ccfg)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	struct mutex_frame_data *mutex_frm = mutex_frm_data(ccfg);
+	struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	u32 mutex_src = 0;
+	bool sof_en = true, irq_en = false;
+	s32 ret;
+	struct mml_mutex_ctl ctrl = {
+		.eof_src = cfg->info.mutex_src,
+	};
+
+	/* DL mode and dpc off case, mutex sof control by dsi src */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		mutex_src = mutex->data->get_mutex_sof(&ctrl);
+		if (mutex_src && mutex->data->rst_offset)
+			mutex_frm->src_reset = true;
+
+		if (cfg->disp_vdo) {
+			if (mutex_dl_perf_en && ccfg->pipe == 0 && comp == path->mutex)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_prete);
+
+			mutex_reset(mutex, pkt, path, mutex_frm, cfg->info.cfg_thread);
+		} else {
+			if (comp == path->mutex) {
+				if (mutex->event_prete) {
+					/* wait pre-te in first mutex trigger */
+					cmdq_pkt_clear_event(pkt, mutex->event_prete);
+					cmdq_pkt_wait_no_clear(pkt, mutex->event_prete);
+				}
+			}
+
+			if (mutex_dl_perf_en && ccfg->pipe == 0 && comp == path->mutex)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_prete);
+		}
+	}
+
+	/* DL mode config sof only, other modes enable to trigger directly */
+	if (mml_irq && cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		mutex->irq && path->sof_irq && mutex->mml) {
+		irq_en = true;
+		mutex_frm->isr_en = true;
+		cfg->isr_count++;
+	}
+	ret = mutex_enable(mutex, pkt, path, mutex_src, cfg->info.mode, true,
+		sof_en, irq_en, cfg->info.cfg_thread);
+
+	/* asume path->mmlsys2, which is mmlsys0 always put after mmlsys1,
+	 * do disp/mml event sync after both mutex called mutex_enable
+	 */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		(!path->mmlsys2 || comp->sysid == path->mmlsys2->sysid)) {
+		if (ccfg->pipe == 0) {
+			if (cfg->dual) {
+				cmdq_pkt_set_event(pkt, mutex->event_pipe0_mml);
+				cmdq_pkt_wfe(pkt, mutex->event_pipe1_mml);
+			}
+
+			if (!cfg->disp_vdo) {
+				cmdq_pkt_set_event(pkt, mml_ir_get_mml_ready_event(cfg->mml));
+				cmdq_pkt_wfe(pkt, mml_ir_get_disp_ready_event(cfg->mml));
+				cmdq_pkt_backup_cpr(pkt, &task->disp_fence_id, CMDQ_CPR_MML_DISP_FENCE);
+			}
+
+			if (cfg->disp_vdo) {
+				u16 event_config = mml_ir_get_config_event(cfg->mml);
+
+				if (event_config)
+					cmdq_pkt_set_event(pkt, event_config);
+			}
+
+			/* Note insert disp ready stamp after disp ready event in last mutex,
+			 * but update and retrieve data in first mutex.
+			 */
+			if (mutex_dl_perf_en)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_dispready);
+		} else {
+			cmdq_pkt_set_event(pkt, mutex->event_pipe1_mml);
+			cmdq_pkt_wfe(pkt, mutex->event_pipe0_mml);
+		}
+	}
+
+	return ret;
+}
+
+static const struct mml_comp_config_ops mutex_config_ops_mt6993_mmlf = {
+	.prepare = mutex_prepare,
+	.mutex = mutex_trigger_mt6993f,
+	.wait_sof = mutex_wait_sof,
+	.mutex_off = mutex_off,
+	.post = mutex_post,
+	.reframe = mutex_reconfig_frame,
+};
+
+static s32 mutex_trigger_mt6993d(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	struct mutex_frame_data *mutex_frm = mutex_frm_data(ccfg);
+	struct mml_frame_config *cfg = task->config;
+	const struct mml_topology_path *path = cfg->path[ccfg->pipe];
+	struct cmdq_pkt *pkt = task->pkts[ccfg->pipe];
+	u32 mutex_src = 0;
+	bool sof_en = true, irq_en = false;
+	s32 ret;
+	struct mml_mutex_ctl ctrl = {
+		.eof_src = cfg->info.mutex_src,
+	};
+
+	/* DL mode and dpc off case, mutex sof control by dsi src */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		mutex_src = mutex->data->get_mutex_sof(&ctrl);
+		if (mutex_src && mutex->data->rst_offset)
+			mutex_frm->src_reset = true;
+
+		if (cfg->disp_vdo) {
+			u16 event_config = mml_ir_get_config_event(cfg->mml);
+
+			if (event_config)
+				cmdq_pkt_clear_event(pkt, event_config);
+
+			mutex_reset(mutex, pkt, path, mutex_frm, cfg->info.cfg_thread);
+		} else {
+			if (mutex_dl_disp_en) {
+				/* mutex en in disp pkt */
+				sof_en = false;
+			} else if (comp == path->mutex) {
+				if (mutex->event_prete) {
+					/* wait pre-te in first mutex trigger */
+					cmdq_pkt_clear_event(pkt, mutex->event_prete);
+					cmdq_pkt_wait_no_clear(pkt, mutex->event_prete);
+				}
+
+				if (cfg->info.disp_done_event)
+					cmdq_pkt_wfe(pkt, cfg->info.disp_done_event);
+			}
+		}
+
+		if (mutex_dl_perf_en && ccfg->pipe == 0 && comp == path->mutex)
+			cmdq_pkt_backup_stamp(pkt, &task->perf_prete);
+	}
+
+	/* DL mode config sof only, other modes enable to trigger directly */
+	if (mml_irq && cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		mutex->irq && path->sof_irq && mutex->mml) {
+		irq_en = true;
+		mutex_frm->isr_en = true;
+		cfg->isr_count++;
+	}
+	ret = mutex_enable(mutex, pkt, path, mutex_src, cfg->info.mode, true,
+		sof_en, irq_en, cfg->info.cfg_thread);
+
+	/* asume path->mmlsys2, which is mmlsys0 always put after mmlsys1,
+	 * do disp/mml event sync after both mutex called mutex_enable
+	 */
+	if (cfg->info.mode == MML_MODE_DIRECT_LINK &&
+		(!path->mmlsys2 || comp->sysid == path->mmlsys2->sysid)) {
+		if (ccfg->pipe == 0) {
+			if (cfg->dual) {
+				cmdq_pkt_set_event(pkt, mutex->event_pipe0_mml);
+				cmdq_pkt_wfe(pkt, mutex->event_pipe1_mml);
+			}
+
+			if (!cfg->disp_vdo) {
+				cmdq_pkt_set_event(pkt, mml_ir_get_mml_ready_event(cfg->mml));
+
+				if (cfg->dpc && (mml_dl_dpc & MML_DPC_MUTEX_VOTE)) {
+#ifndef MML_FPGA
+					mml_dpc_power_release_gce(cfg->info.mode, pkt,
+						task->reuse_dpc);
+					cmdq_pkt_wfe(pkt, mml_ir_get_disp_ready_event(cfg->mml));
+					mml_dpc_power_keep_gce(cfg->info.mode, pkt,
+						mutex->data->gpr[ccfg->pipe], task->reuse_dpc);
+
+#endif
+				} else {
+					cmdq_pkt_wfe(pkt, mml_ir_get_disp_ready_event(cfg->mml));
+				}
+
+				cmdq_pkt_backup_cpr(pkt, &task->disp_fence_id, CMDQ_CPR_MML_DISP_FENCE);
+			}
+
+			if (cfg->disp_vdo) {
+				u16 event_config = mml_ir_get_config_event(cfg->mml);
+
+				if (event_config)
+					cmdq_pkt_set_event(pkt, event_config);
+			}
+
+			/* Note insert disp ready stamp after disp ready event in last mutex,
+			 * but update and retrieve data in first mutex.
+			 */
+			if (mutex_dl_perf_en)
+				cmdq_pkt_backup_stamp(pkt, &task->perf_dispready);
+		} else {
+			cmdq_pkt_set_event(pkt, mutex->event_pipe1_mml);
+			cmdq_pkt_wfe(pkt, mutex->event_pipe0_mml);
+		}
+	}
+
+	return ret;
+}
+
+static bool mutex_isr_prepare(struct mml_comp *comp, struct mml_task *task,
+	struct mml_isr_node *isr_node, struct mml_comp_config *ccfg)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	struct mutex_frame_data *mutex_frm = mutex_frm_data(ccfg);
+
+	if (mutex_frm->isr_en) {
+		mml_isr_queue_task_locked(mutex->mml, comp, &mutex->isr_nodes, isr_node, task);
+		return true;
+	}
+
+	return false;
+}
+
+static const struct mml_comp_config_ops mutex_config_ops_mt6993_mmld = {
+	.prepare = mutex_prepare,
+	.mutex = mutex_trigger_mt6993d,
+	.wait_sof = mutex_wait_sof,
+	.mutex_off = mutex_off,
+	.post = mutex_post,
+	.reframe = mutex_reconfig_frame,
+	.isr_prepare = mutex_isr_prepare,
+};
+
+static s32 mutex_clk_disable(struct mml_comp *comp, bool dpc)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	u32 i;
+
+	comp->clk_cnt--;
+	if (comp->clk_cnt > 0)
+		return 0;
+	if (comp->clk_cnt < 0) {
+		mml_err("%s comp %u %s cnt %d",
+			__func__, comp->id, comp->name, comp->clk_cnt);
+		return -EINVAL;
+	}
+
+	if (mml_irq && mutex->irq) {
+		/* always clear irq status and irq en */
+		writel(0, comp->base + MUTEX_INTEN);
+		writel(0, comp->base + MUTEX_INSTA);
+	}
+
+	mml_mmp(clk_disable, MMPROFILE_FLAG_START, comp->id, (mml_irq && mutex->irq));
+	for (i = 0; i < ARRAY_SIZE(comp->clks); i++) {
+		if (IS_ERR_OR_NULL(comp->clks[i]))
+			break;
+		clk_disable_unprepare(comp->clks[i]);
+	}
+	mml_mmp(clk_disable, MMPROFILE_FLAG_END, comp->id, 0);
+
+	return 0;
+}
+
+static void mutex_taskdone(struct mml_comp *comp, struct mml_task *task,
+	struct mml_comp_config *ccfg)
+{
+	const struct mml_topology_path *path = task->config->path[ccfg->pipe];
+
+	if (mutex_dl_perf_en && comp == path->mutex && ccfg->pipe == 0 &&
+		task->perf_prete.inst_offset) {
+		/* Time line of dl mode
+		 * perf[0]   prete    disp_ready  sof      perf[1]
+		 *   |  prete  |   ready   |  sof  |  framedone |
+		 *   |---------|-----------|-------|------------|
+		 */
+
+		const u32 pipe = ccfg->pipe;
+		u32 prete = cmdq_pkt_backup_get(task->pkts[pipe], &task->perf_prete);
+		u32 dispready = cmdq_pkt_backup_get(task->pkts[pipe], &task->perf_dispready);
+		u32 sof = cmdq_pkt_backup_get(task->pkts[pipe], &task->perf_sof);
+		u32 *perf = cmdq_pkt_get_perf_ret(task->pkts[pipe]);
+		u32 cost_ready = CMDQ_TICK_DIFF(prete, dispready);
+		u32 cost_sof = CMDQ_TICK_DIFF(dispready, sof);
+		u32 cost_prete, cost_done;
+
+		CMDQ_TICK_TO_US(cost_ready);
+		CMDQ_TICK_TO_US(cost_sof);
+
+		if (perf) {
+			cost_prete = CMDQ_TICK_DIFF(perf[0], prete);
+			cost_done = CMDQ_TICK_DIFF(sof, perf[1]);
+			CMDQ_TICK_TO_US(cost_prete);
+			CMDQ_TICK_TO_US(cost_done);
+		} else {
+			cost_prete = 0;
+			cost_done = 0;
+		}
+
+		if (mutex_dl_perf_log)
+			mml_log("task cost prete %uus ready %uus sof %uus done %uus",
+				cost_prete, cost_ready, cost_sof, cost_done);
+		else
+			mml_msg("task cost prete %uus ready %uus sof %uus done %uus",
+				cost_prete, cost_ready, cost_sof, cost_done);
+	}
+}
+
+static const struct mml_comp_hw_ops mutex_hw_ops = {
+	.clk_enable = mml_comp_clk_enable,
+	.clk_disable = mutex_clk_disable,
+	.task_done = mutex_taskdone,
+};
+
+static const struct mml_comp_hw_ops mutex_auto_hw_ops = {
+	.clk_enable = mml_auto_clk_enable,
+	.clk_disable = mutex_clk_disable,
+	.task_done = mutex_taskdone,
 };
 
 static void mutex_debug_dump(struct mml_comp *comp)
@@ -150,23 +746,92 @@ static void mutex_debug_dump(struct mml_comp *comp)
 	void __iomem *base = comp->base;
 	struct mml_mutex *mutex = comp_to_mutex(comp);
 	u8 i, j;
+	u32 value;
 
 	mml_err("mutex component %u dump:", comp->id);
 
+	value = readl(base + MUTEX_CFG);
+	mml_err("MUTEX_CFG %#010x", value);
+
 	for (i = 0; i < mutex->data->mutex_cnt; i++) {
+		u32 en, sof;
+		u32 shadow = readl(base + MUTEX_SHADOW_CTRL(i));
+		u32 mod[MUTEX_MAX_MOD_REGS] = {0};
+		bool used = false;
+
+		shadow |= 0x4;
+		writel(shadow, base + MUTEX_SHADOW_CTRL(i));
+		shadow = readl(base + MUTEX_SHADOW_CTRL(i));
+		en = readl(base + MUTEX_EN(i));
+		sof = readl(base + MUTEX_SOF(i, mutex->data->sof_offset));
+
 		for (j = 0; j < mutex->data->mod_cnt; j++) {
 			u32 offset = mutex->data->mod_offsets[j];
-			u32 value;
 
-			value = readl(base + MUTEX_MOD(i, offset));
-			mml_err("MDP_MUTEX%d_MOD%d %#010x",
-			i, j, value);
+			mod[j] = readl(base + MUTEX_MOD(i, offset));
+			if (mod[j])
+				used = true;
 		}
+		if (i == 1 || used || en || sof) {
+			mml_err("MDP_MUTEX%d_EN %#010x MDP_MUTEX%d_CTL %#010x shadow %#x",
+				i, en, i, sof, shadow);
+			for (j = 0; j < mutex->data->mod_cnt; j++)
+				mml_err("MDP_MUTEX%d_MOD%d %#010x",
+					i, j, mod[j]);
+		}
+	}
+}
+
+static void mutex_debug_reset(struct mml_comp *comp, struct mml_frame_config *cfg, u32 pipe)
+{
+	struct mml_mutex *mutex = comp_to_mutex(comp);
+	void __iomem *base = comp->base;
+	struct mml_pipe_cache *cache = &cfg->cache[pipe];
+	const struct mml_topology_path *path = cfg->path[pipe];
+	struct mml_comp_config *ccfg = NULL;
+	struct mutex_frame_data *mutex_frm;
+	const u32 rst_off = mutex->data->rst_offset;
+	s32 mutex_id = -1;
+	u32 i;
+
+	if (comp->id == path->mutex->id)
+		ccfg = &cache->cfg[path->mutex_idx];
+	else if (comp->id == path->mutex2->id)
+		ccfg = &cache->cfg[path->mutex2_idx];
+	else {
+		mml_err("%s not found mutex ccfg comp id %d", __func__,
+			comp->id);
+		return;
+	}
+
+	mutex_frm = mutex_frm_data(ccfg);
+
+	if (mutex->data->sofgrp_assign) {
+		for (i = 0; i < path->node_cnt; i++) {
+			struct mutex_module *mod = &mutex->modules[path->nodes[i].id];
+
+			if (mod->select)
+				mutex_id = mod->mutex_id;
+		}
+	} else {
+		/* use mutex stream to trigger related sof group */
+		mutex_id = path->mux_group;
+	}
+
+	if (mutex_frm && mutex_frm->src_reset && rst_off) {
+		u32 offset = MUTEX_RST(mutex_id, rst_off);
+
+		writel(1, base + offset);
+		writel(0, base + offset);
+		mml_msg("%s comp %u reset mutex %#x mutex id %d src %#x path id %u",
+			__func__, mutex->comp.id,
+			offset, mutex_id, mutex_frm->src_reset, path->path_id);
 	}
 }
 
 static const struct mml_comp_debug_ops mutex_debug_ops = {
 	.dump = &mutex_debug_dump,
+	.reset = &mutex_debug_reset,
 };
 
 static int mml_bind(struct device *dev, struct device *master, void *data)
@@ -180,6 +845,10 @@ static int mml_bind(struct device *dev, struct device *master, void *data)
 		if (ret)
 			dev_err(dev, "Failed to register mml component %s: %d\n",
 				dev->of_node->full_name, ret);
+
+		mutex->mml = dev_get_drvdata(master);
+		mml_log("%s mutex%u bind master %p mml %p irq %d",
+			__func__, mutex->idx, master, mutex->mml, mutex->irq);
 	} else {
 		ret = mml_ddp_comp_register(drm_dev, &mutex->ddp_comp);
 		if (ret)
@@ -218,8 +887,6 @@ static u32 get_mutex_sof(struct mml_mutex_ctl *ctl)
 {
 	u32 sof = 0;
 
-	if (ctl->is_cmd_mode)
-		return 0;
 	switch (ctl->sof_src) {
 	case DDP_COMPONENT_DSI0:
 		sof |= 1;
@@ -233,6 +900,7 @@ static u32 get_mutex_sof(struct mml_mutex_ctl *ctl)
 		sof |= 3;
 		break;
 	}
+
 	switch (ctl->eof_src) {
 	case DDP_COMPONENT_DSI0:
 		sof |= 1 << 6;
@@ -252,39 +920,239 @@ static u32 get_mutex_sof(struct mml_mutex_ctl *ctl)
 	return sof;
 }
 
+static u32 get_mutex_sof_mt6991(struct mml_mutex_ctl *ctl)
+{
+	u32 sof = 0;
+
+	switch (ctl->sof_src) {
+	case DDP_COMPONENT_DSI0:
+		sof |= 1;
+		break;
+	case DDP_COMPONENT_DSI1:
+		sof |= 2;
+		break;
+	case DDP_COMPONENT_DPI0:
+	case DDP_COMPONENT_DPI1:
+	case DDP_COMPONENT_DP_INTF0:
+		sof |= 3;
+		break;
+	}
+
+	switch (ctl->eof_src) {
+	case DDP_COMPONENT_DSI0:
+		sof |= 1 << 7;
+		break;
+	case DDP_COMPONENT_DSI1:
+		sof |= 2 << 7;
+		break;
+	case DDP_COMPONENT_DPI0:
+	case DDP_COMPONENT_DPI1:
+	case DDP_COMPONENT_DP_INTF0:
+		sof |= 3 << 7;
+		break;
+	}
+	if (!sof)
+		mml_err("no sof/eof source %u/%u but not cmd mode",
+			ctl->sof_src, ctl->eof_src);
+	return sof;
+}
+
+static u32 get_mutex_sof_mt6993(struct mml_mutex_ctl *ctl)
+{
+	u32 sof = 0;
+
+	switch (ctl->sof_src) {
+	case DDP_COMPONENT_DSI0:
+		sof |= 1;
+		break;
+	case DDP_COMPONENT_DSI1:
+		sof |= 2;
+		break;
+	case DDP_COMPONENT_DSI2:
+		sof |= 4;
+		break;
+	case DDP_COMPONENT_DISP_DVO:
+		sof |= 5;
+		break;
+	}
+
+	switch (ctl->eof_src) {
+	case DDP_COMPONENT_DSI0:
+		sof |= 1 << 7;
+		break;
+	case DDP_COMPONENT_DSI1:
+		sof |= 2 << 7;
+		break;
+	case DDP_COMPONENT_DSI2:
+		sof |= 4 << 7;
+		break;
+	case DDP_COMPONENT_DISP_DVO:
+		sof |= 5 << 7;
+		break;
+	}
+	if (!sof)
+		mml_err("no sof/eof source %u/%u provide",
+			ctl->sof_src, ctl->eof_src);
+	return sof;
+}
+
+static void mutex_addon_config_addon(struct mtk_ddp_comp *ddp_comp,
+				     enum mtk_ddp_comp_id prev,
+				     enum mtk_ddp_comp_id next,
+				     union mtk_addon_config *addon_config,
+				     struct cmdq_pkt *pkt)
+{
+	struct mml_mutex *mutex = ddp_comp_to_mutex(ddp_comp);
+	struct mtk_addon_mml_config *cfg = &addon_config->addon_mml_config;
+	const struct mml_topology_path *path;
+	u32 mutex_sof;
+
+	if (!cfg->task) {
+		mml_err("%s cannot configure %d without ctx", __func__, cfg->config_type.type);
+		return;
+	}
+
+	path = cfg->task->config->path[cfg->pipe];
+
+	if (cfg->config_type.type == ADDON_DISCONNECT) {
+		if (atomic_cmpxchg_acquire(&mutex->connect[cfg->pipe], 1, 0))
+			mutex_disable(mutex, pkt, path, NULL, 0);
+		else
+			mml_err("%s disconnect without connect pipe %u", __func__, cfg->pipe);
+	} else {
+		atomic_set(&mutex->connect[cfg->pipe], 1);
+		mutex_sof = cfg->mutex.is_cmd_mode ? 0 : mutex->data->get_mutex_sof(&cfg->mutex);
+		mutex_enable(mutex, pkt, path, mutex_sof, MML_MODE_DDP_ADDON,
+			true, true, false, 0);
+		mutex->connected_mode = MML_MODE_DDP_ADDON;
+	}
+}
+
 static void mutex_addon_config(struct mtk_ddp_comp *ddp_comp,
 			       enum mtk_ddp_comp_id prev,
 			       enum mtk_ddp_comp_id next,
 			       union mtk_addon_config *addon_config,
 			       struct cmdq_pkt *pkt)
 {
-	struct mml_mutex *mutex = ddp_comp_to_mutex(ddp_comp);
 	struct mtk_addon_mml_config *cfg = &addon_config->addon_mml_config;
-	const struct mml_topology_path *path;
-	u32 pipe;
+	enum mml_mode mode = cfg->submit.info.mode;
+	struct mml_mutex *mutex = ddp_comp_to_mutex(ddp_comp);
 
-	if (!cfg->task) {
-		mml_err("%s cannot configure without mml_task", __func__);
-		return;
+	mml_mmp(addon_addon_cfg_mutex, MMPROFILE_FLAG_PULSE, cfg->config_type.type, mode);
+
+	if (mode == MML_MODE_UNKNOWN) {
+		if (mutex->connected_mode == MML_MODE_UNKNOWN ||
+			!atomic_read(&mutex->connect[cfg->pipe])) {
+			/* no current connected mode, stop */
+			return;
+		}
+
+		mode = mutex->connected_mode;
 	}
 
-	if (cfg->config_type.module == MML_RSZ_v2)
-		pipe = 1;
-	else
-		pipe = 0;
-	path = cfg->task->config->path[pipe];
+	if (mode == MML_MODE_DDP_ADDON)
+		mutex_addon_config_addon(ddp_comp, prev, next, addon_config, pkt);
+}
 
-	if (cfg->config_type.type == ADDON_DISCONNECT)
-		mutex_disable(mutex, pkt, path);
-	else
-		mutex_enable(mutex, pkt, path, get_mutex_sof(&cfg->mutex));
+static irqreturn_t mml_mutex_irq_handler_mt6991(int irq, void *dev_id)
+{
+	struct mml_mutex *mutex = dev_id;
+	struct mml_comp *comp = &mutex->comp;
+	void __iomem *base = comp->base;
+	unsigned long irq_status;
+
+	mml_dpc_isr_keep();
+
+	irq_status = readl(base + MUTEX_INSTA);
+	mml_mmp(mutex, MMPROFILE_FLAG_PULSE, comp->id, irq_status);
+
+	writel(0, base + MUTEX_INSTA);
+
+	if (!irq_status)
+		goto out;
+
+	/* stream 1 for mml-frame dl mode,
+	 * mml1_rrot0 as rrot0, mml1_rrot1 as rrot1
+	 */
+	if (irq_status & BIT(1)) {
+		if (mutex->idx == 0)
+			mml_mmp(rrot1, MMPROFILE_FLAG_START, comp->id, 0);
+		else
+			mml_mmp(rrot0, MMPROFILE_FLAG_START, comp->id, 0);
+	}
+
+out:
+	mml_dpc_isr_release();
+	if (mml_isr_need_notify(mutex->mml))
+		mml_isr_notify(mutex->mml, comp, &mutex->isr_nodes);
+
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t mml_mutex_irq_handler_mt6993(int irq, void *dev_id)
+{
+	struct mml_mutex *mutex = dev_id;
+	struct mml_comp *comp = &mutex->comp;
+	void __iomem *base = comp->base;
+	unsigned long irq_status;
+	u32 offset = mutex->data->mod_offsets[0];
+	u32 mod = 0;
+	u32 i;
+	const u32 mml2_rrot0_mod = 18;	/* rrot0 = <MML2_RROT0 0 18>; */
+	const u32 mml2_rrot1_mod = 26;	/* rrot1 = <MML2_RROT1 0 26>; */
+	static bool dispao_once;
+
+	if (!mml_isr_alive(mutex->mml, comp, &mutex->isr_nodes)) {
+		if (!dispao_once && mutex->dispao_base) {
+			u32 regs[4], i;
+			const u32 *va = (u32 *)mutex->dispao_base;
+
+			mml_dpc_isr_keep();
+			for (i = 0; i < 4; i++)
+				regs[i] = readl(va + i);
+			mml_dpc_isr_release();
+			dispao_once = true;
+			mml_log("disp ao:%#010x %#010x %#010x %#010x",
+				regs[0], regs[1], regs[2], regs[3]);
+		}
+
+		goto out;
+	}
+
+	mml_dpc_isr_keep();
+
+	irq_status = readl(base + MUTEX_INSTA);
+	mml_mmp(mutex, MMPROFILE_FLAG_PULSE, comp->id, irq_status);
+
+	writel(0, base + MUTEX_INSTA);
+
+	if (!irq_status || !(irq_status & 0xf))
+		goto no_status;
+
+	/* mt6993 uses mutex thread 1~3 */
+	for (i = 1; i < 4; i++)
+		mod |= (u32)readl(base + MUTEX_MOD(i, offset));
+
+	mml_mmp(mutex, MMPROFILE_FLAG_PULSE, 0x80000000 | comp->id, mod);
+	if (mod & BIT(mml2_rrot0_mod))
+		mml_mmp(rrot0, MMPROFILE_FLAG_START, comp->id, mod);
+	if (mod & BIT(mml2_rrot1_mod))
+		mml_mmp(rrot1, MMPROFILE_FLAG_START, comp->id, mod);
+
+no_status:
+	mml_dpc_isr_release();
+	if (mml_isr_need_notify(mutex->mml))
+		mml_isr_notify(mutex->mml, comp, &mutex->isr_nodes);
+
+out:
+	return IRQ_HANDLED;
 }
 
 static const struct mtk_ddp_comp_funcs ddp_comp_funcs = {
 	.addon_config = mutex_addon_config,
 };
 
-static struct mml_mutex *dbg_probed_components[2];
+static struct mml_mutex *dbg_probed_components[3];
 static int dbg_probed_count;
 
 static int probe(struct platform_device *pdev)
@@ -297,6 +1165,8 @@ static int probe(struct platform_device *pdev)
 	u32 mod[3], comp_id, mutex_id;
 	s32 id_count, i, ret;
 	bool add_ddp = true;
+	int irq;
+	struct mml_dev *mml = auto_get_mml_dev();
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
@@ -309,6 +1179,25 @@ static int probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(dev, "Failed to init mml component: %d\n", ret);
 		return ret;
+	}
+
+	/* get index of wrot by alias */
+	priv->idx = of_alias_get_id(dev->of_node, "mml-mutex");
+
+	if (priv->data->handler) {
+		irq = platform_get_irq(pdev, 0);
+		if (irq < 0)
+			mml_log("fail to get mutex%u irq %d", priv->idx, irq);
+		else {
+			ret = devm_request_irq(dev, irq, priv->data->handler,
+				IRQF_SHARED, dev_name(dev), priv);
+			priv->irq = true;
+			mml_log("register mutex%u irq %s %d irq %d mutex %p",
+				priv->idx, ret ? "fail" : "success", ret, irq, priv);
+
+			/* debug irq issue */
+			priv->dispao_base = (void *)ioremap(0x3ee00000, 4096);
+		}
 	}
 
 	of_property_for_each_string(node, "mutex-comps", prop, name) {
@@ -358,8 +1247,24 @@ static int probe(struct platform_device *pdev)
 		priv->modules[comp_id].select = true;
 	}
 
-	priv->comp.config_ops = &mutex_config_ops;
+	INIT_LIST_HEAD(&priv->isr_nodes);
+
+	priv->comp.config_ops = priv->data->config_ops;
+	if (mml_drv_auto_guest_support(mml))
+		priv->comp.hw_ops = &mutex_auto_hw_ops;
+	else
+		priv->comp.hw_ops = &mutex_hw_ops;
 	priv->comp.debug_ops = &mutex_debug_ops;
+
+	if (!of_property_read_u16(dev->of_node, "event-pipe0-mml", &priv->event_pipe0_mml))
+		mml_log("dl event event_pipe0_mml %u", priv->event_pipe0_mml);
+	if (!of_property_read_u16(dev->of_node, "event-pipe1-mml", &priv->event_pipe1_mml))
+		mml_log("dl event event_pipe1_mml %u", priv->event_pipe1_mml);
+
+	if (!of_property_read_u16(dev->of_node, "sof-event", &priv->event_stream_sof))
+		mml_log("stream0 sof event %u", priv->event_stream_sof);
+	if (!of_property_read_u16(dev->of_node, "event-prete", &priv->event_prete))
+		mml_log("dpc pre-te event %u", priv->event_prete);
 
 	ret = mml_ddp_comp_init(dev, &priv->ddp_comp, &priv->comp,
 				&ddp_comp_funcs);
@@ -370,21 +1275,74 @@ static int probe(struct platform_device *pdev)
 
 	dbg_probed_components[dbg_probed_count++] = priv;
 
-	ret = component_add(dev, &mml_comp_ops);
+	ret = mml_comp_add(priv->comp.id, dev, &mml_comp_ops);
 	if (add_ddp)
-		ret = component_add(dev, &mml_comp_ops);
-	if (ret)
-		dev_err(dev, "Failed to add component: %d\n", ret);
+		ret = mml_comp_add(priv->comp.id, dev, &mml_comp_ops);
 
 	return ret;
 }
 
-static int remove(struct platform_device *pdev)
+static void remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &mml_comp_ops);
 	component_del(&pdev->dev, &mml_comp_ops);
-	return 0;
 }
+
+static const struct mutex_data mt6983_mutex_data = {
+	.mutex_cnt = 16,
+	.mod_offsets = {0x30, 0x34},
+	.sof_offset = 0x2c,
+	.mod_cnt = 2,
+	.sofgrp_assign = true,
+	.get_mutex_sof = get_mutex_sof,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.config_ops = &mutex_config_ops,
+};
+
+static const struct mutex_data mt6991_mutex_data = {
+	.mutex_cnt = 16,
+	.mod_offsets = {0x34, 0x38},
+	.sof_offset = 0x30,
+	.mod_cnt = 2,
+	.get_mutex_sof = get_mutex_sof_mt6991,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.handler = mml_mutex_irq_handler_mt6991,
+	.config_ops = &mutex_config_ops,
+};
+
+static const struct mutex_data mt6991_mmlt_mutex_data = {
+	.mutex_cnt = 16,
+	.mod_offsets = {0x34, 0x38},
+	.sof_offset = 0x30,
+	.mod_cnt = 2,
+	.get_mutex_sof = get_mutex_sof_mt6991,
+	.gpr = {CMDQ_GPR_R12, CMDQ_GPR_R14},
+	.config_ops = &mutex_config_ops,
+};
+
+static const struct mutex_data mt6993_mmlf_mutex_data = {
+	.mutex_cnt = 16,
+	.mod_offsets = {0x34, 0x38},
+	.sof_offset = 0x30,
+	.rst_offset = 0x2c,
+	.mod_cnt = 2,
+	.get_mutex_sof = get_mutex_sof_mt6993,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.config_ops = &mutex_config_ops_mt6993_mmlf,
+	.handler = mml_mutex_irq_handler_mt6993,
+};
+
+static const struct mutex_data mt6993_mmld_mutex_data = {
+	.mutex_cnt = 16,
+	.mod_offsets = {0x34, 0x38},
+	.sof_offset = 0x30,
+	.rst_offset = 0x2c,
+	.mod_cnt = 2,
+	.get_mutex_sof = get_mutex_sof_mt6993,
+	.gpr = {CMDQ_GPR_R08, CMDQ_GPR_R10},
+	.config_ops = &mutex_config_ops_mt6993_mmld,
+	.handler = mml_mutex_irq_handler_mt6993,
+};
 
 const struct of_device_id mml_mutex_driver_dt_match[] = {
 	{
@@ -393,15 +1351,63 @@ const struct of_device_id mml_mutex_driver_dt_match[] = {
 	},
 	{
 		.compatible = "mediatek,mt6893-mml_mutex",
-		.data = &mt6893_mutex_data
+		.data = &mt6983_mutex_data
 	},
 	{
 		.compatible = "mediatek,mt6879-mml_mutex",
-		.data = &mt6879_mutex_data
+		.data = &mt6983_mutex_data
 	},
 	{
 		.compatible = "mediatek,mt6895-mml_mutex",
-		.data = &mt6895_mutex_data
+		.data = &mt6983_mutex_data
+	},
+	{
+		.compatible = "mediatek,mt6985-mml_mutex",
+		.data = &mt6983_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6886-mml_mutex",
+		.data = &mt6983_mutex_data
+	},
+	{
+		.compatible = "mediatek,mt6897-mml_mutex",
+		.data = &mt6983_mutex_data
+	},
+	{
+		.compatible = "mediatek,mt6899-mml_mutex",
+		.data = &mt6983_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6989-mml_mutex",
+		.data = &mt6983_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6878-mml_mutex",
+		.data = &mt6983_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6881-mml_mutex",
+		.data = &mt6983_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mml_mutex",
+		.data = &mt6991_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6991-mmlt_mutex",
+		.data = &mt6991_mmlt_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mmlt_mutex",
+		.data = &mt6991_mmlt_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mmlf_mutex",
+		.data = &mt6993_mmlf_mutex_data,
+	},
+	{
+		.compatible = "mediatek,mt6993-mmld_mutex",
+		.data = &mt6993_mmld_mutex_data,
 	},
 	{},
 };
@@ -451,12 +1457,12 @@ static s32 dbg_get(char *buf, const struct kernel_param *kp)
 			struct mml_comp *comp = &dbg_probed_components[i]->comp;
 
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  - [%d] mml comp_id: %d.%d @%08x name: %s bound: %d\n", i,
-				comp->id, comp->sub_idx, comp->base_pa,
+				"  - [%d] mml comp_id: %d.%d @%pa name: %s bound: %d\n", i,
+				comp->id, comp->sub_idx, &comp->base_pa,
 				comp->name ? comp->name : "(null)", comp->bound);
 			length += snprintf(buf + length, PAGE_SIZE - length,
-				"  -         larb_port: %d @%08x pw: %d clk: %d\n",
-				comp->larb_port, comp->larb_base,
+				"  -         larb_port: %d @%pa pw: %d clk: %d\n",
+				comp->larb_port, &comp->larb_base,
 				comp->pw_cnt, comp->clk_cnt);
 			length += snprintf(buf + length, PAGE_SIZE - length,
 				"  -     ddp comp_id: %d bound: %d\n",

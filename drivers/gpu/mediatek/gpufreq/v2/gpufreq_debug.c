@@ -14,15 +14,17 @@
  * ===============================================
  */
 #include <linux/proc_fs.h>
+#include <linux/debugfs.h>
 #include <linux/random.h>
 #include <linux/seq_file.h>
 #include <linux/mutex.h>
 #include <linux/kernel.h>
 #include <linux/uaccess.h>
-
 #include <gpufreq_v2.h>
+#include <gpufreq_mssv.h>
 #include <gpufreq_debug.h>
-#include <gpu_misc.h>
+#include <gpufreq_history.h>
+#include <ghpm_wrapper.h>
 
 /**
  * ===============================================
@@ -31,13 +33,15 @@
  */
 static unsigned int g_dual_buck;
 static unsigned int g_gpueb_support;
-static unsigned int g_stress_test_enable;
-static unsigned int g_aging_enable;
-static unsigned int g_gpm_enable;
 static unsigned int g_debug_power_state;
-static unsigned int g_test_mode;
-static struct gpufreq_debug_status g_debug_gpu;
-static struct gpufreq_debug_status g_debug_stack;
+static unsigned int g_debug_margin_mode;
+static int g_fixed_oppidx_gpu;
+static int g_fixed_oppidx_stack;
+static unsigned int g_fixed_fgpu;
+static unsigned int g_fixed_vgpu;
+static unsigned int g_fixed_fstack;
+static unsigned int g_fixed_vstack;
+static const struct gpufreq_shared_status *g_shared_status;
 static DEFINE_MUTEX(gpufreq_debug_lock);
 
 /**
@@ -48,188 +52,247 @@ static DEFINE_MUTEX(gpufreq_debug_lock);
 #if defined(CONFIG_PROC_FS)
 static int gpufreq_status_proc_show(struct seq_file *m, void *v)
 {
-	struct gpufreq_debug_opp_info gpu_opp_info = {};
-	struct gpufreq_debug_limit_info gpu_limit_info = {};
-	struct gpufreq_debug_opp_info stack_opp_info = {};
-	struct gpufreq_debug_limit_info stack_limit_info = {};
+	unsigned long long power_time = 0;
+	struct gpufreq_ptp3_shared_status ptp3_status = {};
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	gpu_opp_info = gpufreq_get_debug_opp_info(TARGET_GPU);
-	gpu_limit_info = gpufreq_get_debug_limit_info(TARGET_GPU);
-	if (g_dual_buck) {
-		stack_opp_info = gpufreq_get_debug_opp_info(TARGET_STACK);
-		stack_limit_info = gpufreq_get_debug_limit_info(TARGET_STACK);
-	}
+	gpufreq_update_debug_opp_info();
 
 	seq_printf(m,
 		"[GPUFREQ-DEBUG] Current Status of GPUFREQ\n");
 	seq_printf(m,
-		"%-15s Index: %d, Freq: %d, Volt: %d, Vsram: %d\n",
-		"[GPU-OPP]",
-		gpu_opp_info.cur_oppidx,
-		gpu_opp_info.cur_freq,
-		gpu_opp_info.cur_volt,
-		gpu_opp_info.cur_vsram);
-	seq_printf(m,
-		"%-15s FmeterFreq: %d, Con1Freq: %d, ReguVolt: %d, ReguVsram: %d\n",
-		"[GPU-REALOPP]",
-		gpu_opp_info.fmeter_freq,
-		gpu_opp_info.con1_freq,
-		gpu_opp_info.regulator_volt,
-		gpu_opp_info.regulator_vsram);
-	seq_printf(m,
-		"%-15s PowerCount: %d, CG: %d, MTCMOS: %d, BUCK: %d\n",
-		"[GPU-Power]",
-		gpu_opp_info.power_count,
-		gpu_opp_info.cg_count,
-		gpu_opp_info.mtcmos_count,
-		gpu_opp_info.buck_count);
-	seq_printf(m,
-		"%-15s SegmentID: %d, WorkingOPPNum: %d, SignedOPPNum: %d\n",
-		"[GPU-Segment]",
-		gpu_opp_info.segment_id,
-		gpu_opp_info.opp_num,
-		gpu_opp_info.signed_opp_num);
-	seq_printf(m,
-		"%-15s CeilingIndex: %d, Limiter: %d, Priority: %d\n",
-		"[GPU-LimitC]",
-		gpu_limit_info.ceiling,
-		gpu_limit_info.c_limiter,
-		gpu_limit_info.c_priority);
-	seq_printf(m,
-		"%-15s FloorIndex: %d, Limiter: %d, Priority: %d\n",
-		"[GPU-LimitF]",
-		gpu_limit_info.floor,
-		gpu_limit_info.f_limiter,
-		gpu_limit_info.f_priority);
+		"%-16s Index: %2d, Freq: %7d, Volt: %6d, Vsram: %6d\n",
+		"[GPU   OPP]",
+		g_shared_status->cur_oppidx_gpu,
+		g_shared_status->cur_fgpu,
+		g_shared_status->cur_vgpu,
+		g_shared_status->cur_vsram_gpu);
+	if (g_dual_buck)
+		seq_printf(m,
+			"%-16s Index: %2d, Freq: %7d, Volt: %6d, Vsram: %6d\n",
+			"[STACK OPP]",
+			g_shared_status->cur_oppidx_stack,
+			g_shared_status->cur_fstack,
+			g_shared_status->cur_vstack,
+			g_shared_status->cur_vsram_stack);
 
-	if (g_dual_buck) {
-		seq_printf(m,
-			"%-15s Index: %d, Freq: %d, Volt: %d, Vsram: %d\n",
-			"[STACK-OPP]",
-			stack_opp_info.cur_oppidx,
-			stack_opp_info.cur_freq,
-			stack_opp_info.cur_volt,
-			stack_opp_info.cur_vsram);
-		seq_printf(m,
-			"%-15s FmeterFreq: %d, Con1Freq: %d, ReguVolt: %d, ReguVsram: %d\n",
-			"[STACK-REALOPP]",
-			stack_opp_info.fmeter_freq,
-			stack_opp_info.con1_freq,
-			stack_opp_info.regulator_volt,
-			stack_opp_info.regulator_vsram);
-		seq_printf(m,
-			"%-15s PowerCount: %d, CG: %d, MTCMOS: %d, BUCK: %d\n",
-			"[STACK-Power]",
-			stack_opp_info.power_count,
-			stack_opp_info.cg_count,
-			stack_opp_info.mtcmos_count,
-			stack_opp_info.buck_count);
-		seq_printf(m,
-			"%-15s SegmentID: %d, WorkingOPPNum: %d, SignedOPPNum: %d\n",
-			"[STACK-Segment]",
-			stack_opp_info.segment_id,
-			stack_opp_info.opp_num,
-			stack_opp_info.signed_opp_num);
-		seq_printf(m,
-			"%-15s CeilingIndex: %d, Limiter: %d, Priority: %d\n",
-			"[STACK-LimitC]",
-			stack_limit_info.ceiling,
-			stack_limit_info.c_limiter,
-			stack_limit_info.c_priority);
-		seq_printf(m,
-			"%-15s FloorIndex: %d, Limiter: %d, Priority: %d\n",
-			"[STACK-LimitF]",
-			stack_limit_info.floor,
-			stack_limit_info.f_limiter,
-			stack_limit_info.f_priority);
-	}
-
-	/* common info takes from GPU as it always exists */
 	seq_printf(m,
-		"%-15s Dual Buck: %s, GPUEB Support: %s\n",
-		"[Common-Status]",
+		"%-16s FmeterFreq: %7d, OutFreq: %7d, ReguVolt: %6d, ReguVsram: %6d\n",
+		"[GPU   REALOPP]",
+		g_shared_status->cur_fmeter_fgpu,
+		g_shared_status->cur_out_fgpu,
+		g_shared_status->cur_regulator_vgpu,
+		g_shared_status->cur_regulator_vsram_gpu);
+	if (g_dual_buck)
+		seq_printf(m,
+			"%-16s FmeterFreq: %7d, OutFreq: %7d, ReguVolt: %6d, ReguVsram: %6d\n",
+			"[STACK REALOPP]",
+			g_shared_status->cur_fmeter_fstack,
+			g_shared_status->cur_out_fstack,
+			g_shared_status->cur_regulator_vstack,
+			g_shared_status->cur_regulator_vsram_stack);
+
+	seq_printf(m,
+		"%-16s SegmentID: %d, WorkingOPPNum: %2d, SignedOPPNum: %2d, DACLow: %6d\n",
+		"[GPU   Segment]",
+		g_shared_status->segment_id,
+		g_shared_status->opp_num_gpu,
+		g_shared_status->signed_opp_num_gpu,
+		g_shared_status->dac_low_vgpu);
+	if (g_dual_buck)
+		seq_printf(m,
+			"%-16s SegmentID: %d, WorkingOPPNum: %2d, SignedOPPNum: %2d, DACLow: %6d\n",
+			"[STACK Segment]",
+			g_shared_status->segment_id,
+			g_shared_status->opp_num_stack,
+			g_shared_status->signed_opp_num_stack,
+			g_shared_status->dac_low_vstack);
+
+	seq_printf(m,
+		"%-16s LimitIndex: %2d, Limiter: %2d, Priority: %2d\n",
+		"[PPM Ceiling]",
+		g_shared_status->cur_ceiling,
+		g_shared_status->cur_c_limiter,
+		g_shared_status->cur_c_priority);
+	seq_printf(m,
+		"%-16s LimitIndex: %2d, Limiter: %2d, Priority: %2d\n",
+		"[PPM Floor]",
+		g_shared_status->cur_floor,
+		g_shared_status->cur_f_limiter,
+		g_shared_status->cur_f_priority);
+
+	power_time = g_shared_status->power_time_h;
+	power_time = (power_time << 32) | g_shared_status->power_time_l;
+	seq_printf(m,
+		"%-16s PowerCount: %d, Active: %d, CG: %d, MTCMOS: %d, BUCK: %d\n",
+		"[Power State]",
+		g_shared_status->power_count,
+		g_shared_status->active_count,
+		g_shared_status->cg_count,
+		g_shared_status->mtcmos_count,
+		g_shared_status->buck_count);
+	seq_printf(m,
+		"%-16s Timestamp: %lld, DVFSState: 0x%04x\n",
+		"[Power State]",
+		power_time,
+		g_shared_status->dvfs_state);
+	seq_printf(m,
+		"%-16s PowerStatus: 0x%08x, ShaderPresent: 0x%08x\n",
+		"[Power State]",
+		g_shared_status->mfg_pwr_status,
+		g_shared_status->shader_present);
+
+	seq_printf(m,
+		"%-16s DualBuck: %s, GPUEBSupport: %s, StressTest: %s\n",
+		"[MFGSYS Config]",
 		g_dual_buck ? "True" : "False",
-		g_gpueb_support ? "On" : "Off");
+		g_gpueb_support ? "On" : "Off",
+		g_shared_status->stress_test == STRESS_RANDOM ? "Random" :
+		g_shared_status->stress_test == STRESS_TRAVERSE ? "Traverse" :
+		g_shared_status->stress_test == STRESS_MAX_MIN ? "Max_Min" :
+		g_shared_status->stress_test == STRESS_ASCENDING ? "Ascending" :
+		g_shared_status->stress_test == STRESS_DESCENDING ? "Descending" :
+		g_shared_status->stress_test == STRESS_SEESAW ? "Seesaw" :
+		g_shared_status->stress_test == STRESS_RANDOM_DUAL ? "Random_Dual" :
+		g_shared_status->stress_test == STRESS_SLT2 ? "SLT2" : "Off");
 	seq_printf(m,
-		"%-15s DVFSState: 0x%04x, ShaderPresent: 0x%08x\n",
-		"[Common-Status]",
-		gpu_opp_info.dvfs_state,
-		gpu_opp_info.shader_present);
+		"%-16s AgingMargin: %s, AVSMargin: %s, GPM1.0: %s, GPM3.0: %s, DFD: %s\n",
+		"[MFGSYS Config]",
+		g_shared_status->aging_margin ? "On" : "Off",
+		g_shared_status->avs_margin ? "On" : "Off",
+		g_shared_status->gpm1_mode ? "On" : "Off",
+		g_shared_status->gpm3_mode ? "On" : "Off",
+		(g_shared_status->dfd_mode == GPU_DFD6_0 ? "6.0" :
+		(g_shared_status->dfd_mode == GPU_DFD3_6 ? "3.6" :
+		(g_shared_status->dfd_mode == GPU_DFD2_0 ? "2.0" : "Off"))));
 	seq_printf(m,
-		"%-15s Aging: %s, AVS: %s, StressTest: %s, GPM1.0: %s\n",
-		"[Common-Status]",
-		gpu_opp_info.aging_enable ? "Enable" : "Disable",
-		gpu_opp_info.avs_enable ? "Enable" : "Disable",
-		g_stress_test_enable ? "Enable" : "Disable",
-		gpu_opp_info.gpm_enable ? "Enable" : "Disable");
+		"%-16s Temperature: %d'C, GPUTemperComp: %d/%d, STACKTemperComp: %d/%d\n",
+		"[MFGSYS Config]",
+		g_shared_status->temperature,
+		g_shared_status->temper_comp_norm_gpu,
+		g_shared_status->temper_comp_high_gpu,
+		g_shared_status->temper_comp_norm_stack,
+		g_shared_status->temper_comp_high_stack);
 	seq_printf(m,
-		"%-15s GPU_SB_Ver: 0x%04x, GPU_PTP_Ver: 0x%04x, Temp_Compensate: %s\n",
-		"[Common-Status]",
-		gpu_opp_info.sb_version,
-		gpu_opp_info.ptp_version,
-		gpu_opp_info.temp_compensate ? "Enable" : "Disable");
+		"%-16s DBGVer: 0x%08x, KDBGVer: 0x%08x, PTPVer: 0x%04x, SBVer: 0x%04x, CType: %d\n",
+		"[MFGSYS Config]",
+		g_shared_status->dbg_version,
+		g_shared_status->kdbg_version,
+		g_shared_status->ptp_version,
+		g_shared_status->sb_version,
+		g_shared_status->chip_type);
+
+	ptp3_status = g_shared_status->ptp3_status;
+	seq_printf(m,
+		"%-16s PTP3: %s, DVFSMode: %s, ImaxProt: %s, ThermalProt: %s\n",
+		"[PTP3 Config]",
+		ptp3_status.ptp3_mode ? "On" : "Off",
+		ptp3_status.dvfs_mode == HW_DUAL_LOOP_DVFS ? "HW_LOOP" : "SW_LEGACY",
+		(ptp3_status.imax_prot_mode == PMIC_CURRENT_CLAMP ? "PMIC_CC" :
+		(ptp3_status.imax_prot_mode == CTT_IMAX_PROT ? "CTT_I" :
+		(ptp3_status.imax_prot_mode == GPM3_0_IMAX_PROT ? "GPM3.0" : "Off"))),
+		(ptp3_status.thermal_prot_mode == CTT_THERMAL_PROT ? "CTT_T" :
+		(ptp3_status.thermal_prot_mode == SW_THERMAL_PROT ? "SW" : "Off")));
+	seq_printf(m,
+		"%-16s HBVC: %s (TC=%d, BC=%d), BRCAST: %s, DELSEL: %s, PRBC: %s\n",
+		"[PTP3 Config]",
+		ptp3_status.hbvc_support ? "On" : "Off",
+		g_shared_status->hbvc_info.pmu_total_cycle, g_shared_status->hbvc_info.pmu_backend_cnt,
+		ptp3_status.brcast_mode == BRCAST_WITH_AUTO_DMA ? "AutoDMA" : "Off",
+		ptp3_status.delsel_mode == HW_DELSEL ? "HW" : "SW",
+		ptp3_status.prbc_mode ? "On" : "Off");
+	seq_printf(m,
+		"%-16s PreUVLO: %s (F=%d, T=%d, C=%d, LT=%d, TT=%d)\n",
+		"[PTP3 Config]",
+		ptp3_status.preuvlo_mode ? "On" : "Off", g_shared_status->preuvlo_info.throttle_freq,
+		g_shared_status->preuvlo_info.throttled, g_shared_status->preuvlo_info.count,
+		g_shared_status->preuvlo_info.last_time, g_shared_status->preuvlo_info.total_time);
+	seq_printf(m,
+		"%-16s SES_TOP: %s, SES_ST: %s, SES_Scheduler: %s, F_TRACKER: %s, V_TRACKER: %s\n",
+		"[PTP3 Config]",
+		ptp3_status.ses_top_mode ? "On" : "Off",
+		ptp3_status.ses_stack_mode ? "On" : "Off",
+		ptp3_status.ses_scheduler_mode ? "On" : "Off",
+		ptp3_status.freq_tracker_mode ? "On" : "Off",
+		ptp3_status.volt_tracker_mode ? "On" : "Off");
+	seq_printf(m,
+		"%-16s FLL: %s, ATMC: %s, Vmeter: %s, Tmeter: %s, CPmeter: %s, GPM3.5: %s\n",
+		"[PTP3 Config]",
+		ptp3_status.brisket_fll_mode ? "On" : "Off",
+		(ptp3_status.brisket_atmc_mode == BRISKET_ENABLE ? "On" :
+		(ptp3_status.brisket_atmc_mode == BRISKET_UNSUPPORTED ? "NSup" : "Off")),
+		(ptp3_status.brisket_vmeter_mode == BRISKET_ENABLE ? "On" :
+		(ptp3_status.brisket_vmeter_mode == BRISKET_UNSUPPORTED ? "NSup" : "Off")),
+		(ptp3_status.brisket_tmeter_mode == BRISKET_ENABLE ? "On" :
+		(ptp3_status.brisket_tmeter_mode == BRISKET_UNSUPPORTED ? "NSup" : "Off")),
+		ptp3_status.brisket_cpmeter_mode ? "On" : "Off",
+		ptp3_status.gpm3_5_mode ? "On" : "Off");
+	seq_printf(m,
+		"%-16s InFreq: %d/%d, OutFreq: %d/%d, CC: %d/%d, FC: %d/%d, Mode: %s (%d)\n",
+		"[PTP3 Config]",
+		g_shared_status->ptp3_info.infreq0, g_shared_status->ptp3_info.infreq1,
+		g_shared_status->ptp3_info.outfreq0, g_shared_status->ptp3_info.outfreq1,
+		g_shared_status->ptp3_info.hw_cc, g_shared_status->ptp3_info.sw_cc,
+		g_shared_status->ptp3_info.hw_fc, g_shared_status->ptp3_info.sw_fc,
+		ptp3_status.brisket_safe_margin ? "Safe" : "Normal", ptp3_status.ptp3_adjust_trim);
+	seq_printf(m,
+		"%-16s Internal_P/V/I: %d/%d/%d, External_P/I: %d/%d, Final_P: %d (0x%x), Ratio: %d/1000\n",
+		"[PRBC Status]",
+		g_shared_status->prbc_info.ondie_power, g_shared_status->prbc_info.ondie_volt,
+		g_shared_status->prbc_info.ondie_current, g_shared_status->prbc_info.spbm_power,
+		g_shared_status->prbc_info.spbm_current, g_shared_status->prbc_info.final_power,
+		g_shared_status->prbc_info.limiter, g_shared_status->prbc_info.ratio);
+	seq_printf(m,
+		"%-16s Freq_HBVC/PRBC/AVG: %d/%d/%d, RIC: %d (RITC: %d)\n",
+		"[PRBC Status]",
+		g_shared_status->prbc_info.hbvc_freq, g_shared_status->prbc_info.prbc_freq,
+		g_shared_status->prbc_info.avg_freq, g_shared_status->prbc_info.ratio_irq_count,
+		g_shared_status->prbc_info.ratio_irq_thresh_count);
 
 	mutex_unlock(&gpufreq_debug_lock);
 
 	return GPUFREQ_SUCCESS;
 }
 
-static ssize_t gpufreq_status_proc_write(struct file *file,
-		const char __user *buffer, size_t count, loff_t *data)
+static int infra_status_proc_show(struct seq_file *m, void *v)
 {
-	int ret = GPUFREQ_SUCCESS;
-	char buf[64];
-	unsigned int len = 0;
-	unsigned int value = 0;
-
-	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
-	if (copy_from_user(buf, buffer, len)) {
-		ret = GPUFREQ_EINVAL;
-		goto done;
-	}
-	buf[len] = '\0';
-
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (sscanf(buf, "%8x", &value) == 1) {
-		ret = gpufreq_set_test_mode(value);
-		if (!ret)
-			g_test_mode = true;
-		else
-			g_test_mode = false;
-	}
+	gpufreq_dump_infra_status();
 
 	mutex_unlock(&gpufreq_debug_lock);
 
-done:
-	return (ret < 0) ? ret : count;
+	return GPUFREQ_SUCCESS;
 }
 
 static int gpu_working_opp_table_proc_show(struct seq_file *m, void *v)
 {
 	const struct gpufreq_opp_info *opp_table = NULL;
 	int ret = GPUFREQ_SUCCESS;
-	int opp_num = 0;
-	int i = 0;
+	int opp_num = 0, i = 0;
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	opp_table = gpufreq_get_working_table(TARGET_GPU);
+	opp_num = g_shared_status->opp_num_gpu;
+	opp_table = g_shared_status->working_table_gpu;
 	if (!opp_table) {
 		GPUFREQ_LOGE("fail to get GPU working OPP table (ENOENT)");
 		ret = GPUFREQ_ENOENT;
 		goto done;
 	}
-	opp_num = g_debug_gpu.opp_num;
 
 	for (i = 0; i < opp_num; i++) {
-		seq_printf(m,
-			"[%02d] freq: %d, volt: %d, vsram: %d, posdiv: %d, vaging: %d, power: %d\n",
-			i, opp_table[i].freq, opp_table[i].volt,
-			opp_table[i].vsram, opp_table[i].posdiv,
-			opp_table[i].vaging, opp_table[i].power);
+		if (g_shared_status->test_mode == TEST_PRIVILEGE)
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d, posdiv: %1d, margin: %5d, power: %5d\n",
+				i, opp_table[i].freq, opp_table[i].volt,
+				opp_table[i].vsram, opp_table[i].posdiv,
+				opp_table[i].margin, opp_table[i].power);
+		else
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d\n",
+				i, opp_table[i].freq, opp_table[i].volt + opp_table[i].margin, 75000);
 	}
 
 done:
@@ -242,25 +305,29 @@ static int stack_working_opp_table_proc_show(struct seq_file *m, void *v)
 {
 	const struct gpufreq_opp_info *opp_table = NULL;
 	int ret = GPUFREQ_SUCCESS;
-	int opp_num = 0;
-	int i = 0;
+	int opp_num = 0, i = 0;
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	opp_table = gpufreq_get_working_table(TARGET_STACK);
+	opp_num = g_shared_status->opp_num_stack;
+	opp_table = g_shared_status->working_table_stack;
 	if (!opp_table) {
 		GPUFREQ_LOGE("fail to get STACK working OPP table (ENOENT)");
 		ret = GPUFREQ_ENOENT;
 		goto done;
 	}
-	opp_num = g_debug_stack.opp_num;
 
 	for (i = 0; i < opp_num; i++) {
-		seq_printf(m,
-			"[%02d] freq: %d, volt: %d, vsram: %d, posdiv: %d, vaging: %d, power: %d\n",
-			i, opp_table[i].freq, opp_table[i].volt,
-			opp_table[i].vsram, opp_table[i].posdiv,
-			opp_table[i].vaging, opp_table[i].power);
+		if (g_shared_status->test_mode == TEST_PRIVILEGE)
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d, posdiv: %1d, margin: %5d, power: %5d\n",
+				i, opp_table[i].freq, opp_table[i].volt,
+				opp_table[i].vsram, opp_table[i].posdiv,
+				opp_table[i].margin, opp_table[i].power);
+		else
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d\n",
+				i, opp_table[i].freq, opp_table[i].volt + opp_table[i].margin, 75000);
 	}
 
 done:
@@ -273,25 +340,34 @@ static int gpu_signed_opp_table_proc_show(struct seq_file *m, void *v)
 {
 	const struct gpufreq_opp_info *opp_table = NULL;
 	int ret = GPUFREQ_SUCCESS;
-	int opp_num = 0;
-	int i = 0;
+	int opp_num = 0, i = 0;
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	opp_table = gpufreq_get_signed_table(TARGET_GPU);
+	if (g_shared_status->test_mode == TEST_PRIVILEGE) {
+		opp_num = g_shared_status->signed_opp_num_gpu;
+		opp_table = g_shared_status->signed_table_gpu;
+	} else {
+		opp_num = g_shared_status->opp_num_gpu;
+		opp_table = g_shared_status->working_table_gpu;
+	}
 	if (!opp_table) {
 		GPUFREQ_LOGE("fail to get GPU signed OPP table (ENOENT)");
 		ret = GPUFREQ_ENOENT;
 		goto done;
 	}
-	opp_num = g_debug_gpu.signed_opp_num;
 
 	for (i = 0; i < opp_num; i++) {
-		seq_printf(m,
-			"[%02d*] freq: %d, volt: %d, vsram: %d, posdiv: %d, vaging: %d, power: %d\n",
-			i, opp_table[i].freq, opp_table[i].volt,
-			opp_table[i].vsram, opp_table[i].posdiv,
-			opp_table[i].vaging, opp_table[i].power);
+		if (g_shared_status->test_mode == TEST_PRIVILEGE)
+			seq_printf(m,
+				"[%02d*] freq: %7d, volt: %6d, vsram: %6d, posdiv: %1d, margin: %5d, power: %5d\n",
+				i, opp_table[i].freq, opp_table[i].volt,
+				opp_table[i].vsram, opp_table[i].posdiv,
+				opp_table[i].margin, opp_table[i].power);
+		else
+			seq_printf(m,
+				"[%02d*] freq: %7d, volt: %6d, vsram: %6d\n",
+				i, opp_table[i].freq, opp_table[i].volt + opp_table[i].margin, 75000);
 	}
 
 done:
@@ -304,28 +380,104 @@ static int stack_signed_opp_table_proc_show(struct seq_file *m, void *v)
 {
 	const struct gpufreq_opp_info *opp_table = NULL;
 	int ret = GPUFREQ_SUCCESS;
-	int opp_num = 0;
-	int i = 0;
+	int opp_num = 0, i = 0;
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	opp_table = gpufreq_get_signed_table(TARGET_STACK);
+	if (g_shared_status->test_mode == TEST_PRIVILEGE) {
+		opp_num = g_shared_status->signed_opp_num_stack;
+		opp_table = g_shared_status->signed_table_stack;
+	} else {
+		opp_num = g_shared_status->opp_num_stack;
+		opp_table = g_shared_status->working_table_stack;
+	}
 	if (!opp_table) {
 		GPUFREQ_LOGE("fail to get STACK signed OPP table (ENOENT)");
 		ret = GPUFREQ_ENOENT;
 		goto done;
 	}
-	if (g_test_mode)
-		opp_num = g_debug_stack.signed_opp_num;
-	else
-		opp_num = g_debug_stack.opp_num;
 
 	for (i = 0; i < opp_num; i++) {
-		seq_printf(m,
-			"[%02d*] freq: %d, volt: %d, vsram: %d, posdiv: %d, vaging: %d, power: %d\n",
-			i, opp_table[i].freq, opp_table[i].volt,
-			opp_table[i].vsram, opp_table[i].posdiv,
-			opp_table[i].vaging, opp_table[i].power);
+		if (g_shared_status->test_mode == TEST_PRIVILEGE)
+			seq_printf(m,
+				"[%02d*] freq: %7d, volt: %6d, vsram: %6d, posdiv: %1d, margin: %5d, power: %5d\n",
+				i, opp_table[i].freq, opp_table[i].volt,
+				opp_table[i].vsram, opp_table[i].posdiv,
+				opp_table[i].margin, opp_table[i].power);
+		else
+			seq_printf(m,
+				"[%02d*] freq: %7d, volt: %6d, vsram: %6d\n",
+				i, opp_table[i].freq, opp_table[i].volt + opp_table[i].margin, 75000);
+	}
+
+done:
+	mutex_unlock(&gpufreq_debug_lock);
+
+	return ret;
+}
+
+static int gpu_virtual_opp_table_proc_show(struct seq_file *m, void *v)
+{
+	const struct gpufreq_opp_info *opp_table = NULL;
+	int ret = GPUFREQ_SUCCESS;
+	int opp_num = 0, i = 0;
+
+	mutex_lock(&gpufreq_debug_lock);
+
+	opp_num = g_shared_status->virtual_opp_num_gpu;
+	opp_table = g_shared_status->virtual_table_gpu;
+	if (!opp_table) {
+		GPUFREQ_LOGE("fail to get GPU virtual OPP table (ENOENT)");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+
+	for (i = 0; i < opp_num; i++) {
+		if (g_shared_status->test_mode == TEST_PRIVILEGE)
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d, posdiv: %1d, margin: %5d, power: %5d\n",
+				i, opp_table[i].freq, opp_table[i].volt,
+				opp_table[i].vsram, opp_table[i].posdiv,
+				opp_table[i].margin, opp_table[i].power);
+		else
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d\n",
+				i, opp_table[i].freq, opp_table[i].volt + opp_table[i].margin, 75000);
+	}
+
+done:
+	mutex_unlock(&gpufreq_debug_lock);
+
+	return ret;
+}
+
+static int stack_virtual_opp_table_proc_show(struct seq_file *m, void *v)
+{
+	const struct gpufreq_opp_info *opp_table = NULL;
+	int ret = GPUFREQ_SUCCESS;
+	int opp_num = 0, i = 0;
+
+	mutex_lock(&gpufreq_debug_lock);
+
+	opp_num = g_shared_status->virtual_opp_num_stack;
+	opp_table = g_shared_status->virtual_table_stack;
+	if (!opp_table) {
+		GPUFREQ_LOGE("fail to get STACK virtual OPP table (ENOENT)");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+
+	for (i = 0; i < opp_num; i++) {
+		if (g_shared_status->test_mode == TEST_PRIVILEGE)
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d, posdiv: %1d, margin: %5d, power: %5d\n",
+				i, opp_table[i].freq, opp_table[i].volt,
+				opp_table[i].vsram, opp_table[i].posdiv,
+				opp_table[i].margin, opp_table[i].power);
+		else
+			seq_printf(m,
+				"[%02d] freq: %7d, volt: %6d, vsram: %6d\n",
+				i, opp_table[i].freq, opp_table[i].volt + opp_table[i].margin, 75000);
 	}
 
 done:
@@ -342,7 +494,7 @@ static int limit_table_proc_show(struct seq_file *m, void *v)
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	limit_table = gpufreq_get_limit_table(TARGET_DEFAULT);
+	limit_table = g_shared_status->limit_table;
 	if (!limit_table) {
 		GPUFREQ_LOGE("fail to get limit table (ENOENT)");
 		ret = GPUFREQ_ENOENT;
@@ -373,9 +525,8 @@ static ssize_t limit_table_proc_write(struct file *file,
 		const char __user *buffer, size_t count, loff_t *data)
 {
 	int ret = GPUFREQ_SUCCESS;
-	char buf[64];
+	char buf[64], cmd[64];
 	unsigned int len = 0;
-	char cmd[64];
 	int limiter = 0, ceiling = 0, floor = 0;
 
 	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
@@ -387,7 +538,7 @@ static ssize_t limit_table_proc_write(struct file *file,
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (sscanf(buf, "%6s %2d %2d %2d", cmd, &limiter, &ceiling, &floor) == 4) {
+	if (sscanf(buf, "%6s %2d %7d %7d", cmd, &limiter, &ceiling, &floor) == 4) {
 		if (sysfs_streq(cmd, "set")) {
 			ret = gpufreq_set_limit(TARGET_DEFAULT, limiter, ceiling, floor);
 			if (ret)
@@ -409,24 +560,20 @@ done:
 /* PROCFS: show current state of kept OPP index */
 static int fix_target_opp_index_proc_show(struct seq_file *m, void *v)
 {
-	int opp_num = 0, fixed_idx = 0;
-
 	mutex_lock(&gpufreq_debug_lock);
 
 	if (g_dual_buck) {
-		fixed_idx = g_debug_stack.fixed_oppidx;
-		opp_num = g_debug_stack.opp_num;
+		if ((g_fixed_oppidx_gpu != -1) && (g_fixed_oppidx_stack != -1))
+			seq_printf(m, "[GPUFREQ-DEBUG] fix GPU/STACK OPP index: %d/%d\n",
+				g_fixed_oppidx_gpu, g_fixed_oppidx_stack);
+		else
+			seq_puts(m, "[GPUFREQ-DEBUG] fix GPU/STACK OPP index is disabled\n");
 	} else {
-		fixed_idx = g_debug_gpu.fixed_oppidx;
-		opp_num = g_debug_gpu.opp_num;
+		if (g_fixed_oppidx_gpu != -1)
+			seq_printf(m, "[GPUFREQ-DEBUG] fix GPU OPP index: %d\n", g_fixed_oppidx_gpu);
+		else
+			seq_puts(m, "[GPUFREQ-DEBUG] fix GPU OPP index is disabled\n");
 	}
-
-	if (fixed_idx >= 0 && fixed_idx < opp_num)
-		seq_printf(m, "[GPUFREQ-DEBUG] fix OPP index: %d\n", fixed_idx);
-	else if (fixed_idx == -1)
-		seq_puts(m, "[GPUFREQ-DEBUG] fixed OPP index is disabled\n");
-	else
-		seq_printf(m, "[GPUFREQ-DEBUG] invalid state of OPP index: %d\n", fixed_idx);
 
 	mutex_unlock(&gpufreq_debug_lock);
 
@@ -444,8 +591,8 @@ static ssize_t fix_target_opp_index_proc_write(struct file *file,
 	int ret = GPUFREQ_SUCCESS;
 	char buf[64];
 	unsigned int len = 0;
-	int value = 0;
-	int opp_num = -1;
+	int oppidx = 0, opp_num = -1;
+	int oppidx_gpu = 0, oppidx_stack = 0;
 
 	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
 	if (copy_from_user(buf, buffer, len)) {
@@ -458,30 +605,35 @@ static ssize_t fix_target_opp_index_proc_write(struct file *file,
 
 	if (sysfs_streq(buf, "min")) {
 		if (g_dual_buck)
-			opp_num = g_debug_stack.opp_num;
+			opp_num = g_shared_status->opp_num_stack;
 		else
-			opp_num = g_debug_gpu.opp_num;
+			opp_num = g_shared_status->opp_num_gpu;
 		if (opp_num > 0) {
-			value = opp_num - 1;
-			ret = gpufreq_fix_target_oppidx(TARGET_DEFAULT, value);
-			if (ret) {
-				GPUFREQ_LOGE("fail to fix OPP index (%d)", ret);
-			} else {
-				if (g_dual_buck)
-					g_debug_stack.fixed_oppidx = value;
-				else
-					g_debug_gpu.fixed_oppidx = value;
+			oppidx = opp_num - 1;
+			ret = gpufreq_fix_target_oppidx(TARGET_DEFAULT, oppidx);
+			if (ret)
+				GPUFREQ_LOGE("fail to fix OPP index: %d (%d)", oppidx, ret);
+			else {
+				g_fixed_oppidx_gpu = oppidx;
+				g_fixed_oppidx_stack = oppidx;
 			}
 		}
-	} else if (sscanf(buf, "%2d", &value) == 1) {
-		ret = gpufreq_fix_target_oppidx(TARGET_DEFAULT, value);
-		if (ret) {
-			GPUFREQ_LOGE("fail to fix OPP index (%d)", ret);
-		} else {
-			if (g_dual_buck)
-				g_debug_stack.fixed_oppidx = value;
-			else
-				g_debug_gpu.fixed_oppidx = value;
+	} else if (sscanf(buf, "%2d %2d", &oppidx_gpu, &oppidx_stack) == 2) {
+		ret = gpufreq_fix_dual_target_oppidx(oppidx_gpu, oppidx_stack);
+		if (ret)
+			GPUFREQ_LOGE("fail to fix GPU/STACK OPP index: %d/%d (%d)",
+				oppidx_gpu, oppidx_stack, ret);
+		else {
+			g_fixed_oppidx_gpu = oppidx_gpu;
+			g_fixed_oppidx_stack = oppidx_stack;
+		}
+	} else if (sscanf(buf, "%2d", &oppidx) == 1) {
+		ret = gpufreq_fix_target_oppidx(TARGET_DEFAULT, oppidx);
+		if (ret)
+			GPUFREQ_LOGE("fail to fix OPP index: %d (%d)", oppidx, ret);
+		else {
+			g_fixed_oppidx_gpu = oppidx;
+			g_fixed_oppidx_stack = oppidx;
 		}
 	}
 
@@ -494,26 +646,21 @@ done:
 /* PROCFS: show current state of kept freq and volt */
 static int fix_custom_freq_volt_proc_show(struct seq_file *m, void *v)
 {
-	unsigned int fixed_freq = 0, fixed_volt = 0;
-
 	mutex_lock(&gpufreq_debug_lock);
 
 	if (g_dual_buck) {
-		fixed_freq = g_debug_stack.fixed_freq;
-		fixed_volt = g_debug_stack.fixed_volt;
+		if (g_fixed_fgpu && g_fixed_vgpu && g_fixed_fstack && g_fixed_vstack)
+			seq_printf(m, "[GPUFREQ-DEBUG] fix GPU F(%d)/V(%d), STACK F(%d)/V(%d)\n",
+				g_fixed_fgpu, g_fixed_vgpu, g_fixed_fstack, g_fixed_vstack);
+		else
+			seq_puts(m, "[GPUFREQ-DEBUG] fix GPU F/V, STACK F/V is disabled\n");
 	} else {
-		fixed_freq = g_debug_gpu.fixed_freq;
-		fixed_volt = g_debug_gpu.fixed_volt;
+		if (g_fixed_fgpu && g_fixed_vgpu)
+			seq_printf(m, "[GPUFREQ-DEBUG] fix GPU F(%d)/V(%d)\n",
+				g_fixed_fgpu, g_fixed_vgpu);
+		else
+			seq_puts(m, "[GPUFREQ-DEBUG] fix GPU F/V is disabled\n");
 	}
-
-	if (fixed_freq > 0 && fixed_volt > 0)
-		seq_printf(m, "[GPUFREQ-DEBUG] fix freq: %d and volt: %d\n",
-			fixed_freq, fixed_volt);
-	else if (fixed_freq == 0 && fixed_volt == 0)
-		seq_puts(m, "[GPUFREQ-DEBUG] fixed freq and volt are disabled\n");
-	else
-		seq_printf(m, "[GPUFREQ-DEBUG] invalid state of freq: %d and volt: %d\n",
-			fixed_freq, fixed_volt);
 
 	mutex_unlock(&gpufreq_debug_lock);
 
@@ -531,7 +678,8 @@ static ssize_t fix_custom_freq_volt_proc_write(struct file *file,
 	int ret = GPUFREQ_SUCCESS;
 	char buf[64];
 	unsigned int len = 0;
-	unsigned int fixed_freq = 0, fixed_volt = 0;
+	unsigned int freq = 0, volt = 0;
+	unsigned int fgpu = 0, vgpu = 0, fstack = 0, vstack = 0;
 
 	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
 	if (copy_from_user(buf, buffer, len)) {
@@ -542,17 +690,30 @@ static ssize_t fix_custom_freq_volt_proc_write(struct file *file,
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (sscanf(buf, "%7d %6d", &fixed_freq, &fixed_volt) == 2) {
-		ret = gpufreq_fix_custom_freq_volt(TARGET_DEFAULT, fixed_freq, fixed_volt);
-		if (ret) {
-			GPUFREQ_LOGE("fail to fix freq and volt (%d)", ret);
-		} else {
+	if (sscanf(buf, "%7d %7d %7d %7d", &fgpu, &vgpu, &fstack, &vstack) == 4) {
+		ret = gpufreq_fix_dual_custom_freq_volt(fgpu, vgpu, fstack, vstack);
+		if (ret)
+			GPUFREQ_LOGE("fail to fix GPU F(%d)/V(%d), STACK F(%d)/V(%d) (%d)",
+				fgpu, vgpu, fstack, vstack, ret);
+		else {
+			g_fixed_fgpu = fgpu;
+			g_fixed_vgpu = vgpu;
+			g_fixed_fstack = fstack;
+			g_fixed_vstack = vstack;
+		}
+	} else if (sscanf(buf, "%7d %7d", &freq, &volt) == 2) {
+		ret = gpufreq_fix_custom_freq_volt(TARGET_DEFAULT, freq, volt);
+		if (ret)
+			GPUFREQ_LOGE("fail to fix F(%d)/V(%d) (%d)", freq, volt, ret);
+		else {
 			if (g_dual_buck) {
-				g_debug_stack.fixed_freq = fixed_freq;
-				g_debug_stack.fixed_volt = fixed_volt;
+				g_fixed_fgpu = g_shared_status->cur_fgpu;
+				g_fixed_vgpu = g_shared_status->cur_vgpu;
+				g_fixed_fstack = freq;
+				g_fixed_vstack = volt;
 			} else {
-				g_debug_gpu.fixed_freq = fixed_freq;
-				g_debug_gpu.fixed_volt = fixed_volt;
+				g_fixed_fgpu = freq;
+				g_fixed_vgpu = volt;
 			}
 		}
 	}
@@ -598,78 +759,33 @@ static ssize_t mfgsys_power_control_proc_write(struct file *file,
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (sysfs_streq(buf, "power_on") && g_debug_power_state == POWER_OFF) {
-		ret = gpufreq_power_control(POWER_ON);
+	if (sysfs_streq(buf, "power_on") && g_debug_power_state == GPU_PWR_OFF) {
+		ret = gpueb_ctrl(GHPM_ON, MFG1_OFF, SUSPEND_POWER_ON);
+		if (ret) {
+			GPUFREQ_LOGE("fail to power on GPUEB (%d)", ret);
+			goto done_unlock;
+		}
+
+		ret = gpufreq_power_control(GPU_PWR_ON);
 		if (ret < 0)
 			GPUFREQ_LOGE("fail to power on MFGSYS (%d)", ret);
 		else
-			g_debug_power_state = POWER_ON;
-	} else if (sysfs_streq(buf, "power_off") && g_debug_power_state == POWER_ON) {
-		ret = gpufreq_power_control(POWER_OFF);
-		if (ret < 0)
+			g_debug_power_state = GPU_PWR_ON;
+	} else if (sysfs_streq(buf, "power_off") && g_debug_power_state == GPU_PWR_ON) {
+		ret = gpufreq_power_control(GPU_PWR_OFF);
+		if (ret < 0) {
 			GPUFREQ_LOGE("fail to power off MFGSYS (%d)", ret);
-		else
-			g_debug_power_state = POWER_OFF;
-	}
+			goto done_unlock;
+		} else
+			g_debug_power_state = GPU_PWR_OFF;
 
-	mutex_unlock(&gpufreq_debug_lock);
-
-done:
-	return (ret < 0) ? ret : count;
-}
-
-/* PROCFS: show current state of OPP stress test */
-static int opp_stress_test_proc_show(struct seq_file *m, void *v)
-{
-	mutex_lock(&gpufreq_debug_lock);
-
-	if (g_stress_test_enable)
-		seq_puts(m, "[GPUFREQ-DEBUG] OPP stress test is enabled\n");
-	else
-		seq_puts(m, "[GPUFREQ-DEBUG] OPP stress test is disabled\n");
-
-	mutex_unlock(&gpufreq_debug_lock);
-
-	return GPUFREQ_SUCCESS;
-}
-
-/*
- * PROCFS: enable OPP stress test by setting random OPP index
- * enable: start stress test
- * disable: stop stress test
- */
-static ssize_t opp_stress_test_proc_write(struct file *file,
-		const char __user *buffer, size_t count, loff_t *data)
-{
-	int ret = GPUFREQ_SUCCESS;
-	char buf[64];
-	unsigned int len = 0;
-
-	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
-	if (copy_from_user(buf, buffer, len)) {
-		ret = GPUFREQ_EINVAL;
-		goto done;
-	}
-	buf[len] = '\0';
-
-	mutex_lock(&gpufreq_debug_lock);
-
-	if (sysfs_streq(buf, "enable")) {
-		ret = gpufreq_set_stress_test(true);
+		ret = gpueb_ctrl(GHPM_OFF, MFG1_OFF, SUSPEND_POWER_OFF);
 		if (ret)
-			GPUFREQ_LOGE("fail to enable stress test (%d)", ret);
-		else
-			g_stress_test_enable = true;
-	} else if (sysfs_streq(buf, "disable")) {
-		ret = gpufreq_set_stress_test(false);
-		if (ret)
-			GPUFREQ_LOGE("fail to disable stress test (%d)", ret);
-		else
-			g_stress_test_enable = false;
+			GPUFREQ_LOGE("fail to power off GPUEB (%d)", ret);
 	}
 
+done_unlock:
 	mutex_unlock(&gpufreq_debug_lock);
-
 done:
 	return (ret < 0) ? ret : count;
 }
@@ -679,13 +795,10 @@ static int asensor_info_proc_show(struct seq_file *m, void *v)
 {
 	struct gpufreq_asensor_info asensor_info = {};
 
-	asensor_info = gpufreq_get_asensor_info();
-
 	mutex_lock(&gpufreq_debug_lock);
 
-	seq_printf(m,
-		"[GPUFREQ-DEBUG] Aging: %s\n",
-		(g_aging_enable) ? "Enable" : "Disable");
+	asensor_info = g_shared_status->asensor_info;
+
 	seq_printf(m,
 		"Aging table index: %d, MOST_AGRRESIVE_AGING_TABLE_ID: %d\n",
 		asensor_info.aging_table_idx, asensor_info.aging_table_idx_agrresive);
@@ -719,32 +832,155 @@ static int asensor_info_proc_show(struct seq_file *m, void *v)
 	return GPUFREQ_SUCCESS;
 }
 
-/* PROCFS: show current state of aging mode */
-static int aging_mode_proc_show(struct seq_file *m, void *v)
+static int mfgsys_config_proc_show(struct seq_file *m, void *v)
 {
+	const struct gpufreq_adj_info *aging_table_gpu = NULL;
+	const struct gpufreq_adj_info *aging_table_stack = NULL;
+	const struct gpufreq_adj_info *avs_table_gpu = NULL;
+	const struct gpufreq_adj_info *avs_table_stack = NULL;
+	const struct gpufreq_gpm3_info *gpm3_table = NULL;
+	int i = 0;
+	int adj_num = GPUFREQ_MAX_ADJ_NUM;
+	int gpm3_num = GPUFREQ_MAX_GPM3_NUM;
+	int pmic_reg_num = GPUFREQ_MAX_PMIC_REG_NUM;
+	int atmc_num = GPUFREQ_MAX_PTP3_ATMC_NUM;
+
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (g_aging_enable)
-		seq_puts(m, "[GPUFREQ-DEBUG] aging mode is enabled\n");
-	else
-		seq_puts(m, "[GPUFREQ-DEBUG] aging mode is disabled\n");
+	aging_table_gpu = g_shared_status->aging_table_gpu;
+	aging_table_stack = g_shared_status->aging_table_stack;
+	avs_table_gpu = g_shared_status->avs_table_gpu;
+	avs_table_stack = g_shared_status->avs_table_stack;
+	gpm3_table = g_shared_status->gpm3_table;
+
+	seq_printf(m, "%-8s AgingSensor: %s, AgingLoad: %s, AgingMargin: %s\n",
+		"[AGING]",
+		g_shared_status->asensor_enable ? "On" : "Off",
+		g_shared_status->aging_load ? "On" : "Off",
+		g_shared_status->aging_margin ? "On" : "Off");
+	seq_printf(m, "%-8s AVS: %s, AVSMargin: %s\n",
+		"[AVS]",
+		g_shared_status->avs_enable ? "On" : "Off",
+		g_shared_status->avs_margin ? "On" : "Off");
+	seq_printf(m, "%-8s GPM1.0: %s, GPM3.0: %s\n",
+		"[GPM]",
+		g_shared_status->gpm1_mode ? "On" : "Off",
+		g_shared_status->gpm3_mode ? "On" : "Off");
+	seq_printf(m, "%-8s TemperComp: %s, HTTemperComp: %s\n",
+		"[TEMPER]",
+		g_shared_status->temper_comp_mode ? "On" : "Off",
+		g_shared_status->ht_temper_comp_mode ? "On" : "Off");
+	seq_printf(m, "%-8s IPS: %s, Vmin: %d (0x%x)\n",
+		"[IPS]",
+		g_shared_status->ips_mode ? "On" : "Off",
+		g_shared_status->ips_info.vmin_val,
+		g_shared_status->ips_info.vmin_reg_val);
+	seq_printf(m, "%-8s AutoKResult: %s (Trim: 0x%x, 0x%x, 0x%x)\n",
+		"[IPS]",
+		g_shared_status->ips_info.autok_result ? "Pass" : "Fail",
+		g_shared_status->ips_info.autok_trim0,
+		g_shared_status->ips_info.autok_trim1,
+		g_shared_status->ips_info.autok_trim2);
+	seq_printf(m, "%-8s StressTest: %s, TestMode: %s, Result: 0x%08X\n",
+		"[Misc]",
+		g_shared_status->stress_test == STRESS_RANDOM ? "Random" :
+		g_shared_status->stress_test == STRESS_TRAVERSE ? "Traverse" :
+		g_shared_status->stress_test == STRESS_MAX_MIN ? "Max_Min" :
+		g_shared_status->stress_test == STRESS_ASCENDING ? "Ascending" :
+		g_shared_status->stress_test == STRESS_DESCENDING ? "Descending" :
+		g_shared_status->stress_test == STRESS_SEESAW ? "Seesaw" :
+		g_shared_status->stress_test == STRESS_RANDOM_DUAL ? "Random_Dual" :
+		g_shared_status->stress_test == STRESS_SLT2 ? "SLT2" : "Disable",
+		g_shared_status->test_mode == TEST_PRIVILEGE ? "Privilege" :
+		g_shared_status->test_mode == TEST_ADVANCED ? "Advanced" : "Normal",
+		g_shared_status->checker_result);
+	seq_printf(m, "%-8s Flavor: %s\n",
+		"[Misc]",
+		g_shared_status->flavor);
+
+	seq_puts(m, "\n[##*] [TOP Vaging] [##*] [TOP Vavs] [##*] [STK Vaging] [##*] [STK Vavs]\n");
+	for (i = 0; i < adj_num; i++) {
+		seq_printf(m, "[%02d*] %12d [%02d*] %10d [%02d*] %12d [%02d*] %10d\n",
+			aging_table_gpu[i].oppidx, aging_table_gpu[i].volt,
+			avs_table_gpu[i].oppidx, avs_table_gpu[i].volt,
+			aging_table_stack[i].oppidx, aging_table_stack[i].volt,
+			avs_table_stack[i].oppidx, avs_table_stack[i].volt);
+	}
+
+	seq_puts(m, "\n[Temper] [Ceiling] [I_STACK] [I_SRAM] [P_STACK]\n");
+	for (i = 0; i < gpm3_num; i++) {
+		seq_printf(m, "[%6d] %9d %9d %8d %9d\n",
+			gpm3_table[i].temper, gpm3_table[i].ceiling,
+			gpm3_table[i].i_stack, gpm3_table[i].i_sram,
+			gpm3_table[i].p_stack);
+	}
+
+	seq_puts(m,"\n[Profiling] [Count###] [Latest] [Average] [Maximum] [Minimum]\n");
+	for (i = 0; i < PROF_TYPE_NUM; i++) {
+		seq_printf(m, "[%-9s] %10lld %6lldus %7lldus %7lldus %7lldus\n",
+			GPUFREQ_PROFILE_TYPE_STRING(i),
+			g_shared_status->profile_time[i][PROF_IDX_COUNT],
+			g_shared_status->profile_time[i][PROF_IDX_ONCE],
+			g_shared_status->profile_time[i][PROF_IDX_AVG],
+			g_shared_status->profile_time[i][PROF_IDX_MAX],
+			g_shared_status->profile_time[i][PROF_IDX_MIN]);
+	}
+
+	seq_puts(m, "\n[GPU BModel]\n");
+	seq_printf(m, "VSYS_SEARCH_GPUTOP_DVFS_H1,%d\n", g_shared_status->slt2_bmodel.vgpu_h1);
+	seq_printf(m, "VSYS_SEARCH_GPUTOP_DVFS_H2,%d\n", g_shared_status->slt2_bmodel.vgpu_h2);
+	seq_printf(m, "VSYS_SEARCH_GPUTOP_DVFS_H3,%d\n", g_shared_status->slt2_bmodel.vgpu_h3);
+	seq_printf(m, "VSYS_SEARCH_GPUTOP_DVFS_H,%d\n", g_shared_status->slt2_bmodel.vgpu_h);
+	seq_printf(m, "VSYS_SEARCH_GPUTOP_DVFS_L,%d\n", g_shared_status->slt2_bmodel.vgpu_l);
+	seq_printf(m, "VSYS_SEARCH_GPUSTACK_DVFS_H1,%d\n", g_shared_status->slt2_bmodel.vstack_h1);
+	seq_printf(m, "VSYS_SEARCH_GPUSTACK_DVFS_H2,%d\n", g_shared_status->slt2_bmodel.vstack_h2);
+	seq_printf(m, "VSYS_SEARCH_GPUSTACK_DVFS_H3,%d\n", g_shared_status->slt2_bmodel.vstack_h3);
+	seq_printf(m, "VSYS_SEARCH_GPUSTACK_DVFS_H,%d\n", g_shared_status->slt2_bmodel.vstack_h);
+	seq_printf(m, "VSYS_SEARCH_GPUSTACK_DVFS_L,%d\n", g_shared_status->slt2_bmodel.vstack_l);
+
+	if (g_shared_status->test_mode == TEST_PRIVILEGE) {
+		seq_puts(m, "\n[GPU_TOP PMIC Reg]\n");
+		for (i = 0; i < pmic_reg_num; i++) {
+			if (!g_shared_status->pmic_reg_gpu[i].addr)
+				break;
+			seq_printf(m, "0x%04x = 0x%02x\n",
+				g_shared_status->pmic_reg_gpu[i].addr, g_shared_status->pmic_reg_gpu[i].val);
+		}
+		seq_puts(m, "\n[GPU_STACK PMIC Reg]\n");
+		for (i = 0; i < pmic_reg_num; i++) {
+			if (!g_shared_status->pmic_reg_stack[i].addr)
+				break;
+			seq_printf(m, "0x%04x = 0x%02x\n",
+				g_shared_status->pmic_reg_stack[i].addr, g_shared_status->pmic_reg_stack[i].val);
+		}
+
+		seq_puts(m, "\n[PTP3 TOP ATMC]\n");
+		for (i = 0; i < atmc_num; i++)
+			seq_printf(m, "[%4d] ", g_shared_status->ptp3_status.atmc_top_bv[i]);
+		seq_puts(m, "\n");
+		for (i = 0; i < atmc_num; i++)
+			seq_printf(m, "[%4d] ", g_shared_status->ptp3_status.atmc_top_fc[i]);
+		seq_puts(m, "\n[PTP3 STACK ATMC]\n");
+		for (i = 0; i < atmc_num; i++)
+			seq_printf(m, "[%4d] ", g_shared_status->ptp3_status.atmc_stack_bv[i]);
+		seq_puts(m, "\n");
+		for (i = 0; i < atmc_num; i++)
+			seq_printf(m, "[%4d] ", g_shared_status->ptp3_status.atmc_stack_fc[i]);
+	}
 
 	mutex_unlock(&gpufreq_debug_lock);
 
 	return GPUFREQ_SUCCESS;
 }
 
-/*
- * PROCFS: apply/restore Vaging by enable/disable aging mode
- * enable: apply aging volt reduction
- * disable: restore aging volt
- */
-static ssize_t aging_mode_proc_write(struct file *file,
+static ssize_t mfgsys_config_proc_write(struct file *file,
 		const char __user *buffer, size_t count, loff_t *data)
 {
 	int ret = GPUFREQ_SUCCESS;
-	char buf[64];
+	char buf[64], input_target[32], input_val[32];
 	unsigned int len = 0;
+	enum gpufreq_config_target target = CONFIG_TARGET_INVALID;
+	enum gpufreq_config_value val = CONFIG_VAL_INVALID;
 
 	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
 	if (copy_from_user(buf, buffer, len)) {
@@ -755,20 +991,168 @@ static ssize_t aging_mode_proc_write(struct file *file,
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (sysfs_streq(buf, "enable")) {
-		/* prevent from double aging */
-		ret = gpufreq_set_aging_mode(true);
-		if (ret)
-			GPUFREQ_LOGE("fail to enable aging mode (%d)", ret);
-		else
-			g_aging_enable = true;
-	} else if (sysfs_streq(buf, "disable")) {
-		/* prevent from double aging */
-		ret = gpufreq_set_aging_mode(false);
-		if (ret)
-			GPUFREQ_LOGE("fail to disable aging mode (%d)", ret);
-		else
-			g_aging_enable = false;
+	if (sscanf(buf, "%15s %15s", input_target, input_val) == 2) {
+		/* parsing */
+		if (sysfs_streq(input_target, "test_mode")) {
+			target = CONFIG_TEST_MODE;
+			ret = kstrtouint(input_val, 16, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "stress_test")) {
+			target = CONFIG_STRESS_TEST;
+			if (sysfs_streq(input_val, "enable"))
+				val = STRESS_RANDOM;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			else if (sysfs_streq(input_val, "random"))
+				val = STRESS_RANDOM;
+			else if (sysfs_streq(input_val, "traverse"))
+				val = STRESS_TRAVERSE;
+			else if (sysfs_streq(input_val, "maxmin"))
+				val = STRESS_MAX_MIN;
+			else if (sysfs_streq(input_val, "ascending"))
+				val = STRESS_ASCENDING;
+			else if (sysfs_streq(input_val, "descending"))
+				val = STRESS_DESCENDING;
+			else if (sysfs_streq(input_val, "seesaw"))
+				val = STRESS_SEESAW;
+			else if (sysfs_streq(input_val, "random_dual"))
+				val = STRESS_RANDOM_DUAL;
+			else if (sysfs_streq(input_val, "slt2"))
+				val = STRESS_SLT2;
+		} else if (sysfs_streq(input_target, "margin")) {
+			target = CONFIG_MARGIN;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			/* only allow enable/disable once */
+			if ((val == FEAT_ENABLE || val == FEAT_DISABLE) && g_debug_margin_mode ^ val)
+				g_debug_margin_mode = val;
+			else
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "gpm1")) {
+			target = CONFIG_GPM1;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+		} else if (sysfs_streq(input_target, "gpm3")) {
+			target = CONFIG_GPM3;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+		} else if (sysfs_streq(input_target, "dfd")) {
+			target = CONFIG_DFD;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			else if (sysfs_streq(input_val, "force_dump"))
+				val = DFD_FORCE_DUMP;
+		} else if (sysfs_streq(input_target, "imax_gpu")) {
+			target = CONFIG_IMAX_GPU;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "imax_stack")) {
+			target = CONFIG_IMAX_STACK;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "imax_sram")) {
+			target = CONFIG_IMAX_SRAM;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "pmax_stack")) {
+			target = CONFIG_PMAX_STACK;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "dyn_gpu")) {
+			target = CONFIG_DYN_GPU;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "dyn_stack")) {
+			target = CONFIG_DYN_STACK;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "dyn_sram_gpu")) {
+			target = CONFIG_DYN_SRAM_GPU;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "dyn_sram_stack")) {
+			target = CONFIG_DYN_SRAM_STACK;
+			ret = kstrtouint(input_val, 10, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "ips")) {
+			target = CONFIG_IPS;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			else if (sysfs_streq(input_val, "get"))
+				val = IPS_VMIN_GET;
+		} else if (sysfs_streq(input_target, "mcuetm_clk")) {
+			target = CONFIG_MCUETM_CLK;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+		} else if (sysfs_streq(input_target, "axi_mon")) {
+			target = CONFIG_AXI_MON;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+		} else if (sysfs_streq(input_target, "dcs")) {
+			target = CONFIG_DCS;
+			ret = kstrtouint(input_val, 16, &val);
+			if (ret)
+				val = CONFIG_VAL_INVALID;
+		} else if (sysfs_streq(input_target, "ptp3")) {
+			target = CONFIG_PTP3;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			else if (sysfs_streq(input_val, "safe"))
+				val = PTP3_SAFE_MARGIN;
+		} else if (sysfs_streq(input_target, "profile")) {
+			target = CONFIG_GPU_PROFILING;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			else if (sysfs_streq(input_val, "update"))
+				val = DATA_UPDATE;
+		} else if (sysfs_streq(input_target, "gpu_slt")) {
+			target = CONFIG_GPU_SLT;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			else if (sysfs_streq(input_val, "update"))
+				val = DATA_UPDATE;
+		} else if (sysfs_streq(input_target, "gpufreq_task")) {
+			target = CONFIG_GPUFREQ_TASK;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+			else if (sysfs_streq(input_val, "update"))
+				val = DATA_UPDATE;
+		}
+
+		/* set to mfgsys if valid */
+		if (target != CONFIG_TARGET_INVALID && val != CONFIG_VAL_INVALID)
+			gpufreq_set_mfgsys_config(target, val);
 	}
 
 	mutex_unlock(&gpufreq_debug_lock);
@@ -777,32 +1161,109 @@ done:
 	return (ret < 0) ? ret : count;
 }
 
-/* PROCFS: show current state of GPM1.0 */
-static int gpm_mode_proc_show(struct seq_file *m, void *v)
+static int whitebox_test_proc_show(struct seq_file *m, void *v)
+{
+	if (g_shared_status->test_mode == TEST_NORMAL)
+		goto done;
+
+	mutex_lock(&gpufreq_debug_lock);
+
+	/* WB test case user guide */
+	seq_puts(m, "[#] [GPUFREQ Whitebox Test Case] [Operation]\n");
+	seq_puts(m, "[0] test_once                    enable\n");
+	seq_puts(m, "[1] mfg1_slave_stress            enable/disable\n");
+
+	mutex_unlock(&gpufreq_debug_lock);
+
+done:
+	return GPUFREQ_SUCCESS;
+}
+
+static ssize_t whitebox_test_proc_write(struct file *file,
+		const char __user *buffer, size_t count, loff_t *data)
+{
+	int ret = GPUFREQ_SUCCESS;
+	char buf[64], input_target[32], input_val[32];
+	unsigned int len = 0;
+	enum gpufreq_config_target target = CONFIG_TARGET_INVALID;
+	enum gpufreq_config_value val = CONFIG_VAL_INVALID;
+
+	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
+	if (copy_from_user(buf, buffer, len)) {
+		ret = GPUFREQ_EINVAL;
+		goto done;
+	}
+	buf[len] = '\0';
+
+	if (g_shared_status->test_mode == TEST_NORMAL)
+		goto done;
+
+	mutex_lock(&gpufreq_debug_lock);
+
+	if (sscanf(buf, "%17s %10s", input_target, input_val) == 2) {
+		/* parsing */
+		if (sysfs_streq(input_target, "test_once")) {
+			target = CONFIG_WB_TEST_ONCE;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+		} else if (sysfs_streq(input_target, "mfg1_slave_stress")) {
+			target = CONFIG_WB_MFG1_SLAVE_STRESS;
+			if (sysfs_streq(input_val, "enable"))
+				val = FEAT_ENABLE;
+			else if (sysfs_streq(input_val, "disable"))
+				val = FEAT_DISABLE;
+		}
+
+		/* set to mfgsys if valid */
+		if (target != CONFIG_TARGET_INVALID && val != CONFIG_VAL_INVALID)
+			gpufreq_set_mfgsys_config(target, val);
+	}
+
+	mutex_unlock(&gpufreq_debug_lock);
+
+done:
+	return (ret < 0) ? ret : count;
+}
+
+#if GPUFREQ_MSSV_TEST_MODE
+static int mssv_test_proc_show(struct seq_file *m, void *v)
 {
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (g_gpm_enable)
-		seq_puts(m, "[GPUFREQ-DEBUG] GPM1.0 is enabled\n");
-	else
-		seq_puts(m, "[GPUFREQ-DEBUG] GPM1.0 is disabled\n");
+	seq_printf(m, "%-8s DVFSState: 0x%04x\n",
+		"[Common]",
+		g_shared_status->dvfs_state);
+	seq_printf(m, "%-8s Freq: %7d, Volt: %7d, Vsram: %7d\n",
+		"[GPU]",
+		g_shared_status->cur_fgpu,
+		g_shared_status->cur_vgpu,
+		g_shared_status->cur_vsram_gpu);
+	seq_printf(m, "%-8s Freq: %7d, Volt: %7d, Vsram: %7d\n",
+		"[STACK]",
+		g_shared_status->cur_fstack,
+		g_shared_status->cur_vstack,
+		g_shared_status->cur_vsram_stack);
+	seq_printf(m, "%-8s %s(0x%08x): %d, %s(0x%08x): %d, %s(0x%08x): %d\n",
+		"[SEL]",
+		"STACK_SEL", g_shared_status->reg_stack_sel.addr,
+		g_shared_status->reg_stack_sel.val,
+		"TOP_DELSEL", g_shared_status->reg_top_delsel.addr,
+		g_shared_status->reg_top_delsel.val,
+		"STACK_DELSEL", g_shared_status->reg_stack_delsel.addr,
+		g_shared_status->reg_stack_delsel.val);
 
 	mutex_unlock(&gpufreq_debug_lock);
 
 	return GPUFREQ_SUCCESS;
 }
 
-/*
- * PROCFS: set GPM1.0 registers when GPU power on
- * enable: apply GPM1.0 setting
- * disable: not apply GPM1.0 setting
- */
-static ssize_t gpm_mode_proc_write(struct file *file,
+static ssize_t mssv_test_proc_write(struct file *file,
 		const char __user *buffer, size_t count, loff_t *data)
 {
 	int ret = GPUFREQ_SUCCESS;
-	char buf[64];
-	unsigned int len = 0;
+	char buf[64], cmd[32];
+	unsigned int len = 0, val = 0;
+	unsigned int target = TARGET_MSSV_INVALID;
 
 	len = (count < (sizeof(buf) - 1)) ? count : (sizeof(buf) - 1);
 	if (copy_from_user(buf, buffer, len)) {
@@ -813,82 +1274,118 @@ static ssize_t gpm_mode_proc_write(struct file *file,
 
 	mutex_lock(&gpufreq_debug_lock);
 
-	if (sysfs_streq(buf, "enable")) {
-		ret = gpufreq_set_gpm_mode(true);
+	if (sscanf(buf, "%21s %7d", cmd, &val) == 2) {
+		if (sysfs_streq(cmd, "fgpu"))
+			target = TARGET_MSSV_FGPU;
+		else if (sysfs_streq(cmd, "vgpu"))
+			target = TARGET_MSSV_VGPU;
+		else if (sysfs_streq(cmd, "fstack"))
+			target = TARGET_MSSV_FSTACK;
+		else if (sysfs_streq(cmd, "vstack"))
+			target = TARGET_MSSV_VSTACK;
+		else if (sysfs_streq(cmd, "vsram"))
+			target = TARGET_MSSV_VSRAM;
+		else if (sysfs_streq(cmd, "stacksel"))
+			target = TARGET_MSSV_STACK_SEL;
+		else if (sysfs_streq(cmd, "topdelsel"))
+			target = TARGET_MSSV_TOP_DELSEL;
+		else if (sysfs_streq(cmd, "stackdelsel"))
+			target = TARGET_MSSV_STACK_DELSEL;
+		else if (sysfs_streq(cmd, "hw_fgpu"))
+			target = TARGET_MSSV_HW_FGPU;
+		else if (sysfs_streq(cmd, "hw_vgpu"))
+			target = TARGET_MSSV_HW_VGPU;
+		else if (sysfs_streq(cmd, "hw_fstack"))
+			target = TARGET_MSSV_HW_FSTACK;
+		else if (sysfs_streq(cmd, "hw_vstack"))
+			target = TARGET_MSSV_HW_VSTACK;
+		else if (sysfs_streq(cmd, "pmic_vgpu_low_limit"))
+			target = TARGET_MSSV_PMIC_VGPU_LOW_LIMIT;
+		else if (sysfs_streq(cmd, "pmic_vstack_low_limit"))
+			target = TARGET_MSSV_PMIC_VSTACK_LOW_LIMIT;
+		else {
+			GPUFREQ_LOGE("invalid MSSV cmd: %s", cmd);
+			ret = GPUFREQ_EINVAL;
+			goto done_unlock;
+		}
+		ret = gpufreq_mssv_commit(target, val);
 		if (ret)
-			GPUFREQ_LOGE("fail to enable GPM1.0 (%d)", ret);
-		else
-			g_gpm_enable = true;
-	} else if (sysfs_streq(buf, "disable")) {
-		ret = gpufreq_set_gpm_mode(false);
-		if (ret)
-			GPUFREQ_LOGE("fail to disable GPM1.0 (%d)", ret);
-		else
-			g_gpm_enable = false;
+			GPUFREQ_LOGE("fail to commit: %s, val: %d (%d)",
+				cmd, val, ret);
 	}
 
+done_unlock:
 	mutex_unlock(&gpufreq_debug_lock);
-
 done:
 	return (ret < 0) ? ret : count;
 }
+#endif /* GPUFREQ_MSSV_TEST_MODE */
 
 /* PROCFS : initialization */
-PROC_FOPS_RW(gpufreq_status);
+PROC_FOPS_RO(gpufreq_status);
+PROC_FOPS_RO(infra_status);
 PROC_FOPS_RO(gpu_working_opp_table);
 PROC_FOPS_RO(gpu_signed_opp_table);
+PROC_FOPS_RO(gpu_virtual_opp_table);
 PROC_FOPS_RO(stack_working_opp_table);
 PROC_FOPS_RO(stack_signed_opp_table);
+PROC_FOPS_RO(stack_virtual_opp_table);
 PROC_FOPS_RO(asensor_info);
 PROC_FOPS_RW(limit_table);
 PROC_FOPS_RW(fix_target_opp_index);
 PROC_FOPS_RW(fix_custom_freq_volt);
 PROC_FOPS_RW(mfgsys_power_control);
-PROC_FOPS_RW(opp_stress_test);
-PROC_FOPS_RW(aging_mode);
-PROC_FOPS_RW(gpm_mode);
+PROC_FOPS_RW(mfgsys_config);
+PROC_FOPS_RW(whitebox_test);
+#if GPUFREQ_MSSV_TEST_MODE
+PROC_FOPS_RW(mssv_test);
+#endif /* GPUFREQ_MSSV_TEST_MODE */
 
 static int gpufreq_create_procfs(void)
 {
 	struct proc_dir_entry *dir = NULL;
 	int i = 0;
 
-	struct pentry {
+	struct procfs_entry {
 		const char *name;
 		const struct proc_ops *fops;
 	};
 
-	const struct pentry default_entries[] = {
+	const struct procfs_entry default_entries[] = {
 		PROC_ENTRY(gpufreq_status),
+		PROC_ENTRY(infra_status),
 		PROC_ENTRY(gpu_working_opp_table),
 		PROC_ENTRY(gpu_signed_opp_table),
+		PROC_ENTRY(gpu_virtual_opp_table),
 		PROC_ENTRY(asensor_info),
 		PROC_ENTRY(limit_table),
 		PROC_ENTRY(fix_target_opp_index),
 		PROC_ENTRY(fix_custom_freq_volt),
 		PROC_ENTRY(mfgsys_power_control),
-		PROC_ENTRY(opp_stress_test),
-		PROC_ENTRY(aging_mode),
-		PROC_ENTRY(gpm_mode),
+		PROC_ENTRY(mfgsys_config),
+		PROC_ENTRY(whitebox_test),
+#if GPUFREQ_MSSV_TEST_MODE
+		PROC_ENTRY(mssv_test),
+#endif /* GPUFREQ_MSSV_TEST_MODE */
 	};
 
-	const struct pentry dualbuck_entries[] = {
+	const struct procfs_entry dualbuck_entries[] = {
 		PROC_ENTRY(stack_working_opp_table),
 		PROC_ENTRY(stack_signed_opp_table),
+		PROC_ENTRY(stack_virtual_opp_table),
 	};
 
-
-	dir = proc_mkdir("gpufreqv2", NULL);
+	dir = proc_mkdir(GPUFREQ_DIR_NAME, NULL);
 	if (!dir) {
-		GPUFREQ_LOGE("fail to create /proc/gpufreqv2 (ENOMEM)");
+		GPUFREQ_LOGE("fail to create /proc/%s (ENOMEM)", GPUFREQ_DIR_NAME);
 		return GPUFREQ_ENOMEM;
 	}
 
 	for (i = 0; i < ARRAY_SIZE(default_entries); i++) {
 		if (!proc_create(default_entries[i].name, 0660,
 			dir, default_entries[i].fops))
-			GPUFREQ_LOGE("fail to create /proc/gpufreqv2/%s",
-				default_entries[i].name);
+			GPUFREQ_LOGE("fail to create /proc/%s/%s",
+				GPUFREQ_DIR_NAME, default_entries[i].name);
 	}
 
 	if (g_dual_buck){
@@ -904,41 +1401,102 @@ static int gpufreq_create_procfs(void)
 }
 #endif /* CONFIG_PROC_FS */
 
-void gpufreq_debug_init(unsigned int dual_buck, unsigned int gpueb_support)
+#if defined(CONFIG_DEBUG_FS)
+static int history_debug_show(struct seq_file *m, void *v)
 {
-	struct gpufreq_debug_opp_info gpu_opp_info = {};
-	struct gpufreq_debug_opp_info stack_opp_info = {};
+	int ret = GPUFREQ_SUCCESS;
+	int i = 0;
+	const unsigned int *history_log = NULL;
+
+	mutex_lock(&gpufreq_debug_lock);
+
+	history_log = gpufreq_history_get_log();
+
+	if (!history_log) {
+		GPUFREQ_LOGE("fail to get history log (ENOENT)");
+		ret = GPUFREQ_ENOENT;
+		goto done;
+	}
+
+	for (i = 0; i < GPUFREQ_HISTORY_SIZE; i++)
+		seq_printf(m, "%08x", history_log[i]);
+
+done:
+	mutex_unlock(&gpufreq_debug_lock);
+
+	return ret;
+}
+
+/* DEBUGFS : initialization */
+DEBUG_FOPS_RO(history);
+
+static int gpufreq_create_debugfs(void)
+{
+	struct dentry *dir = NULL;
+	int i = 0;
+
+	struct debugfs_entry {
+		const char *name;
+		const struct file_operations *fops;
+	};
+
+	const struct debugfs_entry default_entries[] = {
+		DEBUG_ENTRY(history),
+	};
+
+	dir = debugfs_create_dir(GPUFREQ_DIR_NAME, NULL);
+	if (!dir) {
+		GPUFREQ_LOGE("fail to create /sys/kernel/debug/%s", GPUFREQ_DIR_NAME);
+		return GPUFREQ_ENOMEM;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(default_entries); i++) {
+		if (!debugfs_create_file(default_entries[i].name, 0444,
+			dir, NULL, default_entries[i].fops))
+			GPUFREQ_LOGE("fail to create /sys/kernel/debug/%s/%s",
+				GPUFREQ_DIR_NAME, default_entries[i].name);
+	}
+
+	return GPUFREQ_SUCCESS;
+}
+#endif /* CONFIG_DEBUG_FS */
+
+void gpufreq_debug_init(unsigned int dual_buck, unsigned int gpueb_support,
+	const struct gpufreq_shared_status *shared_status)
+{
 	int ret = GPUFREQ_SUCCESS;
 
 	g_dual_buck = dual_buck;
 	g_gpueb_support = gpueb_support;
+	g_debug_power_state = GPU_PWR_OFF;
+	g_debug_margin_mode = FEAT_ENABLE;
+	g_fixed_oppidx_gpu = -1;
+	g_fixed_oppidx_stack = -1;
+	g_fixed_fgpu = 0;
+	g_fixed_vgpu = 0;
+	g_fixed_fstack = 0;
+	g_fixed_vstack = 0;
+	/* take every info of mfgsys from shared status */
+	if (shared_status)
+		g_shared_status = shared_status;
+	else {
+		GPUFREQ_LOGE("null gpufreq shared status: 0x%llx", (unsigned long long)shared_status);
+		BUG_ON(1);
+	}
 
-	gpu_opp_info = gpufreq_get_debug_opp_info(TARGET_GPU);
-	if (g_dual_buck)
-		stack_opp_info = gpufreq_get_debug_opp_info(TARGET_STACK);
-
-	g_debug_gpu.opp_num = gpu_opp_info.opp_num;
-	g_debug_gpu.signed_opp_num = gpu_opp_info.signed_opp_num;
-	g_debug_gpu.fixed_oppidx = -1;
-	g_debug_gpu.fixed_freq = 0;
-	g_debug_gpu.fixed_volt = 0;
-
-	g_debug_stack.opp_num = stack_opp_info.opp_num;
-	g_debug_stack.signed_opp_num = stack_opp_info.signed_opp_num;
-	g_debug_stack.fixed_oppidx = -1;
-	g_debug_stack.fixed_freq = 0;
-	g_debug_stack.fixed_volt = 0;
-
-	g_aging_enable = gpu_opp_info.aging_enable;
-	g_gpm_enable = gpu_opp_info.gpm_enable;
-	g_debug_power_state = POWER_OFF;
-	/* always enable test mode when AP mode */
-	if (!g_gpueb_support)
-		g_test_mode = true;
+	ret = gpufreq_history_init();
+	if (ret)
+		GPUFREQ_LOGE("fail to init gpufreq history");
 
 #if defined(CONFIG_PROC_FS)
 	ret = gpufreq_create_procfs();
 	if (ret)
 		GPUFREQ_LOGE("fail to create procfs (%d)", ret);
-#endif
+#endif /* CONFIG_PROC_FS */
+
+#if defined(CONFIG_DEBUG_FS)
+	ret = gpufreq_create_debugfs();
+	if (ret)
+		GPUFREQ_LOGE("fail to create debugfs (%d)", ret);
+#endif /* CONFIG_DEBUG_FS */
 }

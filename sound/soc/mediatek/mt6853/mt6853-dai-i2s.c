@@ -125,7 +125,7 @@ static int mt6853_i2s_hd_get(struct snd_kcontrol *kcontrol,
 	i2s_priv = get_i2s_priv_by_name(afe, kcontrol->id.name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return -EINVAL;
 	}
 
@@ -154,7 +154,7 @@ static int mt6853_i2s_hd_set(struct snd_kcontrol *kcontrol,
 	i2s_priv = get_i2s_priv_by_name(afe, kcontrol->id.name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return -EINVAL;
 	}
 
@@ -471,7 +471,7 @@ static int mtk_i2s_en_event(struct snd_soc_dapm_widget *w,
 	i2s_priv = get_i2s_priv_by_name(afe, w->name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return -EINVAL;
 	}
 
@@ -562,7 +562,7 @@ static int i2s_out_tinyconn_event(struct snd_soc_dapm_widget *w,
 		reg = AFE_I2S_CON1;
 		reg_shift = I2S2_32BIT_EN_SFT;
 		reg_mask_shift = I2S2_32BIT_EN_MASK_SFT;
-		pr_err("%s(), error widget name %s, default use i2s1\n",
+		pr_info("%s(), error widget name %s, default use i2s1\n",
 		       __func__, w->name);
 	}
 
@@ -596,7 +596,7 @@ static int mtk_mclk_en_event(struct snd_soc_dapm_widget *w,
 	i2s_priv = get_i2s_priv_by_name(afe, w->name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return -EINVAL;
 	}
 
@@ -762,7 +762,7 @@ static int mtk_afe_i2s_share_connect(struct snd_soc_dapm_widget *source,
 	i2s_priv = get_i2s_priv_by_name(afe, sink->name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return 0;
 	}
 
@@ -783,7 +783,7 @@ static int mtk_afe_i2s_hd_connect(struct snd_soc_dapm_widget *source,
 	i2s_priv = get_i2s_priv_by_name(afe, sink->name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return 0;
 	}
 
@@ -814,7 +814,7 @@ static int mtk_afe_i2s_apll_connect(struct snd_soc_dapm_widget *source,
 	i2s_priv = get_i2s_priv_by_name(afe, w->name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return 0;
 	}
 
@@ -838,7 +838,7 @@ static int mtk_afe_i2s_mclk_connect(struct snd_soc_dapm_widget *source,
 	i2s_priv = get_i2s_priv_by_name(afe, sink->name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return 0;
 	}
 
@@ -868,7 +868,7 @@ static int mtk_afe_mclk_apll_connect(struct snd_soc_dapm_widget *source,
 	i2s_priv = get_i2s_priv_by_name(afe, w->name);
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return 0;
 	}
 
@@ -1286,7 +1286,7 @@ static int mtk_dai_i2s_config(struct mtk_base_afe *afe,
 	if (i2s_priv)
 		i2s_priv->rate = rate;
 	else
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 
 	switch (i2s_id) {
 	case MT6853_DAI_I2S_0:
@@ -1328,7 +1328,7 @@ static int mtk_dai_i2s_config(struct mtk_base_afe *afe,
 				   0xffffeffe, i2s_con);
 		break;
 	default:
-		dev_warn(afe->dev, "%s(), id %d not support\n",
+		dev_info(afe->dev, "%s(), id %d not support\n",
 			 __func__, i2s_id);
 		return -EINVAL;
 	}
@@ -1359,13 +1359,13 @@ static int mtk_dai_i2s_set_sysclk(struct snd_soc_dai *dai,
 	int apll_rate;
 
 	if (!i2s_priv) {
-		dev_warn(afe->dev, "%s(), i2s_priv == NULL", __func__);
+		dev_info(afe->dev, "%s(), i2s_priv == NULL", __func__);
 		return -EINVAL;
 	}
 
 
 	if (dir != SND_SOC_CLOCK_OUT) {
-		dev_warn(afe->dev, "%s(), dir != SND_SOC_CLOCK_OUT", __func__);
+		dev_info(afe->dev, "%s(), dir != SND_SOC_CLOCK_OUT", __func__);
 		return -EINVAL;
 	}
 
@@ -1376,13 +1376,13 @@ static int mtk_dai_i2s_set_sysclk(struct snd_soc_dai *dai,
 	apll_rate = mt6853_get_apll_rate(afe, apll);
 
 	if (freq > apll_rate) {
-		dev_warn(afe->dev, "%s(), freq > apll rate", __func__);
+		dev_info(afe->dev, "%s(), freq > apll rate", __func__);
 		return -EINVAL;
 	}
 
 
 	if (apll_rate % freq != 0) {
-		dev_warn(afe->dev, "%s(), APLL cannot generate freq Hz",
+		dev_info(afe->dev, "%s(), APLL cannot generate freq Hz",
 			 __func__);
 		return -EINVAL;
 	}
@@ -1396,7 +1396,7 @@ static int mtk_dai_i2s_set_sysclk(struct snd_soc_dai *dai,
 
 		share_i2s_priv = afe_priv->dai_priv[i2s_priv->share_i2s_id];
 		if (!share_i2s_priv) {
-			dev_warn(afe->dev, "%s(), share_i2s_priv == NULL",
+			dev_info(afe->dev, "%s(), share_i2s_priv == NULL",
 				 __func__);
 			return -EINVAL;
 		}
@@ -1585,7 +1585,7 @@ int mt6853_dai_i2s_register(struct mtk_base_afe *afe)
 	struct mtk_base_afe_dai *dai;
 	int ret;
 
-	dev_info(afe->dev, "%s()\n", __func__);
+	dev_info(afe->dev, "%s() afe %p\n", __func__, afe);
 
 	dai = devm_kzalloc(afe->dev, sizeof(*dai), GFP_KERNEL);
 	if (!dai)

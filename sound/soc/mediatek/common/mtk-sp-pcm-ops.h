@@ -11,3 +11,4 @@
 
 int mtk_sp_clean_written_buffer_ack(struct snd_pcm_substream *substream);
 #endif
+

@@ -12,6 +12,7 @@
 #if IS_ENABLED(CONFIG_MTK_MD_THERMAL)
 #include "md_cooling.h"
 #endif
+#include <linux/thermal.h>
 #include "thermal_interface.h"
 #include "thermal_trace_local.h"
 
@@ -61,7 +62,7 @@ TRACE_EVENT(md_tx_pwr_limit,
 	TP_ARGS(md_cdev, status),
 
 	TP_STRUCT__entry(
-		__field(unsigned int, state)
+		__field(unsigned long, state)
 		__field(unsigned int, pwr)
 		__field(unsigned int, id)
 		__field(enum md_cooling_status, status)
@@ -75,7 +76,7 @@ TRACE_EVENT(md_tx_pwr_limit,
 		__entry->status = status;
 	),
 
-	TP_printk("tx_pwr_lv=%ld tx_pwr=%d pa_id=%d status=%s",
+	TP_printk("tx_pwr_lv=%lu tx_pwr=%d pa_id=%d status=%s",
 		__entry->state, __entry->pwr, __entry->id,
 		show_md_status(__entry->status))
 );
@@ -121,6 +122,29 @@ TRACE_EVENT(network_tput,
 	TP_printk("MD_Tput=%d Wifi_Tput=%d (Kb/s)",
 		__entry->md_tput, __entry->wifi_tput)
 );
+
+// MIUI ADD: Game_LogEnhance
+TRACE_EVENT(thermal_cluster_limit,
+
+	TP_PROTO(unsigned int cluster_id, unsigned int max),
+
+	TP_ARGS(cluster_id, max),
+
+	TP_STRUCT__entry(
+		__field(unsigned int, max)
+		__field(unsigned int, cluster_id)
+	),
+
+	TP_fast_assign(
+		__entry->max = max;
+		__entry->cluster_id = cluster_id;
+	),
+
+	TP_printk("max=%u cluster_id=%u",
+		__entry->max,
+		__entry->cluster_id)
+);
+// END Game_LogEnhance
 
 TRACE_EVENT(thermal_cpu,
 
@@ -188,21 +212,32 @@ TRACE_EVENT(thermal_gpu,
 		__field(int, ttj)
 		__field(int, limit_powerbudget)
 		__field(int, temp)
+		__field(int, temp_noinvalid)
+		__field(int, vtskin)
+		__field(unsigned int, ppm_limiter)
 		__field(unsigned int, limit_freq)
 		__field(unsigned int, cur_freq)
+		__field(unsigned int, ppm_limit_freq)
+		__field(unsigned int, ctt_avg_scale)
 	),
 
 	TP_fast_assign(
 		__entry->ttj = gpu->ttj;
 		__entry->limit_powerbudget = gpu->limit_powerbudget;
 		__entry->temp = gpu->temp;
+		__entry->temp_noinvalid = gpu->temp_noinvalid;
+		__entry->vtskin = gpu->vtskin;
 		__entry->limit_freq = gpu->limit_freq;
 		__entry->cur_freq = gpu->cur_freq;
+		__entry->ppm_limiter = gpu->ppm_limiter;
+		__entry->ppm_limit_freq = gpu->ppm_limit_freq;
+		__entry->ctt_avg_scale = gpu->ctt_avg_scale;
 	),
 
-	TP_printk("ttj=%d limit_pb=%d t=%d limit_freq=%d cur_freq=%d",
-		__entry->ttj, __entry->limit_powerbudget, __entry->temp,
-		__entry->limit_freq, __entry->cur_freq)
+	TP_printk("ttj=%d limit_pb=%d t=%d t2=%d limit_freq=%d cur_freq=%d ppm_limiter=%d ppm_limit_freq=%d vtskin=%d ctt_avg_scale=%d",
+		__entry->ttj, __entry->limit_powerbudget, __entry->temp, __entry->temp_noinvalid,
+		__entry->limit_freq, __entry->cur_freq,
+		__entry->ppm_limiter,  __entry->ppm_limit_freq, __entry->vtskin, __entry->ctt_avg_scale)
 );
 
 TRACE_EVENT(thermal_apu,
@@ -228,7 +263,8 @@ TRACE_EVENT(thermal_apu,
 	),
 
 	TP_printk("ttj=%d limit_pb=%d t=%d limit_opp=%d cur_opp=%d",
-		__entry->ttj, __entry->limit_powerbudget, __entry->temp, __entry->limit_opp, __entry->cur_opp)
+		__entry->ttj, __entry->limit_powerbudget, __entry->temp, __entry->limit_opp,
+		__entry->cur_opp)
 );
 
 TRACE_EVENT(cpu_hr_info_0,
@@ -279,10 +315,14 @@ TRACE_EVENT(cpu_hr_info_0,
 	),
 
 	TP_printk("0t=%d 0p=%d 0h=%d 0r=%d 1t=%d 1p=%d 1h=%d 1r=%d 2t=%d 2p=%d 2h=%d 2r=%d 3t=%d 3p=%d 3h=%d 3r=%d",
-		__entry->cpu0_temp, __entry->cpu0_pdt_temp, __entry->cpu0_headroom, __entry->cpu0_ratio,
-		__entry->cpu1_temp, __entry->cpu1_pdt_temp, __entry->cpu1_headroom, __entry->cpu1_ratio,
-		__entry->cpu2_temp, __entry->cpu2_pdt_temp, __entry->cpu2_headroom, __entry->cpu2_ratio,
-		__entry->cpu3_temp, __entry->cpu3_pdt_temp, __entry->cpu3_headroom, __entry->cpu3_ratio)
+		__entry->cpu0_temp, __entry->cpu0_pdt_temp, __entry->cpu0_headroom,
+		__entry->cpu0_ratio,
+		__entry->cpu1_temp, __entry->cpu1_pdt_temp, __entry->cpu1_headroom,
+		__entry->cpu1_ratio,
+		__entry->cpu2_temp, __entry->cpu2_pdt_temp, __entry->cpu2_headroom,
+		__entry->cpu2_ratio,
+		__entry->cpu3_temp, __entry->cpu3_pdt_temp, __entry->cpu3_headroom,
+		__entry->cpu3_ratio)
 );
 
 TRACE_EVENT(cpu_hr_info_1,
@@ -333,10 +373,14 @@ TRACE_EVENT(cpu_hr_info_1,
 	),
 
 	TP_printk("4t=%d 4p=%d 4h=%d 4r=%d 5t=%d 5p=%d 5h=%d 5r=%d 6t=%d 6p=%d 6h=%d 6r=%d 7t=%d 7p=%d 7h=%d 7r=%d",
-		__entry->cpu0_temp, __entry->cpu0_pdt_temp, __entry->cpu0_headroom, __entry->cpu0_ratio,
-		__entry->cpu1_temp, __entry->cpu1_pdt_temp, __entry->cpu1_headroom, __entry->cpu1_ratio,
-		__entry->cpu2_temp, __entry->cpu2_pdt_temp, __entry->cpu2_headroom, __entry->cpu2_ratio,
-		__entry->cpu3_temp, __entry->cpu3_pdt_temp, __entry->cpu3_headroom, __entry->cpu3_ratio)
+		__entry->cpu0_temp, __entry->cpu0_pdt_temp, __entry->cpu0_headroom,
+		__entry->cpu0_ratio,
+		__entry->cpu1_temp, __entry->cpu1_pdt_temp, __entry->cpu1_headroom,
+		__entry->cpu1_ratio,
+		__entry->cpu2_temp, __entry->cpu2_pdt_temp, __entry->cpu2_headroom,
+		__entry->cpu2_ratio,
+		__entry->cpu3_temp, __entry->cpu3_pdt_temp, __entry->cpu3_headroom,
+		__entry->cpu3_ratio)
 );
 
 TRACE_EVENT(frs,
@@ -369,6 +413,88 @@ TRACE_EVENT(frs,
 		__entry->pid, __entry->target_fps, __entry->diff, __entry->tpcb,
 		__entry->tpcb_slope, __entry->ap_headroom, __entry->n_sec_to_ttpcb)
 );
+
+#if IS_ENABLED(CONFIG_MTK_THERMAL_JATM)
+TRACE_EVENT(jatm_enable,
+
+	TP_PROTO(int jatm_budget),
+
+	TP_ARGS(jatm_budget),
+
+	TP_STRUCT__entry(
+		__field(int, jatm_budget)
+	),
+
+	TP_fast_assign(
+		__entry->jatm_budget = jatm_budget;
+	),
+
+	TP_printk("jatm enabled and remaining budget=%d", __entry->jatm_budget)
+);
+
+TRACE_EVENT(jatm_disable,
+
+	TP_PROTO(int reason, int frame_length, int real_usage, int jatm_budget),
+
+	TP_ARGS(reason, frame_length, real_usage, jatm_budget),
+
+	TP_STRUCT__entry(
+		__field(int, reason)
+		__field(int, frame_length)
+		__field(int, real_usage)
+		__field(int, jatm_budget)
+	),
+
+	TP_fast_assign(
+		__entry->reason = reason;
+		__entry->frame_length = frame_length;
+		__entry->real_usage = real_usage;
+		__entry->jatm_budget = jatm_budget;
+	),
+
+	TP_printk("stop reason=%d, frame_length=%d, real_usage=%d, remaining=%d",
+		__entry->reason, __entry->frame_length, __entry->real_usage, __entry->jatm_budget)
+);
+
+TRACE_EVENT(not_start_reason,
+
+	TP_PROTO(int reason),
+
+	TP_ARGS(reason),
+
+	TP_STRUCT__entry(
+		__field(int, reason)
+	),
+
+	TP_fast_assign(
+		__entry->reason = reason;
+	),
+
+	TP_printk("jatm not start reason=%d", __entry->reason)
+);
+
+TRACE_EVENT(try_enable_jatm,
+
+	TP_PROTO(int elapsed, int delay),
+
+	TP_ARGS(elapsed, delay),
+
+	TP_STRUCT__entry(
+		__field(int, elapsed)
+		__field(int, delay)
+	),
+
+	TP_fast_assign(
+		__entry->elapsed = elapsed;
+		__entry->delay = delay;
+	),
+
+	TP_printk("Try to enable JATM after %d ms and delay start %d ms",
+		__entry->elapsed, __entry->delay)
+);
+
+#endif
+
 
 #endif /* _TRACE_MTK_THERMAL_H */
 

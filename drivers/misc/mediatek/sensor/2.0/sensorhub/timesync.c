@@ -28,8 +28,13 @@ static struct wakeup_source *wakeup_src;
 /* arch counter is 13M, mult is 161319385, shift is 21 */
 static inline int64_t arch_counter_to_ns(int64_t cyc)
 {
+#define ARCH_TIMER_FREQ_1GHZ (1000000000)
+#define ARCH_TIMER_MULT_1GHZ (2097152)
 #define ARCH_TIMER_MULT 161319385
 #define ARCH_TIMER_SHIFT 21
+
+	if (arch_timer_get_cntfrq() == ARCH_TIMER_FREQ_1GHZ)
+		return (cyc * ARCH_TIMER_MULT_1GHZ) >> ARCH_TIMER_SHIFT;
 
 	return (cyc * ARCH_TIMER_MULT) >> ARCH_TIMER_SHIFT;
 }
@@ -156,7 +161,7 @@ void timesync_filter_set(struct timesync_filter *filter,
 	 *	if (READ_ONCE(timesync_suspend_flag))
 	 *		return;
 	 *}
-	*/
+	 */
 
 	local_irq_save(flags);
 	host_timestamp = ktime_get_boottime_ns();
@@ -168,6 +173,7 @@ void timesync_filter_set(struct timesync_filter *filter,
 
 	timesync_filter_calculate(filter, host_timestamp, scp_timestamp);
 }
+EXPORT_SYMBOL_GPL(timesync_filter_set);
 
 int64_t timesync_filter_get(struct timesync_filter *filter)
 {
@@ -179,6 +185,7 @@ int64_t timesync_filter_get(struct timesync_filter *filter)
 	spin_unlock_irqrestore(&filter->lock, flags);
 	return offset;
 }
+EXPORT_SYMBOL_GPL(timesync_filter_get);
 
 int timesync_filter_init(struct timesync_filter *filter)
 {
@@ -197,6 +204,7 @@ int timesync_filter_init(struct timesync_filter *filter)
 		return -ENOMEM;
 	return 0;
 }
+EXPORT_SYMBOL_GPL(timesync_filter_init);
 
 void timesync_filter_exit(struct timesync_filter *filter)
 {

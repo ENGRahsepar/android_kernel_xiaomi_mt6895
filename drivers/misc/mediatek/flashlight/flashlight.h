@@ -47,20 +47,12 @@
 
 /* flashlight arguments */
 #define FLASHLIGHT_TYPE_MAX 2
-#ifdef __XIAOMI_CAMERA__
-#define FLASHLIGHT_CT_MAX 4
-#else
 #define FLASHLIGHT_CT_MAX 3
-#endif
 #define FLASHLIGHT_PART_MAX 2
 struct flashlight_user_arg {
 	int type_id;
 	int ct_id;
 	int arg;
-#ifdef __XIAOMI_CAMERA__
-	int warm_current;
-	int cold_current;
-#endif
 };
 
 /* ioctl magic number */
@@ -74,6 +66,10 @@ struct flashlight_user_arg {
 #define FLASHLIGHTIOC_G_FLASHTYPE          _IOR(FLASHLIGHT_MAGIC, 25, int)
 #define FLASHLIGHTIOC_X_SET_DRIVER         _IOWR(FLASHLIGHT_MAGIC, 30, int)
 #define FLASHLIGHTIOC_T_DELAY              _IOW(FLASHLIGHT_MAGIC, 35, int)
+
+#define FLASH_IOC_GET_THERMAL_MAX_STATE    _IOR(FLASHLIGHT_MAGIC, 50, int)
+#define FLASH_IOC_GET_THERMAL_CUR_STATE    _IOR(FLASHLIGHT_MAGIC, 51, int)
+#define FLASH_IOC_SET_THERMAL_CUR_STATE    _IOR(FLASHLIGHT_MAGIC, 52, int)
 
 /* ioctl protocol version 1. */
 #define FLASH_IOC_SET_TIME_OUT_TIME_MS     _IOR(FLASHLIGHT_MAGIC, 100, int)
@@ -119,26 +115,20 @@ struct flashlight_user_arg {
 #define FLASH_IOC_GET_HW_FAULT             _IOR(FLASHLIGHT_MAGIC, 250, int)
 #define FLASH_IOC_GET_HW_FAULT2            _IOR(FLASHLIGHT_MAGIC, 251, int)
 
-#ifdef __XIAOMI_CAMERA__
+#define FLASH_IOC_SET_VOLTAGE              _IOW(FLASHLIGHT_MAGIC, 255, int)
+
+// __XIAOMI_CAMERA__
 #define XIAOMI_IOC_SET_FLASH_CUR           _IOR(FLASHLIGHT_MAGIC, 1000, int)
 #define XIAOMI_IOC_SET_TORCH_CUR           _IOR(FLASHLIGHT_MAGIC, 1001, int)
 #define XIAOMI_IOC_SET_MODE                _IOR(FLASHLIGHT_MAGIC, 1002, int)
 #define XIAOMI_IOC_SET_ONOFF               _IOR(FLASHLIGHT_MAGIC, 1003, int)
 #define XIAOMI_IOC_SET_HW_TIMEOUT          _IOR(FLASHLIGHT_MAGIC, 1004, int)
-//for single wide led control
-#define XIAOMI_IOC_SET_SINGLE_FLASH_CUR           _IOR(FLASHLIGHT_MAGIC, 1008, int)
-#define XIAOMI_IOC_SET_SINGLE_TORCH_CUR           _IOR(FLASHLIGHT_MAGIC, 1009, int)
-#define XIAOMI_IOC_SET_SINGLE_ONOFF               _IOR(FLASHLIGHT_MAGIC, 1010, int)
-
-
-#define XIAOMI_IOC_SET_TORCH_FRONT_CUR           _IOR(FLASHLIGHT_MAGIC, 1005, int)
-#define XIAOMI_IOC_SET_FRONT_MODE                _IOR(FLASHLIGHT_MAGIC, 1006, int)
-#define XIAOMI_IOC_SET_FRONT_ONOFF               _IOR(FLASHLIGHT_MAGIC, 1007, int)
-//for single front led control
-#define XIAOMI_IOC_SET_SINGLE_FRONT_ONOFF               _IOR(FLASHLIGHT_MAGIC, 1011, int)
-#define XIAOMI_IOC_SET_SINGLE_TORCH_FRONT_CUR           _IOR(FLASHLIGHT_MAGIC, 1012, int)
-
-#endif
+#define XIAOMI_FLASH_GET_HWINFO_STEP       _IOR(FLASHLIGHT_MAGIC, 1005, int)
+#define XIAOMI_FLASH_GET_HWINFO_MIN        _IOR(FLASHLIGHT_MAGIC, 1006, int)
+//FOR O12U SINGLE LED CONTROL
+#define XIAOMI_IOC_SET_ONOFF_SINGLE_LED    _IOR(FLASHLIGHT_MAGIC, 1007, int)
+#define XIAOMI_IOC_SET_TORCH_SINGLE_CUR    _IOR(FLASHLIGHT_MAGIC, 1008, int)
+#define XIAOMI_IOC_SET_FLASH_SINGLE_CUR    _IOR(FLASHLIGHT_MAGIC, 1009, int)
 
 #endif /* _FLASHLIGHT_H */
 

@@ -7,12 +7,14 @@
 #define __DRTX_TYPE_H__
 #include "mtk_drm_ddp_comp.h"
 #include <drm/drm_device.h>
-#include <drm/drm_dp_helper.h>
-#include "drm/mediatek_drm.h"
+#include <drm/display/drm_dp_helper.h>
+#include <uapi/drm/mediatek_drm.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/display/drm_hdcp_helper.h>
 #include <drm/drm_crtc_helper.h>
 #include "mtk_dp_hdcp.h"
 #include "mtk_dp_debug.h"
+#include "mtk_drm_drv.h"
 
 
 #ifndef BYTE
@@ -33,22 +35,23 @@
 #define UINT8   unsigned char
 #endif
 
-
 #define EDID_SIZE 0x200
 #define ENABLE_DPTX_SSC_FORCEON		0
 #define ENABLE_DPTX_FIX_LRLC		0
-#define ENABLE_DPTX_SSC_OUTPUT		1
+#define ENABLE_DPTX_SSC_OUTPUT		0
 #define ENABLE_DPTX_FIX_TPS2		0
 #define AUX_WRITE_READ_WAIT_TIME        20 //us
-#define DPTX_SUPPORT_DSC                1
-#define DPTX_PHY_LEVEL_COUNT            10
+#define AUX_NO_REPLY_WAIT_TIME          3200
+#define DPTX_SUPPORT_DSC                0 // confirm DSC scenario before open this.
+#define DPTX_PHY_LEVEL_COUNT            6
 #define DPTX_PHY_REG_COUNT              6
+#define EFUSE_FIELD_CNT			4
 
 #define DPTX_AutoTest_ENABLE		0x1
 #if DPTX_AutoTest_ENABLE
 #define DPTX_TEST_LINK_TRAINING_EN	0x1
 #define DPTX_TEST_PATTERN_EN		0x0
-#define DPTX_TEST_EDID_READ_EN		0x0
+#define DPTX_TEST_EDID_READ_EN		0x1
 #define DPTX_PHY_TEST_PATTERN_EN	0x1
 
 #if DPTX_PHY_TEST_PATTERN_EN
@@ -77,10 +80,62 @@
 #define CP2520_PATTERN3                 0x7
 #endif
 
+/****************************************/
+/*		DP SST			*/
+/****************************************/
+#define AUX_CMD_I2C_W_MOT0	0x00
+#define AUX_CMD_I2C_R_MOT0	0x01
+#define AUX_CMD_I2C_W		0x04
+#define AUX_CMD_I2C_R		0x05
+#define AUX_CMD_NATIVE_W	0x08
+#define AUX_CMD_NATIVE_R	0x09
+#define AUX_EDID_SLAVE_ADDR	0x50
+#define AUX_EDID_SEGMENT_ADDR	0x30
+#define AUX_MCCS_SLAVE_ADDR	0x37
+
+
+/****************************************/
+/* PMIC Voter offset */
+/****************************************/
+#define VS_VOTER_EN_LO 0x0
+#define VS_VOTER_EN_LO_SET 0x1
+#define VS_VOTER_EN_LO_CLR 0x2
+
+/****************************************/
+/* force timing standard */
+/****************************************/
+#define FORCE_TIMING_NONE	0
+#define FORCE_TIMING_CVT	1
+#define FORCE_TIMING_CEA	2
+#define FORCE_TIMING_DETAIL	3
+
 enum dp_cmd {
 	DP_DUMP = 0x20,
 	DP_VIDEO_UNMUTE,
 	DP_CMD_COUNT
+};
+
+enum aux_reply_cmd {
+	AUX_REPLY_ACK = 0x00,
+	AUX_DPCD_NACK = BIT(0),
+	AUX_DPCD_DEFER = BIT(1),
+	AUX_EDID_NACK = BIT(2),
+	AUX_EDID_DEFER = BIT(3),
+	AUX_HW_FAILED = BIT(4),
+	AUX_INVALID_CMD = BIT(5),
+};
+
+enum dp_usb_pin_assign_type {
+	DP_USB_PIN_ASSIGNMENT_C = 4,
+	DP_USB_PIN_ASSIGNMENT_D = 8,
+	DP_USB_PIN_ASSIGNMENT_E = 16,
+	DP_USB_PIN_ASSIGNMENT_F = 32,
+	DP_USB_PIN_ASSIGNMENT_MAX_NUM,
+};
+
+enum DPTX_SDP_ASP_HB3_AUCH{
+	DPTX_SDP_ASP_HB3_AU02CH	= 0x01,
+	DPTX_SDP_ASP_HB3_AU08CH	= 0x07,
 };
 
 union PPS_T {
@@ -190,8 +245,10 @@ struct DPTX_TRAINING_INFO {
 	bool eq_done : 1;
 	bool set_max_linkrate;
 
+	BYTE set_max_lanecount_enable;
 	BYTE ubDPSysVersion;
 	BYTE ubSysMaxLinkRate;
+	BYTE set_max_lanecount;
 	BYTE ubLinkRate;
 	BYTE ubLinkLaneCount;
 	WORD usPHY_STS;
@@ -201,17 +258,22 @@ struct DPTX_TRAINING_INFO {
 };
 
 struct DPTX_INFO {
+	struct DPTX_TIMING_PARAMETER DPTX_OUTBL;
 	uint8_t input_src;
 	uint8_t depth;
 	uint8_t format;
 	uint8_t resolution;
 	unsigned int audio_caps;
 	unsigned int audio_config;
-	struct DPTX_TIMING_PARAMETER DPTX_OUTBL;
 	unsigned int clk_debug;
 	unsigned int clksrc;
 	unsigned int con1;
-
+	unsigned int delay_mode;
+	unsigned int delay_time;
+	int force_resoultion;
+	int force_resoultion_mode;
+	bool delay_enable;
+	bool force_resoultion_en : 1;
 	bool bPatternGen : 1;
 	bool bSinkSSC_En : 1;
 	bool bSetAudioMute : 1;
@@ -219,6 +281,8 @@ struct DPTX_INFO {
 	bool bAudioMute : 1;
 	bool bVideoMute : 1;
 	bool bForceHDCP1x : 1;
+	int fakeRX_mode;
+	bool HDCP_fence : 1;
 
 #ifdef DPTX_HDCP_ENABLE
 	BYTE bAuthStatus;
@@ -228,14 +292,35 @@ struct DPTX_INFO {
 
 };
 
-struct DPTX_PHY_PARAMETER {
-	unsigned char C0;
-	unsigned char CP1;
+struct FORCE_TIMING {
+	unsigned int enable;
+	unsigned int width;
+	unsigned int height;
+	unsigned int fps;
+	bool reduced;
+	bool interlaced;
+	bool margins;
+	// For detailed
+	unsigned int clock;
+	unsigned int hdisplay;
+	unsigned int hsync_start;
+	unsigned int hsync_end;
+	unsigned int htotal;
+	unsigned int hskew;
+	unsigned int vdisplay;
+	unsigned int vsync_start;
+	unsigned int vsync_end;
+	unsigned int vtotal;
+	unsigned int vscan;
 };
 
 struct mtk_dp {
 	struct mtk_ddp_comp ddp_comp;
 	struct device *dev;
+	struct device *pd1;
+	struct device *pd2;
+	struct device_link *link1;
+	struct device_link *link2;
 	struct drm_device *drm_dev;
 	struct drm_connector conn;
 	struct drm_encoder enc;
@@ -254,15 +339,22 @@ struct mtk_dp {
 	struct task_struct *control_task;
 
 	struct workqueue_struct *dptx_wq;
+	struct workqueue_struct *hdcp_wq;
 	struct work_struct hdcp_work;
 	struct work_struct dptx_work;
+	struct delayed_work check_work;
 
+	struct clk *dp_phy_clk;
 	u32 min_clock;
 	u32 max_clock;
 	u32 max_hdisplay;
 	u32 max_vdisplay;
+	u32 aux_deffer_count;
+	u32 read_from_efuse[EFUSE_FIELD_CNT];
 
 	void __iomem *regs;
+	void __iomem *phyd_regs;
+	void __iomem *ip_mux_regs;
 	struct clk *dp_tx_clk;
 
 	u32 bUeventToHwc;
@@ -274,9 +366,35 @@ struct mtk_dp {
 	bool has_dsc;
 	bool has_fec;
 	bool dsc_enable;
+	bool fake_comeplete_irq;
 	struct mtk_drm_private *priv;
 	//phy_params[10] = {L0P0,L0P1,L0P2,L0P3,L1P0,L1P1,L1P2,L2P0,L2P1,L3P0};
-	struct DPTX_PHY_PARAMETER phy_params[DPTX_PHY_LEVEL_COUNT];
+	struct mutex hdcp_mutex;
+	/* pmic vs voter */
+	struct regmap *vsv;
+	u32 vsv_reg;
+	u32 vsv_mask;
+	u32 vsv_vers;
+	u32 phy_params[DPTX_PHY_LEVEL_COUNT];
+	u32 usb_last_state;
+	u32 project_support_max_h_v[2];
+	u32 phy_params_linkrate_mask, phy_params_special[DPTX_PHY_LEVEL_COUNT];
+
+	unsigned long long starttime;
+	bool trigger_db_flag;
+
+	/* cfg ver for diff platform*/
+	int cfg_ver;
+
+	struct FORCE_TIMING force_timing;
+	struct drm_property *hdcp_ver_property;
+
+#if defined(CONFIG_MI_DP_AUX_PN_SWAP)
+	int genpd_dp_sel;
+	int genpd_dp_noe;
+	struct regulator *genpd_dp_auxn;
+#endif
 };
 
 #endif /*__DRTX_TYPE_H__*/
+

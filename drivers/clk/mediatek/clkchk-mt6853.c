@@ -339,87 +339,6 @@ static struct pvd_msk *get_pvd_pwr_mask(void)
 	return pvd_pwr_mask;
 }
 
-/*
- * clkchk vf table
- */
-
-/*
- * Opp0 : 0p725v
- * Opp1 : 0p65v
- * Opp2 : 0p60v
- * Opp3 : 0p55v
- */
-#if CHECK_VCORE_FREQ
-static struct mtk_vf vf_table[] = {
-	/* Opp0, Opp1, Opp2, Opp3 */
-	MTK_VF_TABLE("axi_sel", 156000, 156000, 156000, 156000),
-	MTK_VF_TABLE("spm_sel", 78000, 78000, 78000, 78000),
-	MTK_VF_TABLE("scp_sel", 624000, 416000, 364000, 273000),
-	MTK_VF_TABLE("bus_aximem_sel", 364000, 273000, 273000, 218400),
-	MTK_VF_TABLE("disp_sel", 546000, 416000, 312000, 208000),
-	MTK_VF_TABLE("mdp_sel", 594000, 436800, 343750, 275000),
-	MTK_VF_TABLE("img1_sel", 624000, 458333, 343750, 275000),
-	MTK_VF_TABLE("img2_sel", 624000, 458333, 343750, 275000),
-	MTK_VF_TABLE("ipe_sel", 546000, 416000, 312000, 275000),
-	MTK_VF_TABLE("dpe_sel", 546000, 458333, 364000, 249600),
-	MTK_VF_TABLE("cam_sel", 624000, 499200, 392857, 273000),
-	MTK_VF_TABLE("ccu_sel", 499200, 392857, 364000, 275000),
-	MTK_VF_TABLE("ipu_if_sel", 546000, 416000, 312000, 208000),
-	MTK_VF_TABLE("camtg_sel", 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg2_sel", 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg3_sel", 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg4_sel", 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("camtg5_sel", 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("uart_sel", 52000, 52000, 52000, 52000),
-	MTK_VF_TABLE("spi_sel", 109200, 109200, 109200, 109200),
-	MTK_VF_TABLE("msdc50_0_h_sel", 273000, 273000, 273000, 273000),
-	MTK_VF_TABLE("msdc50_0_sel", 384000, 384000, 384000, 384000),
-	MTK_VF_TABLE("msdc30_1_sel", 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("audio_sel", 54600, 54600, 54600, 54600),
-	MTK_VF_TABLE("aud_intbus_sel", 136500, 136500, 136500, 136500),
-	MTK_VF_TABLE("pwrap_ulposc_sel", 65000, 65000, 65000, 65000),
-	MTK_VF_TABLE("atb_sel", 273000, 273000, 273000, 273000),
-	MTK_VF_TABLE("sspm_sel", 364000, 312000, 273000, 242666),
-	MTK_VF_TABLE("scam_sel", 109200, 109200, 109200, 109200),
-	MTK_VF_TABLE("disp_pwm_sel", 130000, 130000, 130000, 130000),
-	MTK_VF_TABLE("usb_top_sel", 124800, 124800, 124800, 124800),
-	MTK_VF_TABLE("ssusb_xhci_sel", 124800, 124800, 124800, 124800),
-	MTK_VF_TABLE("i2c_sel", 124800, 124800, 124800, 124800),
-	MTK_VF_TABLE("seninf_sel", 499200, 499200, 392857, 273000),
-	MTK_VF_TABLE("seninf1_sel", 499200, 499200, 392857, 273000),
-	MTK_VF_TABLE("seninf2_sel", 499200, 499200, 392857, 273000),
-	MTK_VF_TABLE("dxcc_sel", 273000, 273000, 273000, 273000),
-	MTK_VF_TABLE("aud_engen1_sel", 45158, 45158, 45158, 45158),
-	MTK_VF_TABLE("aud_engen2_sel", 49152, 49152, 49152, 49152),
-	MTK_VF_TABLE("aes_ufsfde_sel", 546000, 546000, 546000, 416000),
-	MTK_VF_TABLE("ufs_sel", 192000, 192000, 192000, 192000),
-	MTK_VF_TABLE("aud_1_sel", 180633, 180633, 180633, 180633),
-	MTK_VF_TABLE("aud_2_sel", 196608, 196608, 196608, 196608),
-	MTK_VF_TABLE("adsp_sel", 750000, 750000, 750000, 750000),
-	MTK_VF_TABLE("dpmaif_main_sel", 364000, 364000, 364000, 273000),
-	MTK_VF_TABLE("venc_sel", 624000, 458333, 364000, 249600),
-	MTK_VF_TABLE("vdec_sel", 546000, 416000, 312000, 218400),
-	MTK_VF_TABLE("camtm_sel", 208000, 208000, 208000, 208000),
-	MTK_VF_TABLE("pwm_sel", 78000, 78000, 78000, 78000),
-	MTK_VF_TABLE("audio_h_sel", 196608, 196608, 196608, 196608),
-	MTK_VF_TABLE("spmi_mst_sel", 32500, 32500, 32500, 32500),
-	MTK_VF_TABLE("dvfsrc_sel", 26000, 26000, 26000, 26000),
-	MTK_VF_TABLE("aes_msdcfde_sel", 416000, 416000, 416000, 416000),
-	MTK_VF_TABLE("mcupm_sel", 182000, 182000, 182000, 182000),
-	MTK_VF_TABLE("sflash_sel", 62400, 62400, 62400, 62400),
-	{},
-};
-#endif
-
-static struct mtk_vf *get_vf_table(void)
-{
-#if CHECK_VCORE_FREQ
-	return vf_table;
-#else
-	return NULL;
-#endif
-}
-
 static int get_vcore_opp(void)
 {
 	int opp = VCORE_NULL;
@@ -526,9 +445,10 @@ static struct clkchk_ops clkchk_mt6853_ops = {
 	.get_off_pll_names = get_off_pll_names,
 	.get_notice_pll_names = get_notice_pll_names,
 	.is_pll_chk_bug_on = is_pll_chk_bug_on,
-	.get_vf_table = get_vf_table,
 	.get_vcore_opp = get_vcore_opp,
+#if IS_ENABLED(CONFIG_MTK_DEVAPC)
 	.devapc_dump = devapc_dump_regs,
+#endif
 };
 
 static int clk_chk_mt6853_probe(struct platform_device *pdev)

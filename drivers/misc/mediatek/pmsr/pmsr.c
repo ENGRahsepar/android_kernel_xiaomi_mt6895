@@ -83,10 +83,10 @@ static int pmsr_ipi_init(void)
 		return ret;
 	}
 
-	ret = of_property_read_u32(tinfo->sdev->dev.of_node, "scmi_apmcupm",
+	ret = of_property_read_u32(tinfo->sdev->dev.of_node, "scmi-apmcupm",
 			&scmi_apmcupm_id);
 	if (ret) {
-		pr_info("get scmi_apmcupm fail, ret %d\n", ret);
+		pr_info("get scmi-apmcupm fail, ret %d\n", ret);
 		pmsr_sspm_ready = -2;
 		ret = -1;
 		return ret;
@@ -115,7 +115,7 @@ static ssize_t remote_data_read(struct file *filp, char __user *userbuf,
 static ssize_t remote_data_write(struct file *fp, const char __user *userbuf,
 				 size_t count, loff_t *f_pos)
 {
-	unsigned int *v = PDE_DATA(file_inode(fp));
+	unsigned int *v = pde_data(file_inode(fp));
 	int ret;
 	int i;
 	static unsigned int window_len_pre;
@@ -252,7 +252,7 @@ static ssize_t remote_data_write(struct file *fp, const char __user *userbuf,
 
 	return count;
 }
-const static struct proc_ops remote_data_fops = {
+static const struct proc_ops remote_data_fops = {
 	.proc_read = remote_data_read,
 	.proc_write = remote_data_write,
 };
@@ -301,7 +301,7 @@ static ssize_t local_ipi_read(struct file *fp, char __user *userbuf,
 static ssize_t local_ipi_write(struct file *fp, const char __user *userbuf,
 			       size_t count, loff_t *f_pos)
 {
-	unsigned int *v = PDE_DATA(file_inode(fp));
+	unsigned int *v = pde_data(file_inode(fp));
 
 	if (v == NULL)
 		return -EFAULT;
@@ -312,7 +312,7 @@ static ssize_t local_ipi_write(struct file *fp, const char __user *userbuf,
 	return count;
 }
 
-const static struct proc_ops local_ipi_fops = {
+static const struct proc_ops local_ipi_fops = {
 	.proc_read = local_ipi_read,
 	.proc_write = local_ipi_write,
 };

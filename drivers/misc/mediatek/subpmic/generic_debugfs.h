@@ -32,15 +32,15 @@ struct dbg_info {
 };
 
 #if IS_ENABLED(CONFIG_MTK_SUBPMIC_DEBUGFS)
-extern int generic_debugfs_init(struct dbg_info *di);
-extern void generic_debugfs_exit(struct dbg_info *di);
+extern int generic_debugfs_register(struct dbg_info *di);
+extern void generic_debugfs_unregister(struct dbg_info *di);
 #else
-static inline int generic_debugfs_init(struct dbg_info *di)
+static inline int generic_debugfs_register(struct dbg_info *di)
 {
 	return 0;
 }
 
-static inline void generic_debugfs_exit(struct dbg_info *di) {}
+static inline void generic_debugfs_unregister(struct dbg_info *di) {}
 #endif /* CONFIG_DEBUG_FS */
 
 #endif /* _GENERIC_DEBUGFS_H */

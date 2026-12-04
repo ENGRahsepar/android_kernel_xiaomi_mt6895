@@ -105,7 +105,7 @@
 #endif
 
 struct dip_fd_list_template {
-	int fd;
+	unsigned int fd;
 	struct dma_buf *buf;
 	struct dma_buf_attachment *attach;
 	struct sg_table *sgt;
@@ -958,6 +958,9 @@ static struct SV_LOG_STR gSvLog[DIP_IRQ_TYPE_AMOUNT];
 #define IMGSYS_REG_CG_SET               (DIP_IMGSYS_CONFIG_BASE + 0x4)
 #define IMGSYS_REG_CG_CLR               (DIP_IMGSYS_CONFIG_BASE + 0x8)
 
+#define IMGSYS2_REG_CG_SET              (DIP_IMGSYS2_CONFIG_BASE + 0x4)
+#define IMGSYS2_REG_CG_CLR              (DIP_IMGSYS2_CONFIG_BASE + 0x8)
+
 /**************************************************************
  *
  **************************************************************/
@@ -994,7 +997,7 @@ static signed int DIP_Dump_IMGSYS_DIP_Reg(void)
 	unsigned int fifodmacmd = 0;
 	unsigned int cmdqdebugcmd = 0, cmdqdebugidx = 0;
 	unsigned int d1a_cq_en = 0;
-	void __iomem *dipRegBasAddr, *imgsysBasAddr;
+	void __iomem *dipRegBasAddr, *imgsysBasAddr __maybe_unused;
 
 	static struct DIP_DEV_NODE_MAPPING ImgsysDumpTL[3]
 	= {		{DIP_IMGSYS_CONFIG_IDX, 0x1502},
@@ -3509,8 +3512,12 @@ static signed int DIP_DumpDIPReg(void)
 	cmdq_util_err("- E.");
 	cmdq_util_err("g_bDumpPhyDIPBuf:(0x%x), g_pPhyDIPBuffer:(0x%p)",
 		g_bDumpPhyDIPBuf, g_pPhyDIPBuffer);
-	cmdq_util_err("g_pPhyMFBBuffer:(0x%p), g_pPhyMSSBuffer:(0x%p)",
+
+	if (dip_clk.DIP_IMG_MFB_DIP != NULL) {
+		cmdq_util_err("g_pPhyMFBBuffer:(0x%p), g_pPhyMSSBuffer:(0x%p)",
 		g_pPhyMFBBuffer, g_pPhyMSSBuffer);
+	}
+
 	cmdq_util_err("g_bIonBuf:(0x%x)", g_bIonBufferAllocated);
 
 	cmdq_util_err("imgsys: 0x%x(0x%x)-0x%x(0x%x)",
@@ -3545,339 +3552,340 @@ static signed int DIP_DumpDIPReg(void)
 		DIP_RD32(DIP_IMGSYS_CONFIG_BASE + 0x238));
 	DIP_Dump_IMGSYS_DIP_Reg();
 
-	cmdq_util_err("MSS Config Info");
-	cmdq_util_err("MSSTOP_DBG: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x438), DIP_RD32(MSS_BASE + 0x438),
-		(mss_base_hw + 0x448), DIP_RD32(MSS_BASE + 0x448));
+	if (dip_clk.DIP_IMG_MFB_DIP != NULL) {
+		cmdq_util_err("MSS Config Info");
+		cmdq_util_err("MSSTOP_DBG: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x438), DIP_RD32(MSS_BASE + 0x438),
+			(mss_base_hw + 0x448), DIP_RD32(MSS_BASE + 0x448));
 
-	DIP_WR32(MSS_BASE + 0x888, 0x8);
+		DIP_WR32(MSS_BASE + 0x888, 0x8);
 
-	for (i = 0; i < 24; i++) {
-		mfbcmd = i << 8;
-		DIP_WR32(MSS_BASE + 0x888, (mfbcmd | 0x8));
-		cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+		for (i = 0; i < 24; i++) {
+			mfbcmd = i << 8;
+			DIP_WR32(MSS_BASE + 0x888, (mfbcmd | 0x8));
+			cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+		}
+		cmdq_util_err("CRSP: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x200), DIP_RD32(MSS_BASE + 0x200),
+			(mss_base_hw + 0x204), DIP_RD32(MSS_BASE + 0x204));
+		cmdq_util_err("CRSP: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x208), DIP_RD32(MSS_BASE + 0x208),
+			(mss_base_hw + 0x20C), DIP_RD32(MSS_BASE + 0x20C));
+		cmdq_util_err("CRSP: 0x%x(0x%x)",
+			(mss_base_hw + 0x210), DIP_RD32(MSS_BASE + 0x210));
+		cmdq_util_err("UNP: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x240), DIP_RD32(MSS_BASE + 0x240),
+			(mss_base_hw + 0x244), DIP_RD32(MSS_BASE + 0x244));
+		cmdq_util_err("UNP: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x250), DIP_RD32(MSS_BASE + 0x250),
+			(mss_base_hw + 0x254), DIP_RD32(MSS_BASE + 0x254));
+
+		cmdq_util_err("YDRZ_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x280), DIP_RD32(MSS_BASE + 0x280),
+			(mss_base_hw + 0x284), DIP_RD32(MSS_BASE + 0x284));
+		cmdq_util_err("YDRZ_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x288), DIP_RD32(MSS_BASE + 0x288),
+			(mss_base_hw + 0x28C), DIP_RD32(MSS_BASE + 0x28C));
+		cmdq_util_err("YDRZ_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x290), DIP_RD32(MSS_BASE + 0x290),
+			(mss_base_hw + 0x2A4), DIP_RD32(MSS_BASE + 0x2A4));
+
+		cmdq_util_err("YDRZ_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x2C0), DIP_RD32(MSS_BASE + 0x2C0),
+			(mss_base_hw + 0x2C4), DIP_RD32(MSS_BASE + 0x2C4));
+		cmdq_util_err("YDRZ_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x2C8), DIP_RD32(MSS_BASE + 0x2C8),
+			(mss_base_hw + 0x2CC), DIP_RD32(MSS_BASE + 0x2CC));
+		cmdq_util_err("YDRZ_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x2D0), DIP_RD32(MSS_BASE + 0x2D0),
+			(mss_base_hw + 0x2E4), DIP_RD32(MSS_BASE + 0x2E4));
+
+		cmdq_util_err("CDRZ: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x300), DIP_RD32(MSS_BASE + 0x300),
+			(mss_base_hw + 0x304), DIP_RD32(MSS_BASE + 0x304));
+		cmdq_util_err("CDRZ: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x308), DIP_RD32(MSS_BASE + 0x308),
+			(mss_base_hw + 0x30C), DIP_RD32(MSS_BASE + 0x30C));
+		cmdq_util_err("CDRZ: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x310), DIP_RD32(MSS_BASE + 0x310),
+			(mss_base_hw + 0x324), DIP_RD32(MSS_BASE + 0x324));
+
+		cmdq_util_err("CRP_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x340), DIP_RD32(MSS_BASE + 0x340),
+			(mss_base_hw + 0x344), DIP_RD32(MSS_BASE + 0x344));
+		cmdq_util_err("CRP_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x360), DIP_RD32(MSS_BASE + 0x360),
+			(mss_base_hw + 0x364), DIP_RD32(MSS_BASE + 0x364));
+		cmdq_util_err("CRP_2: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x380), DIP_RD32(MSS_BASE + 0x380),
+			(mss_base_hw + 0x384), DIP_RD32(MSS_BASE + 0x384));
+		cmdq_util_err("CRP_3: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x3A0), DIP_RD32(MSS_BASE + 0x3A0),
+			(mss_base_hw + 0x3A4), DIP_RD32(MSS_BASE + 0x3A4));
+		cmdq_util_err("PAK: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x3C0), DIP_RD32(MSS_BASE + 0x3C0),
+			(mss_base_hw + 0x3C8), DIP_RD32(MSS_BASE + 0x3C8));
+		cmdq_util_err("PAK: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x03D0), DIP_RD32(MSS_BASE + 0x03D0),
+			(mss_base_hw + 0x3D8), DIP_RD32(MSS_BASE + 0x3D8));
+
+		for (loop = 0; loop < (0x64/0x4); loop++) {
+			cmdq_util_err("MSSREG: 0x%08X 0x%08X",
+				(mss_base_hw + 0x0400) + (loop * 0x4),
+				DIP_RD32(MSS_BASE + 0x0400 + (loop * 0x4)));
+		}
+		cmdq_util_err("MSSCMDQ: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x500), DIP_RD32(MSS_BASE + 0x500),
+			(mss_base_hw + 0x504), DIP_RD32(MSS_BASE + 0x504));
+		cmdq_util_err("MSSCMDQ: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x508), DIP_RD32(MSS_BASE + 0x508),
+			(mss_base_hw + 0x50C), DIP_RD32(MSS_BASE + 0x50C));
+		cmdq_util_err("MSSCMDQ: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x510), DIP_RD32(MSS_BASE + 0x510),
+			(mss_base_hw + 0x514), DIP_RD32(MSS_BASE + 0x514));
+		cmdq_util_err("MSSCQLP: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x600), DIP_RD32(MSS_BASE + 0x600),
+			(mss_base_hw + 0x604), DIP_RD32(MSS_BASE + 0x604));
+		cmdq_util_err("MSSCQLP: 0x%x(0x%x)\n",
+			(mss_base_hw + 0x608), DIP_RD32(MSS_BASE + 0x608));
+
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x800), DIP_RD32(MSS_BASE + 0x800),
+			(mss_base_hw + 0x804), DIP_RD32(MSS_BASE + 0x804));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x808), DIP_RD32(MSS_BASE + 0x808),
+			(mss_base_hw + 0x80C), DIP_RD32(MSS_BASE + 0x80C));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x810), DIP_RD32(MSS_BASE + 0x810),
+			(mss_base_hw + 0x814), DIP_RD32(MSS_BASE + 0x814));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x81C), DIP_RD32(MSS_BASE + 0x81C),
+			(mss_base_hw + 0x834), DIP_RD32(MSS_BASE + 0x834));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x838), DIP_RD32(MSS_BASE + 0x838),
+			(mss_base_hw + 0x83C), DIP_RD32(MSS_BASE + 0x83C));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x840), DIP_RD32(MSS_BASE + 0x840),
+			(mss_base_hw + 0x844), DIP_RD32(MSS_BASE + 0x844));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x850), DIP_RD32(MSS_BASE + 0x850),
+			(mss_base_hw + 0x854), DIP_RD32(MSS_BASE + 0x854));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x858), DIP_RD32(MSS_BASE + 0x858),
+			(mss_base_hw + 0x85C), DIP_RD32(MSS_BASE + 0x85C));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x884), DIP_RD32(MSS_BASE + 0x884),
+			(mss_base_hw + 0x888), DIP_RD32(MSS_BASE + 0x888));
+		cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x88C), DIP_RD32(MSS_BASE + 0x88C),
+			(mss_base_hw + 0x890), DIP_RD32(MSS_BASE + 0x890));
+
+		cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x900), DIP_RD32(MSS_BASE + 0x900),
+			(mss_base_hw + 0x904), DIP_RD32(MSS_BASE + 0x904));
+		cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x908), DIP_RD32(MSS_BASE + 0x908),
+			(mss_base_hw + 0x90C), DIP_RD32(MSS_BASE + 0x90C));
+		cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x910), DIP_RD32(MSS_BASE + 0x910),
+			(mss_base_hw + 0x914), DIP_RD32(MSS_BASE + 0x914));
+		cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x918), DIP_RD32(MSS_BASE + 0x918),
+			(mss_base_hw + 0x91C), DIP_RD32(MSS_BASE + 0x91C));
+
+		cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x940), DIP_RD32(MSS_BASE + 0x940),
+			(mss_base_hw + 0x944), DIP_RD32(MSS_BASE + 0x944));
+		cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x948), DIP_RD32(MSS_BASE + 0x948),
+			(mss_base_hw + 0x94C), DIP_RD32(MSS_BASE + 0x94C));
+		cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x950), DIP_RD32(MSS_BASE + 0x950),
+			(mss_base_hw + 0x954), DIP_RD32(MSS_BASE + 0x954));
+		cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x958), DIP_RD32(MSS_BASE + 0x958),
+			(mss_base_hw + 0x95C), DIP_RD32(MSS_BASE + 0x95C));
+
+		cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x980), DIP_RD32(MSS_BASE + 0x980),
+			(mss_base_hw + 0x984), DIP_RD32(MSS_BASE + 0x984));
+		cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x988), DIP_RD32(MSS_BASE + 0x988),
+			(mss_base_hw + 0x98C), DIP_RD32(MSS_BASE + 0x98C));
+		cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x990), DIP_RD32(MSS_BASE + 0x990),
+			(mss_base_hw + 0x994), DIP_RD32(MSS_BASE + 0x994));
+		cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x998), DIP_RD32(MSS_BASE + 0x998),
+			(mss_base_hw + 0x99C), DIP_RD32(MSS_BASE + 0x99C));
+
+		cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x9C0), DIP_RD32(MSS_BASE + 0x9C0),
+			(mss_base_hw + 0x9C4), DIP_RD32(MSS_BASE + 0x9C4));
+		cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x9C8), DIP_RD32(MSS_BASE + 0x9C8),
+			(mss_base_hw + 0x9CC), DIP_RD32(MSS_BASE + 0x9CC));
+		cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x9D0), DIP_RD32(MSS_BASE + 0x9D0),
+			(mss_base_hw + 0x9D4), DIP_RD32(MSS_BASE + 0x9D4));
+		cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0x9D8), DIP_RD32(MSS_BASE + 0x9D8),
+			(mss_base_hw + 0x9DC), DIP_RD32(MSS_BASE + 0x9DC));
+
+		cmdq_util_err("MSSDMR_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0xA00), DIP_RD32(MSS_BASE + 0xA00),
+			(mss_base_hw + 0xA04), DIP_RD32(MSS_BASE + 0xA04));
+		cmdq_util_err("MSSDMR_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0xA08), DIP_RD32(MSS_BASE + 0xA08),
+			(mss_base_hw + 0xA0C), DIP_RD32(MSS_BASE + 0xA0C));
+		cmdq_util_err("MSSDMR_0: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0xA10), DIP_RD32(MSS_BASE + 0xA10),
+			(mss_base_hw + 0xA14), DIP_RD32(MSS_BASE + 0xA14));
+		cmdq_util_err("MSSDMR_0: 0x%x(0x%x)",
+			(mss_base_hw + 0xA18), DIP_RD32(MSS_BASE + 0xA18));
+
+		cmdq_util_err("MSSDMR_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0xA40), DIP_RD32(MSS_BASE + 0xA40),
+			(mss_base_hw + 0xA44), DIP_RD32(MSS_BASE + 0xA44));
+		cmdq_util_err("MSSDMR_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0xA48), DIP_RD32(MSS_BASE + 0xA48),
+			(mss_base_hw + 0xA4C), DIP_RD32(MSS_BASE + 0xA4C));
+		cmdq_util_err("MSSDMR_1: 0x%x(0x%x)-0x%x(0x%x)",
+			(mss_base_hw + 0xA50), DIP_RD32(MSS_BASE + 0xA50),
+			(mss_base_hw + 0xA54), DIP_RD32(MSS_BASE + 0xA54));
+		cmdq_util_err("MSSDMR_1: 0x%x(0x%x)",
+			(mss_base_hw + 0xA58), DIP_RD32(MSS_BASE + 0xA58));
+		DIP_WR32(MSS_BASE + 0x888, 0x8);
+
+		for (i = 0; i < 3 ; i++) {
+			mfbcmd = 0x0;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss1 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+		}
+		for (i = 0; i < 6 ; i++) {
+			mfbcmd = 0x1;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss2 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+			mfbcmd = 0x2;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss2 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+		}
+		for (i = 0; i < 7 ; i++) {
+			mfbcmd = 0x3;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+			mfbcmd = 0x4;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+			mfbcmd = 0x5;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+			mfbcmd = 0x6;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+		}
+
+		for (i = 0; i < 24 ; i++) {
+			mfbcmd = 0x8;
+			mfbcmd |= i << 8;
+			DIP_WR32(MSS_BASE + 0x888, mfbcmd);
+			cmdq_util_err("mss4 mod idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+		}
+
+		for (i = 0; i < 4 ; i++) {
+			mfbcmd = 0x20;
+			mfbcmd |= i;
+			DIP_WR32(MSS_BASE + 0x434, mfbcmd);
+			cmdq_util_err("mss5 mod idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+			mfbcmd = 0x30;
+			mfbcmd |= i;
+			DIP_WR32(MSS_BASE + 0x434, mfbcmd);
+			cmdq_util_err("mss5 mod idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
+		}
+
+
+		for (i = 0; i < 15 ; i++) {
+			mfbcmd = 0x0;
+			mfbcmd |= i << 4;
+			DIP_WR32(MSS_BASE + 0x434, mfbcmd);
+			cmdq_util_err("mss6 idx:%d cmd:0x%x debug_data(0x%x)",
+					i, mfbcmd, DIP_RD32(MSS_BASE + 0x444));
+		}
+
+		cmdq_util_err("MSS Config Info End");
+
+		cmdq_util_err("MSF Config Info");
+		for (i = 0; i < 32 ; i++) {
+			mfbcmd = i << 24;
+			DIP_WR32(MSF_BASE + 0x4d0, mfbcmd);
+			cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
+					i, mfbcmd, DIP_RD32(MSF_BASE + 0x4d4));
+		}
+
+		DIP_WR32(MSF_BASE + 0x4d0, 0x0);
+		for (i = 0; i < 59 ; i++) {
+			mfbcmd = 0x11;
+			mfbcmd |= (i << 8);
+			DIP_WR32(MSF_BASE + 0x888, mfbcmd);
+			cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
+					i, mfbcmd, DIP_RD32(MSF_BASE + 0x4d4));
+		}
+
+		for (i = 0; i < 112 ; i++) {
+			mfbcmd = 0x3000000;
+			mfbcmd |= (i << 16);
+			DIP_WR32(MSF_BASE + 0x4d0, mfbcmd);
+			cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
+					i, mfbcmd, DIP_RD32(MSF_BASE + 0x4cc));
+		}
+
+
+		for (loop = 0; loop < (0x73C/0x4); loop++) {
+			cmdq_util_err("MSFREG: 0x%08X 0x%08X",
+				msf_base_hw + (loop * 0x4),
+				DIP_RD32(MSF_BASE + (loop * 0x4)));
+		}
+
+
+		for (loop = 0; loop < (0xD0/0x4); loop++) {
+			cmdq_util_err("MSFREG: 0x%08X 0x%08X",
+				msf_base_hw + 0x7C0 + (loop * 0x4),
+				DIP_RD32(MSF_BASE + 0x7C0 + (loop * 0x4)));
+		}
+
+
+		for (loop = 0; loop < (0x398/0x4); loop++) {
+			cmdq_util_err("MSFREG: 0x%08X 0x%08X",
+				msf_base_hw + 0x900 + (loop * 0x4),
+				DIP_RD32(MSF_BASE + 0x900 + (loop * 0x4)));
+		}
+
+		for (loop = 0; loop < (0x58/0x4); loop++) {
+			cmdq_util_err("MSFREG: 0x%08X 0x%08X",
+				msf_base_hw + 0xD00 + (loop * 0x4),
+				DIP_RD32(MSF_BASE + 0xD00 + (loop * 0x4)));
+		}
+
+		cmdq_util_err("MSF Config Info End\n");
 	}
-	cmdq_util_err("CRSP: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x200), DIP_RD32(MSS_BASE + 0x200),
-		(mss_base_hw + 0x204), DIP_RD32(MSS_BASE + 0x204));
-	cmdq_util_err("CRSP: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x208), DIP_RD32(MSS_BASE + 0x208),
-		(mss_base_hw + 0x20C), DIP_RD32(MSS_BASE + 0x20C));
-	cmdq_util_err("CRSP: 0x%x(0x%x)",
-		(mss_base_hw + 0x210), DIP_RD32(MSS_BASE + 0x210));
-	cmdq_util_err("UNP: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x240), DIP_RD32(MSS_BASE + 0x240),
-		(mss_base_hw + 0x244), DIP_RD32(MSS_BASE + 0x244));
-	cmdq_util_err("UNP: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x250), DIP_RD32(MSS_BASE + 0x250),
-		(mss_base_hw + 0x254), DIP_RD32(MSS_BASE + 0x254));
-
-	cmdq_util_err("YDRZ_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x280), DIP_RD32(MSS_BASE + 0x280),
-		(mss_base_hw + 0x284), DIP_RD32(MSS_BASE + 0x284));
-	cmdq_util_err("YDRZ_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x288), DIP_RD32(MSS_BASE + 0x288),
-		(mss_base_hw + 0x28C), DIP_RD32(MSS_BASE + 0x28C));
-	cmdq_util_err("YDRZ_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x290), DIP_RD32(MSS_BASE + 0x290),
-		(mss_base_hw + 0x2A4), DIP_RD32(MSS_BASE + 0x2A4));
-
-	cmdq_util_err("YDRZ_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x2C0), DIP_RD32(MSS_BASE + 0x2C0),
-		(mss_base_hw + 0x2C4), DIP_RD32(MSS_BASE + 0x2C4));
-	cmdq_util_err("YDRZ_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x2C8), DIP_RD32(MSS_BASE + 0x2C8),
-		(mss_base_hw + 0x2CC), DIP_RD32(MSS_BASE + 0x2CC));
-	cmdq_util_err("YDRZ_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x2D0), DIP_RD32(MSS_BASE + 0x2D0),
-		(mss_base_hw + 0x2E4), DIP_RD32(MSS_BASE + 0x2E4));
-
-	cmdq_util_err("CDRZ: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x300), DIP_RD32(MSS_BASE + 0x300),
-		(mss_base_hw + 0x304), DIP_RD32(MSS_BASE + 0x304));
-	cmdq_util_err("CDRZ: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x308), DIP_RD32(MSS_BASE + 0x308),
-		(mss_base_hw + 0x30C), DIP_RD32(MSS_BASE + 0x30C));
-	cmdq_util_err("CDRZ: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x310), DIP_RD32(MSS_BASE + 0x310),
-		(mss_base_hw + 0x324), DIP_RD32(MSS_BASE + 0x324));
-
-	cmdq_util_err("CRP_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x340), DIP_RD32(MSS_BASE + 0x340),
-		(mss_base_hw + 0x344), DIP_RD32(MSS_BASE + 0x344));
-	cmdq_util_err("CRP_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x360), DIP_RD32(MSS_BASE + 0x360),
-		(mss_base_hw + 0x364), DIP_RD32(MSS_BASE + 0x364));
-	cmdq_util_err("CRP_2: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x380), DIP_RD32(MSS_BASE + 0x380),
-		(mss_base_hw + 0x384), DIP_RD32(MSS_BASE + 0x384));
-	cmdq_util_err("CRP_3: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x3A0), DIP_RD32(MSS_BASE + 0x3A0),
-		(mss_base_hw + 0x3A4), DIP_RD32(MSS_BASE + 0x3A4));
-	cmdq_util_err("PAK: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x3C0), DIP_RD32(MSS_BASE + 0x3C0),
-		(mss_base_hw + 0x3C8), DIP_RD32(MSS_BASE + 0x3C8));
-	cmdq_util_err("PAK: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x03D0), DIP_RD32(MSS_BASE + 0x03D0),
-		(mss_base_hw + 0x3D8), DIP_RD32(MSS_BASE + 0x3D8));
-
-	for (loop = 0; loop < (0x64/0x4); loop++) {
-		cmdq_util_err("MSSREG: 0x%08X 0x%08X",
-			(mss_base_hw + 0x0400) + (loop * 0x4),
-			DIP_RD32(MSS_BASE + 0x0400 + (loop * 0x4)));
-	}
-	cmdq_util_err("MSSCMDQ: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x500), DIP_RD32(MSS_BASE + 0x500),
-		(mss_base_hw + 0x504), DIP_RD32(MSS_BASE + 0x504));
-	cmdq_util_err("MSSCMDQ: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x508), DIP_RD32(MSS_BASE + 0x508),
-		(mss_base_hw + 0x50C), DIP_RD32(MSS_BASE + 0x50C));
-	cmdq_util_err("MSSCMDQ: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x510), DIP_RD32(MSS_BASE + 0x510),
-		(mss_base_hw + 0x514), DIP_RD32(MSS_BASE + 0x514));
-	cmdq_util_err("MSSCQLP: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x600), DIP_RD32(MSS_BASE + 0x600),
-		(mss_base_hw + 0x604), DIP_RD32(MSS_BASE + 0x604));
-	cmdq_util_err("MSSCQLP: 0x%x(0x%x)\n",
-		(mss_base_hw + 0x608), DIP_RD32(MSS_BASE + 0x608));
-
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x800), DIP_RD32(MSS_BASE + 0x800),
-		(mss_base_hw + 0x804), DIP_RD32(MSS_BASE + 0x804));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x808), DIP_RD32(MSS_BASE + 0x808),
-		(mss_base_hw + 0x80C), DIP_RD32(MSS_BASE + 0x80C));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x810), DIP_RD32(MSS_BASE + 0x810),
-		(mss_base_hw + 0x814), DIP_RD32(MSS_BASE + 0x814));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x81C), DIP_RD32(MSS_BASE + 0x81C),
-		(mss_base_hw + 0x834), DIP_RD32(MSS_BASE + 0x834));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x838), DIP_RD32(MSS_BASE + 0x838),
-		(mss_base_hw + 0x83C), DIP_RD32(MSS_BASE + 0x83C));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x840), DIP_RD32(MSS_BASE + 0x840),
-		(mss_base_hw + 0x844), DIP_RD32(MSS_BASE + 0x844));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x850), DIP_RD32(MSS_BASE + 0x850),
-		(mss_base_hw + 0x854), DIP_RD32(MSS_BASE + 0x854));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x858), DIP_RD32(MSS_BASE + 0x858),
-		(mss_base_hw + 0x85C), DIP_RD32(MSS_BASE + 0x85C));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x884), DIP_RD32(MSS_BASE + 0x884),
-		(mss_base_hw + 0x888), DIP_RD32(MSS_BASE + 0x888));
-	cmdq_util_err("MSSDMT: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x88C), DIP_RD32(MSS_BASE + 0x88C),
-		(mss_base_hw + 0x890), DIP_RD32(MSS_BASE + 0x890));
-
-	cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x900), DIP_RD32(MSS_BASE + 0x900),
-		(mss_base_hw + 0x904), DIP_RD32(MSS_BASE + 0x904));
-	cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x908), DIP_RD32(MSS_BASE + 0x908),
-		(mss_base_hw + 0x90C), DIP_RD32(MSS_BASE + 0x90C));
-	cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x910), DIP_RD32(MSS_BASE + 0x910),
-		(mss_base_hw + 0x914), DIP_RD32(MSS_BASE + 0x914));
-	cmdq_util_err("MSSDMW_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x918), DIP_RD32(MSS_BASE + 0x918),
-		(mss_base_hw + 0x91C), DIP_RD32(MSS_BASE + 0x91C));
-
-	cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x940), DIP_RD32(MSS_BASE + 0x940),
-		(mss_base_hw + 0x944), DIP_RD32(MSS_BASE + 0x944));
-	cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x948), DIP_RD32(MSS_BASE + 0x948),
-		(mss_base_hw + 0x94C), DIP_RD32(MSS_BASE + 0x94C));
-	cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x950), DIP_RD32(MSS_BASE + 0x950),
-		(mss_base_hw + 0x954), DIP_RD32(MSS_BASE + 0x954));
-	cmdq_util_err("MSSDMW_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x958), DIP_RD32(MSS_BASE + 0x958),
-		(mss_base_hw + 0x95C), DIP_RD32(MSS_BASE + 0x95C));
-
-	cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x980), DIP_RD32(MSS_BASE + 0x980),
-		(mss_base_hw + 0x984), DIP_RD32(MSS_BASE + 0x984));
-	cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x988), DIP_RD32(MSS_BASE + 0x988),
-		(mss_base_hw + 0x98C), DIP_RD32(MSS_BASE + 0x98C));
-	cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x990), DIP_RD32(MSS_BASE + 0x990),
-		(mss_base_hw + 0x994), DIP_RD32(MSS_BASE + 0x994));
-	cmdq_util_err("MSSDMW_2: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x998), DIP_RD32(MSS_BASE + 0x998),
-		(mss_base_hw + 0x99C), DIP_RD32(MSS_BASE + 0x99C));
-
-	cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x9C0), DIP_RD32(MSS_BASE + 0x9C0),
-		(mss_base_hw + 0x9C4), DIP_RD32(MSS_BASE + 0x9C4));
-	cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x9C8), DIP_RD32(MSS_BASE + 0x9C8),
-		(mss_base_hw + 0x9CC), DIP_RD32(MSS_BASE + 0x9CC));
-	cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x9D0), DIP_RD32(MSS_BASE + 0x9D0),
-		(mss_base_hw + 0x9D4), DIP_RD32(MSS_BASE + 0x9D4));
-	cmdq_util_err("MSSDMW_3: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0x9D8), DIP_RD32(MSS_BASE + 0x9D8),
-		(mss_base_hw + 0x9DC), DIP_RD32(MSS_BASE + 0x9DC));
-
-	cmdq_util_err("MSSDMR_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0xA00), DIP_RD32(MSS_BASE + 0xA00),
-		(mss_base_hw + 0xA04), DIP_RD32(MSS_BASE + 0xA04));
-	cmdq_util_err("MSSDMR_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0xA08), DIP_RD32(MSS_BASE + 0xA08),
-		(mss_base_hw + 0xA0C), DIP_RD32(MSS_BASE + 0xA0C));
-	cmdq_util_err("MSSDMR_0: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0xA10), DIP_RD32(MSS_BASE + 0xA10),
-		(mss_base_hw + 0xA14), DIP_RD32(MSS_BASE + 0xA14));
-	cmdq_util_err("MSSDMR_0: 0x%x(0x%x)",
-		(mss_base_hw + 0xA18), DIP_RD32(MSS_BASE + 0xA18));
-
-	cmdq_util_err("MSSDMR_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0xA40), DIP_RD32(MSS_BASE + 0xA40),
-		(mss_base_hw + 0xA44), DIP_RD32(MSS_BASE + 0xA44));
-	cmdq_util_err("MSSDMR_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0xA48), DIP_RD32(MSS_BASE + 0xA48),
-		(mss_base_hw + 0xA4C), DIP_RD32(MSS_BASE + 0xA4C));
-	cmdq_util_err("MSSDMR_1: 0x%x(0x%x)-0x%x(0x%x)",
-		(mss_base_hw + 0xA50), DIP_RD32(MSS_BASE + 0xA50),
-		(mss_base_hw + 0xA54), DIP_RD32(MSS_BASE + 0xA54));
-	cmdq_util_err("MSSDMR_1: 0x%x(0x%x)",
-		(mss_base_hw + 0xA58), DIP_RD32(MSS_BASE + 0xA58));
-	DIP_WR32(MSS_BASE + 0x888, 0x8);
-
-	for (i = 0; i < 3 ; i++) {
-		mfbcmd = 0x0;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss1 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-	}
-	for (i = 0; i < 6 ; i++) {
-		mfbcmd = 0x1;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss2 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-		mfbcmd = 0x2;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss2 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-	}
-	for (i = 0; i < 7 ; i++) {
-		mfbcmd = 0x3;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-		mfbcmd = 0x4;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-		mfbcmd = 0x5;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-		mfbcmd = 0x6;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss3 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-	}
-
-	for (i = 0; i < 24 ; i++) {
-		mfbcmd = 0x8;
-		mfbcmd |= i << 8;
-		DIP_WR32(MSS_BASE + 0x888, mfbcmd);
-		cmdq_util_err("mss4 mod idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-	}
-
-	for (i = 0; i < 4 ; i++) {
-		mfbcmd = 0x20;
-		mfbcmd |= i;
-		DIP_WR32(MSS_BASE + 0x434, mfbcmd);
-		cmdq_util_err("mss5 mod idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-		mfbcmd = 0x30;
-		mfbcmd |= i;
-		DIP_WR32(MSS_BASE + 0x434, mfbcmd);
-		cmdq_util_err("mss5 mod idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x440));
-	}
-
-
-	for (i = 0; i < 15 ; i++) {
-		mfbcmd = 0x0;
-		mfbcmd |= i << 4;
-		DIP_WR32(MSS_BASE + 0x434, mfbcmd);
-		cmdq_util_err("mss6 idx:%d cmd:0x%x debug_data(0x%x)",
-				i, mfbcmd, DIP_RD32(MSS_BASE + 0x444));
-	}
-
-	cmdq_util_err("MSS Config Info End");
-
-	cmdq_util_err("MSF Config Info");
-	for (i = 0; i < 32 ; i++) {
-		mfbcmd = i << 24;
-		DIP_WR32(MSF_BASE + 0x4d0, mfbcmd);
-		cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
-				i, mfbcmd, DIP_RD32(MSF_BASE + 0x4d4));
-	}
-
-	DIP_WR32(MSF_BASE + 0x4d0, 0x0);
-	for (i = 0; i < 59 ; i++) {
-		mfbcmd = 0x11;
-		mfbcmd |= (i << 8);
-		DIP_WR32(MSF_BASE + 0x888, mfbcmd);
-		cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
-				i, mfbcmd, DIP_RD32(MSF_BASE + 0x4d4));
-	}
-
-	for (i = 0; i < 112 ; i++) {
-		mfbcmd = 0x3000000;
-		mfbcmd |= (i << 16);
-		DIP_WR32(MSF_BASE + 0x4d0, mfbcmd);
-		cmdq_util_err("idx:%d cmd:0x%x debug0(0x%x)",
-				i, mfbcmd, DIP_RD32(MSF_BASE + 0x4cc));
-	}
-
-
-	for (loop = 0; loop < (0x73C/0x4); loop++) {
-		cmdq_util_err("MSFREG: 0x%08X 0x%08X",
-			msf_base_hw + (loop * 0x4),
-			DIP_RD32(MSF_BASE + (loop * 0x4)));
-	}
-
-
-	for (loop = 0; loop < (0xD0/0x4); loop++) {
-		cmdq_util_err("MSFREG: 0x%08X 0x%08X",
-			msf_base_hw + 0x7C0 + (loop * 0x4),
-			DIP_RD32(MSF_BASE + 0x7C0 + (loop * 0x4)));
-	}
-
-
-	for (loop = 0; loop < (0x398/0x4); loop++) {
-		cmdq_util_err("MSFREG: 0x%08X 0x%08X",
-			msf_base_hw + 0x900 + (loop * 0x4),
-			DIP_RD32(MSF_BASE + 0x900 + (loop * 0x4)));
-	}
-
-	for (loop = 0; loop < (0x58/0x4); loop++) {
-		cmdq_util_err("MSFREG: 0x%08X 0x%08X",
-			msf_base_hw + 0xD00 + (loop * 0x4),
-			DIP_RD32(MSF_BASE + 0xD00 + (loop * 0x4)));
-	}
-
-
-	cmdq_util_err("MSF Config Info End\n");
 
 #ifdef AEE_DUMP_REDUCE_MEMORY
 	if (g_bDumpPhyDIPBuf == MFALSE) {
@@ -3973,30 +3981,34 @@ static signed int DIP_DumpDIPReg(void)
 			g_pPhyDIPBuffer);
 		}
 		if (g_pPhyMFBBuffer != NULL) {
-			for (i = 0; i < (MFB_REG_RANGE >> 2); i = i + 4) {
-				g_pPhyMFBBuffer[i] =
-					DIP_RD32(MSF_BASE + (i*4));
-				g_pPhyMFBBuffer[i+1] =
-					DIP_RD32(MSF_BASE + ((i+1)*4));
-				g_pPhyMFBBuffer[i+2] =
-					DIP_RD32(MSF_BASE + ((i+2)*4));
-				g_pPhyMFBBuffer[i+3] =
-					DIP_RD32(MSF_BASE + ((i+3)*4));
+			if (dip_clk.DIP_IMG_MFB_DIP != NULL) {
+				for (i = 0; i < (MFB_REG_RANGE >> 2); i = i + 4) {
+					g_pPhyMFBBuffer[i] =
+						DIP_RD32(MSF_BASE + (i*4));
+					g_pPhyMFBBuffer[i+1] =
+						DIP_RD32(MSF_BASE + ((i+1)*4));
+					g_pPhyMFBBuffer[i+2] =
+						DIP_RD32(MSF_BASE + ((i+2)*4));
+					g_pPhyMFBBuffer[i+3] =
+						DIP_RD32(MSF_BASE + ((i+3)*4));
+				}
 			}
 		} else {
 			cmdq_util_err("g_pPhyMFBBuffer:(0x%pK)",
 			g_pPhyMFBBuffer);
 		}
 		if (g_pPhyMSSBuffer != NULL) {
-			for (i = 0; i < (MSS_REG_RANGE >> 2); i = i + 4) {
-				g_pPhyMSSBuffer[i] =
-					DIP_RD32(MSS_BASE + (i*4));
-				g_pPhyMSSBuffer[i+1] =
-					DIP_RD32(MSS_BASE + ((i+1)*4));
-				g_pPhyMSSBuffer[i+2] =
-					DIP_RD32(MSS_BASE + ((i+2)*4));
-				g_pPhyMSSBuffer[i+3] =
-					DIP_RD32(MSS_BASE + ((i+3)*4));
+			if (dip_clk.DIP_IMG_MFB_DIP != NULL) {
+				for (i = 0; i < (MSS_REG_RANGE >> 2); i = i + 4) {
+					g_pPhyMSSBuffer[i] =
+						DIP_RD32(MSS_BASE + (i*4));
+					g_pPhyMSSBuffer[i+1] =
+						DIP_RD32(MSS_BASE + ((i+1)*4));
+					g_pPhyMSSBuffer[i+2] =
+						DIP_RD32(MSS_BASE + ((i+2)*4));
+					g_pPhyMSSBuffer[i+3] =
+						DIP_RD32(MSS_BASE + ((i+3)*4));
+				}
 			}
 		} else {
 			cmdq_util_err("g_pPhyMSSBuffer:(0x%pK)",
@@ -4135,28 +4147,26 @@ static signed int DIP_DumpDIPReg(void)
 
 static inline void Prepare_Enable_ccf_clock(void)
 {
-	int ret;
+	int ret = 0;
 	/* enable through smi API */
 	pm_runtime_get_sync(dip_devs->dev);
-	LOG_INF("larb9: %p, larb11: %p", dip_devs->larb9, dip_devs->larb11);
-	ret = mtk_smi_larb_get(dip_devs->larb9);
-	if (ret)
-		LOG_ERR("mtk_smi_larb_get larb9 fail %d\n", ret);
 
-	ret = mtk_smi_larb_get(dip_devs->larb11);
-	if (ret)
-		LOG_ERR("mtk_smi_larb_get larb11 fail %d\n", ret);
+	LOG_INF("%s cnt(%d)\n", __func__, G_u4DipEnClkCnt);
 
-
-	ret = clk_prepare_enable(dip_clk.DIP_IMG_LARB9);
+	if (dip_clk.DIP_IMG_LARB9 != NULL) {
+		ret = clk_prepare_enable(dip_clk.DIP_IMG_LARB9);
 	if (ret)
 		LOG_ERR("cannot prepare and enable DIP_IMG_LARB9 clock\n");
+	}
 
-	ret = clk_prepare_enable(dip_clk.DIP_IMG_DIP);
+	if (dip_clk.DIP_IMG_DIP != NULL) {
+		ret = clk_prepare_enable(dip_clk.DIP_IMG_DIP);
 	if (ret)
 		LOG_ERR("cannot prepare and enable DIP_IMG_DIP clock\n");
+	}
 
-	ret = clk_prepare_enable(dip_clk.DIP_IMG_LARB11);
+	if (dip_clk.DIP_IMG_MFB_DIP != NULL) {
+		ret = clk_prepare_enable(dip_clk.DIP_IMG_LARB11);
 	if (ret)
 		LOG_ERR("cannot prepare and enable DIP_IMG_LARB11 clock\n");
 
@@ -4167,13 +4177,13 @@ static inline void Prepare_Enable_ccf_clock(void)
 	ret = clk_prepare_enable(dip_clk.DIP_IMG_MFB_DIP);
 	if (ret)
 		LOG_ERR("cannot prepare and enable DIP_IMG_MFB_DIP clock\n");
+	}
 
 	if (mtk_dip_count == 2) {
 		ret = clk_prepare_enable(dip_clk.DIP_IMG_DIP2);
 		if (ret)
 			LOG_ERR("cannot prepare and enable DIP_IMG_DIP clock\n");
 	}
-
 }
 #endif
 
@@ -4182,15 +4192,18 @@ static inline void Disable_Unprepare_ccf_clock(void)
 	if (mtk_dip_count == 2)
 		clk_disable_unprepare(dip_clk.DIP_IMG_DIP2);
 
-	clk_disable_unprepare(dip_clk.DIP_IMG_MFB_DIP);
-	clk_disable_unprepare(dip_clk.DIP_IMG_DIP_MSS);
-	clk_disable_unprepare(dip_clk.DIP_IMG_LARB11);
+	if (dip_clk.DIP_IMG_MFB_DIP != NULL) {
+		clk_disable_unprepare(dip_clk.DIP_IMG_MFB_DIP);
+		clk_disable_unprepare(dip_clk.DIP_IMG_DIP_MSS);
+		clk_disable_unprepare(dip_clk.DIP_IMG_LARB11);
+	}
+
 	clk_disable_unprepare(dip_clk.DIP_IMG_DIP);
 	clk_disable_unprepare(dip_clk.DIP_IMG_LARB9);
+	LOG_INF("%s cnt(%d)\n", __func__, G_u4DipEnClkCnt);
 
-	mtk_smi_larb_put(dip_devs->larb9);
-	mtk_smi_larb_put(dip_devs->larb11);
 	pm_runtime_put_sync(dip_devs->dev);
+
 }
 
 
@@ -4345,7 +4358,6 @@ static inline int m4u_control_iommu_port(void)
 			ret = -1;
 		}
 	#endif
-
 	}
 
 
@@ -4354,6 +4366,25 @@ static inline int m4u_control_iommu_port(void)
 	return ret;
 }
 #endif
+
+static inline void DIP_Load_InitialSettings(void)
+{
+	unsigned int i = 0;
+
+	LOG_DBG("- E.\n");
+
+	for (i = 0 ; i < DIP_INIT_ARRAY_COUNT ; i++) {
+		//ofset = DIP_A_BASE + DIP_INIT_ARY[i].ofset;
+		DIP_WR32(DIP_A_BASE + DIP_INIT_ARY[i].ofset,
+				DIP_INIT_ARY[i].val);
+
+		if (mtk_dip_count == 2)
+			DIP_WR32(DIP_B_BASE + DIP_INIT_ARY[i].ofset,
+				DIP_INIT_ARY[i].val);
+	}
+
+}
+
 /**************************************************************
  *
  **************************************************************/
@@ -4391,10 +4422,14 @@ static void DIP_EnableClock(bool En)
 
 #else/*CCF*/
 		/*LOG_INF("CCF:prepare_enable clk");*/
-		Prepare_Enable_ccf_clock(); /* !!cannot be used in spinlock!! */
 		spin_lock(&(IspInfo.SpinLockClock));
 		G_u4DipEnClkCnt++;
+		// LOG_INF("Camera clock enabled. G_u4DipEnClkCnt: %d.", G_u4DipEnClkCnt);
 		spin_unlock(&(IspInfo.SpinLockClock));
+		if (G_u4DipEnClkCnt == 1) {
+			Prepare_Enable_ccf_clock(); /* !!cannot be used in spinlock!! */
+			DIP_Load_InitialSettings();
+		}
 
 #endif
 	} else {                /* Disable clock. */
@@ -4419,10 +4454,12 @@ static void DIP_EnableClock(bool En)
 		spin_unlock(&(IspInfo.SpinLockClock));
 #else
 		/*LOG_INF("CCF:disable_unprepare clk\n");*/
-		Disable_Unprepare_ccf_clock();
 		spin_lock(&(IspInfo.SpinLockClock));
 		G_u4DipEnClkCnt--;
+		// LOG_INF("Camera clock disabled. G_u4DipEnClkCnt: %d.", G_u4DipEnClkCnt);
 		spin_unlock(&(IspInfo.SpinLockClock));
+		if (G_u4DipEnClkCnt == 0)
+			Disable_Unprepare_ccf_clock();
 		/* !!cannot be used in spinlock!! */
 #endif
 	}
@@ -4958,6 +4995,9 @@ static signed int DIP_P2_BufQue_Update_ListCIdx
 	int i = 0;
 	enum DIP_P2_BUF_STATE_ENUM cIdxSts = DIP_P2_BUF_STATE_NONE;
 
+	if (property < 0)
+		return ret;
+
 	switch (listTag) {
 	case DIP_P2_BUFQUE_LIST_TAG_UNIT:
 		/* [1] check global pointer current sts */
@@ -5062,6 +5102,9 @@ static signed int DIP_P2_BufQue_Erase
 	int i = 0;
 	signed int cnt = 0;
 	int tmpIdx = 0;
+
+	if (property < 0)
+		return ret;
 
 	switch (listTag) {
 	case DIP_P2_BUFQUE_LIST_TAG_PACKAGE:
@@ -5185,6 +5228,9 @@ static signed int DIP_P2_BufQue_GetMatchIdx
 		return idx;
 	}
 	property = param.property;
+
+	if (property < 0)
+		return idx;
 
 	switch (matchType) {
 	case DIP_P2_BUFQUE_MATCH_TYPE_WAITDQ:
@@ -5393,6 +5439,9 @@ static inline unsigned int DIP_P2_BufQue_WaitEventState(
 		return ret;
 	}
 	property = param.property;
+
+	if (property < 0)
+		return ret;
 	/*  */
 	switch (type) {
 	case DIP_P2_BUFQUE_MATCH_TYPE_WAITDQ:
@@ -5471,6 +5520,12 @@ static signed int DIP_P2_BufQue_CTRL_FUNC(
 		return ret;
 	}
 	property = param.property;
+
+	if (property < 0) {
+		ret = -EFAULT;
+		return ret;
+	}
+
 
 	switch (param.ctrl) {
 	/* signal that a specific buffer is enqueued */
@@ -6072,7 +6127,7 @@ static long DIP_ioctl(
 			sizeof(struct DIP_WAIT_IRQ_STRUCT)) == 0) {
 			/*  */
 			if ((IrqInfo.Type >= DIP_IRQ_TYPE_AMOUNT) ||
-				(IrqInfo.Type < 0)) {
+				(IrqInfo.Type <= 0)) {
 				Ret = -EFAULT;
 				LOG_ERR("invalid type(%d)\n", IrqInfo.Type);
 				goto EXIT;
@@ -6245,8 +6300,8 @@ static long DIP_ioctl(
 		if (copy_from_user(&ion_mem_info,
 			(void *)Param,
 			sizeof(struct DIP_ION_MEM_INFO)) == 0) {
-			if (ion_mem_info.buf_fd == 0) {
-				LOG_ERR("buf fd equal 0\n");
+			if (ion_mem_info.buf_fd <= 0) {
+				LOG_ERR("buf fd equal 0 or less than 0\n");
 				Ret = -EFAULT;
 				goto EXIT;
 			}
@@ -6254,6 +6309,13 @@ static long DIP_ioctl(
 
 			dip_ion_list = kzalloc(sizeof(struct dip_fd_list_template), GFP_KERNEL);
 			dip_ion_entry = kzalloc(sizeof(struct dip_fd_list_template), GFP_KERNEL);
+
+			if (dip_ion_list == NULL || dip_ion_entry == NULL) {
+				LOG_ERR("dip_ion_list or dip_ion_entry is NULL\n");
+				Ret = -EFAULT;
+				goto EXIT;
+			}
+
 			if (ion_mem_info.check_flag == 1) {
 				list_for_each(pos, &dip_fd_head) {
 					dip_ion_entry = list_entry(pos,
@@ -6270,7 +6332,7 @@ static long DIP_ioctl(
 				dip_ion_list->buf = dma_buf_get(ion_mem_info.buf_fd);
 				dip_ion_list->attach = dma_buf_attach(dip_ion_list->buf,
 						dip_devs->dev);
-				dip_ion_list->sgt = dma_buf_map_attachment(dip_ion_list->attach,
+				dip_ion_list->sgt = dma_buf_map_attachment_unlocked(dip_ion_list->attach,
 						DMA_BIDIRECTIONAL);
 				dip_ion_list->dma_addr =
 					(unsigned int)sg_dma_address(dip_ion_list->sgt->sgl);
@@ -6308,7 +6370,7 @@ static long DIP_ioctl(
 				dip_ion_list = list_entry(pos, struct dip_fd_list_template, list);
 				if (fd == dip_ion_list->fd) {
 					if (dip_ion_list->buf) {
-						dma_buf_unmap_attachment(dip_ion_list->attach,
+						dma_buf_unmap_attachment_unlocked(dip_ion_list->attach,
 								dip_ion_list->sgt,
 								DMA_BIDIRECTIONAL);
 						dma_buf_detach(dip_ion_list->buf,
@@ -6350,72 +6412,71 @@ EXIT:
  *
  **************************************************************/
 static int compat_get_dip_read_register_data(
-	struct compat_DIP_REG_IO_STRUCT __user *data32,
-	struct DIP_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct DIP_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret __maybe_unused = -1;
+	struct compat_DIP_REG_IO_STRUCT data32 = {0, 0};
 
-	err = get_user(uptr, &data32->pData);
-	err |= put_user(compat_ptr(uptr), &data->pData);
-	err |= get_user(count, &data32->Count);
-	err |= put_user(count, &data->Count);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+			(unsigned long)sizeof(struct compat_DIP_REG_IO_STRUCT));
+
+	data->pData = compat_ptr(data32.pData);
+	data->Count = data32.Count;
+
+	return 0;
 }
 
 static int compat_put_dip_read_register_data(
-	struct compat_DIP_REG_IO_STRUCT __user *data32,
-	struct DIP_REG_IO_STRUCT __user *data)
+	unsigned long arg,
+	struct DIP_REG_IO_STRUCT *data)
 {
-	compat_uint_t count;
+	long ret __maybe_unused = -1;
+	struct compat_DIP_REG_IO_STRUCT data32 = {0, 0};
 	/*      compat_uptr_t uptr;*/
-	int err = 0;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+			(unsigned long)sizeof(struct compat_DIP_REG_IO_STRUCT));
 	/* Assume data pointer is unchanged. */
 	/* err = get_user(compat_ptr(uptr),     &data->pData); */
 	/* err |= put_user(uptr, &data32->pData); */
-	err |= get_user(count, &data->Count);
-	err |= put_user(count, &data32->Count);
-	return err;
+	data->Count = data32.Count;
+
+	return 0;
 }
 
 static int compat_get_dip_dump_buffer(
-	struct compat_DIP_DUMP_BUFFER_STRUCT __user *data32,
-	struct DIP_DUMP_BUFFER_STRUCT __user *data)
+	unsigned long arg,
+	struct DIP_DUMP_BUFFER_STRUCT *data)
 {
-	compat_uint_t count;
-	compat_uint_t cmd;
-	compat_uptr_t uptr;
-	int err = 0;
+	long ret __maybe_unused = -1;
+	struct compat_DIP_DUMP_BUFFER_STRUCT data32 = {0, 0, 0};
 
-	err = get_user(cmd, &data32->DumpCmd);
-	err |= put_user(cmd, &data->DumpCmd);
-	err |= get_user(uptr, &data32->pBuffer);
-	err |= put_user(compat_ptr(uptr), &data->pBuffer);
-	err |= get_user(count, &data32->BytesofBufferSize);
-	err |= put_user(count, &data->BytesofBufferSize);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+			(unsigned long)sizeof(struct compat_DIP_DUMP_BUFFER_STRUCT));
+
+	data->DumpCmd = data32.DumpCmd;
+	data->pBuffer = compat_ptr(data32.pBuffer);
+	data->BytesofBufferSize = data32.BytesofBufferSize;
+
+	return 0;
 }
 
 static int compat_get_dip_mem_info(
-	struct compat_DIP_MEM_INFO_STRUCT __user *data32,
-	struct DIP_MEM_INFO_STRUCT __user *data)
+	unsigned long arg,
+	struct DIP_MEM_INFO_STRUCT *data)
 {
-	compat_uint_t cmd;
-	compat_uint_t mempa;
-	compat_uptr_t uptr;
-	compat_uint_t size;
-	int err = 0;
+	long ret __maybe_unused = -1;
+	struct compat_DIP_MEM_INFO_STRUCT data32 = {0, 0, 0, 0};
 
-	err = get_user(cmd, &data32->MemInfoCmd);
-	err |= put_user(cmd, &data->MemInfoCmd);
-	err |= get_user(mempa, &data32->MemPa);
-	err |= put_user(mempa, &data->MemPa);
-	err |= get_user(uptr, &data32->MemVa);
-	err |= put_user(compat_ptr(uptr), &data->MemVa);
-	err |= get_user(size, &data32->MemSizeDiff);
-	err |= put_user(size, &data->MemSizeDiff);
-	return err;
+	ret = (long)copy_from_user(&data32, compat_ptr(arg),
+			(unsigned long)sizeof(struct compat_DIP_MEM_INFO_STRUCT));
+
+	data->MemInfoCmd = data32.MemInfoCmd;
+	data->MemPa = data32.MemPa;
+	data->MemVa = compat_ptr(data32.MemVa);
+	data->MemSizeDiff = data32.MemSizeDiff;
+
+	return 0;
 }
 
 static long DIP_ioctl_compat(
@@ -6428,24 +6489,18 @@ static long DIP_ioctl_compat(
 
 	switch (cmd) {
 	case COMPAT_DIP_READ_REGISTER: {
-		struct compat_DIP_REG_IO_STRUCT __user *data32;
-		struct DIP_REG_IO_STRUCT __user *data;
+		struct DIP_REG_IO_STRUCT data;
 
 		int err = 0;
 
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
-
-		err = compat_get_dip_read_register_data(data32, data);
+		err = compat_get_dip_read_register_data(arg, &data);
 		if (err) {
 			LOG_INF("compat_get_dip_read_register_data error!!!\n");
 			return err;
 		}
 		ret = filp->f_op->unlocked_ioctl(filp, DIP_READ_REGISTER,
-			(unsigned long)data);
-		err = compat_put_dip_read_register_data(data32, data);
+			(unsigned long)&data);
+		err = compat_put_dip_read_register_data(arg, &data);
 		if (err) {
 			LOG_INF("compat_put_dip_read_register_data error!!!\n");
 			return err;
@@ -6453,23 +6508,17 @@ static long DIP_ioctl_compat(
 		return ret;
 	}
 	case COMPAT_DIP_WRITE_REGISTER: {
-		struct compat_DIP_REG_IO_STRUCT __user *data32;
-		struct DIP_REG_IO_STRUCT __user *data;
+		struct DIP_REG_IO_STRUCT data;
 
 		int err = 0;
 
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
-
-		err = compat_get_dip_read_register_data(data32, data);
+		err = compat_get_dip_read_register_data(arg, &data);
 		if (err) {
 			LOG_INF("COMPAT_DIP_WRITE_REGISTER error!!!\n");
 			return err;
 		}
 		ret = filp->f_op->unlocked_ioctl(filp, DIP_WRITE_REGISTER,
-			(unsigned long)data);
+			(unsigned long)&data);
 		return ret;
 	}
 
@@ -6490,43 +6539,33 @@ static long DIP_ioctl_compat(
 		return ret;
 	}
 	case COMPAT_DIP_DUMP_BUFFER: {
-		struct compat_DIP_DUMP_BUFFER_STRUCT __user *data32;
-		struct DIP_DUMP_BUFFER_STRUCT __user *data;
+		struct DIP_DUMP_BUFFER_STRUCT data;
 
 		int err = 0;
 
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
-
-		err = compat_get_dip_dump_buffer(data32, data);
+		err = compat_get_dip_dump_buffer(arg, &data);
 		if (err) {
 			LOG_INF("COMPAT_DIP_DUMP_BUFFER error!!!\n");
 			return err;
 		}
 		ret = filp->f_op->unlocked_ioctl(filp,
 			DIP_DUMP_BUFFER,
-			(unsigned long)data);
+			(unsigned long)&data);
 		return ret;
 	}
 	case COMPAT_DIP_SET_MEM_INFO: {
-		struct compat_DIP_MEM_INFO_STRUCT __user *data32;
-		struct DIP_MEM_INFO_STRUCT __user *data;
+		struct DIP_MEM_INFO_STRUCT data;
+
 		int err = 0;
 
-		data32 = compat_ptr(arg);
-		data = compat_alloc_user_space(sizeof(*data));
-		if (data == NULL)
-			return -EFAULT;
-		err = compat_get_dip_mem_info(data32, data);
+		err = compat_get_dip_mem_info(arg, &data);
 		if (err) {
 			LOG_INF("COMPAT_DIP_SET_MEM_INFO error!!!\n");
 			return err;
 		}
 		ret = filp->f_op->unlocked_ioctl(filp,
 			DIP_SET_MEM_INFO,
-			(unsigned long)data);
+			(unsigned long)&data);
 		return ret;
 	}
 	case DIP_GET_GCE_FIRST_ERR:
@@ -6543,24 +6582,6 @@ static long DIP_ioctl_compat(
 }
 
 #endif
-
-static inline void DIP_Load_InitialSettings(void)
-{
-	unsigned int i = 0;
-
-	LOG_DBG("- E.\n");
-
-	for (i = 0 ; i < DIP_INIT_ARRAY_COUNT ; i++) {
-		//ofset = DIP_A_BASE + DIP_INIT_ARY[i].ofset;
-		DIP_WR32(DIP_A_BASE + DIP_INIT_ARY[i].ofset,
-				DIP_INIT_ARY[i].val);
-
-		if (mtk_dip_count == 2)
-			DIP_WR32(DIP_B_BASE + DIP_INIT_ARY[i].ofset,
-				DIP_INIT_ARY[i].val);
-	}
-
-}
 
 /**************************************************************
  *
@@ -6776,8 +6797,6 @@ static signed int DIP_open(
 #endif
 	DIP_EnableClock(MTRUE);
 	g_u4DipCnt = 0;
-	if (G_u4DipEnClkCnt == 1)
-		DIP_Load_InitialSettings();
 #ifdef CONFIG_PM_WAKELOCKS
 	__pm_relax(dip_wake_lock);
 #else
@@ -6805,7 +6824,7 @@ EXIT:
 static signed int DIP_release(
 	struct inode *pInode, struct file *pFile)
 {
-	struct DIP_USER_INFO_STRUCT *pUserInfo;
+	struct DIP_USER_INFO_STRUCT *pUserInfo __maybe_unused;
 	unsigned int i = 0;
 
 	LOG_DBG("- E. UserCount: %d.\n", IspInfo.UserCount);
@@ -7106,6 +7125,68 @@ EXIT:
 	return Ret;
 }
 
+static void DIP_add_device_link(struct platform_device *pDev)
+{
+	char mtk_larb_str[32];
+	int i = 0, mtk_larb = 0, mtk_larbs = 0, larb_num = 0;
+	unsigned int larb_id = 0;
+	struct device_node *larb_node;
+	struct device_link *link;
+	struct platform_device *larb_pdev;
+
+	mtk_larb = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larb", NULL);
+	mtk_larbs = of_count_phandle_with_args(pDev->dev.of_node, "mediatek,larbs", NULL);
+
+	if (mtk_larb > mtk_larbs) {
+		larb_num = mtk_larb;
+		strncpy(mtk_larb_str, "mediatek,larb", 14);
+		} else {
+		larb_num = mtk_larbs;
+		strncpy(mtk_larb_str, "mediatek,larbs", 15);
+		}
+
+		LOG_INF("WPE larb_num: %d; (%d, %d)\n", larb_num, mtk_larb, mtk_larbs);
+
+		if (larb_num <= 0) {
+			LOG_ERR("WPE %s: find no larb", pDev->dev.of_node->name);
+			return;
+			}
+
+		for (i = 0; i < larb_num; i++) {
+			larb_node = of_parse_phandle(pDev->dev.of_node, mtk_larb_str, i);
+
+			if (!larb_node) {
+				LOG_ERR("WPE %s: [%d]: failed to get larb from %s\n",
+					pDev->dev.of_node->name, i, mtk_larb_str);
+				continue;
+				}
+
+			larb_pdev = of_find_device_by_node(larb_node);
+
+			if (WARN_ON(!larb_pdev)) {
+				of_node_put(larb_node);
+				LOG_ERR("WPE %s: failed to get larb pdev\n", pDev->dev.of_node->name);
+				continue;
+				}
+
+			if (of_property_read_u32(larb_node, "mediatek,larb-id", &larb_id))
+				LOG_INF(" DIP Error: get larb id from DTS fail!!\n");
+			else
+				LOG_INF("DIP %s gets larb_id=%d\n",
+				pDev->dev.of_node->name, larb_id);
+
+			of_node_put(larb_node);
+
+			link = device_link_add(&pDev->dev, &larb_pdev->dev,
+				DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+
+			if (!link)
+				LOG_INF("DIP %s: [%d]: unable to link smi larb %d\n",
+				pDev->dev.of_node->name, i, larb_id);
+		}
+}
+
+
 /**************************************************************
  *
  **************************************************************/
@@ -7121,13 +7202,16 @@ static signed int DIP_probe(struct platform_device *pDev)
 #ifdef CONFIG_OF
 	struct dip_device *dip_dev;
 	struct device *dev = NULL;
+#ifdef DIP_GET_SMI_NODE
 	struct device_node *node_larb9, *node_larb11;
 	struct platform_device *pdev_larb9, *pdev_larb11;
+#endif
 #endif
 
 	LOG_INF("- E. DIP driver probe. nr_dip_devs : %d.\n", nr_dip_devs);
 	max_tdr_no = 0;
 	mtk_dip_count = 1;
+	G_u4DipEnClkCnt = 0;
 	/* Get platform_device parameters */
 #ifdef CONFIG_OF
 
@@ -7138,15 +7222,21 @@ static signed int DIP_probe(struct platform_device *pDev)
 
 	nr_dip_devs += 1;
 
+	if (sizeof(struct dip_device) * nr_dip_devs == 0) {
+		LOG_INF("size of dip_devs is 0\n");
+		return -ENOMEM;
+	}
+
 	_dipdev = krealloc(dip_devs,
 		sizeof(struct dip_device) * nr_dip_devs,
 		GFP_KERNEL);
-	if (!_dipdev) {
+
+	if (!_dipdev || (void *)_dipdev == ZERO_SIZE_PTR) {
 		LOG_INF("Unable to allocate dip_devs\n");
 		return -ENOMEM;
 	}
-	dip_devs = _dipdev;
 
+	dip_devs = _dipdev;
 
 	dip_dev = &(dip_devs[nr_dip_devs - 1]);
 	dip_dev->dev = &pDev->dev;
@@ -7163,10 +7253,13 @@ static signed int DIP_probe(struct platform_device *pDev)
 	if (nr_dip_devs == 1) {
 		pm_runtime_enable(dip_devs->dev);
 		/* parse larb node*/
+#ifdef DIP_GET_SMI_NODE
 		node_larb9 = of_parse_phandle(pDev->dev.of_node, "mediatek,larb", 0);
 		node_larb11 = of_parse_phandle(pDev->dev.of_node, "mediatek,larb", 1);
+
 		if (!node_larb9 || !node_larb11)
-			return -EINVAL;
+			LOG_INF("no get node_larb9 or larb11\n");
+
 		pdev_larb9 = of_find_device_by_node(node_larb9);
 		pdev_larb11 = of_find_device_by_node(node_larb11);
 		if (WARN_ON(!pdev_larb9) || WARN_ON(!pdev_larb11)) {
@@ -7178,6 +7271,7 @@ static signed int DIP_probe(struct platform_device *pDev)
 		of_node_put(node_larb11);
 		dip_devs->larb9 = &pdev_larb9->dev;
 		dip_devs->larb11 = &pdev_larb11->dev;
+#endif
 	}
 
 #if defined(CONFIG_MTK_IOMMU_PGTABLE_EXT) && \
@@ -7266,6 +7360,8 @@ static signed int DIP_probe(struct platform_device *pDev)
 	}
 	max_tdr_no = MAX_ISP_TILE_TDR_TOTAL_HEXNO * mtk_dip_count;
 
+	DIP_add_device_link(pDev);
+
 	/* Only register char driver in the 1st time */
 	if (nr_dip_devs == 1) {
 		/* Register char driver */
@@ -7276,7 +7372,7 @@ static signed int DIP_probe(struct platform_device *pDev)
 		}
 
 		/* Create class register */
-		pIspClass = class_create(THIS_MODULE, "dipdrv");
+		pIspClass = class_create("dipdrv");
 		if (IS_ERR(pIspClass)) {
 			Ret = PTR_ERR(pIspClass);
 			LOG_ERR("Unable to create class, err = %d\n", Ret);
@@ -7330,24 +7426,24 @@ static signed int DIP_probe(struct platform_device *pDev)
 			devm_clk_get(&pDev->dev, "DIP_CG_IMG_DIP2");
 
 		if (IS_ERR(dip_clk.DIP_IMG_LARB9)) {
+			dip_clk.DIP_IMG_LARB9 = NULL;
 			LOG_ERR("cannot get DIP_IMG_LARB9 clock\n");
-			return PTR_ERR(dip_clk.DIP_IMG_LARB9);
 		}
 		if (IS_ERR(dip_clk.DIP_IMG_DIP)) {
+			dip_clk.DIP_IMG_DIP = NULL;
 			LOG_ERR("cannot get DIP_IMG_DIP clock\n");
-			return PTR_ERR(dip_clk.DIP_IMG_DIP);
 		}
 		if (IS_ERR(dip_clk.DIP_IMG_DIP_MSS)) {
+			dip_clk.DIP_IMG_DIP_MSS = NULL;
 			LOG_ERR("cannot get DIP_IMG_DIP_MSS clock\n");
-			return PTR_ERR(dip_clk.DIP_IMG_DIP_MSS);
 		}
 		if (IS_ERR(dip_clk.DIP_IMG_MFB_DIP)) {
+			dip_clk.DIP_IMG_MFB_DIP = NULL;
 			LOG_ERR("cannot get DIP_IMG_MFB_DIP clock\n");
-			return PTR_ERR(dip_clk.DIP_IMG_MFB_DIP);
 		}
 		if (IS_ERR(dip_clk.DIP_IMG_LARB11)) {
+			dip_clk.DIP_IMG_LARB11 = NULL;
 			LOG_ERR("cannot get DIP_IMG_LARB11 clock\n");
-			return PTR_ERR(dip_clk.DIP_IMG_LARB11);
 		}
 		if (IS_ERR(dip_clk.DIP_IMG_DIP2)) {
 			dip_clk.DIP_IMG_DIP2 = NULL;
@@ -7427,7 +7523,7 @@ EXIT:
 /**************************************************************
  * Called when the device is being detached from the driver
  **************************************************************/
-static signed int DIP_remove(struct platform_device *pDev)
+static void DIP_remove(struct platform_device *pDev)
 {
 	/*    struct resource *pRes;*/
 	signed int IrqNum;
@@ -7451,8 +7547,7 @@ static signed int DIP_remove(struct platform_device *pDev)
 	/*  */
 	class_destroy(pIspClass);
 	pIspClass = NULL;
-	/*  */
-	return 0;
+
 }
 
 static signed int DIP_suspend(
@@ -8315,7 +8410,7 @@ static signed int __init DIP_Init(void)
 {
 	signed int Ret = 0, j;
 	void *tmp;
-	struct proc_dir_entry *proc_entry;
+	struct proc_dir_entry *proc_entry __maybe_unused;
 	struct proc_dir_entry *dip_p2_dir;
 
 	int i;
@@ -8329,6 +8424,7 @@ static signed int __init DIP_Init(void)
 	}
 	/*  */
 
+	// DIP_EnableClock(MTRUE); //Song-You test clock
 
 	/* FIX-ME: linux-3.10 procfs API changed */
 	dip_p2_dir = proc_mkdir("isp_p2", NULL);
@@ -8398,10 +8494,10 @@ static signed int __init DIP_Init(void)
 	/* Register DIP callback */
 	LOG_INF("register dip callback for MDP");
 	cmdqCoreRegisterCB(mdp_get_group_isp(),
-			   NULL,
+			   DIP_MDPClockOnCallback,
 			   DIP_MDPDumpCallback,
 			   DIP_MDPResetCallback,
-			   NULL);
+			   DIP_MDPClockOffCallback);
 	/* Register GCE callback for dumping DIP register */
 	LOG_DBG("register dip callback for GCE");
 	cmdqCoreRegisterDebugRegDumpCB
@@ -8850,8 +8946,8 @@ irqreturn_t DIP_Irq_DIP_A(signed int  Irq, void *DeviceId)
 {
 	int i = 0;
 	unsigned int IrqINTStatus = 0x0;
-	unsigned int IrqCQStatus = 0x0;
-	unsigned int IrqCQLDStatus = 0x0;
+	unsigned int IrqCQStatus __maybe_unused = 0x0;
+	unsigned int IrqCQLDStatus __maybe_unused = 0x0;
 
 	/*LOG_DBG("DIP_Irq_DIP_A:%d\n", Irq);*/
 
@@ -8897,8 +8993,10 @@ static void DIP_BH_Workqueue(struct work_struct *pWork)
 	struct IspWorkqueTable *pWorkTable =
 		container_of(pWork, struct IspWorkqueTable, dip_bh_work);
 
-	IRQ_LOG_PRINTER(pWorkTable->module, m_CurrentPPB, _LOG_ERR);
-	IRQ_LOG_PRINTER(pWorkTable->module, m_CurrentPPB, _LOG_INF);
+	if (m_CurrentPPB >= 0) {
+		IRQ_LOG_PRINTER(pWorkTable->module, m_CurrentPPB, _LOG_ERR);
+		IRQ_LOG_PRINTER(pWorkTable->module, m_CurrentPPB, _LOG_INF);
+	}
 }
 #endif
 
@@ -8909,5 +9007,6 @@ module_init(DIP_Init);
 module_exit(DIP_Exit);
 MODULE_DESCRIPTION("Camera DIP driver");
 MODULE_AUTHOR("MM3/SW5");
-MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS(DMA_BUF);
 
+MODULE_LICENSE("GPL");

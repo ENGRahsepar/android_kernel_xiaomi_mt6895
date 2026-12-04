@@ -11,4 +11,4 @@
 # GNU General Public License for more details.
 #
 
-obj-m += cam_log.o
+# obj-m += cam_log.o

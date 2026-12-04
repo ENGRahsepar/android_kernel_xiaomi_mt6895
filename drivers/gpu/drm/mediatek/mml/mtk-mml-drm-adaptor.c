@@ -7,6 +7,7 @@
 #include <linux/atomic.h>
 #include <linux/file.h>
 #include <linux/module.h>
+#include <linux/vmalloc.h>
 #include <linux/sync_file.h>
 #include <linux/time64.h>
 #include <linux/sched.h>
@@ -16,113 +17,252 @@
 #include <drm/drm_gem_framebuffer_helper.h>
 
 #include "mtk-mml-drm-adaptor.h"
+#include "mtk-mml-adaptor.h"
 #include "mtk-mml-buf.h"
 #include "mtk-mml-color.h"
 #include "mtk-mml-core.h"
 #include "mtk-mml-driver.h"
 #include "mtk-mml-sys.h"
 #include "mtk-mml-mmp.h"
+#include "mtk-mml-pq-core.h"
 
-#define MML_DEFAULT_END_NS	15000000
+#define MML_MAX_DUR	3300000
+#define MML_MAX_W	4096
+#define MML_MAX_H	2176
+#define MML_MAX_PIXEL	8355840		/* 3840*2176 */
+#define mml_sz_out(w, h)	\
+	(w > h ? (w > MML_MAX_W || h > MML_MAX_H) : ((h > MML_MAX_W || w > MML_MAX_H)))
 
-/* set to 0 to disable reuse config */
-int mml_reuse = 1;
-module_param(mml_reuse, int, 0644);
+int drm_max_cache_task = 4;
+module_param(drm_max_cache_task, int, 0644);
 
-int mml_max_cache_task = 4;
-module_param(mml_max_cache_task, int, 0644);
+int drm_max_cache_cfg = 2;
+module_param(drm_max_cache_cfg, int, 0644);
 
-int mml_max_cache_cfg = 2;
-module_param(mml_max_cache_cfg, int, 0644);
+/* dc mode enable control
+ * 0: disable
+ * bit 0: enable dc mode primary path
+ * bit 1: enable dc mode 2
+ */
+int mml_dc;
+module_param(mml_dc, int, 0644);
+EXPORT_SYMBOL(mml_dc);
+
+int mml_hrt_overhead = 100;
+module_param(mml_hrt_overhead, int, 0644);
+
+int mml_max_layers;
+module_param(mml_max_layers, int, 0644);
 
 struct mml_drm_ctx {
-	struct list_head configs;
-	u32 config_cnt;
-	atomic_t racing_cnt;	/* ref count for racing tasks */
-	struct mutex config_mutex;
-	struct mml_dev *mml;
-	const struct mml_task_ops *task_ops;
-	const struct mml_config_ops *cfg_ops;
-	atomic_t job_serial;
-	struct workqueue_struct *wq_config[MML_PIPE_CNT];
-	struct workqueue_struct *wq_destroy;
-	struct kthread_worker kt_done;
-	struct task_struct *kt_done_task;
+	struct mml_ctx ctx;
 	struct sync_timeline *timeline;
-	u32 panel_pixel;
-	bool kt_priority;
-	bool disp_dual;
-	bool disp_vdo;
-	void (*submit_cb)(void *cb_param);
-	struct mml_tile_cache tile_cache[MML_PIPE_CNT];
+	u16 panel_width;
+	u16 panel_height;
+	bool racing_begin;
+	bool couple_used;
+	void (*ddren_cb)(struct cmdq_pkt *pkt, bool enable, void *disp_crtc);
+	void *disp_crtc;
+	void (*dispen_cb)(bool enable, void *dispen_param);
+	void *dispen_param;
+	struct completion idle;
+
+	void (*disp_dump_dl_cb)(void *disp_crtc);
 };
 
-enum mml_mode mml_drm_query_cap(struct mml_drm_ctx *ctx,
-				struct mml_frame_info *info)
+static struct mml_drm_ctx *task_ctx_to_drm(struct mml_task *task)
 {
-	u8 i;
-	struct mml_topology_cache *tp = mml_topology_get_cache(ctx->mml);
-	const u32 srcw = info->src.width;
-	const u32 srch = info->src.height;
-	enum mml_mode mode;
+	return container_of(task->ctx, struct mml_drm_ctx, ctx);
+}
 
-	if (mml_pq_disable) {
-		for (i = 0; i < MML_MAX_OUTPUTS; i++) {
-			memset(&info->dest[i].pq_config, 0,
-				sizeof(info->dest[i].pq_config));
-		}
+static u32 afbc_drm_to_mml(u32 drm_format)
+{
+	switch (drm_format) {
+	case MML_FMT_RGBA8888:
+		return MML_FMT_RGBA8888_AFBC;
+	case MML_FMT_BGRA8888:
+		return MML_FMT_BGRA8888_AFBC;
+	case MML_FMT_RGBA1010102:
+		return MML_FMT_RGBA1010102_AFBC;
+	case MML_FMT_BGRA1010102:
+		return MML_FMT_BGRA1010102_AFBC;
+	case MML_FMT_NV12:
+		return MML_FMT_YUV420_AFBC;
+	case MML_FMT_NV12_10L:
+		return MML_FMT_YUV420_10P_AFBC;
+	default:
+		mml_err("[drm]%s unknown drm format %#x", __func__, drm_format);
+		return drm_format;
 	}
+}
 
-	if (!info->src.format) {
-		mml_err("[drm]invalid src mml color format %#010x", info->src.format);
+#define MML_AFBC	DRM_FORMAT_MOD_ARM_AFBC( \
+	AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 | AFBC_FORMAT_MOD_SPLIT)
+
+static u32 format_drm_to_mml(u32 drm_format, u64 modifier)
+{
+	/* check afbc modifier with rdma/wrot supported
+	 * 32x8 block and split mode
+	 */
+	if (modifier == MML_AFBC && !MML_FMT_COMPRESS(drm_format))
+		return afbc_drm_to_mml(drm_format);
+
+	return drm_format;
+}
+
+static enum mml_ycbcr_profile color_desc_to_profile(const struct mml_color_desc *color)
+{
+	switch (color->ycbcr_enc) {
+	case MML_YCBCR_ENC_BT709:
+		return color->color_range == MML_COLOR_RANGE_FULL ?
+			MML_YCBCR_PROFILE_FULL_BT709 : MML_YCBCR_PROFILE_BT709;
+	case MML_YCBCR_ENC_BT2020:
+	case MML_YCBCR_ENC_BT2020_CON:
+		return color->color_range == MML_COLOR_RANGE_FULL ?
+			MML_YCBCR_PROFILE_FULL_BT2020 : MML_YCBCR_PROFILE_BT2020;
+	/* case MML_YCBCR_ENC_P3: */
+	default:
+		return color->color_range == MML_COLOR_RANGE_FULL ?
+			MML_YCBCR_PROFILE_FULL_BT601 : MML_YCBCR_PROFILE_BT601;
+	}
+}
+
+int mml_drm_get_hw_caps(u32 *mode_caps, u32 *pq_caps)
+{
+	*mode_caps = mml_topology_get_mode_caps();
+	*pq_caps = mml_topology_get_hw_caps();
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mml_drm_get_hw_caps);
+
+static void dump_info(const char *tag, const struct mml_frame_info *info)
+{
+	const struct mml_frame_data *src = &info->src;
+	const struct mml_frame_dest *dest;
+	char frame[60];
+	char pqen[80];
+	u32 i;
+
+	mml_core_get_frame_str(frame, sizeof(frame), src);
+	mml_msg("[drm][%s]    in:%s mode:%u", tag, frame, info->mode);
+	if (info->dest[0].pq_config.en_region_pq) {
+		mml_core_get_frame_str(frame, sizeof(frame), &info->seg_map);
+		mml_msg("[drm][%s] pq in:%s", tag, frame);
+	}
+	for (i = 0; i < info->dest_cnt; i++) {
+		dest = &info->dest[i];
+		mml_core_get_frame_str(frame, sizeof(frame), &dest->data);
+		mml_core_get_pqen_str(pqen, sizeof(pqen), &dest->pq_config);
+		mml_msg("[drm][%s] out %u:%s r:%u%s%s",
+			tag, i,
+			frame,
+			dest->rotate,
+			dest->flip ? " flip" : "",
+			pqen);
+		mml_msg("[drm][%s]crop %u:(%u, %u, %u, %u) compose:(%u, %u, %u, %u)",
+			tag, i,
+			dest->crop.r.left,
+			dest->crop.r.top,
+			dest->crop.r.width,
+			dest->crop.r.height,
+			dest->compose.left,
+			dest->compose.top,
+			dest->compose.width,
+			dest->compose.height);
+	}
+}
+
+bool mml_drm_query_hw_support(struct mml_frame_info *info)
+{
+	struct mml_frame_data *src = &info->src;
+	static u32 hw_caps;
+	u32 i;
+
+	hw_caps = mml_topology_get_hw_caps();
+	if (!hw_caps) {
+		mml_err("[drm]mml platform not ready");
 		goto not_support;
 	}
 
-	if (MML_FMT_BLOCK(info->src.format)) {
-		if ((info->src.width & 0x0f) || (info->src.height & 0x1f)) {
-			mml_err(
-				"[drm]invalid blk width %u height %u must alignment width 16x height 32x",
-				info->src.width, info->src.height);
-			goto not_support;
-		}
+	if (info->dest_cnt > MML_MAX_OUTPUTS)
+		info->dest_cnt = MML_MAX_OUTPUTS;
+
+	if (mtk_mml_msg)
+		dump_info("query ", info);
+
+	if (!src->format) {
+		mml_err("[drm]invalid src mml color format %#010x", src->format);
+		goto not_support;
 	}
 
-	/* for alpha rotate */
-	if (info->alpha &&
-	    MML_FMT_IS_ARGB(info->src.format) &&
-	    MML_FMT_IS_ARGB(info->dest[0].data.format)) {
-		const struct mml_frame_dest *dest = &info->dest[0];
-		u32 srccw = dest->crop.r.width;
-		u32 srcch = dest->crop.r.height;
-		u32 destw = dest->data.width;
-		u32 desth = dest->data.height;
+	src->format = format_drm_to_mml(src->format, src->modifier);
+	if (src->modifier && (src->modifier != MML_AFBC || !MML_FMT_AFBC(src->format))) {
+		mml_err("[drm]invalid src modifier %#010llx, format %#x",
+			src->modifier, src->format);
+		goto not_support;
+	}
 
-		if (dest->rotate == MML_ROT_90 || dest->rotate == MML_ROT_270)
-			swap(destw, desth);
+	if (MML_FMT_BLOCK(src->format) &&
+	    (src->width & 0x0f || src->height & 0x1f)) {
+		mml_err(
+			"[drm]invalid blk width %u height %u must alignment width 16x height 32x",
+			src->width, src->height);
+		goto not_support;
+	}
 
-		if (srcw < 9) {
-			mml_err("exceed HW limitation src width %u < 9", srcw);
+	if (mml_sz_out(src->width, src->height)) {
+		mml_msg("[drm]not support src size %u %u", src->width, src->height);
+		goto not_support;
+	}
+
+	/* colorspace for source */
+	if (src->color.ycbcr_enc) {
+		if (src->color.gamut >= MML_GAMUT_UNSUPPORTED ||
+		    src->color.ycbcr_enc >= MML_YCBCR_ENC_UNSUPPORTED ||
+		    src->color.color_range >= MML_COLOR_RANGE_UNSUPPORTED ||
+		    src->color.gamma >= MML_GAMMA_UNSUPPORTED) {
+			mml_msg("[drm]not support src colorspace %u.%u.%u.%u",
+				src->color.gamut, src->color.ycbcr_enc,
+				src->color.color_range, src->color.gamma);
 			goto not_support;
 		}
-		if (srccw != destw || srcch != desth) {
-			mml_err("unsupport alpha rotation for resize case crop %u,%u to dest %u,%u",
-				srccw, srcch, destw, desth);
-			goto not_support;
-		}
+		if (MML_FMT_IS_RGB(src->format))
+			src->color.color_range = MML_COLOR_RANGE_FULL;
+		src->profile = color_desc_to_profile(&src->color);
 	}
 
 	for (i = 0; i < info->dest_cnt; i++) {
-		const struct mml_frame_dest *dest = &info->dest[i];
+		struct mml_frame_dest *dest = &info->dest[i];
 		u32 destw = dest->data.width;
 		u32 desth = dest->data.height;
+		u32 crop_srcw = dest->crop.r.width ? dest->crop.r.width : src->width;
+		u32 crop_srch = dest->crop.r.height ? dest->crop.r.height : src->height;
+
+		if (!destw || !desth || !crop_srcw || !crop_srch) {
+			mml_msg("[drm]not support empty size %u %u %u %u",
+				crop_srcw, crop_srch, destw, desth);
+			goto not_support;
+		}
+
+		if (mml_sz_out(destw, desth)) {
+			mml_msg("[drm]not support dest size %u %u", destw, desth);
+			goto not_support;
+		}
 
 		if (dest->rotate == MML_ROT_90 || dest->rotate == MML_ROT_270)
 			swap(destw, desth);
 
-		if (srcw / destw > 20 || srch / desth > 255 ||
-			destw / srcw > 32 || desth / srch > 32) {
+		if (crop_srcw > destw * 20 || crop_srch > desth * 24 ||
+		    destw > crop_srcw * 32 || desth > crop_srch * 32) {
 			mml_err("[drm]exceed HW limitation src %ux%u dest %ux%u",
-				srcw, srch, destw, desth);
+				crop_srcw, crop_srch, destw, desth);
+			goto not_support;
+		}
+
+		if (crop_srcw * desth > destw * crop_srch * 16 ||
+		    destw * crop_srch > crop_srcw * desth * 16) {
+			mml_err("[drm]exceed ratio limitation src %ux%u dest %ux%u",
+				crop_srcw, crop_srch, destw, desth);
 			goto not_support;
 		}
 
@@ -132,42 +272,531 @@ enum mml_mode mml_drm_query_cap(struct mml_drm_ctx *ctx,
 				dest->crop.r.width);
 			goto not_support;
 		}
+
+		if ((destw > crop_srcw && desth < crop_srch) ||
+		    (destw < crop_srcw && desth > crop_srch)) {
+			mml_err("[drm]not support shrink and expand h/v ratio at the same time");
+			goto not_support;
+		}
+
+		dest->data.format = format_drm_to_mml(dest->data.format, dest->data.modifier);
+		if (dest->data.modifier
+		    && (dest->data.modifier != MML_AFBC || !MML_FMT_AFBC(dest->data.format))) {
+			mml_err("[drm]invalid dest modifier %#010llx, format %#x",
+				dest->data.modifier, dest->data.format);
+			goto not_support;
+		}
+
+		if ((dest->compose.width || dest->compose.height) &&
+		    (dest->compose.width != dest->data.width ||
+		    dest->compose.height != dest->data.height)) {
+			/* compress format or rgb format, compose must same as out size */
+			if (MML_FMT_COMPRESS(dest->data.format) ||
+			    !MML_FMT_IS_YUV(dest->data.format))
+				goto not_support;
+
+			/* set compose, use h/v subsample (420/422), out size must even */
+			if (MML_FMT_H_SUBSAMPLE(dest->data.format) && dest->data.width & 0x1)
+				goto not_support;
+			if (MML_FMT_V_SUBSAMPLE(dest->data.format) && dest->data.height & 0x1)
+				goto not_support;
+		}
+
+		/* colorspace for destination */
+		if (!src->color.ycbcr_enc || !dest->data.color.ycbcr_enc) {
+			/* legacy ycbcr profile */
+			if (dest->data.profile == MML_YCBCR_PROFILE_BT2020 ||
+			    dest->data.profile == MML_YCBCR_PROFILE_FULL_BT2020) {
+				mml_err("[drm]not support output profile %d", dest->data.profile);
+				goto not_support;
+			}
+		} else {
+			if (dest->data.color.gamut >= MML_GAMUT_UNSUPPORTED ||
+			    dest->data.color.gamma >= MML_GAMMA_UNSUPPORTED) {
+				mml_msg("[drm][warn]not support dest gamut %u gamma %u",
+					dest->data.color.gamut, dest->data.color.gamma);
+				dest->data.color = src->color;
+			}
+			if (dest->data.color.gamut != src->color.gamut ||
+			    dest->data.color.gamma != src->color.gamma) {
+				if (!dest->pq_config.en_hdr &&
+				    !dest->pq_config.en_ccorr &&
+				    !dest->pq_config.en_c3d) {
+					mml_msg("[drm]not support CSC without corresponded PQ");
+					goto not_support;
+				}
+				if (dest->data.color.ycbcr_enc >= MML_YCBCR_ENC_UNSUPPORTED ||
+				    dest->data.color.color_range >= MML_COLOR_RANGE_UNSUPPORTED) {
+					mml_msg("[drm]not support dest encode %u range %u",
+						dest->data.color.ycbcr_enc,
+						dest->data.color.color_range);
+					goto not_support;
+				}
+
+				/* align PQ FW CSC setting.
+				 * TODO: extend FW support and remove the following.
+				 */
+				if (src->color.ycbcr_enc == MML_YCBCR_ENC_BT2020 ||
+				    src->color.ycbcr_enc == MML_YCBCR_ENC_BT2020_CON) {
+					if (dest->data.color.ycbcr_enc != MML_YCBCR_ENC_BT709 ||
+					    dest->data.color.color_range != MML_COLOR_RANGE_LIMITED)
+						mml_msg("[drm][warn]not support pq encode %u range %u",
+							dest->data.color.ycbcr_enc,
+							dest->data.color.color_range);
+					dest->data.color.ycbcr_enc = MML_YCBCR_ENC_BT709;
+					dest->data.color.color_range = MML_COLOR_RANGE_LIMITED;
+				}
+			} else if (MML_FMT_IS_YUV(src->format) && MML_FMT_IS_YUV(dest->data.format)) {
+				if (dest->data.color.ycbcr_enc >= MML_YCBCR_ENC_UNSUPPORTED ||
+				    dest->data.color.color_range >= MML_COLOR_RANGE_UNSUPPORTED) {
+					mml_msg("[drm][warn]not support dest encode %u range %u",
+						dest->data.color.ycbcr_enc,
+						dest->data.color.color_range);
+					dest->data.color = src->color;
+				}
+			} else {
+				dest->data.color.ycbcr_enc = src->color.ycbcr_enc;
+				dest->data.color.color_range = src->color.color_range;
+			}
+			if (MML_FMT_IS_RGB(dest->data.format))
+				dest->data.color.color_range = MML_COLOR_RANGE_FULL;
+			dest->data.profile = color_desc_to_profile(&dest->data.color);
+		}
 	}
 
-	if (!tp || !tp->op->query_mode)
-		goto not_support;
+	if (hw_caps & MML_HW_ALPHARSZ) {
+		/* hardware support alpha resize case */
+		if (info->alpha) {
+			if (!MML_FMT_ALPHA(src->format)) {
+				mml_err("[drm]alpha enable without alpha input format %#010x",
+					src->format);
+				goto not_support;
+			}
+			if (!(hw_caps & MML_HW_ALPHARSZ_R2R)) {
+				info->dest[0].data.format = MML_FMT_YUVA8888;
+				info->dest[0].data.color.ycbcr_enc = MML_YCBCR_ENC_BT601;
+				info->dest[0].data.color.color_range = MML_COLOR_RANGE_FULL;
+				info->dest[0].data.profile =
+					color_desc_to_profile(&info->dest[0].data.color);
+				mml_msg("[drm]fixed dest format %#010x profile%u for alpha resize",
+					info->dest[0].data.format, info->dest[0].data.profile);
+			}
+		}
+	} else if (info->alpha &&
+		   MML_FMT_ALPHA(src->format) &&
+		   MML_FMT_ALPHA(info->dest[0].data.format)) {
+		/* for alpha rotate */
+		const struct mml_frame_dest *dest = &info->dest[0];
+		u32 srccw = dest->crop.r.width;
+		u32 srcch = dest->crop.r.height;
+		u32 destw = dest->data.width;
+		u32 desth = dest->data.height;
 
-	mode = tp->op->query_mode(ctx->mml, info);
-	if (atomic_read(&ctx->racing_cnt) && mode == MML_MODE_MML_DECOUPLE) {
+		if (dest->rotate == MML_ROT_90 || dest->rotate == MML_ROT_270)
+			swap(destw, desth);
+
+		if (srccw < 9) {
+			mml_err("[drm]exceed HW limitation src width %u < 9", srccw);
+			goto not_support;
+		}
+		if (srccw != destw || srcch != desth) {
+			mml_err(
+				"[drm]unsupport alpha rotation for resize case crop %u,%u to dest %u,%u",
+				srccw, srcch, destw, desth);
+			goto not_support;
+		}
+	}
+
+	if (mtk_mml_msg)
+		dump_info("return", info);
+	return true;
+
+not_support:
+	return false;
+}
+EXPORT_SYMBOL_GPL(mml_drm_query_hw_support);
+
+static enum mml_mode mml_drm_query_frame(struct mml_drm_ctx *dctx,
+	struct mml_frame_info *info, struct mml_frame_info_cache *info_cache)
+{
+	u8 i;
+	struct mml_topology_cache *tp = mml_topology_get_cache(dctx->ctx.mml);
+	enum mml_mode mode;
+	u32 reason = 0;
+
+	if (mml_pq_disable) {
+		for (i = 0; i < MML_MAX_OUTPUTS; i++) {
+			memset(&info->dest[i].pq_config, 0,
+				sizeof(info->dest[i].pq_config));
+		}
+	}
+
+	if (!mml_drm_query_hw_support(info)) {
+		reason = mml_query_not_support;
+		goto not_support;
+	}
+
+	if (!tp || (!tp->op->query_mode && !tp->op->query_mode2 && !tp->op->cache_mode_caps)) {
+		reason = mml_query_tp;
+		goto not_support;
+	}
+
+	if (tp->op->cache_mode_caps) {
+		tp->op->cache_mode_caps(dctx->ctx.mml, info, &reason,
+			dctx->panel_width, dctx->panel_height, info_cache);
+		if (!info_cache->mode_caps)
+			goto not_support;
+		else if (info_cache->mode_caps & BIT(MML_MODE_DIRECT_LINK))
+			mode = MML_MODE_DIRECT_LINK;
+		else if (info_cache->mode_caps & BIT(MML_MODE_RACING))
+			mode = MML_MODE_RACING;
+		else if (info_cache->mode_caps & BIT(MML_MODE_MML_DECOUPLE))
+			mode = MML_MODE_MML_DECOUPLE;
+		else if (info_cache->mode_caps & BIT(MML_MODE_MML_DECOUPLE2))
+			mode = MML_MODE_MML_DECOUPLE2;
+		else {
+			mode = MML_MODE_UNKNOWN;
+			reason = mml_query_unknown;
+			mml_err("Unknown mode");
+		}
+		mml_msg("[drm]query mode caps 0x%x", info_cache->mode_caps);
+	} else if (tp->op->query_mode2) {
+		mode = tp->op->query_mode2(dctx->ctx.mml, info, &reason,
+			dctx->panel_width, dctx->panel_height, info_cache);
+	} else {
+		mode = tp->op->query_mode(dctx->ctx.mml, info, &reason);
+	}
+
+	if (mode == MML_MODE_MML_DECOUPLE && mml_dev_get_couple_cnt(dctx->ctx.mml)) {
 		/* if mml hw running racing mode and query info need dc,
 		 * go back to MDP decouple to avoid hw conflict.
 		 *
 		 * Note: no mutex lock here cause disp call query/submit on
-		 * same kernel thread, thus racing_cnt can only decrease and
+		 * same kernel thread, thus couple count can only decrease and
 		 * not increase after read. And it's safe to do one more mdp
-		 * decouple w/o mml racing/dc conflict.
+		 * decouple w/o mml couple/dc conflict.
 		 */
-		mml_log("%s mode %u to mdp dc", __func__, mode);
-		mode = MML_MODE_MDP_DECOUPLE;
+		mml_msg("[drm]%s mode %u to mdp dc or mml dc2 couple %d",
+			__func__, mode, mml_dev_get_couple_cnt(dctx->ctx.mml));
+		if (tp->op->support_dc2) {
+			if (tp->op->support_dc2(info)) {
+				info_cache->mode_caps = BIT(MML_MODE_MML_DECOUPLE2);
+				mode = MML_MODE_MML_DECOUPLE2;
+			} else {
+				info_cache->mode_caps = 0;
+				mode = MML_MODE_NOT_SUPPORT;
+			}
+		} else {
+			info_cache->mode_caps = BIT(MML_MODE_MML_DECOUPLE);
+			mode = MML_MODE_MDP_DECOUPLE;
+		}
 	}
 
+	if (mode == MML_MODE_MML_DECOUPLE && !(mml_dc & 0x1)) {
+		mode = tp->op->support_dc2 ?
+			MML_MODE_MML_DECOUPLE2 : MML_MODE_MDP_DECOUPLE;
+		info_cache->mode_caps = BIT(mode);
+		reason = mml_query_dc_off;
+	}
+
+	if (mode == MML_MODE_MML_DECOUPLE2 && !(mml_dc & 0x2)) {
+		info_cache->mode_caps = 0;
+		mode = MML_MODE_NOT_SUPPORT;
+		reason = mml_query_dc_off;
+	}
+
+	mml_mmp2(query_mode, MMPROFILE_FLAG_PULSE, info->mode, mode, 0, reason);
+	mml_msg("[drm]query mode %u result mode %u reason %d", info->mode, mode, (s32)reason);
 	return mode;
 
 not_support:
+	mml_mmp2(query_mode, MMPROFILE_FLAG_PULSE,
+		info->mode, (MML_MODE_NOT_SUPPORT & 0xffff), 0, reason);
+	mml_msg("[drm]query mode not support reason %d", (s32)reason);
 	return MML_MODE_NOT_SUPPORT;
+}
+
+enum mml_mode mml_drm_query_cap(struct mml_drm_ctx *dctx,
+				struct mml_frame_info *info)
+{
+	struct mml_frame_info_cache info_cache = {
+		.remain = (u32) - 1,
+	};
+	enum mml_mode mode;
+
+	mode = mml_drm_query_frame(dctx, info, &info_cache);
+	if (mode == MML_MODE_DIRECT_LINK) {
+		info->dest[0].data.format = MML_FMT_10BIT(info->src.format) ?
+			MML_FMT_YUVA1010102 : MML_FMT_YUVA8888;
+	}
+	return mode;
 }
 EXPORT_SYMBOL_GPL(mml_drm_query_cap);
 
-static void mml_adjust_src(struct mml_frame_data *src)
+/* dc mode reserve time in us */
+int dc_layer_reserve = 1500;
+module_param(dc_layer_reserve, int, 0644);
+
+int mml_drm_query_multi_layer(struct mml_drm_ctx *dctx,
+	struct mml_frame_info *infos, u32 cnt, u32 duration_us)
+{
+	/* TODO: put into drm context */
+	struct mml_frame_info_cache info_cache[MML_MAX_LAYER] = {0};
+	struct mml_topology_cache *tp = mml_topology_get_cache(dctx->ctx.mml);
+
+	enum mml_mode mode = MML_MODE_UNKNOWN;
+	u32 remain[mml_max_sys] = {0};
+	u32 mml_layer_cnt = 0;
+	u32 i;
+	bool couple_used = dctx->couple_used;
+	struct mml_dev *mml = dctx->ctx.mml;
+	s32 max_layer = mml_max_layers ? mml_max_layers : mml_max_layer(mml);
+	u32 reason = 0;
+
+	max_layer = min(max_layer, MML_MAX_LAYER);
+
+	if (!duration_us)
+		duration_us = MML_MAX_DUR;
+	mml_msg("[drm][query]%s duration %u", __func__, duration_us);
+
+	remain[mml_sys_frame] = duration_us -  dc_layer_reserve;
+	remain[mml_sys_tile] = duration_us -  dc_layer_reserve;
+
+	if (!tp) {
+		mml_log("tp not support");
+		return 1;
+	}
+	if (tp->op->cache_mode_caps) {
+		/* First round:
+		 * 1. check hw support
+		 * 2. get all layer modes
+		 */
+		for (i = 0; i < cnt; i++) {
+			if (mml_layer_cnt >= max_layer) {
+				infos[i].mode = MML_MODE_NOT_SUPPORT;
+				continue;
+			}
+
+			/* use mml-frame remain time to compare dl/dc opp */
+			info_cache[mml_layer_cnt].remain = remain[mml_sys_frame];
+			mode = mml_drm_query_frame(dctx, &infos[i], &info_cache[mml_layer_cnt]);
+			if (mode == MML_MODE_NOT_SUPPORT) {
+				infos[i].mode = MML_MODE_NOT_SUPPORT;
+				info_cache[mml_layer_cnt].mode_caps = 0;
+				mml_msg("[drm][query][r1]layer %u not support remain %u need %u",
+					i, remain[mml_sys_frame],
+					info_cache[mml_layer_cnt].duration);
+				continue;
+			}
+			mml_msg("[drm][query][r1]layer %u mml %u caps 0x%x",
+				i, mml_layer_cnt, info_cache[mml_layer_cnt].mode_caps);
+			mml_layer_cnt++;
+		}
+
+		/* Second round: if DC only, then clear all DL modes */
+		for (i = 0; i < mml_layer_cnt; i++) {
+			if (info_cache[i].mode_caps == BIT(MML_MODE_MML_DECOUPLE)) {
+				mml_msg("[drm][query][r2]layer mml %u use DC only", i);
+				for (i = 0; i < mml_layer_cnt; i++) {
+					info_cache[i].mode_caps &=
+						~(BIT(MML_MODE_DIRECT_LINK) |
+						  BIT(MML_MODE_RACING));
+				}
+				break;
+			}
+		}
+
+		/* Third round:
+		 * 1. choose first DL
+		 * 2. if support only one of DC and DC2, check again remain time
+		 * 3. if support DC and DC2, check and balance throughput
+		 */
+		mml_layer_cnt = 0;
+		for (i = 0; i < cnt; i++) {
+			bool balance = false;
+
+			if (infos[i].mode == MML_MODE_NOT_SUPPORT)
+				continue;
+
+			if (couple_used) {
+				info_cache[mml_layer_cnt].mode_caps &=
+					~(BIT(MML_MODE_DIRECT_LINK) |
+					  BIT(MML_MODE_RACING) |
+					  BIT(MML_MODE_MML_DECOUPLE));
+			} else if (info_cache[mml_layer_cnt].mode_caps & BIT(MML_MODE_DIRECT_LINK)) {
+				infos[i].mode = MML_MODE_DIRECT_LINK;
+				couple_used = true;
+			} else if (info_cache[mml_layer_cnt].mode_caps & BIT(MML_MODE_RACING)) {
+				infos[i].mode = MML_MODE_RACING;
+				couple_used = true;
+			}
+
+			if (!infos[i].mode) {
+				if (info_cache[mml_layer_cnt].mode_caps & BIT(MML_MODE_MML_DECOUPLE)) {
+					if (info_cache[mml_layer_cnt].mode_caps & BIT(MML_MODE_MML_DECOUPLE2) &&
+					    remain[mml_sys_frame] < remain[mml_sys_tile]) {
+						balance = true;
+						infos[i].mode = MML_MODE_MML_DECOUPLE2;
+					} else {
+						infos[i].mode = MML_MODE_MML_DECOUPLE;
+					}
+				} else if (info_cache[mml_layer_cnt].mode_caps & BIT(MML_MODE_MML_DECOUPLE2)) {
+					infos[i].mode = MML_MODE_MML_DECOUPLE2;
+				} else {
+					infos[i].mode = MML_MODE_NOT_SUPPORT;
+					mml_msg("[warn][drm][query][r3]layer %u not support caps 0x%x",
+						i, info_cache[mml_layer_cnt].mode_caps);
+					continue;
+				}
+			}
+
+			/* use cumulative remain time to compare dl/dc opp */
+			if (infos[i].mode == MML_MODE_MML_DECOUPLE2)
+				info_cache[mml_layer_cnt].remain = remain[mml_sys_tile];
+			else
+				info_cache[mml_layer_cnt].remain = remain[mml_sys_frame];
+			mode = tp->op->query_mode3(mml, &infos[i], &reason,
+				dctx->panel_width, dctx->panel_height, &info_cache[mml_layer_cnt]);
+
+			if (mode == MML_MODE_DIRECT_LINK) {
+				mml_msg("[drm][query][r3]layer %u mode dl active time %u",
+					i, infos[i].act_time);
+				infos[i].dest[0].data.format = MML_FMT_10BIT(infos[i].src.format) ?
+					MML_FMT_YUVA1010102 : MML_FMT_YUVA8888;
+			} else if (mode == MML_MODE_MML_DECOUPLE) {
+				if (remain[mml_sys_frame] < info_cache[mml_layer_cnt].duration) {
+					mml_msg("[drm][query][r3]layer %u dc not support remain %u need %u",
+						i, remain[mml_sys_frame],
+						info_cache[mml_layer_cnt].duration);
+					mode = info_cache[mml_layer_cnt].mode_caps & BIT(MML_MODE_MML_DECOUPLE2) ?
+						MML_MODE_MML_DECOUPLE2 : MML_MODE_NOT_SUPPORT;
+				} else {
+					remain[mml_sys_frame] -= info_cache[mml_layer_cnt].duration;
+					mml_msg("[drm][query][r3]layer %u mode dc  remain %u",
+						i, remain[mml_sys_frame]);
+				}
+			}
+
+			if (mode == MML_MODE_MML_DECOUPLE2) {
+				if (remain[mml_sys_tile] < info_cache[mml_layer_cnt].duration) {
+					mode = MML_MODE_NOT_SUPPORT;
+					mml_msg("[drm][query][r3]layer %u dc2 not support remain %u need %u",
+						i, remain[mml_sys_tile],
+						info_cache[mml_layer_cnt].duration);
+				} else {
+					remain[mml_sys_tile] -= info_cache[mml_layer_cnt].duration;
+					mml_msg("[drm][query][r3]layer %u mode dc2 remain %u%s",
+						i, remain[mml_sys_tile], balance ? " (balanced)" : "");
+				}
+			}
+
+			if (mode == MML_MODE_MML_DECOUPLE && !(mml_dc & 0x1)) {
+				mode = tp->op->support_dc2 ?
+					MML_MODE_MML_DECOUPLE2 : MML_MODE_MDP_DECOUPLE;
+				reason = mml_query_dc_off;
+			}
+
+			if (mode == MML_MODE_MML_DECOUPLE2 && !(mml_dc & 0x2)) {
+				mode = MML_MODE_NOT_SUPPORT;
+				reason = mml_query_dc_off;
+			}
+
+			infos[i].mode = mode;
+
+			mml_mmp(query_layer, MMPROFILE_FLAG_PULSE,
+				i << 16 | (atomic_read(&dctx->ctx.job_serial) & 0xffff), mode);
+			mml_layer_cnt++;
+		}
+
+		return 0;
+	}
+
+	for (i = 0; i < cnt; i++) {
+		bool balance = false;
+
+		if (mml_layer_cnt >= max_layer) {
+			infos[i].mode = MML_MODE_NOT_SUPPORT;
+			continue;
+		}
+		if (couple_used)
+			infos[i].mode = MML_MODE_MML_DECOUPLE2;
+		else if (i > 0 && infos[i].mode == 0)
+			infos[i].mode = MML_MODE_MML_DECOUPLE;
+		/* use mml-frame remain time to compare dl/dc opp */
+		info_cache[mml_layer_cnt].remain = remain[mml_sys_frame];
+		mode = mml_drm_query_frame(dctx, &infos[i], &info_cache[mml_layer_cnt]);
+		if (mode == MML_MODE_DIRECT_LINK)
+			mml_msg("[drm][query]layer %u mode dl active time %u",
+				i, infos[i].act_time);
+		else if (mode == MML_MODE_MML_DECOUPLE) {
+			if (remain[mml_sys_frame] < info_cache[mml_layer_cnt].duration) {
+				mml_msg("[drm][query]layer %u dc not support remain %u need %u",
+					i, remain[mml_sys_frame],
+					info_cache[mml_layer_cnt].duration);
+				mode = MML_MODE_MML_DECOUPLE2;
+			} else if (remain[mml_sys_frame] < remain[mml_sys_tile]) {
+				balance = true;
+				mode = MML_MODE_MML_DECOUPLE2;
+			} else {
+				remain[mml_sys_frame] -= info_cache[mml_layer_cnt].duration;
+				mml_msg("[drm][query]layer %u mode dc  remain %u",
+					i, remain[mml_sys_frame]);
+			}
+		}
+
+		if (mode == MML_MODE_MML_DECOUPLE2) {
+			if (remain[mml_sys_tile] < info_cache[mml_layer_cnt].duration) {
+				mode = MML_MODE_NOT_SUPPORT;
+				mml_msg("[drm][query]layer %u dc2 not support remain %u need %u",
+					i, remain[mml_sys_tile],
+					info_cache[mml_layer_cnt].duration);
+			} else {
+				remain[mml_sys_tile] -= info_cache[mml_layer_cnt].duration;
+				mml_msg("[drm][query]layer %u mode dc2 remain %u%s",
+					i, remain[mml_sys_tile], balance ? " (balanced)" : "");
+			}
+		}
+
+		infos[i].mode = mode;
+
+		if (mml_iscouple(mode)) {
+			if (unlikely(couple_used)) {
+				mml_err("[drm][query]layer %u skip multi couple layer", i);
+				infos[i].mode = MML_MODE_NOT_SUPPORT;
+			} else
+				couple_used = true;
+		}
+
+		mml_mmp(query_layer, MMPROFILE_FLAG_PULSE,
+			i << 16 | (atomic_read(&dctx->ctx.job_serial) & 0xffff), mode);
+		mml_layer_cnt++;
+	}
+
+	if (dctx->ctx.disp_vdo)
+		dctx->couple_used = couple_used;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mml_drm_query_multi_layer);
+
+static void mml_adjust_src(struct mml_frame_data *src, struct mml_frame_dest *dest)
 {
 	const u32 srcw = src->width;
 	const u32 srch = src->height;
 
-	if (MML_FMT_H_SUBSAMPLE(src->format) && (srcw & 0x1))
-		src->width &= ~1;
+	if (MML_FMT_H_SUBSAMPLE(src->format) && (srcw & 0x1)) {
+		if (src->width == dest->crop.r.width)
+			src->width += 1;
+		else
+			src->width &= ~1;
+	}
 
-	if (MML_FMT_V_SUBSAMPLE(src->format) && (srch & 0x1))
-		src->height &= ~1;
+	if (MML_FMT_V_SUBSAMPLE(src->format) && (srch & 0x1)) {
+		if (src->height == dest->crop.r.height)
+			src->height += 1;
+		else
+			src->height &= ~1;
+	}
 }
 
 static void mml_adjust_dest(struct mml_frame_data *src, struct mml_frame_dest *dest)
@@ -203,9 +832,21 @@ void mml_drm_try_frame(struct mml_drm_ctx *ctx, struct mml_frame_info *info)
 {
 	u32 i;
 
-	mml_adjust_src(&info->src);
+	mml_adjust_src(&info->src, &info->dest[0]);
 
-	for (i = 0; i < info->dest_cnt; i++) {
+	if (info->mode == MML_MODE_DIRECT_LINK) {
+		struct mml_frame_dest *dest = &info->dest[0];
+
+		if (dest->data.width != dest->compose.width && dest->compose.width)
+			dest->data.width = dest->compose.width;
+		if (dest->data.height != dest->compose.height && dest->compose.height)
+			dest->data.height = dest->compose.height;
+		i = 1;
+	} else {
+		i = 0;
+	}
+
+	for (; i < info->dest_cnt; i++) {
 		/* adjust info data directly for user */
 		mml_adjust_dest(&info->src, &info->dest[i]);
 	}
@@ -213,386 +854,113 @@ void mml_drm_try_frame(struct mml_drm_ctx *ctx, struct mml_frame_info *info)
 	if ((MML_FMT_PLANE(info->src.format) > 1) && info->src.uv_stride <= 0)
 		info->src.uv_stride = mml_color_get_min_uv_stride(
 			info->src.format, info->src.width);
-
 }
 EXPORT_SYMBOL_GPL(mml_drm_try_frame);
 
-static u32 afbc_drm_to_mml(u32 drm_format)
+static s32 drm_frame_buf_to_task_buf(struct mml_ctx *ctx,
+	struct mml_file_buf *fbuf, struct mml_buffer *user_buf,
+	u32 format, bool secure, const char *name)
 {
-	switch (drm_format) {
-	case MML_FMT_RGBA8888:
-		return MML_FMT_RGBA8888_AFBC;
-	case MML_FMT_BGRA8888:
-		return MML_FMT_BGRA8888_AFBC;
-	case MML_FMT_RGBA1010102:
-		return MML_FMT_RGBA1010102_AFBC;
-	case MML_FMT_BGRA1010102:
-		return MML_FMT_BGRA1010102_AFBC;
-	case MML_FMT_NV12:
-		return MML_FMT_YUV420_AFBC;
-	case MML_FMT_NV21:
-		return MML_FMT_YVU420_AFBC;
-	case MML_FMT_NV12_10L:
-		return MML_FMT_YUV420_10P_AFBC;
-	case MML_FMT_NV21_10L:
-		return MML_FMT_YVU420_10P_AFBC;
-	default:
-		mml_err("[drm]%s unknown drm format %#x", __func__, drm_format);
-		return drm_format;
-	}
-}
+	s32 ret;
+	struct device *mmu_dev = mml_get_mmu_dev(ctx->mml, secure);
 
-#define MML_AFBC	DRM_FORMAT_MOD_ARM_AFBC( \
-	AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 | AFBC_FORMAT_MOD_SPLIT)
-
-static u32 format_drm_to_mml(u32 drm_format, u64 modifier)
-{
-	/* check afbc modifier with rdma/wrot supported
-	 * 32x8 block and split mode
-	 */
-	if (modifier == MML_AFBC)
-		return afbc_drm_to_mml(drm_format);
-
-	return drm_format;
-}
-
-static bool check_frame_change(struct mml_frame_info *info,
-			       struct mml_frame_config *cfg)
-{
-	return !memcmp(&cfg->info, info, sizeof(*info));
-}
-
-static struct mml_frame_config *frame_config_find_reuse(
-	struct mml_drm_ctx *ctx,
-	struct mml_submit *submit)
-{
-	struct mml_frame_config *cfg;
-	u32 idx = 0, mode = MML_MODE_UNKNOWN;
-
-	if (!mml_reuse)
-		return NULL;
-
-	mml_trace_ex_begin("%s", __func__);
-
-	list_for_each_entry(cfg, &ctx->configs, entry) {
-		if (!idx)
-			mode = cfg->info.mode;
-
-		if (submit->update && cfg->last_jobid == submit->job->jobid)
-			goto done;
-
-		if (check_frame_change(&submit->info, cfg))
-			goto done;
-
-		idx++;
+	if (unlikely(!mmu_dev)) {
+		mml_err("[drm]%s mmu_dev is null", __func__);
+		return -EFAULT;
 	}
 
-	/* not found, give return value to NULL */
-	cfg = NULL;
-
-done:
-	if (cfg && idx) {
-		if (mode != cfg->info.mode)
-			mml_log("[drm]mode change to %hhu", cfg->info.mode);
-		list_rotate_to_front(&cfg->entry, &ctx->configs);
-	}
-
-	mml_trace_ex_end();
-	return cfg;
-}
-
-static struct mml_task *task_get_idle(struct mml_frame_config *cfg)
-{
-	struct mml_task *task = list_first_entry_or_null(
-		&cfg->done_tasks, struct mml_task, entry);
-
-	if (task) {
-		list_del_init(&task->entry);
-		cfg->done_task_cnt--;
-		memset(&task->buf, 0, sizeof(task->buf));
-	}
-	return task;
-}
-
-static void frame_config_destroy(struct mml_frame_config *cfg)
-{
-	struct mml_task *task, *tmp;
-
-	mml_msg("[drm]%s frame config %p", __func__, cfg);
-
-	if (WARN_ON(!list_empty(&cfg->await_tasks))) {
-		mml_err("[drm]still waiting tasks in wq during destroy config");
-		list_for_each_entry_safe(task, tmp, &cfg->await_tasks, entry) {
-			/* unable to handling error,
-			 * print error but not destroy
-			 */
-			mml_err("[drm]busy task:%p", task);
-			list_del_init(&task->entry);
-			task->config = NULL;
-		}
-	}
-
-	if (WARN_ON(!list_empty(&cfg->tasks))) {
-		mml_err("[drm]still busy tasks during destroy config");
-		list_for_each_entry_safe(task, tmp, &cfg->tasks, entry) {
-			/* unable to handling error,
-			 * print error but not destroy
-			 */
-			mml_err("[drm]busy task:%p", task);
-			list_del_init(&task->entry);
-			task->config = NULL;
-		}
-	}
-
-	mml_core_deinit_config(cfg);
-	kfree(cfg);
-
-	mml_msg("[drm]%s frame config %p destroy done", __func__, cfg);
-}
-
-static void frame_config_destroy_work(struct work_struct *work)
-{
-	struct mml_frame_config *cfg = container_of(work,
-		struct mml_frame_config, work_destroy);
-
-	frame_config_destroy(cfg);
-}
-
-static void frame_config_queue_destroy(struct kref *kref)
-{
-	struct mml_frame_config *cfg = container_of(kref, struct mml_frame_config, ref);
-	struct mml_drm_ctx *ctx = (struct mml_drm_ctx *)cfg->ctx;
-
-	queue_work(ctx->wq_destroy, &cfg->work_destroy);
-}
-
-static struct mml_frame_config *frame_config_create(
-	struct mml_drm_ctx *ctx,
-	struct mml_frame_info *info)
-{
-	struct mml_frame_config *cfg = kzalloc(sizeof(*cfg), GFP_KERNEL);
-
-	if (!cfg)
-		return ERR_PTR(-ENOMEM);
-	mml_core_init_config(cfg);
-
-	list_add(&cfg->entry, &ctx->configs);
-	ctx->config_cnt++;
-	cfg->info = *info;
-	cfg->disp_dual = ctx->disp_dual;
-	cfg->disp_vdo = ctx->disp_vdo;
-	cfg->ctx = ctx;
-	cfg->mml = ctx->mml;
-	cfg->task_ops = ctx->task_ops;
-	cfg->cfg_ops = ctx->cfg_ops;
-	cfg->ctx_kt_done = &ctx->kt_done;
-	INIT_WORK(&cfg->work_destroy, frame_config_destroy_work);
-	kref_init(&cfg->ref);
-
-	return cfg;
-}
-
-static u32 frame_calc_layer_hrt(struct mml_drm_ctx *ctx, struct mml_frame_info *info,
-	u32 layer_w, u32 layer_h)
-{
-	/* MML HRT bandwidth calculate by
-	 *	width * height * Bpp * fps * v-blanking
-	 *
-	 * And for resize case total source pixel must read during layer
-	 * region (which is compose width and height). So ratio should be:
-	 *	panel * src / layer
-	 *
-	 * This API returns bandwidth in KBps
-	 */
-	return ctx->panel_pixel / layer_w * info->src.width / layer_h * info->src.height *
-		MML_FMT_BITS_PER_PIXEL(info->src.format) / 8 * 122 / 100 *
-		MML_HRT_FPS / 1000;
-}
-
-static s32 frame_buf_to_task_buf(struct mml_file_buf *fbuf,
-				  struct mml_buffer *user_buf,
-				  const char *name)
-{
-	u8 i;
-	s32 ret = 0;
-
-	if (user_buf->use_dma)
-		mml_buf_get(fbuf, user_buf->dmabuf, user_buf->cnt, name);
-	else
-		ret = mml_buf_get_fd(fbuf, user_buf->fd, user_buf->cnt, name);
-
-	/* also copy size for later use */
-	for (i = 0; i < user_buf->cnt; i++)
-		fbuf->size[i] = user_buf->size[i];
-	fbuf->cnt = user_buf->cnt;
-	fbuf->flush = user_buf->flush;
-	fbuf->invalid = user_buf->invalid;
+	ret = frame_buf_to_task_buf(fbuf, user_buf, format, name);
+	if (ret)
+		return ret;
 
 	if (user_buf->fence >= 0) {
 		fbuf->fence = sync_file_get_fence(user_buf->fence);
 		mml_msg("[drm]get dma fence %p by %d", fbuf->fence, user_buf->fence);
 	}
 
+	if (fbuf->dma[0].dmabuf) {
+		mml_mmp(buf_map, MMPROFILE_FLAG_START,
+			atomic_read(&ctx->job_serial), 0);
+
+		/* get iova */
+		ret = mml_buf_iova_get(mmu_dev, fbuf);
+		if (ret < 0)
+			mml_err("[drm]%s iova fail %d", __func__, ret);
+
+		mml_mmp(buf_map, MMPROFILE_FLAG_END,
+			atomic_read(&ctx->job_serial),
+			(unsigned long)fbuf->dma[0].iova);
+
+		mml_msg("[drm]%s %s dmabuf %p plane %u iova %#11llx (%u) %#11llx (%u) %#11llx (%u)",
+			__func__, name, fbuf->dma[0].dmabuf, fbuf->cnt,
+			fbuf->dma[0].iova, fbuf->size[0],
+			fbuf->dma[1].iova, fbuf->size[1],
+			fbuf->dma[2].iova, fbuf->size[2]);
+	}
+
 	return ret;
 }
 
-static void task_move_to_running(struct mml_task *task)
-{
-	/* Must lock ctx->config_mutex before call
-	 * For INITIAL / DUPLICATE state move to running,
-	 * otherwise do nothing.
-	 */
-	if (task->state != MML_TASK_INITIAL &&
-		task->state != MML_TASK_DUPLICATE &&
-		task->state != MML_TASK_REUSE) {
-		mml_msg("[drm]%s task %p state conflict %u",
-			__func__, task, task->state);
-		return;
-	}
-
-	if (list_empty(&task->entry)) {
-		mml_err("[drm]%s task %p already leave config",
-			__func__, task);
-		return;
-	}
-
-	list_del_init(&task->entry);
-	task->config->await_task_cnt--;
-	task->state = MML_TASK_RUNNING;
-	list_add_tail(&task->entry, &task->config->tasks);
-	task->config->run_task_cnt++;
-
-	mml_msg("[drm]%s task cnt (%u %u %hhu)",
-		__func__,
-		task->config->await_task_cnt,
-		task->config->run_task_cnt,
-		task->config->done_task_cnt);
-}
-
-static void task_move_to_idle(struct mml_task *task)
+static void drm_task_move_to_idle(struct mml_task *task)
 {
 	struct mml_frame_config *cfg = task->config;
-	struct mml_drm_ctx *ctx = (struct mml_drm_ctx *)task->ctx;
+	struct mml_drm_ctx *dctx = task_ctx_to_drm(task);
 
 	/* Must lock ctx->config_mutex before call */
-	if (task->state == MML_TASK_INITIAL ||
-		task->state == MML_TASK_DUPLICATE ||
-		task->state == MML_TASK_REUSE) {
-		/* move out from awat list */
-		task->config->await_task_cnt--;
-	} else if (task->state == MML_TASK_RUNNING) {
-		/* move out from tasks list */
-		task->config->run_task_cnt--;
-	} else {
-		/* unknown state transition */
-		mml_err("[drm]%s state conflict %d", __func__, task->state);
-	}
-
-	list_del_init(&task->entry);
-	task->state = MML_TASK_IDLE;
-	list_add_tail(&task->entry, &task->config->done_tasks);
-	task->config->done_task_cnt++;
+	task_move_to_idle(task);
 
 	/* maintain racing ref count decrease after done */
-	if (cfg->info.mode == MML_MODE_RACING)
-		atomic_dec(&ctx->racing_cnt);
+	mml_dev_couple_dec(dctx->ctx.mml, cfg->info.mode);
 
-	mml_msg("[drm]%s task cnt (%u %u %hhu) racing %d",
+	mml_msg("[drm]%s task cnt (%u %u %hhu) couple %d",
 		__func__,
-		task->config->await_task_cnt,
-		task->config->run_task_cnt,
-		task->config->done_task_cnt,
-		atomic_read(&ctx->racing_cnt));
+		cfg->await_task_cnt,
+		cfg->run_task_cnt,
+		cfg->done_task_cnt,
+		mml_dev_get_couple_cnt(dctx->ctx.mml));
 }
 
-static void task_move_to_destroy(struct kref *kref)
+static bool mml_drm_check_configs_idle_locked(struct mml_drm_ctx *dctx, bool warn)
 {
-	struct mml_task *task = container_of(kref,
-		struct mml_task, ref);
+	struct mml_ctx *ctx = &dctx->ctx;
+	struct mml_frame_config *cfg;
+	bool idle = true;
 
-	if (task->config)
-		kref_put(&task->config->ref, frame_config_queue_destroy);
+	list_for_each_entry(cfg, &ctx->configs, entry) {
+		if (!list_empty(&cfg->await_tasks)) {
+			idle = false;
+			if (!warn)
+				goto done;
+			mml_log("[drm]%s await_tasks not empty", __func__);
+		}
 
-	mml_core_destroy_task(task);
-}
+		if (!list_empty(&cfg->tasks)) {
+			struct mml_task *task;
 
-static void task_submit_done(struct mml_task *task)
-{
-	struct mml_drm_ctx *ctx = (struct mml_drm_ctx *)task->ctx;
+			idle = false;
+			if (!warn)
+				goto done;
 
-	mml_msg("[drm]%s task %p state %u", __func__, task, task->state);
+			task = list_first_entry(&cfg->tasks, typeof(*task), entry);
 
-	mml_mmp(submit_cb, MMPROFILE_FLAG_PULSE, task->job.jobid, 0);
-
-	if (ctx->submit_cb)
-		ctx->submit_cb(task->cb_param);
-
-	mutex_lock(&ctx->config_mutex);
-	task_move_to_running(task);
-	kref_put(&task->ref, task_move_to_destroy);
-	mutex_unlock(&ctx->config_mutex);
-}
-
-static void task_buf_put(struct mml_task *task)
-{
-	u8 i;
-
-	mml_trace_ex_begin("%s_putbuf", __func__);
-	for (i = 0; i < task->buf.dest_cnt; i++) {
-		mml_msg("[drm]release dest %hhu iova %#011llx",
-			i, task->buf.dest[i].dma[0].iova);
-		mml_buf_put(&task->buf.dest[i]);
-		if (task->buf.dest[i].fence)
-			dma_fence_put(task->buf.dest[i].fence);
+			mml_log("[drm]%s tasks not empty mode %d head task job %u task cnt (%u %u %hhu)",
+				__func__, cfg->info.mode, task->job.jobid,
+				cfg->await_task_cnt,
+				cfg->run_task_cnt,
+				cfg->done_task_cnt);
+		}
 	}
-	mml_msg("[drm]release src iova %#011llx",
-		task->buf.src.dma[0].iova);
-	mml_buf_put(&task->buf.src);
-	if (task->buf.src.fence)
-		dma_fence_put(task->buf.src.fence);
-	mml_trace_ex_end();
+
+done:
+	return idle;
 }
 
-static void task_put_idles(struct mml_frame_config *cfg)
-{
-	struct mml_task *task, *task_tmp;
-
-	list_for_each_entry_safe(task, task_tmp, &cfg->done_tasks, entry) {
-		list_del_init(&task->entry);
-		kref_put(&task->ref, task_move_to_destroy);
-	}
-}
-
-static void task_state_dec(struct mml_frame_config *cfg, struct mml_task *task,
-	const char *api)
-{
-	if (list_empty(&task->entry))
-		return;
-
-	list_del_init(&task->entry);
-
-	switch (task->state) {
-	case MML_TASK_INITIAL:
-	case MML_TASK_DUPLICATE:
-	case MML_TASK_REUSE:
-		cfg->await_task_cnt--;
-		break;
-	case MML_TASK_RUNNING:
-		cfg->run_task_cnt--;
-		break;
-	case MML_TASK_IDLE:
-		cfg->done_task_cnt--;
-		break;
-	default:
-		mml_err("%s conflict state %u", api, task->state);
-	}
-}
-
-static void task_frame_done(struct mml_task *task)
+static void drm_task_frame_done(struct mml_task *task)
 {
 	struct mml_frame_config *cfg = task->config;
 	struct mml_frame_config *tmp;
-	struct mml_drm_ctx *ctx = (struct mml_drm_ctx *)task->ctx;
+	struct mml_ctx *ctx = task->ctx;
+	struct mml_drm_ctx *dctx = task_ctx_to_drm(task);
 	struct mml_dev *mml = cfg->mml;
 
 	mml_trace_ex_begin("%s", __func__);
@@ -613,14 +981,16 @@ static void task_frame_done(struct mml_task *task)
 			cfg->run_task_cnt,
 			cfg->done_task_cnt,
 			task->state);
+		task->err = true;
+		mml_record_track(mml, task);
 		kref_put(&task->ref, task_move_to_destroy);
 	} else {
 		/* works fine, safe to move */
-		task_move_to_idle(task);
+		drm_task_move_to_idle(task);
 		mml_record_track(mml, task);
 	}
 
-	if (cfg->done_task_cnt > mml_max_cache_task) {
+	if (cfg->done_task_cnt > drm_max_cache_task) {
 		task = list_first_entry(&cfg->done_tasks, typeof(*task), entry);
 		list_del_init(&task->entry);
 		cfg->done_task_cnt--;
@@ -633,7 +1003,7 @@ static void task_frame_done(struct mml_task *task)
 	}
 
 	/* still have room to cache, done */
-	if (ctx->config_cnt <= mml_max_cache_cfg)
+	if (ctx->config_cnt <= drm_max_cache_cfg)
 		goto done;
 
 	/* must pick cfg from list which is not running */
@@ -642,18 +1012,19 @@ static void task_frame_done(struct mml_task *task)
 		if (!list_empty(&cfg->tasks) || !list_empty(&cfg->await_tasks))
 			continue;
 		list_del_init(&cfg->entry);
-		task_put_idles(cfg);
-		kref_put(&cfg->ref, frame_config_queue_destroy);
+		frame_config_queue_destroy(cfg);
 		ctx->config_cnt--;
 		mml_msg("[drm]config %p send destroy remain %u",
 			cfg, ctx->config_cnt);
 
 		/* check cache num again */
-		if (ctx->config_cnt <= mml_max_cache_cfg)
+		if (ctx->config_cnt <= drm_max_cache_cfg)
 			break;
 	}
 
 done:
+	if (mml_drm_check_configs_idle_locked(dctx, false))
+		complete(&dctx->idle);
 	mutex_unlock(&ctx->config_mutex);
 
 	mml_lock_wake_lock(mml, false);
@@ -661,57 +1032,36 @@ done:
 	mml_trace_ex_end();
 }
 
-static void dump_pq_en(u32 idx, struct mml_pq_param *pq_param,
-	struct mml_pq_config *pq_config)
+s32 mml_drm_submit(struct mml_drm_ctx *dctx, struct mml_submit *submit,
+		   void *cb_param)
 {
-	u32 pqen = 0;
-
-	memcpy(&pqen, pq_config, min(sizeof(*pq_config), sizeof(pqen)));
-
-	if (pq_param)
-		mml_msg("[drm]PQ %u config %#x param en %u %s",
-			idx, pqen, pq_param->enable,
-			mml_pq_disable ? "FORCE DISABLE" : "");
-	else
-		mml_msg("[drm]PQ %u config %#x param NULL %s",
-			idx, pqen,
-			mml_pq_disable ? "FORCE DISABLE" : "");
-}
-
-static void frame_calc_plane_offset(struct mml_frame_data *data,
-	struct mml_buffer *buf)
-{
-	u32 i;
-
-	data->plane_offset[0] = 0;
-	for (i = 1; i < MML_FMT_PLANE(data->format); i++) {
-		if (buf->fd[i] != buf->fd[i-1] && buf->fd[i] >= 0) {
-			/* different buffer for different plane, set to begin */
-			data->plane_offset[i] = 0;
-			continue;
-		}
-		data->plane_offset[i] = data->plane_offset[i-1] + buf->size[i-1];
-	}
-}
-
-static void frame_check_end_time(struct timespec64 *endtime)
-{
-	if (!endtime->tv_sec && !endtime->tv_nsec) {
-		ktime_get_real_ts64(endtime);
-		timespec64_add_ns(endtime, MML_DEFAULT_END_NS);
-	}
-}
-
-s32 mml_drm_submit(struct mml_drm_ctx *ctx, struct mml_submit *submit,
-	void *cb_param)
-{
+	struct mml_ctx *ctx;
+	struct mml_frame_data *src = &submit->info.src;
 	struct mml_frame_config *cfg;
 	struct mml_task *task = NULL;
+	struct mml_topology_cache *tp = mml_topology_get_cache(dctx->ctx.mml);
+	u32 disp_fid = submit->disp_id;
 	s32 result = -EINVAL;
 	u32 i;
 	struct fence_data fence = {0};
+	u32 pre_jobid;
 
-	mml_trace_begin("%s", __func__);
+	if (IS_ERR_OR_NULL(dctx)) {
+		mml_err("dctx is not available, fail to submit!");
+		return PTR_ERR(dctx);
+	}
+
+	ctx = &dctx->ctx;
+	pre_jobid = atomic_read(&ctx->job_serial) + 1;
+
+	mml_trace_begin("%s_%u_%u", __func__, pre_jobid, disp_fid);
+
+#if IS_ENABLED(CONFIG_MTK_MML_DEBUG)
+	mml_mmp_raw(submit, MMPROFILE_FLAG_PULSE, pre_jobid, submit->info.mode,
+		&submit->info, sizeof(submit->info));
+#else
+	mml_mmp(submit, MMPROFILE_FLAG_PULSE, pre_jobid, submit->info.mode);
+#endif
 
 	if (mtk_mml_msg || mml_pq_disable) {
 		for (i = 0; i < MML_MAX_OUTPUTS; i++) {
@@ -726,48 +1076,84 @@ s32 mml_drm_submit(struct mml_drm_ctx *ctx, struct mml_submit *submit,
 		}
 	}
 
+	/* TODO: remove after issue fix */
+	if (submit->info.ovlsys_id != MML_DLO_OVLSYS0)
+		mml_err("[drm]%s submit ovlsys id %u", __func__, submit->info.ovlsys_id);
+
+	if (submit->info.mode == MML_MODE_DIRECT_LINK) {
+		if (ctx->disp_vdo)
+			dctx->couple_used = false;
+
+		if (!submit->info.act_time) {
+			static bool logonce;
+
+			if (!logonce) {
+				mml_err("[drm]empty active time will result wrong bandwidth");
+				logonce = true;
+			}
+			submit->info.act_time = 1000;
+		}
+	}
+
+	/* always fixup dest_cnt > MML_MAX_OUTPUTS */
+	if (submit->info.dest_cnt > MML_MAX_OUTPUTS)
+		submit->info.dest_cnt = MML_MAX_OUTPUTS;
+	if (submit->buffer.dest_cnt > MML_MAX_OUTPUTS)
+		submit->buffer.dest_cnt = MML_MAX_OUTPUTS;
+
+	dump_info("submit", &submit->info);
+
 	/* always fixup format/modifier for afbc case
 	 * the format in info should change to fourcc format in future design
 	 * and store mml format in another structure
 	 */
-	submit->info.src.format = format_drm_to_mml(
-		submit->info.src.format, submit->info.src.modifier);
+	src->format = format_drm_to_mml(src->format, src->modifier);
+	if (src->color.ycbcr_enc)
+		src->profile = color_desc_to_profile(&src->color);
+
+	for (i = 0; i < submit->info.dest_cnt; i++) {
+		struct mml_frame_data *dest = &submit->info.dest[i].data;
+
+		dest->format = format_drm_to_mml(dest->format, dest->modifier);
+		if (dest->color.ycbcr_enc)
+			dest->profile = color_desc_to_profile(&dest->color);
+	}
 
 	/* always fixup plane offset */
 	if (likely(submit->info.mode != MML_MODE_SRAM_READ)) {
-		frame_calc_plane_offset(&submit->info.src, &submit->buffer.src);
+		frame_calc_plane_offset(src, &submit->buffer.src);
+		frame_calc_plane_offset(&submit->info.seg_map, &submit->buffer.seg_map);
 		for (i = 0; i < submit->info.dest_cnt; i++)
 			frame_calc_plane_offset(&submit->info.dest[i].data,
 				&submit->buffer.dest[i]);
 	}
 
-	if (MML_FMT_YUV_COMPRESS(submit->info.src.format)) {
-		submit->info.src.y_stride =
-			mml_color_get_min_y_stride(submit->info.src.format, submit->info.src.width);
-		submit->info.src.uv_stride = 0;
-		submit->info.src.plane_cnt = 1;
+	if (MML_FMT_AFBC_YUV(src->format)) {
+		src->y_stride =
+			mml_color_get_min_y_stride(src->format, src->width);
+		src->uv_stride = 0;
+		src->plane_cnt = 1;
 		submit->buffer.src.cnt = 1;
 		submit->buffer.src.fd[1] = -1;
 		submit->buffer.src.fd[2] = -1;
 	}
 
-	for (i = 0; i < submit->info.dest_cnt; i++)
-		submit->info.dest[i].data.format = format_drm_to_mml(
-			submit->info.dest[i].data.format,
-			submit->info.dest[i].data.modifier);
-
-	/* TODO: remove after disp support calc time 6.75 * 1000 * height
-	 * give default total time for mml frame in racing case
+	/* give default act time in case something wrong in disp
+	 * the 2604 base on cmd mode
+	 *	ns / fps / vtotal = line_time, which expend to
+	 *	1000000000 / 120 / 3228 = 2581
 	 */
 	if (submit->info.mode == MML_MODE_RACING && !submit->info.act_time)
-		submit->info.act_time = 3375 * submit->info.dest[0].data.height;
+		submit->info.act_time = 2581 * submit->info.dest[0].compose.height;
 
 	/* always do frame info adjust for now
 	 * but this flow should call from hwc/disp in future version
 	 */
-	mml_drm_try_frame(ctx, &submit->info);
+	mml_drm_try_frame(dctx, &submit->info);
 
-	mml_mmp(submit, MMPROFILE_FLAG_PULSE, atomic_read(&ctx->job_serial), 0);
+	/* +1 for real id assign to next task */
+	mml_mmp(submit, MMPROFILE_FLAG_START,
+		pre_jobid, submit->info.mode);
 
 	mutex_lock(&ctx->config_mutex);
 
@@ -784,87 +1170,137 @@ s32 mml_drm_submit(struct mml_drm_ctx *ctx, struct mml_submit *submit,
 			mml_msg("[drm]reuse task %p pkt %p %p",
 				task, task->pkts[0], task->pkts[1]);
 		} else {
-			task = mml_core_create_task();
+			task = mml_core_create_task(pre_jobid);
 			if (IS_ERR(task)) {
 				result = PTR_ERR(task);
-				mml_err("%s create task for reuse frame fail", __func__);
+				mml_err("[drm]%s create task for reuse frame fail", __func__);
+				task = NULL;
 				goto err_unlock_exit;
 			}
 			task->config = cfg;
 			task->state = MML_TASK_DUPLICATE;
 			/* add more count for new task create */
-			kref_get(&cfg->ref);
+			cfg->cfg_ops->get(cfg);
 		}
 	} else {
-		cfg = frame_config_create(ctx, &submit->info);
+		cfg = frame_config_create(ctx, submit);
+
 		mml_msg("[drm]%s create config %p", __func__, cfg);
 		if (IS_ERR(cfg)) {
 			result = PTR_ERR(cfg);
-			mml_err("%s create frame config fail", __func__);
+			mml_err("[drm]%s create frame config fail", __func__);
 			goto err_unlock_exit;
 		}
-		task = mml_core_create_task();
+		task = mml_core_create_task(pre_jobid);
 		if (IS_ERR(task)) {
 			list_del_init(&cfg->entry);
 			frame_config_destroy(cfg);
 			result = PTR_ERR(task);
-			mml_err("%s create task fail", __func__);
+			task = NULL;
+			mml_err("[drm]%s create task fail", __func__);
 			goto err_unlock_exit;
 		}
 		task->config = cfg;
-		if (submit->info.mode == MML_MODE_RACING) {
-			cfg->layer_w = submit->layer_width;
+		if (submit->info.mode == MML_MODE_RACING ||
+			submit->info.mode == MML_MODE_DIRECT_LINK) {
+			cfg->layer_w = submit->layer.width;
 			if (unlikely(!cfg->layer_w))
 				cfg->layer_w = submit->info.dest[0].compose.width;
-			cfg->layer_h = submit->layer_height;
+			cfg->layer_h = submit->layer.height;
 			if (unlikely(!cfg->layer_h))
 				cfg->layer_h = submit->info.dest[0].compose.height;
-			cfg->disp_hrt = frame_calc_layer_hrt(ctx, &submit->info,
-				cfg->layer_w, cfg->layer_h);
+			cfg->panel_w = dctx->panel_width;
+			cfg->panel_h = dctx->panel_height;
+		}
+
+		if (submit->info.mode == MML_MODE_DIRECT_LINK) {
+			/* TODO: remove it, workaround for direct link,
+			 * the dlo roi should fill by disp
+			 */
+			if (!cfg->dl_out[0].width || !cfg->dl_out[0].height) {
+				cfg->dl_out[0].width = submit->info.dest[0].compose.width / 2;
+				cfg->dl_out[0].height = submit->info.dest[0].compose.height;
+				cfg->dl_out[1].width = submit->info.dest[0].compose.width -
+					cfg->dl_out[0].width;
+				cfg->dl_out[1].height = submit->info.dest[0].compose.height;
+
+				mml_log("[wan][drm]auto fill in dl out by compose");
+			}
 		}
 
 		/* add more count for new task create */
-		kref_get(&cfg->ref);
+		cfg->cfg_ops->get(cfg);
 	}
 
 	/* maintain racing ref count for easy query mode */
-	if (cfg->info.mode == MML_MODE_RACING)
-		atomic_inc(&ctx->racing_cnt);
+	if (cfg->info.mode == MML_MODE_RACING) {
+		/* also mark begin so that disp clear target line event */
+		if (mml_dev_couple_inc(ctx->mml, cfg->info.mode) == 1)
+			dctx->racing_begin = true;
+	} else if (cfg->info.mode == MML_MODE_DIRECT_LINK) {
+		/* also mark begin so that disp clear target line event */
+		if (mml_dev_couple_inc(ctx->mml, cfg->info.mode) == 1 && submit->disp_vdo)
+			dctx->racing_begin = true;
+	}
 
 	/* make sure id unique and cached last */
 	task->job.jobid = atomic_inc_return(&ctx->job_serial);
+	task->disp_fid_submit = disp_fid;
+	task->adaptor_type = MML_ADAPTOR_DRM;
 	task->cb_param = cb_param;
 	cfg->last_jobid = task->job.jobid;
 	list_add_tail(&task->entry, &cfg->await_tasks);
 	cfg->await_task_cnt++;
-	mml_msg("[drm]%s task cnt (%u %u %hhu) racing %d",
+	mml_msg("[drm]%s task cnt (%u %u %hhu) couple %d",
 		__func__,
 		task->config->await_task_cnt,
 		task->config->run_task_cnt,
 		task->config->done_task_cnt,
-		atomic_read(&ctx->racing_cnt));
+		mml_dev_get_couple_cnt(ctx->mml));
 
 	mutex_unlock(&ctx->config_mutex);
 
 	/* copy per-frame info */
 	task->ctx = ctx;
-	task->end_time.tv_sec = submit->end.sec;
-	task->end_time.tv_nsec = submit->end.nsec;
-	/* give default time if empty */
-	frame_check_end_time(&task->end_time);
-
-	result = frame_buf_to_task_buf(&task->buf.src,
-			      &submit->buffer.src,
-			      "mml_rdma");
-	if (result) {
-		mml_err("[drm]%s get src dma buf fail", __func__);
-		goto err_buf_exit;
+	if (mml_isdc(cfg->info.mode)) {
+		task->end_time.tv_sec = submit->end.sec;
+		task->end_time.tv_nsec = submit->end.nsec;
+		/* give default time if empty */
+		frame_check_end_time(&task->end_time);
+		mml_msg("[drm]mml job %u end %2u.%03llu",
+			task->job.jobid,
+			(u32)task->end_time.tv_sec, div_u64(task->end_time.tv_nsec, 1000000));
 	}
+
+	if (cfg->info.mode == MML_MODE_APUDC) {
+		task->buf.src.apu_handle = mml_get_apu_handle(&submit->buffer.src);
+	} else {
+		result = drm_frame_buf_to_task_buf(ctx, &task->buf.src,
+			&submit->buffer.src, src->format, src->secure,
+			"mml_drm_rdma");
+		if (result) {
+			mml_err("[drm]%s get src dma buf fail", __func__);
+			goto err_buf_exit;
+		}
+	}
+
+	if (submit->info.dest[0].pq_config.en_region_pq) {
+		result = drm_frame_buf_to_task_buf(ctx, &task->buf.seg_map,
+			&submit->buffer.seg_map, submit->info.seg_map.format,
+			submit->info.seg_map.secure,
+			"mml_drm_rdma_seg");
+		if (result) {
+			mml_err("[drm]%s get seg map dma buf fail", __func__);
+			goto err_buf_exit;
+		}
+	}
+
 	task->buf.dest_cnt = submit->buffer.dest_cnt;
 	for (i = 0; i < submit->buffer.dest_cnt; i++) {
-		result = frame_buf_to_task_buf(&task->buf.dest[i],
-				      &submit->buffer.dest[i],
-				      "mml_wrot");
+		result = drm_frame_buf_to_task_buf(ctx, &task->buf.dest[i],
+			&submit->buffer.dest[i], submit->info.dest[i].data.format,
+			submit->info.dest[i].data.secure,
+			"mml_drm_wrot");
 		if (result) {
 			mml_err("[drm]%s get dest %u dma buf fail", __func__, i);
 			goto err_buf_exit;
@@ -873,64 +1309,85 @@ s32 mml_drm_submit(struct mml_drm_ctx *ctx, struct mml_submit *submit,
 
 	/* create fence for this task */
 	fence.value = task->job.jobid;
-	if (submit->job && ctx->timeline && submit->info.mode != MML_MODE_RACING &&
-		mtk_sync_fence_create(ctx->timeline, &fence) >= 0) {
+#ifndef MML_FPGA
+	if (submit->job && dctx->timeline &&
+		submit->info.mode != MML_MODE_RACING &&
+		submit->info.mode != MML_MODE_DIRECT_LINK &&
+		mtk_sync_fence_create(dctx->timeline, &fence) >= 0) {
 		task->job.fence = fence.fence;
 		task->fence = sync_file_get_fence(task->job.fence);
 	} else {
 		task->job.fence = -1;
 	}
-	mml_msg("[drm]mml job %u fence fd %d task %p fence %p config %p mode %hhu%s act_t %u",
+#endif
+	mml_msg("[drm]mml job %u fence fd %d task %p fence %p config %p mode %hhu%s act_t %u fid %u",
 		task->job.jobid, task->job.fence, task, task->fence, cfg,
 		cfg->info.mode,
 		(cfg->info.mode == MML_MODE_RACING && cfg->disp_dual) ? " disp dual" : "",
-		submit->info.act_time);
+		submit->info.act_time,
+		disp_fid);
 
 	/* copy job content back, must do before call submit */
 	if (submit->job)
-		memcpy(submit->job, &task->job, sizeof(*submit->job));
+		*submit->job = task->job;
 
 	/* copy pq parameters */
 	for (i = 0; i < submit->buffer.dest_cnt && submit->pq_param[i]; i++)
-		memcpy(&task->pq_param[i], submit->pq_param[i], sizeof(task->pq_param[i]));
+		task->pq_param[i] = *submit->pq_param[i];
 
 	/* wake lock */
 	mml_lock_wake_lock(task->config->mml, true);
 
+	/* select mode path */
+	if (tp && tp->op->query_cfg_thread)
+		cfg->info.cfg_thread = tp->op->query_cfg_thread(&cfg->info);
+
 	/* submit to core */
 	mml_core_submit_task(cfg, task);
 
+	mml_mmp(submit, MMPROFILE_FLAG_END, pre_jobid, disp_fid);
 	mml_trace_end();
 	return 0;
 
 err_unlock_exit:
 	mutex_unlock(&ctx->config_mutex);
 err_buf_exit:
+	mml_mmp(submit, MMPROFILE_FLAG_END, pre_jobid, disp_fid);
 	mml_trace_end();
-	mml_log("%s fail result %d task %p", __func__, result, task);
+	mml_log("[drm]%s fail result %d task %p", __func__, result, task);
 	if (task) {
+		bool is_init_state = task->state == MML_TASK_INITIAL;
+
 		mutex_lock(&ctx->config_mutex);
+
 		list_del_init(&task->entry);
 		cfg->await_task_cnt--;
-		if (task->state == MML_TASK_INITIAL) {
-			mml_log("dec config %p and del", cfg);
+
+		if (is_init_state) {
+			mml_log("[drm]dec config %p and del", cfg);
+
 			list_del_init(&cfg->entry);
 			ctx->config_cnt--;
+
 			/* revert racing ref count decrease after done */
-			if (cfg->info.mode == MML_MODE_RACING)
-				atomic_dec(&ctx->racing_cnt);
+			mml_dev_couple_dec(ctx->mml, cfg->info.mode);
+			dctx->racing_begin = false;
 		} else
-			mml_log("dec config %p", cfg);
+			mml_log("[drm]dec config %p", cfg);
+
 		mutex_unlock(&ctx->config_mutex);
 		kref_put(&task->ref, task_move_to_destroy);
-		cfg->cfg_ops->put(cfg);
+
+		if (is_init_state)
+			cfg->cfg_ops->put(cfg);
 	}
 	return result;
 }
 EXPORT_SYMBOL_GPL(mml_drm_submit);
 
-s32 mml_drm_stop(struct mml_drm_ctx *ctx, struct mml_submit *submit, bool force)
+s32 mml_drm_stop(struct mml_drm_ctx *dctx, struct mml_submit *submit, bool force)
 {
+	struct mml_ctx *ctx = &dctx->ctx;
 	struct mml_frame_config *cfg;
 
 	mml_trace_begin("%s", __func__);
@@ -952,9 +1409,10 @@ done:
 }
 EXPORT_SYMBOL_GPL(mml_drm_stop);
 
-void mml_drm_config_rdone(struct mml_drm_ctx *ctx, struct mml_submit *submit,
+void mml_drm_config_rdone(struct mml_drm_ctx *dctx, struct mml_submit *submit,
 	struct cmdq_pkt *pkt)
 {
+	struct mml_ctx *ctx = &dctx->ctx;
 	struct mml_frame_config *cfg;
 
 	mml_trace_begin("%s", __func__);
@@ -981,190 +1439,140 @@ void mml_drm_dump(struct mml_drm_ctx *ctx, struct mml_submit *submit)
 {
 	mml_log("[drm]dump threads for mml, submit job %u",
 		submit->job ? submit->job->jobid : 0);
-	mml_dump_thread(ctx->mml);
+	mml_dump_thread(ctx->ctx.mml);
 }
 EXPORT_SYMBOL_GPL(mml_drm_dump);
 
-static s32 dup_task(struct mml_task *task, u32 pipe)
+static void drm_task_ddren(struct mml_task *task, struct cmdq_pkt *pkt, bool enable)
 {
-	struct mml_frame_config *cfg = task->config;
-	struct mml_drm_ctx *ctx = (struct mml_drm_ctx *)task->ctx;
-	struct mml_task *src;
+	struct mml_drm_ctx *ctx = task_ctx_to_drm(task);
+	enum mml_mode mode = task->config->info.mode;
 
-	if (task->pkts[pipe]) {
-		mml_err("[drm]%s task %p pipe %hhu already has pkt before dup",
-			__func__, task, pipe);
-		return -EINVAL;
-	}
-
-	mutex_lock(&ctx->config_mutex);
-
-	mml_msg("[drm]%s task cnt (%u %u %hhu) task %p pipe %u config %p",
-		__func__,
-		task->config->await_task_cnt,
-		task->config->run_task_cnt,
-		task->config->done_task_cnt,
-		task, pipe, task->config);
-
-	/* check if available done task first */
-	src = list_first_entry_or_null(&cfg->done_tasks, struct mml_task,
-				       entry);
-	if (src && src->pkts[pipe])
-		goto dup_command;
-
-	/* check running tasks, have to check it is valid task */
-	list_for_each_entry(src, &cfg->tasks, entry) {
-		if (!src->pkts[0] || (src->config->dual && !src->pkts[1])) {
-			mml_err("[drm]%s error running task %p not able to copy",
-				__func__, src);
-			continue;
-		}
-		goto dup_command;
-	}
-
-	list_for_each_entry_reverse(src, &cfg->await_tasks, entry) {
-		/* the first one should be current task, skip it */
-		if (src == task) {
-			mml_msg("[drm]%s await task %p pkt %p",
-				__func__, src, src->pkts[pipe]);
-			continue;
-		}
-		if (!src->pkts[0] || (src->config->dual && !src->pkts[1])) {
-			mml_err("[drm]%s error await task %p not able to copy",
-				__func__, src);
-			continue;
-		}
-		goto dup_command;
-	}
-
-	mutex_unlock(&ctx->config_mutex);
-	return -EBUSY;
-
-dup_command:
-	task->pkts[pipe] = cmdq_pkt_create(cfg->path[pipe]->clt);
-	cmdq_pkt_copy(task->pkts[pipe], src->pkts[pipe]);
-	task->pkts[pipe]->user_data = (void *)task;
-
-	task->reuse[pipe].labels = kcalloc(cfg->cache[pipe].label_cnt,
-		sizeof(*task->reuse[pipe].labels), GFP_KERNEL);
-	if (task->reuse[pipe].labels) {
-		memcpy(task->reuse[pipe].labels, src->reuse[pipe].labels,
-			sizeof(*task->reuse[pipe].labels) * cfg->cache[pipe].label_cnt);
-		task->reuse[pipe].label_idx = src->reuse[pipe].label_idx;
-		cmdq_reuse_refresh(task->pkts[pipe], task->reuse[pipe].labels,
-			task->reuse[pipe].label_idx);
-	} else {
-		mml_err("[drm]copy reuse labels fail");
-	}
-
-	mutex_unlock(&ctx->config_mutex);
-	return 0;
-}
-
-static void task_queue(struct mml_task *task, u32 pipe)
-{
-	struct mml_drm_ctx *ctx = (struct mml_drm_ctx *)task->ctx;
-
-	queue_work(ctx->wq_config[pipe], &task->work_config[pipe]);
-}
-
-static struct mml_tile_cache *task_get_tile_cache(struct mml_task *task, u32 pipe)
-{
-	return &((struct mml_drm_ctx *)task->ctx)->tile_cache[pipe];
-}
-
-static void kt_setsched(void *adaptor_ctx)
-{
-	struct mml_drm_ctx *ctx = adaptor_ctx;
-	struct sched_param kt_param = { .sched_priority = MAX_RT_PRIO - 1 };
-	int ret;
-
-	if (ctx->kt_priority)
+	if (!ctx->ddren_cb)
 		return;
 
-	ret = sched_setscheduler(ctx->kt_done_task, SCHED_FIFO, &kt_param);
-	mml_log("[drm]%s set kt done priority %d ret %d",
-		__func__, kt_param.sched_priority, ret);
-	ctx->kt_priority = true;
+	/* no need ddren for srt case */
+	if (mml_isdc(mode))
+		return;
+
+	ctx->ddren_cb(pkt, enable, ctx->disp_crtc);
 }
 
-const static struct mml_task_ops drm_task_ops = {
+static void drm_task_dispen(struct mml_task *task, bool enable)
+{
+	struct mml_drm_ctx *ctx = task_ctx_to_drm(task);
+	enum mml_mode mode = task->config->info.mode;
+
+	if (!ctx->dispen_cb)
+		return;
+
+	/* no need ddren so no dispen */
+	if (mml_isdc(mode))
+		return;
+
+	ctx->dispen_cb(enable, ctx->dispen_param);
+}
+
+
+static void drm_task_disp_dump(struct mml_task *task)
+{
+	struct mml_drm_ctx *ctx = task_ctx_to_drm(task);
+
+	if (!ctx->disp_dump_dl_cb)
+		return;
+
+	ctx->disp_dump_dl_cb(ctx->disp_crtc);
+}
+
+static const struct mml_task_ops drm_task_ops = {
 	.queue = task_queue,
 	.submit_done = task_submit_done,
-	.frame_done = task_frame_done,
-	.dup_task = dup_task,
+	.frame_done = drm_task_frame_done,
+	.dup_task = task_dup,
 	.get_tile_cache = task_get_tile_cache,
-	.kt_setsched = kt_setsched,
+	.kt_setsched = ctx_kt_setsched,
+	.ddren = drm_task_ddren,
+	.dispen = drm_task_dispen,
+
+	.disp_dump = drm_task_disp_dump,
 };
 
-static void config_get(struct mml_frame_config *cfg)
-{
-	kref_get(&cfg->ref);
-}
-
-static void config_put(struct mml_frame_config *cfg)
-{
-	kref_put(&cfg->ref, frame_config_queue_destroy);
-}
-
 static const struct mml_config_ops drm_config_ops = {
-	.get = config_get,
-	.put = config_put,
+	.get = frame_config_get,
+	.put = frame_config_put,
+	.free = frame_config_free,
 };
 
 static struct mml_drm_ctx *drm_ctx_create(struct mml_dev *mml,
 					  struct mml_drm_param *disp)
 {
-	struct mml_drm_ctx *ctx;
-	struct task_struct *taskdone_task;
+	static const char * const threads[] = {
+		NULL, NULL, "mml_destroy", NULL, NULL, NULL, NULL,
+	};
+	struct mml_drm_ctx *dctx;
+	int ret;
 
 	mml_msg("[drm]%s on dev %p", __func__, mml);
 
-	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
-	if (!ctx)
+	dctx = kzalloc(sizeof(*dctx), GFP_KERNEL);
+	if (!dctx)
 		return ERR_PTR(-ENOMEM);
 
-	/* create taskdone kthread first cause it is more easy for fail case */
-	kthread_init_worker(&ctx->kt_done);
-	taskdone_task = kthread_run(kthread_worker_fn, &ctx->kt_done, "mml_drm_done");
-	if (IS_ERR(taskdone_task)) {
-		mml_err("[drm]fail to create kt taskdone %d", (s32)PTR_ERR(taskdone_task));
-		kfree(ctx);
-		return ERR_PTR(-EIO);
+	dctx->ctx.kt_hwdone = mml_dev_get_kt_worker(mml, mml_kt_hwdone);
+	dctx->ctx.kt_taskdone = mml_dev_get_kt_worker(mml, mml_kt_taskdone);
+	dctx->ctx.kt_config[0][0] = mml_dev_get_kt_worker(mml,
+		mml_kt_cfg_thread0_pipe0);
+	dctx->ctx.kt_config[0][1] = mml_dev_get_kt_worker(mml,
+		mml_kt_cfg_thread0_pipe1);
+	dctx->ctx.kt_config[1][0] = mml_dev_get_kt_worker(mml,
+		mml_kt_cfg_thread1_pipe0);
+	dctx->ctx.kt_config[1][1] = mml_dev_get_kt_worker(mml,
+		mml_kt_cfg_thread1_pipe1);
+
+	ret = mml_ctx_init(&dctx->ctx, mml, threads);
+	if (ret) {
+		kfree(dctx);
+		return ERR_PTR(ret);
 	}
-	ctx->kt_done_task = taskdone_task;
 
-	INIT_LIST_HEAD(&ctx->configs);
-	mutex_init(&ctx->config_mutex);
-	ctx->mml = mml;
-	ctx->task_ops = &drm_task_ops;
-	ctx->cfg_ops = &drm_config_ops;
-	ctx->wq_destroy = alloc_ordered_workqueue("mml_destroy", 0, 0);
-	ctx->disp_dual = disp->dual;
-	ctx->disp_vdo = disp->vdo_mode;
-	ctx->submit_cb = disp->submit_cb;
-	ctx->panel_pixel = MML_DEFAULT_PANEL_PX;
-	ctx->wq_config[0] = alloc_ordered_workqueue("mml_work0", WORK_CPU_UNBOUND | WQ_HIGHPRI, 0);
-	ctx->wq_config[1] = alloc_ordered_workqueue("mml_work1", WORK_CPU_UNBOUND | WQ_HIGHPRI, 0);
+	dctx->ctx.task_ops = &drm_task_ops;
+	dctx->ctx.cfg_ops = &drm_config_ops;
+	dctx->ctx.disp_dual = disp->dual;
+	dctx->ctx.disp_vdo = disp->vdo_mode;
+	dctx->ctx.submit_cb = disp->submit_cb;
+	dctx->ddren_cb = disp->ddren_cb;
+	dctx->disp_crtc = disp->disp_crtc;
+	dctx->dispen_cb = disp->dispen_cb;
+	dctx->dispen_param = disp->dispen_param;
+	dctx->disp_dump_dl_cb = disp->disp_dump_dl_cb;
+	dctx->panel_width = MML_DEFAULT_PANEL_W;
+	dctx->panel_height = MML_DEFAULT_PANEL_H;
 
-	ctx->timeline = mtk_sync_timeline_create("mml_timeline");
-	if (!ctx->timeline)
+#ifndef MML_FPGA
+	dctx->timeline = mtk_sync_timeline_create("mml_timeline");
+#endif
+	if (!dctx->timeline)
 		mml_err("[drm]fail to create timeline");
 	else
-		mml_msg("[drm]timeline for mml %p", ctx->timeline);
+		mml_msg("[drm]timeline for mml %p", dctx->timeline);
 
 	/* return info to display */
 	disp->racing_height = mml_sram_get_racing_height(mml);
 
-	return ctx;
+	/* install kick idle callback to mml driver */
+	mml_pw_set_kick_cb(mml, disp->kick_idle_cb, disp->disp_crtc);
+
+	/* idle complete event to prevent display ignore put context */
+	init_completion(&dctx->idle);
+
+	return dctx;
 }
 
 struct mml_drm_ctx *mml_drm_get_context(struct platform_device *pdev,
-					struct mml_drm_param *disp)
+	struct mml_drm_param *disp, struct mml_drm_ctx *dctx)
 {
-	struct mml_dev *mml = platform_get_drvdata(pdev);
+	struct mml_dev *mml = dctx ? dctx->ctx.mml : platform_get_drvdata(pdev);
 
-	mml_msg("[drm]%s", __func__);
 	if (!mml) {
 		mml_err("[drm]%s not init mml", __func__);
 		return ERR_PTR(-EPERM);
@@ -1173,91 +1581,131 @@ struct mml_drm_ctx *mml_drm_get_context(struct platform_device *pdev,
 }
 EXPORT_SYMBOL_GPL(mml_drm_get_context);
 
-bool mml_drm_ctx_idle(struct mml_drm_ctx *ctx)
+bool mml_drm_ctx_idle(struct mml_drm_ctx *dctx)
 {
-	bool idle = false;
+	struct mml_ctx *ctx = &dctx->ctx;
+	bool idle = true;
 
-	struct mml_frame_config *cfg;
+	mml_drm_kick_done(dctx);
 
 	mutex_lock(&ctx->config_mutex);
-	list_for_each_entry(cfg, &ctx->configs, entry) {
-		if (!list_empty(&cfg->await_tasks))
-			goto done;
+	if (!mml_drm_check_configs_idle_locked(dctx, true)) {
+		idle = false;
+		init_completion(&dctx->idle);
+	}
+	mutex_unlock(&ctx->config_mutex);
 
-		if (!list_empty(&cfg->tasks))
-			goto done;
+	if (!idle) {
+		if (!wait_for_completion_timeout(&dctx->idle, nsecs_to_jiffies(1000000000))) {
+			mml_err("[drm]wait idle timed out");
+			return false;
+		}
 	}
 
-	idle = true;
-done:
-	mutex_unlock(&ctx->config_mutex);
-	return idle;
+	return true;
 }
+EXPORT_SYMBOL_GPL(mml_drm_ctx_idle);
 
-static void drm_ctx_release(struct mml_drm_ctx *ctx)
+static void drm_ctx_release(struct mml_drm_ctx *dctx)
 {
-	struct mml_frame_config *cfg, *tmp;
+	struct mml_ctx *ctx = &dctx->ctx;
 	u32 i, j;
 
 	mml_msg("[drm]%s on ctx %p", __func__, ctx);
 
-	mutex_lock(&ctx->config_mutex);
-	list_for_each_entry_safe_reverse(cfg, tmp, &ctx->configs, entry) {
-		/* check and remove configs/tasks in this context */
-		list_del_init(&cfg->entry);
-		frame_config_destroy(cfg);
-	}
+	/* clear kthread from mml driver to avoid deinit */
+	ctx->kt_hwdone = NULL;
+	ctx->kt_taskdone = NULL;
+	ctx->kt_config[0][0] = NULL;
+	ctx->kt_config[0][1] = NULL;
+	ctx->kt_config[1][0] = NULL;
+	ctx->kt_config[1][1] = NULL;
 
-	mutex_unlock(&ctx->config_mutex);
-	destroy_workqueue(ctx->wq_destroy);
-	destroy_workqueue(ctx->wq_config[0]);
-	destroy_workqueue(ctx->wq_config[1]);
-	kthread_flush_worker(&ctx->kt_done);
-	kthread_stop(ctx->kt_done_task);
-	kthread_destroy_worker(&ctx->kt_done);
-	mtk_sync_timeline_destroy(ctx->timeline);
-	for (i = 0; i < ARRAY_SIZE(ctx->tile_cache); i++) {
-		for (j = 0; j < ARRAY_SIZE(ctx->tile_cache[i].func_list); j++)
-			kfree(ctx->tile_cache[i].func_list[j]);
-		if (ctx->tile_cache[i].tiles)
-			vfree(ctx->tile_cache[i].tiles);
-	}
-	kfree(ctx);
+	mml_ctx_deinit(ctx);
+	for (i = 0; i < MML_CFG_THREAD_MAX; i++)
+		for (j = 0; j < MML_PIPE_CNT; j++)
+			if (ctx->tile_cache[i][j].tiles)
+				vfree(ctx->tile_cache[i][j].tiles);
+
+#ifndef MML_FPGA
+	mtk_sync_timeline_destroy(dctx->timeline);
+#endif
+	kfree(dctx);
 }
 
 void mml_drm_put_context(struct mml_drm_ctx *ctx)
 {
-	if (IS_ERR_OR_NULL(ctx))
-		return;
-	mml_log("[drm]%s", __func__);
-	mml_dev_put_drm_ctx(ctx->mml, drm_ctx_release);
+	WARN_ON(IS_ERR_OR_NULL(ctx));
+	mml_dev_put_drm_ctx(ctx->ctx.mml, drm_ctx_release);
 }
 EXPORT_SYMBOL_GPL(mml_drm_put_context);
 
-void mml_drm_set_panel_pixel(struct mml_drm_ctx *ctx, u32 pixel)
+void mml_drm_kick_done(struct mml_drm_ctx *dctx)
 {
+	struct mml_ctx *ctx = &dctx->ctx;
+	u32 jobid = atomic_read(&ctx->job_serial);
+	u32 i;
+
+	mml_mmp(kick, MMPROFILE_FLAG_START, jobid, 0);
+
+	for (i = 0; i < MML_MAX_CMDQ_CLTS; i++) {
+		struct cmdq_client *clt = mml_get_cmdq_clt(ctx->mml, i);
+
+		if (!clt)
+			continue;
+
+		mml_mmp(kick, MMPROFILE_FLAG_PULSE, i, 0);
+		cmdq_check_thread_complete(clt->chan);
+	}
+
+	mml_mmp(kick, MMPROFILE_FLAG_PULSE, U32_MAX, 0);
+	kthread_flush_worker(ctx->kt_hwdone);
+
+	mml_mmp(kick, MMPROFILE_FLAG_END, jobid, 0);
+	mml_msg("[drm]%s kick done job id %u", __func__, jobid);
+}
+EXPORT_SYMBOL_GPL(mml_drm_kick_done);
+
+void mml_drm_set_panel_pixel(struct mml_drm_ctx *dctx, u32 panel_width, u32 panel_height)
+{
+	struct mml_ctx *ctx = &dctx->ctx;
 	struct mml_frame_config *cfg;
 
-	ctx->panel_pixel = pixel;
+	dctx->panel_width = panel_width;
+	dctx->panel_height = panel_height;
 	mutex_lock(&ctx->config_mutex);
 	list_for_each_entry(cfg, &ctx->configs, entry) {
 		/* calculate hrt base on new pixel count */
-		cfg->disp_hrt = frame_calc_layer_hrt(ctx, &cfg->info,
-			cfg->layer_w, cfg->layer_h);
+		cfg->panel_w = panel_width;
+		cfg->panel_h = panel_height;
 	}
 	mutex_unlock(&ctx->config_mutex);
 }
 EXPORT_SYMBOL_GPL(mml_drm_set_panel_pixel);
 
-s32 mml_drm_racing_config_sync(struct mml_drm_ctx *ctx, struct cmdq_pkt *pkt)
+s32 mml_drm_racing_config_sync(struct mml_drm_ctx *dctx, struct cmdq_pkt *pkt, u32 disp_fid)
 {
+	struct mml_ctx *ctx = &dctx->ctx;
 	struct cmdq_operand lhs, rhs;
+	u16 event_target = mml_ir_get_target_event(ctx->mml);
+	u32 job = atomic_read(&ctx->job_serial);
 
-	mml_msg("[drm]%s for disp", __func__);
+	mml_msg("[drm]%s for disp %#x", __func__, disp_fid);
 
 	/* debug current task idx */
-	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX3,
-		atomic_read(&ctx->job_serial));
+	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX3, job << 16);
+
+	if (ctx->disp_vdo && event_target) {
+		/* non-racing to racing case, force clear target line
+		 * to make sure next racing begin from target line to sof
+		 */
+		if (dctx->racing_begin) {
+			cmdq_pkt_clear_event(pkt, event_target);
+			dctx->racing_begin = false;
+			job = job | BIT(31);	/* mark bit31 for debug */
+		}
+		cmdq_pkt_wait_no_clear(pkt, event_target);
+	}
 
 	/* set NEXT bit on, to let mml know should jump next */
 	lhs.reg = true;
@@ -1268,22 +1716,32 @@ s32 mml_drm_racing_config_sync(struct mml_drm_ctx *ctx, struct cmdq_pkt *pkt)
 
 	cmdq_pkt_set_event(pkt, mml_ir_get_disp_ready_event(ctx->mml));
 	cmdq_pkt_wfe(pkt, mml_ir_get_mml_ready_event(ctx->mml));
+	/* assign fence id should execute before mml readback,
+	 * since disp pkt has higher priority.
+	 */
+	cmdq_pkt_assign_command(pkt, CMDQ_CPR_MML_DISP_FENCE, disp_fid);
 
 	/* clear next bit since disp with new mml now */
 	rhs.value = ~(u16)MML_NEXTSPR_NEXT;
 	cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_AND, MML_CMDQ_NEXT_SPR, &lhs, &rhs);
 
+	mml_mmp(racing_enter, MMPROFILE_FLAG_PULSE, job, disp_fid);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mml_drm_racing_config_sync);
 
-s32 mml_drm_racing_stop_sync(struct mml_drm_ctx *ctx, struct cmdq_pkt *pkt)
+s32 mml_drm_racing_stop_sync(struct mml_drm_ctx *dctx, struct cmdq_pkt *pkt)
 {
+	struct mml_ctx *ctx = &dctx->ctx;
 	struct cmdq_operand lhs, rhs;
+	const struct mml_topology_path *tp_path;
+	u32 jobid = atomic_read(&ctx->job_serial);
 
 	/* debug current task idx */
-	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX3,
-		atomic_read(&ctx->job_serial));
+	cmdq_pkt_assign_command(pkt, CMDQ_THR_SPR_IDX3, jobid << 16);
+
+	mml_mmp(racing_stop_sync, MMPROFILE_FLAG_PULSE, jobid, (unsigned long)pkt);
 
 	/* set NEXT bit on, to let mml know should jump next */
 	lhs.reg = true;
@@ -1298,20 +1756,70 @@ s32 mml_drm_racing_stop_sync(struct mml_drm_ctx *ctx, struct cmdq_pkt *pkt)
 	rhs.value = ~(u16)MML_NEXTSPR_NEXT;
 	cmdq_pkt_logic_command(pkt, CMDQ_LOGIC_AND, MML_CMDQ_NEXT_SPR, &lhs, &rhs);
 
+	mml_mmp(racing_stop_sync, MMPROFILE_FLAG_START, jobid, 0);
+	tp_path = mml_drm_query_dl_path(dctx, NULL, 0);
+	if (tp_path)
+		cmdq_check_thread_complete(tp_path->clt->chan);
+	tp_path = mml_drm_query_dl_path(dctx, NULL, 1);
+	if (tp_path)
+		cmdq_check_thread_complete(tp_path->clt->chan);
+
+	mml_mmp(racing_stop_sync, MMPROFILE_FLAG_END, 0, 0);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mml_drm_racing_stop_sync);
 
-void mml_drm_split_info(struct mml_submit *submit, struct mml_submit *submit_pq)
+enum split_side {
+	rect_left,
+	rect_top,
+	rect_right,
+	rect_bottom
+};
+
+static void mml_check_boundary_w(struct mml_frame_data *src,
+	struct mml_frame_dest *dest, u8 *lrtb)
+{
+	if (!(dest->crop.r.width & 1))
+		return;
+
+	dest->crop.r.width += 1;
+	if (dest->crop.r.left + dest->crop.r.width > src->width) {
+		dest->crop.r.left -= 1;
+		lrtb[rect_left] = 1;
+	} else {
+		lrtb[rect_right] = 1;
+	}
+}
+
+static void mml_check_boundary_h(struct mml_frame_data *src,
+	struct mml_frame_dest *dest, u8 *lrtb)
+{
+	if (!(dest->crop.r.height & 1))
+		return;
+
+	dest->crop.r.height += 1;
+	if (dest->crop.r.top + dest->crop.r.height > src->height) {
+		dest->crop.r.top -= 1;
+		lrtb[rect_top] = 1;
+	} else {
+		lrtb[rect_bottom] = 1;
+	}
+}
+
+static void mml_drm_split_info_racing(struct mml_submit *submit, struct mml_submit *submit_pq)
 {
 	struct mml_frame_info *info = &submit->info;
 	struct mml_frame_info *info_pq = &submit_pq->info;
 	struct mml_frame_dest *dest = &info->dest[0];
+	u8 lrtb[4] = {0};
 	u32 i;
 
 	/* display layer pixel */
-	submit->layer_width = dest->compose.width;
-	submit->layer_height = dest->compose.height;
+	if (!submit->layer.width || !submit->layer.height) {
+		submit->layer.width = dest->compose.width;
+		submit->layer.height = dest->compose.height;
+	}
 
 	submit_pq->info = submit->info;
 	submit_pq->buffer = submit->buffer;
@@ -1320,6 +1828,7 @@ void mml_drm_split_info(struct mml_submit *submit, struct mml_submit *submit_pq)
 	for (i = 0; i < MML_MAX_OUTPUTS; i++)
 		if (submit_pq->pq_param[i] && submit->pq_param[i])
 			*submit_pq->pq_param[i] = *submit->pq_param[i];
+	submit_pq->disp_vdo = submit->disp_vdo;
 
 	if (dest->rotate == MML_ROT_0 ||
 	    dest->rotate == MML_ROT_180) {
@@ -1329,47 +1838,205 @@ void mml_drm_split_info(struct mml_submit *submit, struct mml_submit *submit_pq)
 		dest->compose.height = dest->crop.r.height;
 
 		if (MML_FMT_H_SUBSAMPLE(dest->data.format))
-			dest->crop.r.width = (dest->crop.r.width + 1) & ~1;
+			mml_check_boundary_w(&info->src, dest, lrtb);
 		if (MML_FMT_V_SUBSAMPLE(dest->data.format))
-			dest->crop.r.height = (dest->crop.r.height + 1) & ~1;
+			mml_check_boundary_h(&info->src, dest, lrtb);
 
 		dest->data.width = dest->crop.r.width;
 		dest->data.height = dest->crop.r.height;
 	} else {
 		dest->compose.left = 0;
 		dest->compose.top = 0;
-		dest->compose.width = dest->crop.r.height;
+		dest->compose.width = dest->crop.r.height; /* even or odd */
 		dest->compose.height = dest->crop.r.width;
 
 		if (MML_FMT_H_SUBSAMPLE(dest->data.format)) {
-			dest->crop.r.width = (dest->crop.r.width + 1) & ~1;
-			dest->crop.r.height = (dest->crop.r.height + 1) & ~1;
+			mml_check_boundary_w(&info->src, dest, lrtb); /* (wrot) align to even */
+			mml_check_boundary_h(&info->src, dest, lrtb);
 		} else if (MML_FMT_V_SUBSAMPLE(dest->data.format)) {
-			dest->crop.r.width = (dest->crop.r.width + 1) & ~1;
+			mml_check_boundary_w(&info->src, dest, lrtb);
 		}
 
-		dest->data.width = dest->crop.r.height;
+		dest->data.width = dest->crop.r.height; /* even */
 		dest->data.height = dest->crop.r.width;
+	}
+
+	/* translate padding side to pq crop left/top */
+	if (dest->flip) {
+		switch (dest->rotate) {
+		case MML_ROT_0:
+			info_pq->dest[0].crop.r.left = lrtb[rect_right];
+			info_pq->dest[0].crop.r.top = lrtb[rect_top];
+			break;
+		case MML_ROT_90:
+			info_pq->dest[0].crop.r.left = lrtb[rect_top];
+			info_pq->dest[0].crop.r.top = lrtb[rect_left];
+			break;
+		case MML_ROT_180:
+			info_pq->dest[0].crop.r.left = lrtb[rect_left];
+			info_pq->dest[0].crop.r.top = lrtb[rect_bottom];
+			break;
+		case MML_ROT_270:
+			info_pq->dest[0].crop.r.left = lrtb[rect_bottom];
+			info_pq->dest[0].crop.r.top = lrtb[rect_right];
+			break;
+		default:
+			info_pq->dest[0].crop.r.left = 0;
+			info_pq->dest[0].crop.r.top = 0;
+			break;
+		}
+	} else {
+		switch (dest->rotate) {
+		case MML_ROT_0:
+			info_pq->dest[0].crop.r.left = lrtb[rect_left];
+			info_pq->dest[0].crop.r.top = lrtb[rect_top];
+			break;
+		case MML_ROT_90:
+			info_pq->dest[0].crop.r.left = lrtb[rect_bottom];
+			info_pq->dest[0].crop.r.top = lrtb[rect_left];
+			break;
+		case MML_ROT_180:
+			info_pq->dest[0].crop.r.left = lrtb[rect_right];
+			info_pq->dest[0].crop.r.top = lrtb[rect_bottom];
+			break;
+		case MML_ROT_270:
+			info_pq->dest[0].crop.r.left = lrtb[rect_top];
+			info_pq->dest[0].crop.r.top = lrtb[rect_right];
+			break;
+		default:
+			info_pq->dest[0].crop.r.left = 0;
+			info_pq->dest[0].crop.r.top = 0;
+			break;
+		}
 	}
 
 	dest->data.y_stride = mml_color_get_min_y_stride(
 		dest->data.format, dest->data.width);
 	dest->data.uv_stride = mml_color_get_min_uv_stride(
 		dest->data.format, dest->data.width);
-	memset(&dest->pq_config, 0, sizeof(dest->pq_config));
 
 	info_pq->src = dest->data;
-	info_pq->dest[0].crop.r.left = 0;
-	info_pq->dest[0].crop.r.top = 0;
+	/* for better wrot burst 16 bytes performance,
+	 * always align output width to 16 pixel
+	 */
+	if (dest->data.y_stride & 0xf &&
+		(dest->rotate == MML_ROT_90 || dest->rotate == MML_ROT_270)) {
+		u32 align_w = round_up(dest->data.width, 16);
+
+		dest->data.y_stride = mml_color_get_min_y_stride(
+			dest->data.format, align_w);
+		dest->compose.left = align_w - dest->data.width;
+		/* same as
+		 * dest->compose.left + dest->compose.width + info_pq->dest[0].crop.r.left
+		 */
+		info_pq->src.width = align_w;
+		info_pq->src.y_stride = dest->data.y_stride;
+	}
+
+	memset(&dest->pq_config, 0, sizeof(dest->pq_config));
+
+	info_pq->dest[0].crop.r.left += dest->compose.left;
 	info_pq->dest[0].crop.r.width = dest->compose.width;
 	info_pq->dest[0].crop.r.height = dest->compose.height;
 	info_pq->dest[0].rotate = 0;
 	info_pq->dest[0].flip = 0;
 	info_pq->mode = MML_MODE_DDP_ADDON;
 	submit_pq->buffer.src = submit->buffer.dest[0];
+	submit_pq->buffer.src.cnt = 0;
+	submit_pq->buffer.dest[0].cnt = 0;
+
+	/* cache max size for throughput calc */
+	submit->max_size.width = max_t(u32, info_pq->dest[0].data.width, info_pq->src.width);
+	submit->max_size.height = max_t(u32, info_pq->dest[0].data.height, info_pq->src.height);
+
+	submit->buffer.seg_map.cnt = 0;
+	submit->buffer.dest_cnt = 1;
+	submit->buffer.dest[1].cnt = 0;
+	info->dest_cnt = 1;
+	info_pq->dest[1].crop = info_pq->dest[0].crop;
 
 	if (MML_FMT_PLANE(dest->data.format) > 1)
-		mml_err("%s dest plane should be 1 but format %#010x",
+		mml_err("[drm]%s dest plane should be 1 but format %#010x",
 			__func__, dest->data.format);
 }
+
+static void mml_drm_split_info_dl(struct mml_submit *submit, struct mml_submit *submit_pq)
+{
+	u32 i;
+
+	submit_pq->info = submit->info;
+	submit_pq->layer = submit->layer;
+	for (i = 0; i < MML_MAX_OUTPUTS; i++)
+		if (submit_pq->pq_param[i] && submit->pq_param[i])
+			*submit_pq->pq_param[i] = *submit->pq_param[i];
+	submit_pq->info.mode = MML_MODE_DIRECT_LINK;
+	submit_pq->disp_vdo = submit->disp_vdo;
+
+	/* display layer pixel */
+	if (!submit->layer.width || !submit->layer.height) {
+		const struct mml_frame_dest *dest = &submit->info.dest[0];
+
+		if (dest->compose.width && dest->compose.height) {
+			submit->layer.width = dest->compose.width;
+			submit->layer.height = dest->compose.height;
+		} else {
+			submit->layer.width = dest->data.width;
+			submit->layer.height = dest->data.height;
+		}
+	}
+}
+
+void mml_drm_split_info(struct mml_submit *submit, struct mml_submit *submit_pq)
+{
+	if (submit->info.mode == MML_MODE_RACING)
+		mml_drm_split_info_racing(submit, submit_pq);
+	else if (submit->info.mode == MML_MODE_DIRECT_LINK)
+		mml_drm_split_info_dl(submit, submit_pq);
+}
 EXPORT_SYMBOL_GPL(mml_drm_split_info);
+
+const struct mml_topology_path *mml_drm_query_dl_path(struct mml_drm_ctx *dctx,
+	struct mml_submit *submit, u32 pipe)
+{
+	struct mml_ctx *ctx = &dctx->ctx;
+	struct mml_frame_config *cfg;
+	const struct mml_topology_path *path = NULL;
+	struct mml_topology_cache *tp = mml_topology_get_cache(ctx->mml);
+	struct mml_frame_size panel = {.width = dctx->panel_width, .height = dctx->panel_height};
+
+	if (submit) {
+		/* from mml_mutex ddp addon, construct sof, assume use last dl config */
+		mutex_lock(&ctx->config_mutex);
+		list_for_each_entry(cfg, &ctx->configs, entry) {
+			if (cfg->info.mode != MML_MODE_DIRECT_LINK)
+				continue;
+
+			path = cfg->path[pipe];
+
+			/* The tp path not select, yet, in first task.
+			 * Hence use same info do query.
+			 */
+			if (!path && tp)
+				path = tp->op->get_dl_path(tp, &cfg->info, pipe, &panel);
+
+			break;
+		}
+		mutex_unlock(&ctx->config_mutex);
+
+		if (path)
+			return path;
+	}
+
+	if (!tp || !tp->op->get_dl_path)
+		return NULL;
+
+	return tp->op->get_dl_path(tp, submit ? &submit->info : NULL, pipe, &panel);
+}
+
+void mml_drm_submit_timeout(void)
+{
+	//mml_aee("mml", "mml_drm_submit timeout");
+	mml_err("mml_drm_submit timeout");
+}
+EXPORT_SYMBOL_GPL(mml_drm_submit_timeout);
+

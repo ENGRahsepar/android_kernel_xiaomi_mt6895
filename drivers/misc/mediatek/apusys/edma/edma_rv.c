@@ -1,189 +1,365 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2019 MediaTek Inc.
+ * Copyright (c) 2022 MediaTek Inc.
  */
 
-
-#include <linux/platform_device.h>
-
-#include <linux/module.h>
-#include <linux/kernel.h>
-#include <linux/init.h>
-#include <linux/of_irq.h>
-#include <linux/of_platform.h>
-#include <linux/interrupt.h>
-#include <linux/syscalls.h>
-#include <linux/cdev.h>
-#include <linux/kthread.h>
-#include <linux/timer.h>
+#include <linux/types.h>
+#include <linux/completion.h>
+#include <linux/mutex.h>
 #include <linux/rpmsg.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
+#include <linux/printk.h>
+#include <linux/dev_printk.h>
+#include <linux/delay.h>
 
-#include "edma_dbgfs.h"
-#include "edma_driver.h"
-#include "edma_cmd_hnd.h"
-#include "apusys_power.h"
-#include "apusys_core.h"
-#include "edma_plat_internal.h"
+#define inf_printf(fmt, args...)	pr_info("[edma][inf] " fmt, ##args)
+#define dbg_printf(fmt, args...)	pr_info("[edma][dbg][%s] " fmt, __func__, ##args)
+#define err_printf(fmt, args...)	pr_info("[edma][err][%s] " fmt, __func__, ##args)
 
-u8 g_edmaRV_log_lv = EDMA_LOG_DEBUG;
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
+#include <mt-plat/aee.h>
+#define edma_exception(key, format, args...)			\
+do {								\
+	pr_info(format, ##args);				\
+	aee_kernel_exception("EDMA",				\
+		"\nCRDISPATCH_KEY:" key "\n" format, ##args);	\
+} while (0)
+#else
+#define edma_exception(key, format, args...)			\
+	pr_info(format, ##args)
+#endif
 
-#define LOG_RV_DBG(x, args...) \
-	{ \
-		if (g_edmaRV_log_lv >= EDMA_LOG_DEBUG) \
-			pr_info(EDMA_TAG "[debug] %s/%d "\
-			x, __func__, __LINE__, ##args); \
-	}
-
-#define LOG_INF(format, args...)    pr_info(EDMA_TAG " " format, ##args)
-#define LOG_WRN(format, args...)    pr_info(EDMA_TAG "[warn] " format, ##args)
-#define LOG_ERR(format, args...)    pr_info(EDMA_TAG "[error] " format, ##args)
-
-/* ipi type */
-enum EDMA_IPI_TYPE {
-	EDMA_IPI_NONE,
-	EDMA_IPI_SET_LOG_LV,
+enum {
+	/* tx */
+	EDMA_TX_IPI_NONE = 0,
+	EDMA_TX_IPI_LOGLV,
+	/* rx */
+	EDMA_RX_IPI_NONE = 0,
+	EDMA_RX_IPI_UP_MSG,
 };
 
-/*
+struct apusys_core_info;
+
+/**
  * type: command type
- * data : command data
+ * data: command data
  */
 struct edma_ipi_data {
-	uint32_t type;
-	uint32_t data;
+	u32 type;
+	u32 data;
 };
 
-struct edma_rv_dev {
-	struct rpmsg_device *rpdev;
+struct edma_rpmsg_device {
 	struct rpmsg_endpoint *ept;
-	struct kobject *edmaRV_root;
-
+	struct rpmsg_device *rpdev;
+	struct completion ack;
 };
 
-static struct edma_rv_dev eRdev;
+static struct mutex edma_ipi_mtx;
+static struct edma_rpmsg_device edma_tx_rpm_dev;
+static struct edma_rpmsg_device edma_rx_rpm_dev;
+
+static struct kobject *edma_kobj;
+static u32 loglv;
 
 
-static int edma_rpmsg_cb(struct rpmsg_device *rpdev, void *data,
-				 int len, void *priv, u32 src)
+static void val_update(int type, u32 val)
 {
-	int ret = 0;
+	switch (type) {
+	case EDMA_TX_IPI_LOGLV:
+		loglv = val;
+		break;
+	default:
+		/* do nothing */
+		break;
+	}
+}
 
-	LOG_INF("%s len=%d, priv=%p, src=%d\n", __func__, len, priv, src);
-	//ret = reviser_remote_rx_cb(data, len);
+static int edma_ipi_send(int type, u32 val)
+{
+	static struct edma_ipi_data ipi_data;
+	int i;
+	int ret;
+	int retry_cnt = 10;
+
+	if (!edma_tx_rpm_dev.ept)
+		return 0;
+
+	mutex_lock(&edma_ipi_mtx);
+
+	/* init */
+	ipi_data.type = type;
+	ipi_data.data = val;
+
+	/* power on */
+	ret = rpmsg_sendto(edma_tx_rpm_dev.ept, NULL, 1, 0);
+	if (ret && ret != -EOPNOTSUPP) {
+		err_printf("rpmsg_sendto(power on) fail: %d\n", ret);
+		goto exit;
+	}
+
+	for (i=0 ; i<retry_cnt ; i++) {
+		ret = rpmsg_send(edma_tx_rpm_dev.ept, &ipi_data, sizeof(ipi_data));
+
+		if (ret == -EBUSY || ret == -EAGAIN) {
+			pr_info("%s: re-send ipi(retry_cnt = %d/%d)\n", __func__, i, retry_cnt);
+			mdelay(50);
+			continue;
+		}
+		break;
+	}
+
+	if (ret) {
+		int res;
+
+		err_printf("rpmsg_send fail: %d\n", ret);
+		/* power off */
+		res = rpmsg_sendto(edma_tx_rpm_dev.ept, NULL, 0, 1);
+		if (res && res != -EOPNOTSUPP)
+			err_printf("rpmsg_sendto(power off) fail: %d\n", res);
+		goto exit;
+	}
+
+	ret = wait_for_completion_timeout(&edma_tx_rpm_dev.ack,
+				msecs_to_jiffies(100));
+	if (ret == 0) {
+		dbg_printf("wait for completion timeout\n");
+		ret = -EBUSY;
+	} else {
+		val_update(type, val);
+		ret = 0;
+	}
+exit:
+	mutex_unlock(&edma_ipi_mtx);
 
 	return ret;
 }
 
-
-static int edma_rpmsg_probe(struct rpmsg_device *rpdev)
+static int edma_tx_rpmsg_cb(struct rpmsg_device *rpdev, void *data,
+		int len, void *priv, u32 src)
 {
-	int ret = 0;
-	struct rpmsg_channel_info chinfo = {};
+	int ret;
 
-	LOG_INF("%s in\n", __func__);
+	/* power off */
+	ret = rpmsg_sendto(edma_tx_rpm_dev.ept, NULL, 0, 1);
+	if (ret && ret != -EOPNOTSUPP)
+		err_printf("rpmsg_sendto(power off) fail: %d\n", ret);
 
-	eRdev.rpdev = rpdev;
+	complete(&edma_tx_rpm_dev.ack);
 
-	strscpy(chinfo.name, eRdev.rpdev->id.name, RPMSG_NAME_SIZE);
-	chinfo.src = eRdev.rpdev->src;
-	chinfo.dst = RPMSG_ADDR_ANY;
-	eRdev.ept = rpmsg_create_ept(eRdev.rpdev,
-		edma_rpmsg_cb, &eRdev, chinfo);
-
-
-	LOG_INF("Done, eRdev.ept = 0x%x\n", eRdev.ept);
-
-	return ret;
+	return 0;
 }
 
-static void edma_rpmsg_remove(struct rpmsg_device *rpdev)
+static int edma_tx_rpmsg_probe(struct rpmsg_device *rpdev)
 {
-	LOG_DBG("%s in\n", __func__);
+	struct device *dev = &rpdev->dev;
+
+	dev_info(dev, "%s: name=%s, src=%d\n", __func__,
+		rpdev->id.name, rpdev->src);
+
+	edma_tx_rpm_dev.ept = rpdev->ept;
+	edma_tx_rpm_dev.rpdev = rpdev;
+
+	return 0;
 }
 
-static const struct of_device_id edma_rpmsg_of_match[] = {
-	{ .compatible = "mediatek,apu-edma-rpmsg", },
-	{ },
+static void edma_tx_rpmsg_remove(struct rpmsg_device *rpdev)
+{
+}
+
+static const struct of_device_id edma_tx_rpmsg_of_match[] = {
+	{.compatible = "mediatek,apu-edma-rpmsg"},
+	{}
 };
 
-static struct rpmsg_driver edma_rpmsg_driver = {
-	.drv	= {
-		.name	= "apu-edma-rpmsg",
-		.of_match_table = edma_rpmsg_of_match,
+static struct rpmsg_driver edma_tx_rpmsg_drv = {
+	.drv = {
+		.name = "apu-edma-rpmsg",
+		.owner = THIS_MODULE,
+		.of_match_table = edma_tx_rpmsg_of_match,
 	},
-	.probe	= edma_rpmsg_probe,
-	.remove	= edma_rpmsg_remove,
-	.callback = edma_rpmsg_cb,
+	.probe = edma_tx_rpmsg_probe,
+	.callback = edma_tx_rpmsg_cb,
+	.remove = edma_tx_rpmsg_remove,
 };
 
-
-static ssize_t edma_rvlog_show(struct kobject *kobj,
-				       struct kobj_attribute *attr,
-				       char *buf)
+static void edma_ipi_up_msg(u32 data)
 {
-	ssize_t count = 0;
-
-	count += scnprintf(buf + count, PAGE_SIZE - count,
-		"g_edmaRV_log_lv = %d\n", g_edmaRV_log_lv);
-
-	return count;
+	edma_exception("APUSYS_EDMA", "EDMA exec fail: %d\n", data);
 }
 
-static ssize_t edma_rvlog_store(struct kobject *kobj,
-					struct kobj_attribute *attr,
-					const char *buf, size_t count)
+static int edma_rx_rpmsg_cb(struct rpmsg_device *rpdev, void *data,
+		int len, void *priv, u32 src)
+{
+	struct edma_ipi_data *d = (struct edma_ipi_data *)data;
+	static u32 val;
+
+	/* init */
+	val = d->data;
+
+	switch (d->type) {
+	case EDMA_RX_IPI_UP_MSG:
+		edma_ipi_up_msg(d->data);
+		break;
+	default:
+		err_printf("unexptected type: %d\n", d->type);
+		break;
+	}
+
+	rpmsg_send(edma_rx_rpm_dev.ept, &val, sizeof(val));
+
+	return 0;
+}
+
+static int edma_rx_rpmsg_probe(struct rpmsg_device *rpdev)
+{
+	struct device *dev = &rpdev->dev;
+
+	dev_info(dev, "%s: name=%s, src=%d\n", __func__,
+		rpdev->id.name, rpdev->src);
+
+	edma_rx_rpm_dev.ept = rpdev->ept;
+	edma_rx_rpm_dev.rpdev = rpdev;
+
+	return 0;
+}
+
+static void edma_rx_rpmsg_remove(struct rpmsg_device *rpdev)
+{
+}
+
+static const struct of_device_id edma_rx_rpmsg_of_match[] = {
+	{.compatible = "mediatek,edma-rx-rpmsg"},
+	{}
+};
+
+static struct rpmsg_driver edma_rx_rpmsg_drv = {
+	.drv = {
+		.name = "edma-rx-rpmsg",
+		.owner = THIS_MODULE,
+		.of_match_table = edma_rx_rpmsg_of_match,
+	},
+	.probe = edma_rx_rpmsg_probe,
+	.callback = edma_rx_rpmsg_cb,
+	.remove = edma_rx_rpmsg_remove,
+};
+
+static int edma_ipi_init(void)
+{
+	int ret;
+
+	init_completion(&edma_tx_rpm_dev.ack);
+	init_completion(&edma_rx_rpm_dev.ack);
+	mutex_init(&edma_ipi_mtx);
+
+	ret = register_rpmsg_driver(&edma_tx_rpmsg_drv);
+	if (ret) {
+		err_printf("register_rpmsg_driver tx fail: %d\n", ret);
+		goto exit;
+	}
+
+	ret = register_rpmsg_driver(&edma_rx_rpmsg_drv);
+	if (ret) {
+		err_printf("register_rpmsg_driver rx fail: %d\n", ret);
+		goto untx;
+	}
+
+	return 0;
+
+untx:
+	unregister_rpmsg_driver(&edma_tx_rpmsg_drv);
+exit:
+	return ret;
+}
+
+static void edma_ipi_deinit(void)
+{
+	unregister_rpmsg_driver(&edma_rx_rpmsg_drv);
+	unregister_rpmsg_driver(&edma_tx_rpmsg_drv);
+	mutex_destroy(&edma_ipi_mtx);
+}
+
+static ssize_t loglv_show(struct kobject *kobj, struct kobj_attribute *attr,
+			char *buf)
+{
+	return snprintf(buf, PAGE_SIZE, "%d\n", loglv);
+}
+
+static ssize_t loglv_store(struct kobject *kobj, struct kobj_attribute *attr,
+			const char *buf, size_t size)
 {
 	unsigned int val;
-	int ret;
-	struct edma_ipi_data mData;
 
-	ret = kstrtouint(buf, 10, &val);
+	if (kstrtouint(buf, 10, &val))
+		return -EINVAL;
 
-	LOG_RV_DBG("set debug lv = %d\n", val);
+	edma_ipi_send(EDMA_TX_IPI_LOGLV, val);
 
-	g_edmaRV_log_lv = val;
-
-	mData.type = EDMA_IPI_SET_LOG_LV;
-	mData.data = g_edmaRV_log_lv;
-
-	ret = rpmsg_send(eRdev.ept, &mData, sizeof(mData));
-	if (ret)
-		LOG_ERR("send msg fail\n");
-
-
-	return count;
-
-
+	return size;
 }
-static const struct kobj_attribute edma_log_lv_attr =
-	__ATTR(edma_rv_log_lv, 0660, edma_rvlog_show,
-		edma_rvlog_store);
 
+static struct kobj_attribute edma_loglv_attr =
+	__ATTR(edma_rv_log_lv, 0640, loglv_show, loglv_store);
+
+static int edma_sysfs_init(void)
+{
+	int ret;
+
+	edma_kobj = kobject_create_and_add("edma_rv", kernel_kobj);
+	if (!edma_kobj) {
+		err_printf("kobject_create_and_add fail\n");
+		ret = -ENOMEM;
+		goto exit;
+	}
+
+	ret = sysfs_create_file(edma_kobj, &edma_loglv_attr.attr);
+	if (ret) {
+		err_printf("sysfs_create_file fail: %d\n", ret);
+		goto kput;
+	}
+
+	return 0;
+
+kput:
+	kobject_put(edma_kobj);
+exit:
+	return ret;
+}
+
+static void edma_sysfs_exit(void)
+{
+	sysfs_remove_file(edma_kobj, &edma_loglv_attr.attr);
+	kobject_put(edma_kobj);
+}
 
 int edma_rv_setup(struct apusys_core_info *info)
 {
-	int ret = 0;
+	int ret;
 
-	pr_info("%s in\n", __func__);
-
-	memset(&eRdev, 0, sizeof(eRdev));
-
-	eRdev.edmaRV_root = kobject_create_and_add("edma_rv", kernel_kobj);
-
-	if (!eRdev.edmaRV_root)
-		return -ENOMEM;
-
-	ret = sysfs_create_file(eRdev.edmaRV_root, &edma_log_lv_attr.attr);
-	if (ret)
-		LOG_ERR("%s create edma_log_lv_attr attribute fail, ret %d\n", __func__, ret);
-
-
-
-	if (register_rpmsg_driver(&edma_rpmsg_driver)) {
-		LOG_ERR("failed to register RMPSG driver");
-		return -ENODEV;
+	ret = edma_ipi_init();
+	if (ret) {
+		err_printf("edma_ipi_init fail: %d\n", ret);
+		goto exit;
 	}
 
+	ret = edma_sysfs_init();
+	if (ret) {
+		err_printf("edma_sysfs_init fail: %d\n", ret);
+		goto ipid;
+	}
+
+	return 0;
+
+ipid:
+	edma_ipi_deinit();
+exit:
 	return ret;
+}
+
+void edma_rv_shutdown(void)
+{
+	edma_sysfs_exit();
+	edma_ipi_deinit();
 }
 

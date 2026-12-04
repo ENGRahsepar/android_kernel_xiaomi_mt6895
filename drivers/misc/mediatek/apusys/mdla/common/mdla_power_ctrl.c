@@ -6,7 +6,9 @@
 #include <linux/mutex.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/platform_device.h>
 #include <linux/pm_wakeup.h>
 #include <linux/sched/clock.h>
 #include <linux/slab.h>
@@ -256,7 +258,7 @@ int mdla_pwr_get_random_boost_val(void)
 	 * Get opp 0 only when boost_val is 100
 	 * Using division of 128 to increase probabiliy of getting opp 0
 	 */
-	val = (get_random_int() & 0x7F) + 1;
+	val = (get_random_u32() & 0x7F) + 1;
 
 	return val > 100 ? 100 : val;
 }
@@ -328,11 +330,12 @@ int mdla_pwr_device_register(struct platform_device *pdev,
 		INIT_WORK(&pwr_ctrl->power_off_work,
 				pwr_ctrl->power_off_cb_func);
 
-		if (snprintf(ws_str, sizeof(ws_str), "mdla_%d", i) > 0)
+		if (snprintf(ws_str, sizeof(ws_str), "mdla_%d", i) > 0) {
 			pwr_ctrl->wakeup = wakeup_source_register(NULL, ws_str);
 
-		if (!pwr_ctrl->wakeup)
-			mdla_err("mdla%d wakelock register fail!\n", i);
+			if (!pwr_ctrl->wakeup)
+				mdla_err("mdla%d wakelock register fail!\n", i);
+		}
 
 		mdla_device = mdla_get_device(i);
 		mdla_device->power          = pwr_ctrl;

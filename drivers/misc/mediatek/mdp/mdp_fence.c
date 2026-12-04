@@ -126,7 +126,7 @@ struct sync_timeline *mdp_timeline_create(const char *name)
 
 	kref_init(&obj->kref);
 	obj->context = dma_fence_context_alloc(1);
-	strlcpy(obj->name, name, sizeof(obj->name));
+	strscpy(obj->name, name, sizeof(obj->name));
 
 	obj->pt_tree = RB_ROOT;
 	INIT_LIST_HEAD(&obj->pt_list);
@@ -175,7 +175,7 @@ static void timeline_fence_release(struct dma_fence *dma_fence)
 	unsigned long flags;
 
 	spin_lock_irqsave(dma_fence->lock, flags);
-	if (!list_empty(&pt->link)) {
+	if (pt && !list_empty(&pt->link)) {
 		list_del(&pt->link);
 		rb_erase(&pt->node, &parent->pt_tree);
 	}
@@ -201,7 +201,7 @@ static bool timeline_fence_enable_signaling(struct dma_fence *dma_fence)
 static void timeline_fence_value_str(struct dma_fence *dma_fence,
 				    char *str, int size)
 {
-	snprintf(str, size, "%d", dma_fence->seqno);
+	snprintf(str, size, "%llu", dma_fence->seqno);
 }
 
 static void timeline_fence_timeline_value_str(struct dma_fence *dma_fence,
@@ -281,12 +281,12 @@ static struct sync_pt *sync_pt_create(struct sync_timeline *obj,
 	if (!pt)
 		return NULL;
 
+	spin_lock_irq(&obj->lock);
 	sync_timeline_get(obj);
 	dma_fence_init(&pt->base, &timeline_dma_fence_ops, &obj->lock,
 		   obj->context, value);
 	INIT_LIST_HEAD(&pt->link);
 
-	spin_lock_irq(&obj->lock);
 	if (!dma_fence_is_signaled_locked(&pt->base)) {
 		struct rb_node **p = &obj->pt_tree.rb_node;
 		struct rb_node *parent = NULL;

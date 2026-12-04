@@ -20,3 +20,4 @@
 #endif
 
 #endif /* __MTK_GPUFREQ_INTERNAL_H__ */
+

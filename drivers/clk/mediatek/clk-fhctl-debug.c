@@ -15,7 +15,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
-#include "clk-fhctl.h"
+#include "clk-fhctl-mtk.h"
 #include "clk-fhctl-pll.h"
 #include "clk-fhctl-util.h"
 
@@ -41,7 +41,7 @@ static int __fh_ctrl_cmd_hdlr(struct pll_dts *array,
 		if (strcmp(pll_name,
 					array->pll_name) == 0) {
 			hdlr = array->hdlr;
-			FHDBG("hdlr<%x>\n", hdlr);
+			FHDBG("hdlr<%lx>\n", (unsigned long)hdlr);
 			break;
 		}
 	}
@@ -51,15 +51,15 @@ static int __fh_ctrl_cmd_hdlr(struct pll_dts *array,
 		return -1;
 	}
 
-	FHDBG("perms<%x,%x,%x>\n",
-			array->perms, PERM_DBG_HOP, PERM_DBG_SSC);
+	FHDBG("perms<%x,%lx,%lx>\n",
+			array->perms, (unsigned long)PERM_DBG_HOP, (unsigned long)PERM_DBG_SSC);
 	switch (cmd) {
 	case FH_DBG_CMD_DVFS_API:
 		if (array->perms & PERM_DBG_HOP)
 			hdlr->ops->hopping(hdlr->data,
 					array->domain,
 					array->fh_id,
-					arg, 0);
+					arg, -1);
 		break;
 	case FH_DBG_CMD_SSC_ENABLE:
 		if (array->perms & PERM_DBG_SSC)
@@ -94,6 +94,10 @@ static bool prop_request(char *kbuf,
 	n = sscanf(kbuf, "%s %31s %x", prop, pll_name, &arg);
 		FHDBG("prop<%s>, pll_name<%s>, arg<%x>\n",
 				prop, pll_name, arg);
+	if (n != 3) {
+		FHDBG("error input prop format\n");
+		return false;
+	}
 
 	/* get entry by pll_name */
 	for (i = 0; i < num_pll; i++, array++) {
@@ -128,10 +132,10 @@ static ssize_t fh_ctrl_proc_write(struct file *file,
 	unsigned int cmd, arg;
 	struct pll_dts *array = file->f_inode->i_private;
 
-	FHDBG("array<%x>\n", array);
+	FHDBG("array<%lx>\n", (unsigned long)array);
 	len = min(count, (sizeof(kbuf) - 1));
 
-	FHDBG("count: %ld", count);
+	FHDBG("count: %zu, len: %zu\n", count, len);
 	if (count == 0)
 		return -1;
 
@@ -178,15 +182,14 @@ static int fh_ctrl_proc_read(struct seq_file *m, void *v)
 	seq_printf(m, "====== FHCTL CTRL, has_perms<%d>, comp<%s>======\n",
 			has_perms, array->comp);
 
-	seq_puts(m, "[Name pll-id fh-id perms ssc-rate]");
+	seq_puts(m, "[Name fh-id perms ssc-rate]");
 	seq_puts(m, "[domain method]");
 	seq_puts(m, "[Hdlr]");
 	seq_puts(m, "\n");
 
 	for (i = 0; i < num_pll; i++, array++) {
-		seq_printf(m, "<%s,%d,%d,%x,%d>,<%s,%s>,<%lx>\n",
-				array->pll_name,
-				array->pll_id, array->fh_id,
+		seq_printf(m, "<%s,%d,%x,%d>,<%s,%s>,<%lx>\n",
+				array->pll_name, array->fh_id,
 				array->perms, array->ssc_rate,
 				array->domain, array->method,
 				(unsigned long)array->hdlr);
@@ -253,14 +256,14 @@ static int fh_dumpregs_read(struct seq_file *m, void *v)
 	struct pll_dts *array = m->private;
 	int num_pll = array->num_pll;
 
-	FHDBG("array<%x>\n", array);
+	FHDBG("array<%lx>\n", (unsigned long)array);
 	seq_puts(m, "FHCTL dumpregs Read\n");
 
 	for (i = 0; i < num_pll ; i++, array++) {
 		struct fh_pll_domain *domain;
 		struct fh_pll_regs *regs;
 		struct fh_pll_data *data;
-		int fh_id,  pll_id;
+		unsigned int fh_id;
 		char *pll_name;
 		int ssc_rate;
 		unsigned int dds_max, dds_min;
@@ -269,7 +272,6 @@ static int fh_dumpregs_read(struct seq_file *m, void *v)
 			continue;
 
 		fh_id = array->fh_id;
-		pll_id = array->pll_id;
 		pll_name = array->pll_name;
 		domain = get_fh_domain(array->domain);
 		regs = &domain->regs[fh_id];
@@ -278,8 +280,8 @@ static int fh_dumpregs_read(struct seq_file *m, void *v)
 		ssc_rate = __sample_dds(regs, data,
 				&dds_max, &dds_min);
 
-		seq_printf(m, "PLL_ID:%d FH_ID:%d NAME:%s",
-			pll_id, fh_id, pll_name);
+		seq_printf(m, "FH_ID:%d NAME:%s",
+			fh_id, pll_name);
 		seq_printf(m, " PCW:%x SSC_RATE:%d\n",
 			readl(regs->reg_con_pcw) & data->dds_mask,
 			ssc_rate);
@@ -299,8 +301,13 @@ static int fh_dumpregs_read(struct seq_file *m, void *v)
 			readl(regs->reg_con_pcw));
 
 		seq_printf(m,
-			"dds_max:0x%08x dds_mix:0x%08x ssc(1/1000):%d\n\n",
+			"dds_max:0x%08x dds_mix:0x%08x ssc(1/1000):%d\n",
 			dds_max, dds_min, ssc_rate);
+
+		if (regs->reg_hp_en_set)
+			seq_puts(m, "Support hp_en/rst_con/clk_con SET/CLR register!\n\n");
+		else
+			seq_puts(m, "\n");
 	}
 	return 0;
 }
@@ -325,7 +332,7 @@ int fhctl_debugfs_init(struct pll_dts *array)
 	int i;
 	int num_pll = array->num_pll;
 
-	FHDBG("array<%x>\n", array);
+	FHDBG("array<%lx>\n", (unsigned long)array);
 
 	root = debugfs_create_dir("fhctl", NULL);
 	if (IS_ERR(root)) {

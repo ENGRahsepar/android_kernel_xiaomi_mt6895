@@ -8,8 +8,14 @@
 
 #include <linux/dma-mapping.h>
 #include <linux/dma-buf.h>
+#include <linux/irqflags.h>
+#include <linux/timekeeping.h>
 
 #include "mtk_ccu_common.h"
+
+#define MTK_CCU_TAG "[ccu_rproc]"
+#define LOG_ERR(format, args...) \
+	pr_err(MTK_CCU_TAG "[%s] " format, __func__, ##args)
 
 static inline unsigned int mtk_ccu_mstojiffies(unsigned int Ms)
 {
@@ -131,6 +137,8 @@ static long mtk_ccu_ioctl(struct file *flip, unsigned int cmd,
 			log_info = ccu->log_info[log_idx-1];
 			log_info.buf_idx = log_idx;
 		}
+		log_info.ktime = ccu->ktime;
+		log_info.gtick = ccu->gtick;
 		ret = copy_to_user((void *)arg, &log_info,
 			sizeof(struct mtk_ccu_buffer));
 		if (ret) {
@@ -172,8 +180,12 @@ static int mtk_ccu_mmap(struct file *flip,
 
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
 
-	ret = dma_mmap_attrs(ccu->dev, vma, ccu->ext_buf.meminfo.va,
-		ccu->ext_buf.meminfo.mva, length, DMA_ATTR_WRITE_COMBINE);
+	if (ccu->smmu_enabled)
+		ret = dma_buf_mmap(ccu->ext_buf.dmabuf, vma, vma->vm_pgoff);
+	else
+		ret = dma_mmap_attrs(ccu->dev, vma, ccu->ext_buf.meminfo.va,
+			ccu->ext_buf.meminfo.mva, length, DMA_ATTR_WRITE_COMBINE);
+
 	if (ret)
 		dev_err(ccu->dev, "Remapping memory failed, error: %d\n", ret);
 	return ret;
@@ -214,7 +226,7 @@ int mtk_ccu_reg_chardev(struct mtk_ccu *ccu)
 		goto ERR;
 	}
 
-	ccu->ccu_class = class_create(THIS_MODULE, "ccurprocdrv");
+	ccu->ccu_class = class_create("ccurprocdrv");
 	if (IS_ERR(ccu->ccu_class)) {
 		ret = PTR_ERR(ccu->ccu_class);
 		dev_err(dev, "Unable to create class, err = %d\n", ret);
@@ -243,32 +255,124 @@ ERR:
 void mtk_ccu_ipc_log_handle(uint32_t data, uint32_t len, void *priv)
 {
 	struct mtk_ccu *ccu = priv;
+#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
+	unsigned long flags;
+#endif
+
+	if (ccu == NULL)
+		return;
+
+#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
+	if (data > LOG_BUF_IDX_MAX) {
+		dev_info(ccu->dev, "BUG: log buf idx %d\n", data);
+		return;
+	}
+#endif
 
 	dev_info(ccu->dev, "got APMCU_FLUSH_LOG:%d\n", data);
+#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
 	ccu->bWaitCond = true;
 	ccu->g_LogBufIdx = (uint32_t)data;
+	local_irq_save(flags);
+	ccu->ktime = ktime_get_ns();
+	ccu->gtick = (uint32_t)arch_timer_read_counter();
+	local_irq_restore(flags);
 	wake_up_interruptible(&ccu->WaitQueueHead);
+#endif
 }
 
 void mtk_ccu_ipc_assert_handle(uint32_t data, uint32_t len, void *priv)
 {
 	struct mtk_ccu *ccu = priv;
 
-	dev_err(ccu->dev, "got AP_ISR_CCU_ASSERT:%d\n", data);
+	if (ccu == NULL)
+		return;
+
+	dev_err(ccu->dev, "got AP_ISR_CCU_ASSERT:%d, para 0x%x\n", data, len);
+
+#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
 	ccu->bWaitCond = true;
 	ccu->g_LogBufIdx = 0xFFFFFFFF;
 	wake_up_interruptible(&ccu->WaitQueueHead);
+#else
+	/*
+	 * SRAM log @ccu->dmem_base + MTK_CCU_SRAM_LOG_OFFSET, size MTK_CCU_SRAM_LOG_BUF_SIZE
+	 * CCU CSR @ccu->ccu_base, size MTK_CCU_REG_LOG_BUF_SIZE-MTK_CCU_EXTRA_REG_LOG_BUF_SIZE
+	 * CCU EXTRA CSR @ccu->ccu_base + MTK_CCU_EXTRA_REG_OFFSET, size MTK_CCU_EXTRA_REG_LOG_BUF_SIZE
+	 */
+#endif
 }
 
 void mtk_ccu_ipc_warning_handle(uint32_t data, uint32_t len, void *priv)
 {
 	struct mtk_ccu *ccu = priv;
 
+	if (ccu == NULL)
+		return;
+
 	dev_err(ccu->dev, "got AP_ISR_CCU_WARNING:%d\n", data);
+
+#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
 	ccu->bWaitCond = true;
 	ccu->g_LogBufIdx = -2;
 	wake_up_interruptible(&ccu->WaitQueueHead);
+#endif
 }
+
+int rproc_bootx(struct rproc *rproc, unsigned int uid)
+{
+	struct mtk_ccu *ccu;
+	int ret;
+
+	if (!rproc) {
+		LOG_ERR("rproc is NULL");
+		return -EINVAL;
+	}
+
+	ccu = (struct mtk_ccu *)rproc->priv;
+	if (!ccu) {
+		LOG_ERR("ccu is NULL");
+		return -EINVAL;
+	}
+
+	if (uid < RPROC_UID_MAX)
+		atomic_inc(&ccu->bootcnt[uid][0]);
+
+	ret = rproc_boot(rproc);
+
+	if ((ret) && (uid < RPROC_UID_MAX))
+		atomic_inc(&ccu->bootcnt[uid][1]);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(rproc_bootx);
+
+int rproc_shutdownx(struct rproc *rproc, unsigned int uid)
+{
+	struct mtk_ccu *ccu;
+	int ret;
+
+	if (!rproc) {
+		LOG_ERR("rproc is NULL");
+		return -EINVAL;
+	}
+
+	ccu = (struct mtk_ccu *)rproc->priv;
+	if (!ccu) {
+		LOG_ERR("ccu is NULL");
+		return -EINVAL;
+	}
+
+	if (uid < RPROC_UID_MAX)
+		atomic_dec(&ccu->bootcnt[uid][0]);
+
+	ret = rproc_shutdown(rproc);
+	if ((ret) && (uid < RPROC_UID_MAX))
+		atomic_inc(&ccu->bootcnt[uid][2]);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(rproc_shutdownx);
 
 MODULE_DESCRIPTION("MTK CCU Rproc Driver");
 MODULE_LICENSE("GPL v2");

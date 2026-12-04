@@ -6,7 +6,6 @@ config MTK_CAMERA_DIP_ISP6S
 	  digital computer process digital images
 	  through an algorithm.
 
-
 config MTK_CAMERA_DUAL_DIP_ISP6S
 	tristate "[DIP] Digital Image Process"
 	depends on MTK_CAMERA_ISP_SUPPORT

@@ -340,6 +340,7 @@ enum{
 #define CAMSYS_REG_HALT2_SEC_EN                (ISP_CAMSYS_CONFIG_BASE + 0x0364)
 #define CAMSYS_REG_HALT3_SEC_EN                (ISP_CAMSYS_CONFIG_BASE + 0x0368)
 #define CAMSYS_REG_HALT4_SEC_EN                (ISP_CAMSYS_CONFIG_BASE + 0x036C)
+#define CAMSYS_REG_HALT4_3RD_EN                (ISP_CAMSYS_CONFIG_BASE + 0x03BC)
 
 #define CAM_REG_CTL_EN(module)                  (isp_devs[module].regs + 0x0004)
 #define CAM_REG_CTL_EN2(module)                 (isp_devs[module].regs + 0x0008)
@@ -503,6 +504,8 @@ enum{
 #define CAM_REG_FLKO_BASE_ADDR(module)         (isp_devs[module].regs + 0x4580)
 #define CAM_REG_LTMSO_BASE_ADDR(module)        (isp_devs[module].regs + 0x45F0)
 #define CAM_REG_TSFSO_BASE_ADDR(module)        (isp_devs[module].regs + 0x43C0)
+#define CAM_REG_LCESHO_BASE_ADDR(module)       (isp_devs[module].regs + 0x46D0)
+#define CAM_REG_LSCI_BASE_ADDR(module)         (isp_devs[module].regs + 0x4390)
 
 #define CAM_REG_IMGO_DRS(module)                (isp_devs[module].regs + 0x4828)
 #define CAM_REG_IMGO_CON(module)                (isp_devs[module].regs + 0x4838)

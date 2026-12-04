@@ -24,7 +24,7 @@ void __iomem *spm_reg;
 void __iomem *tclk_reg;
 struct mutex rpc_lock;
 
-const int _apu_rpc_engid(enum DVFS_USER user)
+int _apu_rpc_engid(enum DVFS_USER user)
 {
 	static const int ids[] = {
 		[VPU0] = RPC_VPU0_WAKE_ID,
@@ -36,7 +36,7 @@ const int _apu_rpc_engid(enum DVFS_USER user)
 		[APUCORE] = RPC_TOP_WAKE_ID,
 	};
 
-	if (user < 0 || user >= ARRAY_SIZE(ids))
+	if (user >= ARRAY_SIZE(ids))
 		return -EINVAL;
 	return ids[user];
 }
@@ -68,18 +68,17 @@ static int _check_if_rpc_alive(struct apu_dev *ad)
 	int bit_offset = 26;
 
 	/* #1 [31:26] is dummy register area for testing read/write */
-	bit_offset = 26;
 	val_a = apu_readl(rpc_reg + RPC_TOP_SEL);
 
 	/* #2 purposely write 0x3a << 26 */
-	val_b = val_a | (0x3a << bit_offset);
+	val_b = val_a | (0xE8000000);
 	apu_writel(val_b, (rpc_reg + RPC_TOP_SEL));
 
 	/* #3 read back TOP_SEL */
 	val_b = apu_readl(rpc_reg + RPC_TOP_SEL);
 
 	/* #4 clear bit[31:26] as 0 */
-	apu_clearl(0x3F << bit_offset, (rpc_reg + RPC_TOP_SEL));
+	apu_clearl(0xFC000000, (rpc_reg + RPC_TOP_SEL));
 	ret = ((val_b >> bit_offset) & 0x3f) == 0x3a ? 1 : 0;
 
 	arpc_warn(ad->dev, "[%s] before TOP_SEL 0x%x, after TOP_SEL 0x%x\n",
@@ -125,7 +124,7 @@ static int _rpc_power_switch(struct apu_dev *ad, int engid, bool enable)
 		alive = _check_if_rpc_alive(ad);
 		_dump_topclk_info(ad);
 		_dump_spm_status(ad);
-		arpc_err(ad->dev, "[RPC fifo full] rpc_top = 0x%x\n", val);
+		arpc_err(ad->dev, "[RPC fifo full] rpc_top = 0x%x alive = %d\n", val, alive);
 		goto out;
 	}
 
@@ -301,12 +300,11 @@ static int apu_rpc_probe(struct platform_device *pdev)
 	return apupw_dbg_register_nodes(dev);
 }
 
-static int apu_rpc_remove(struct platform_device *pdev)
+static void apu_rpc_remove(struct platform_device *pdev)
 {
 	dev_info(&pdev->dev, "%s\n", __func__);
 	iounmap(spm_reg);
 	apupw_dbg_release_nodes();
-	return 0;
 }
 
 static const struct of_device_id of_match[] = {

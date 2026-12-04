@@ -7,19 +7,26 @@
 /* wake lock relate*/
 #include <linux/device.h>
 #include <linux/pm_wakeup.h>
+#include <linux/kthread.h>
+#include <linux/wait.h>
 
 #include "mtk-dsp-common.h"
-#include "mtk-dsp-common_define.h"
+//#include "mtk-dsp-common_define.h"
 #include "mtk-dsp-mem-control.h"
 #include "audio_buf.h"
 #include "mtk-auddrv-offloadcommon.h"
-#include "mtk-base-dsp.h"
+//#include "mtk-base-dsp.h"
 
 #include <audio_task_manager.h>
 #include <audio_ipi_dma.h>
 
 #include <trace/hooks/vendor_hooks.h>
-#include <trace/hooks/snd_compr.h>
+#include "mtk-afe-external.h"
+#include <linux/timer.h>
+
+#define OFFLOAD_IPIMSG_TIMEOUT (25)
+/* current  support for 60fps = 16.67ms  */
+#define OFFLOAD_VPSYNC_TIMEOUT (21)
 
 /*
  * Variable Definition
@@ -33,7 +40,8 @@
 
 enum {
 	TASK_SCENE_OFFLOAD_MP3,
-	TASK_SCENE_OFFLOAD_AAC
+	TASK_SCENE_OFFLOAD_AAC,
+	TASK_SCENE_OFFLOAD_FLAC
 };
 
 typedef uint8_t task_offload_scene_t;
@@ -44,11 +52,14 @@ static struct afe_offload_service_t afe_offload_service = {
 	.write_blocked   = false,
 	.enable          = false,
 	.drain           = false,
+	.draindone       = false,
 	.tswait          = false,
+	.pause_in_drain  = false,
 	.needdata        = false,
 	.decode_error    = false,
-	.volume          = 0x10000,
+	.offload_volume  = {0x10000, 0x10000},
 	.scene           = TASK_SCENE_PLAYBACK_MP3,
+	.vp_sync_support = false,
 };
 
 static struct afe_offload_param_t afe_offload_block = {
@@ -65,18 +76,25 @@ static struct afe_offload_codec_t afe_offload_codec_info = {
 	.codec_samplerate = 0,
 	.codec_bitrate = 0,
 	.target_samplerate = 0,
+	.has_video = 0,
+};
+
+static struct HEAAC_codec_t heaac_codec_info = {
+	.samplerate = 0,
+	.bitrate = 0,
+	.framesize = 0,
+	.channel = 0,
+	.SBRFlag = 0,
 };
 
 static struct snd_compr_stream *offload_stream;
 
 static struct device *offload_dev;
 
-
-static bool offload_playback_pause;
-static bool offload_playback_resume;
 #define use_wake_lock
 static unsigned long ringbuf_writebk;
 static unsigned long long ringbufbridge_writebk;
+static unsigned long long ringbufbridge_prev_write;
 
 #ifdef use_wake_lock
 static DEFINE_SPINLOCK(offload_lock);
@@ -106,27 +124,43 @@ static void offloadservice_setwriteblocked(bool flag)
 
 static void offloadservice_releasewriteblocked(void)
 {
-	offload_stream->runtime->state = SNDRV_PCM_STATE_RUNNING;
+	if (!offload_stream || !offload_stream->runtime) {
+		pr_info("%s offload_stream or offload_stream->runtime is NULL\n", __func__);
+		return;
+	}
+	if (afe_offload_block.state == OFFLOAD_STATE_DRAIN) {
+		// used to wakeup snd_compress_wait_for_drain
+		offload_stream->runtime->state = SNDRV_PCM_STATE_RUNNING;
+	}
 	wake_up(&offload_stream->runtime->sleep);
 }
 
 static int offloadservice_setvolume(struct snd_kcontrol *kcontrol,
-				    struct snd_ctl_elem_value *ucontrol)
+				    const unsigned int __user *data,
+				    unsigned int size)
 {
-	afe_offload_service.volume =
-		(unsigned int)ucontrol->value.integer.value[0];
+	if (copy_from_user(&afe_offload_service.offload_volume,
+			   data,
+			   sizeof(afe_offload_service.offload_volume))) {
+		pr_info("%s() copy fail, data=%p, size=%d\n", __func__, data, size);
+		return -EFAULT;
+	}
 	mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
 			 AUDIO_IPI_MSG_ONLY,
 			 AUDIO_IPI_MSG_BYPASS_ACK,
-			 OFFLOAD_VOLUME, afe_offload_service.volume,
-			 afe_offload_service.volume, NULL);
+			 OFFLOAD_VOLUME, afe_offload_service.offload_volume[0],
+			 afe_offload_service.offload_volume[1], NULL);
 	return 0;
 }
 
 static int offloadservice_getvolume(struct snd_kcontrol *kcontrol,
-				    struct snd_ctl_elem_value *ucontrol)
+				    unsigned int __user *data, unsigned int size)
 {
-	ucontrol->value.integer.value[0] = afe_offload_service.volume;
+	if (copy_to_user(data, &afe_offload_service.offload_volume,
+			 sizeof(afe_offload_service.offload_volume))) {
+		pr_info("%s(), copy_to_user fail", __func__);
+		return -EFAULT;
+	}
 	return 0;
 }
 
@@ -179,9 +213,27 @@ static int offloadservice_gettargetrate(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+static int offloadservice_sethasvideo(struct snd_kcontrol *kcontrol,
+				      struct snd_ctl_elem_value *ucontrol)
+{
+	afe_offload_codec_info.has_video = (unsigned int)ucontrol->value.integer.value[0];
+	return 0;
+}
+
+static int offloadservice_gethasvideo(struct snd_kcontrol *kcontrol,
+				      struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.integer.value[0] = afe_offload_codec_info.has_video;
+	return 0;
+}
+
+bool offload_has_video(void)
+{
+	return afe_offload_codec_info.has_video;
+}
 
 static const struct snd_kcontrol_new Audio_snd_dloffload_controls[] = {
-	SOC_SINGLE_EXT("offload digital volume", SND_SOC_NOPM, 0, 0x1000000, 0,
+	SND_SOC_BYTES_TLV("offload digital volume", sizeof(afe_offload_service.offload_volume),
 	offloadservice_getvolume, offloadservice_setvolume),
 	SOC_SINGLE_EXT("offload set format", SND_SOC_NOPM, 0,
 	TASK_SCENE_PLAYBACK_MP3, 0,
@@ -190,6 +242,8 @@ static const struct snd_kcontrol_new Audio_snd_dloffload_controls[] = {
 	offloadservice_getbuffersize, offloadservice_setbuffersize),
 	SOC_SINGLE_EXT("offload_target_rate", SND_SOC_NOPM, 0, 0x100000, 0,
 	offloadservice_gettargetrate, offloadservice_settargetrate),
+	SOC_SINGLE_EXT("offload_has_video", SND_SOC_NOPM, 0, 1, 0,
+	offloadservice_gethasvideo, offloadservice_sethasvideo),
 };
 
 /*
@@ -212,11 +266,14 @@ static void mtk_compr_offload_int_wakelock(bool enable)
 
 static int mtk_compr_offload_draindone(void)
 {
+#ifdef use_wake_lock
+	mtk_compr_offload_int_wakelock(true);
+#endif
 	if (afe_offload_block.state == OFFLOAD_STATE_DRAIN) {
 		pr_info("%s\n", __func__);
 		/* gapless mode clear vars */
 		afe_offload_block.write_blocked_idx = 0;
-		afe_offload_block.drain_state       = AUDIO_DRAIN_ALL;
+		afe_offload_service.draindone = true;
 		/* for gapless */
 		offloadservice_setwriteblocked(false);
 		offloadservice_releasewriteblocked();
@@ -246,14 +303,15 @@ static int mtk_compr_offload_drain(struct snd_compr_stream *stream)
 		&(dsp->dsp_mem[ID].adsp_buf.aud_buffer.buf_bridge);
 
 	int silence_length = 0;
-	int ret;
+	int ret = 0;
 	void *ipi_audio_buf; /* dsp <-> audio data struct */
 	struct audio_dsp_dram *dsp_dram;
 
 	dsp_dram = &dsp->dsp_mem[ID].msg_atod_share_buf;
 	if (afe_offload_block.state != OFFLOAD_STATE_DRAIN) {
 		if ((afe_offload_block.state != OFFLOAD_STATE_RUNNING) &&
-			(afe_offload_block.transferred < 8 * USE_PERIODS_MAX)) {
+			(afe_offload_block.transferred < 8 * USE_PERIODS_MAX) &&
+			(ringbufbridge_prev_write != buf_bridge->pWrite)) {
 			/* send audio_hw_buffer to SCP side, get writeIndx*/
 			ipi_audio_buf = (void *)dsp_dram->va_addr;
 			memcpy((void *)ipi_audio_buf,
@@ -271,7 +329,7 @@ static int mtk_compr_offload_drain(struct snd_compr_stream *stream)
 			pr_debug("%s(),MSG_DECODER_START, Update the final data, TRANSFERRED %lld\n",
 					__func__, afe_offload_block.transferred);
 		}
-
+		ringbufbridge_prev_write = buf_bridge->pWrite;
 		silence_length = 0;
 		RingBuf_update_writeptr(ringbuf, silence_length);
 		RingBuf_Bridge_update_writeptr(buf_bridge, silence_length);
@@ -290,11 +348,21 @@ static int mtk_compr_offload_drain(struct snd_compr_stream *stream)
 
 		afe_offload_block.state = OFFLOAD_STATE_DRAIN;
 		afe_offload_block.drain_state = AUDIO_DRAIN_EARLY_NOTIFY;
+	} else if (afe_offload_block.state == OFFLOAD_STATE_DRAIN) {
+		pr_info("%s, resend OFFLOAD_DRAIN", __func__);
+		ret = mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
+				       AUDIO_IPI_PAYLOAD,
+				       AUDIO_IPI_MSG_BYPASS_ACK,
+				       OFFLOAD_DRAIN,
+				       sizeof(buf_bridge->pWrite),
+				       0, (void *)&buf_bridge->pWrite);
 	}
+	if (!afe_offload_service.draindone) {
 #ifdef use_wake_lock
-	mtk_compr_offload_int_wakelock(false);
+		mtk_compr_offload_int_wakelock(false);
 #endif
-	pr_info("%s-", __func__);
+	}
+	pr_info("%s- ret: %d", __func__, ret);
 	//return -1;  /* make compress driver drain failed if use write_wait */
 	return 0;
 }
@@ -303,9 +371,11 @@ static int mtk_compr_offload_open(struct snd_soc_component *component,
 				  struct snd_compr_stream *stream)
 {
 	int ret = 0;
+
 #ifdef use_wake_lock
 	mtk_compr_offload_int_wakelock(true);
 #endif
+	snd_compr_use_pause_in_draining(stream);
 
 	mtk_scp_ipi_send(TASK_SCENE_PLAYBACK_MP3,
 			 AUDIO_IPI_MSG_ONLY,
@@ -321,7 +391,7 @@ static int mtk_compr_offload_open(struct snd_soc_component *component,
 		pr_debug("get_dsp_base again\n");
 	}
 
-	if (offload_buffer_size < 262144) { // 256K
+	if (offload_buffer_size < 131072) { // 128K
 		pr_debug("%s err offload_buffer_size = %u\n", __func__, offload_buffer_size);
 		return -1;
 	}
@@ -353,21 +423,15 @@ static int mtk_compr_offload_open(struct snd_soc_component *component,
 			 gen_pool_size(
 			 dsp->dsp_mem[ID].gen_pool_buffer));
 	}
-	return 0;
-}
 
-static void mtk_compr_use_pause_in_drain(void *ignore, bool *use_pause_in_drain,
-					 bool *leave_draining_state)
-{
-	*use_pause_in_drain = true;
-	*leave_draining_state = true;
-	pr_info("%s\n", __func__);
+	afe_offload_service.vp_sync_support = adsp_task_get_latency_support();
+
+	return 0;
 }
 
 static int mtk_afe_dloffload_probe(struct snd_soc_component *component)
 {
 	int ret = 0;
-	int ret_vh = 0;
 
 	ret = snd_soc_add_component_controls(component,
 					     Audio_snd_dloffload_controls,
@@ -375,22 +439,43 @@ static int mtk_afe_dloffload_probe(struct snd_soc_component *component)
 	if (ret)
 		pr_info("%s add_component err ret = %d\n", __func__, ret);
 
-	ret_vh = register_trace_android_vh_snd_compr_use_pause_in_drain(
-				mtk_compr_use_pause_in_drain, NULL);
-	if (ret_vh)
-		pr_info("%s register vh err %d\n", __func__, ret_vh);
-
 	return ret;
 }
 
 static int mtk_compr_offload_free(struct snd_soc_component *component,
 				  struct snd_compr_stream *stream)
 {
-	pr_debug("%s()\n", __func__);
+	if (afe_offload_block.state != OFFLOAD_STATE_IDLE) {
+		/* stop hw */
+		mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
+					AUDIO_IPI_MSG_ONLY,
+					AUDIO_IPI_MSG_NEED_ACK,
+					AUDIO_DSP_TASK_STOP, 1,
+					0, NULL);
+	}
+
 	offloadservice_setwriteblocked(false);
+
 	if (dsp)
 		mtk_adsp_genpool_free_sharemem_ring(&dsp->dsp_mem[ID], ID);
 	afe_offload_block.state = OFFLOAD_STATE_INIT;
+	afe_offload_codec_info.has_video = false;
+
+	/* send video info */
+	mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
+			 AUDIO_IPI_MSG_ONLY,
+			 AUDIO_IPI_MSG_BYPASS_ACK,
+			 OFFLOAD_VIDEO_INFO,
+			 afe_offload_codec_info.has_video,
+			 afe_offload_codec_info.has_video,
+			 NULL);
+	pr_debug("%s afe_offload_codec_info.has_video = %d\n", __func__, afe_offload_codec_info.has_video);
+
+	heaac_codec_info.samplerate = 0;
+	heaac_codec_info.bitrate = 0;
+	heaac_codec_info.framesize = 0;
+	heaac_codec_info.channel = 0;
+	heaac_codec_info.SBRFlag = 0;
 #ifdef use_wake_lock
 	mtk_compr_offload_int_wakelock(false);
 #endif
@@ -403,7 +488,6 @@ static int mtk_compr_offload_set_params(struct snd_soc_component *component,
 {
 	struct snd_codec codec;
 	struct audio_hw_buffer *audio_hwbuf;
-	struct mtk_base_dsp_mem *audio_dsp_mem;
 	void *ipi_audio_buf; /* dsp <-> audio data struct*/
 	int ret = 0;
 
@@ -416,7 +500,6 @@ static int mtk_compr_offload_set_params(struct snd_soc_component *component,
 
 	//set shared Dram meme
 	audio_hwbuf = &dsp->dsp_mem[ID].adsp_buf;
-	audio_dsp_mem = &dsp->dsp_mem[ID];
 	dump_audio_dsp_dram(&dsp->dsp_mem[ID].dsp_ring_share_buf);
 	//set codec info
 	afe_offload_codec_info.codec_samplerate = codec.sample_rate;
@@ -440,20 +523,31 @@ static int mtk_compr_offload_set_params(struct snd_soc_component *component,
 			 AUDIO_IPI_MSG_BYPASS_ACK,
 			 OFFLOAD_CODEC_INFO,
 			 afe_offload_codec_info.codec_bitrate,
-			 afe_offload_codec_info.codec_samplerate
-			 , NULL);
+			 afe_offload_codec_info.codec_samplerate,
+			 NULL);
+	/* send video info */
+	mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
+			 AUDIO_IPI_MSG_ONLY,
+			 AUDIO_IPI_MSG_BYPASS_ACK,
+			 OFFLOAD_VIDEO_INFO,
+			 afe_offload_codec_info.has_video,
+			 afe_offload_codec_info.has_video,
+			 NULL);
 
 	/* send audio_hw_buffer to SCP side */
 	ipi_audio_buf =
 		(void *)dsp->dsp_mem[ID].msg_atod_share_buf.va_addr;
+#ifdef DEBUG_VERBOSE
 	pr_debug("%s offload ipi_audio_buf = %p\n", __func__, ipi_audio_buf);
+#endif
 	memcpy((void *)ipi_audio_buf,
 	       (void *)&dsp->dsp_mem[ID].adsp_buf,
 	       sizeof(struct audio_hw_buffer));
 
 	dump_audio_hwbuffer(ipi_audio_buf);
+#ifdef DEBUG_VERBOSE
 	dump_rbuf_s(__func__, &dsp->dsp_mem[ID].ring_buf);
-
+#endif
 	/* send to task with hw_param information , buffer and pcm attribute */
 	mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
 			 AUDIO_IPI_PAYLOAD,
@@ -463,12 +557,11 @@ static int mtk_compr_offload_set_params(struct snd_soc_component *component,
 			 (char *)
 			 &dsp->dsp_mem[ID].msg_atod_share_buf.phy_addr);
 
-	pr_debug("%s AUDIO_DSP_TASK_HWPARAM Done\n", __func__);
 	mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
 			 AUDIO_IPI_MSG_ONLY,
 			 AUDIO_IPI_MSG_NEED_ACK,
 			 OFFLOAD_SCENE, OFFLOAD_TYPE, OFFLOAD_TYPE, NULL);
-	pr_debug("%s OFFLOAD_SCENE Done\n", __func__);
+	pr_debug("%s Done\n", __func__);
 	return ret;
 
 ERROR:
@@ -488,7 +581,6 @@ static int mtk_compr_offload_get_caps(struct snd_soc_component *component,
 				      struct snd_compr_stream *stream,
 				      struct snd_compr_caps *caps)
 {
-	pr_debug("%s\n", __func__);
 	caps->num_codecs        = 2;
 	caps->codecs[0]         = SND_AUDIOCODEC_PCM;
 	caps->codecs[1]         = SND_AUDIOCODEC_MP3;
@@ -511,7 +603,16 @@ static int mtk_compr_offload_set_metadata(struct snd_soc_component *component,
 					  struct snd_compr_stream *stream,
 					  struct snd_compr_metadata *metadata)
 {
-	pr_debug("%s()\n", __func__);
+	pr_info("%s(), metadata.key = %d, metadata.value[0] = %d\n",
+		 __func__, metadata->key, metadata->value[0]);
+	mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
+			 AUDIO_IPI_MSG_ONLY,
+			 AUDIO_IPI_MSG_BYPASS_ACK,
+			 OFFLOAD_MDATA_INFO,
+			 metadata->key,
+			 metadata->value[0],
+			 NULL);
+
 	return 0;
 }
 
@@ -531,7 +632,7 @@ static int mtk_compr_offload_mmap(struct snd_soc_component *component,
 	return 0;
 }
 
-static void mtk_dsp_mp3_dl_handler(struct mtk_base_dsp *dsp,
+static int mtk_dsp_mp3_dl_handler(struct mtk_base_dsp *dsp,
 				   struct ipi_msg_t *ipi_msg, int id)
 {
 	/* get dsp_mem */
@@ -540,6 +641,9 @@ static void mtk_dsp_mp3_dl_handler(struct mtk_base_dsp *dsp,
 	struct ringbuf_bridge *buf_bridge =
 		&(dsp->dsp_mem[ID].adsp_buf.aud_buffer.buf_bridge);
 	char *readidx = NULL;
+	spinlock_t *ringbuf_lock = &dsp_mem->ringbuf_lock;
+	unsigned long flags = 0;
+	int ret = 0;
 
 #ifdef DEBUG_VERBOSE
 	dump_rbuf_s(__func__, &dsp->dsp_mem[id].ring_buf);
@@ -547,23 +651,37 @@ static void mtk_dsp_mp3_dl_handler(struct mtk_base_dsp *dsp,
 		 ipi_msg->msg_id, ipi_msg->param1, ipi_msg->param2);
 #endif
 	if (ipi_msg->data_type == AUDIO_IPI_PAYLOAD) {
-		memcpy((void *)&dsp_mem->adsp_buf,
+		struct audio_hw_buffer bufTemp;
+		struct ringbuf_bridge *bufTmp_bridge;
+
+		memcpy((void *)&bufTemp,
 		       (void *)dsp_mem->msg_dtoa_share_buf.vir_addr,
 		       sizeof(struct audio_hw_buffer));
+		bufTmp_bridge = &(bufTemp.aud_buffer.buf_bridge);
+
 		ringbuf->pWrite = (char *)ringbuf_writebk;
 		buf_bridge->pWrite = ringbufbridge_writebk;
+		buf_bridge->pRead = buf_bridge->pBufBase +
+				    (bufTmp_bridge->pRead - bufTmp_bridge->pBufBase);
+
 		readidx = ringbuf->pBufBase +
-			  (buf_bridge->pRead - buf_bridge->pBufBase);
+			  (bufTmp_bridge->pRead - bufTmp_bridge->pBufBase);
 		if (readidx != ringbuf->pRead) {
-			sync_ringbuf_readidx(
-				&dsp_mem->ring_buf,
-				&dsp_mem->adsp_buf.aud_buffer.buf_bridge);
+			spin_lock_irqsave(ringbuf_lock, flags);
+			sync_ringbuf_readidx(&dsp_mem->ring_buf,
+					     &dsp_mem->adsp_buf.aud_buffer.buf_bridge);
+			spin_unlock_irqrestore(ringbuf_lock, flags);
 			pr_debug("%s update read ptr!", __func__);
+			return ret;
 		}
+#ifdef DEBUG_VERBOSE
+		pr_debug("%s no need to update read ptr!", __func__);
+#endif
 	}
 #ifdef DEBUG_VERBOSE
 	dump_rbuf_s(__func__, &dsp->dsp_mem[id].ring_buf);
 #endif
+	return -1;
 }
 
 static void offloadservice_ipicmd_received(struct ipi_msg_t *ipi_msg)
@@ -571,6 +689,7 @@ static void offloadservice_ipicmd_received(struct ipi_msg_t *ipi_msg)
 	struct mtk_base_dsp *dsp =
 		(struct mtk_base_dsp *)get_ipi_recv_private();
 	int id = 0;
+	int retval = 0;
 
 	if (ipi_msg == NULL) {
 		pr_info("%s ipi_msg == NULL\n", __func__);
@@ -582,16 +701,23 @@ static void offloadservice_ipicmd_received(struct ipi_msg_t *ipi_msg)
 		return;
 	}
 
+	if (afe_offload_block.state == OFFLOAD_STATE_INIT) {
+		pr_info("%s state == OFFLOAD_STATE_INIT\n", __func__);
+		return;
+	}
+
 	id = get_dspdaiid_by_dspscene(ipi_msg->task_scene);
 	if (id < 0)
 		return;
 
 	switch (ipi_msg->msg_id) {
 	case AUDIO_DSP_TASK_IRQDL:
-		mtk_dsp_mp3_dl_handler(dsp, ipi_msg, id);
-		offloadservice_setwriteblocked(false);
-		offloadservice_releasewriteblocked();
-		afe_offload_service.needdata = true;
+		retval = mtk_dsp_mp3_dl_handler(dsp, ipi_msg, id);
+		if (!retval) {
+			offloadservice_setwriteblocked(false);
+			offloadservice_releasewriteblocked();
+			afe_offload_service.needdata = true;
+		}
 		break;
 	case OFFLOAD_PCMCONSUMED:
 		afe_offload_block.copied_total = ipi_msg->param1;
@@ -621,13 +747,20 @@ static void offloadservice_ipicmd_received(struct ipi_msg_t *ipi_msg)
 			afe_offload_codec_info.codec_samplerate = ipi_msg->param2;
 			pr_info("%s sample_rate[%u]\n", __func__, ipi_msg->param2);
 		}
+		break;
+	case OFFLOAD_HEAAC_INFO:
+		memcpy((void *)&heaac_codec_info, ipi_msg->payload, sizeof(struct HEAAC_codec_t));
+		pr_info("%s update heaac info framesize[%u] channel[%u] SBRFlag[%u]\n", __func__,
+			heaac_codec_info.framesize, heaac_codec_info.channel, heaac_codec_info.SBRFlag);
+		break;
 	default:
 		break;
 	}
 #ifdef DEBUG_VERBOSE
-	pr_debug("%s msg_id:%d\n", __func__, ipi_msg->msg_id);
+	pr_debug("%s msg_id :  %d\n", __func__, ipi_msg->msg_id);
 #endif
 }
+
 
 static bool offloadservice_tswait(unsigned int id)
 {
@@ -653,6 +786,9 @@ static int offloadservice_copydatatoram(void __user *buf, size_t count)
 	struct ringbuf_bridge *buf_bridge =
 		&(dsp->dsp_mem[ID].adsp_buf.aud_buffer.buf_bridge);
 	struct audio_dsp_dram *dsp_dram;
+	struct mtk_base_dsp_mem *dsp_mem = &dsp->dsp_mem[ID];
+	spinlock_t *ringbuf_lock = &dsp_mem->ringbuf_lock;
+	unsigned long flags = 0;
 
 	dsp_dram = &dsp->dsp_mem[ID].msg_atod_share_buf;
 	copy_size = count;
@@ -664,10 +800,12 @@ static int offloadservice_copydatatoram(void __user *buf, size_t count)
 
 	dump_rbuf_s(__func__, &dsp->dsp_mem[ID].ring_buf);
 #endif
-
+	ringbufbridge_prev_write = buf_bridge->pWrite;
 	if (availsize >= copy_size) {
 		RingBuf_copyFromUserLinear(ringbuf, buf, copy_size);
+		spin_lock_irqsave(ringbuf_lock, flags);
 		RingBuf_Bridge_update_writeptr(buf_bridge, copy_size);
+		spin_unlock_irqrestore(ringbuf_lock, flags);
 		afe_offload_block.transferred += count;
 		ringbuf_writebk = (unsigned long)ringbuf->pWrite;
 		ringbufbridge_writebk = buf_bridge->pWrite;
@@ -743,8 +881,8 @@ static int offloadservice_copydatatoram(void __user *buf, size_t count)
 		pr_debug("%s copy_size = %d availsize = %d\n",
 				__func__, copy_size, RingBuf_getFreeSpace(ringbuf));
 #endif
-		pr_debug("%s(),MSG_DECODER_START, TRANSFERRED %lld\n",
-				__func__, afe_offload_block.transferred);
+		pr_debug("%s(),MSG_DECODER_START, TRANSFERRED %lld ret= %d\n",
+				__func__, afe_offload_block.transferred, ret);
 		afe_offload_block.state = OFFLOAD_STATE_RUNNING;
 		u4round = 1;
 	}
@@ -757,7 +895,9 @@ Error:
 static int mtk_compr_send_query_tstamp(void)
 {
 	mutex_lock(&afe_offload_service.ts_lock);
-	if (!afe_offload_service.tswait && !offload_playback_pause) {
+	if (!afe_offload_service.tswait &&
+	    (afe_offload_block.state == OFFLOAD_STATE_RUNNING ||
+	     afe_offload_block.state == OFFLOAD_STATE_DRAIN)) {
 		mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID),
 		AUDIO_IPI_MSG_ONLY, AUDIO_IPI_MSG_BYPASS_ACK,
 		OFFLOAD_TSTAMP, 0, 0, NULL);
@@ -774,8 +914,10 @@ static int mtk_compr_offload_pointer(struct snd_soc_component *component,
 	int ret = 0;
 	int data = 0;
 	u64 pcm_compensate = 0;
+	ktime_t cur_time = ktime_get();
 
-	mtk_compr_send_query_tstamp();
+	if (ktime_to_ms(ktime_sub(cur_time, afe_offload_block.time_pcm)) >= 2)
+		mtk_compr_send_query_tstamp();
 
 	if (afe_offload_block.state == OFFLOAD_STATE_INIT ||
 	    afe_offload_block.state == OFFLOAD_STATE_IDLE ||
@@ -786,26 +928,22 @@ static int mtk_compr_offload_pointer(struct snd_soc_component *component,
 		return 0;
 	}
 
-	if (afe_offload_block.state == OFFLOAD_STATE_RUNNING)
+	if (afe_offload_block.state == OFFLOAD_STATE_RUNNING ||
+	    afe_offload_block.state == OFFLOAD_STATE_DRAIN)
 		offloadservice_tswait(OFFLOAD_PCMCONSUMED);
 
-	if (!afe_offload_service.needdata) {
-		tstamp->copied_total  =
-			afe_offload_block.transferred;
-	} else {
-		tstamp->copied_total  =
-			afe_offload_block.copied_total;
-	}
+	tstamp->copied_total  = afe_offload_block.transferred;
+	//pr_info("%s, tstamp->copied_total = %d\n", __func__, tstamp->copied_total);
+
 	if (afe_offload_service.write_blocked ||  /* Dram full */
 	    afe_offload_block.state == OFFLOAD_STATE_DRAIN) {
 		data = (afe_offload_block.transferred - (8 * USE_PERIODS_MAX));
-		if (afe_offload_block.drain_state == AUDIO_DRAIN_ALL) {
+		if (afe_offload_service.draindone)
 			tstamp->copied_total = data > 0 ? data : afe_offload_block.transferred;
-		} else {
+		else
 			tstamp->copied_total =	data > 0 ? data : 0;
-		}
 	}
-	if (offload_playback_pause) {
+	if (afe_offload_block.state == OFFLOAD_STATE_PAUSED) {
 		tstamp->copied_total =
 			afe_offload_block.transferred;
 	}
@@ -819,12 +957,12 @@ static int mtk_compr_offload_pointer(struct snd_soc_component *component,
 		if ((afe_offload_block.time_pcm_delay_ms > 0) &&
 		    (afe_offload_block.time_pcm_delay_ms < 100) &&
 		    (afe_offload_block.copied_total > 0)) {
-			pcm_compensate = afe_offload_block.samplerate *
+			pcm_compensate = afe_offload_codec_info.target_samplerate *
 					 afe_offload_block.time_pcm_delay_ms / 1000;
 		}
 	}
-	tstamp->pcm_io_frames = (afe_offload_block.copied_total >> 2)
-				+ pcm_compensate; /* DSP return 16bit data */
+	tstamp->pcm_io_frames = (afe_offload_block.copied_total >> 3)
+				+ pcm_compensate; /* DSP return 32bit data */
 	tstamp->pcm_io_frames = tstamp->pcm_io_frames&0Xffffff80;
 
 	return ret;
@@ -835,11 +973,11 @@ static int mtk_compr_offload_pointer(struct snd_soc_component *component,
  */
 static int mtk_compr_offload_start(struct snd_compr_stream *stream)
 {
-	int ret = 0;
+	int __maybe_unused ret = 0;
 
 	afe_offload_block.state = OFFLOAD_STATE_PREPARE;
-	offload_playback_pause = false;
 	afe_offload_block.drain_state = AUDIO_DRAIN_NONE;
+	afe_offload_service.tswait = false;
 	memset(&afe_offload_block.time_pcm, 0, sizeof(ktime_t));
 	ret = mtk_scp_ipi_send(get_dspscene_by_dspdaiid(ID), AUDIO_IPI_MSG_ONLY,
 			       AUDIO_IPI_MSG_DIRECT_SEND, AUDIO_DSP_TASK_START,
@@ -849,8 +987,8 @@ static int mtk_compr_offload_start(struct snd_compr_stream *stream)
 
 static int mtk_compr_offload_resume(struct snd_compr_stream *stream)
 {
-	int ret = 0;
-	if ((afe_offload_block.transferred > 8 * USE_PERIODS_MAX) ||
+	int __maybe_unused ret = 0;
+	if ((afe_offload_block.transferred >= 8 * USE_PERIODS_MAX) ||
 	    (afe_offload_block.transferred < 8 * USE_PERIODS_MAX &&
 	     ((afe_offload_block.drain_state == AUDIO_DRAIN_EARLY_NOTIFY) ||
 	      (afe_offload_block.state == OFFLOAD_STATE_DRAIN)))) {
@@ -864,8 +1002,7 @@ static int mtk_compr_offload_resume(struct snd_compr_stream *stream)
 			afe_offload_block.state = OFFLOAD_STATE_RUNNING;
 	}
 	offloadservice_releasewriteblocked();
-	offload_playback_pause = false;
-	offload_playback_resume = true;
+	afe_offload_service.pause_in_drain = false;
 	memset(&afe_offload_block.time_pcm, 0, sizeof(ktime_t));
 	mtk_compr_send_query_tstamp();
 	return 0;
@@ -880,7 +1017,10 @@ static int mtk_compr_offload_pause(struct snd_compr_stream *stream)
 #ifdef use_wake_lock
 	mtk_compr_offload_int_wakelock(false);
 #endif
-	if ((afe_offload_block.transferred > 8 * USE_PERIODS_MAX) ||
+	if (afe_offload_block.state == OFFLOAD_STATE_DRAIN)
+		afe_offload_service.pause_in_drain = true;
+
+	if ((afe_offload_block.transferred >= 8 * USE_PERIODS_MAX) ||
 	    (afe_offload_block.transferred < 8 * USE_PERIODS_MAX &&
 	     ((afe_offload_block.drain_state == AUDIO_DRAIN_EARLY_NOTIFY) ||
 	      (afe_offload_block.state == OFFLOAD_STATE_DRAIN)))) {
@@ -889,10 +1029,13 @@ static int mtk_compr_offload_pause(struct snd_compr_stream *stream)
 					AUDIO_IPI_MSG_BYPASS_ACK,
 					OFFLOAD_PAUSE,
 					1, 0, NULL);
-		pr_debug("%s > transferred\n", __func__);
+		pr_debug("%s > transferred ret: %d\n ", __func__, ret);
 	}
-	offload_playback_pause = true;
-	offload_playback_resume = false;
+	afe_offload_block.state = OFFLOAD_STATE_PAUSED;
+	if (afe_offload_service.pause_in_drain) {
+		pr_debug("%s paused in drain done, set PCM STATE to paused\n", __func__);
+		offload_stream->runtime->state = SNDRV_PCM_STATE_PAUSED;
+	}
 	return 0;
 }
 
@@ -903,7 +1046,9 @@ static int mtk_compr_deinit_offload_service(struct afe_offload_service_t *servic
 	service->write_blocked = false;
 	service->enable = false;
 	service->drain = false;
+	service->draindone = false;
 	service->tswait = false;
+	service->pause_in_drain = false;
 	service->needdata = false;
 	service->decode_error = false;
 	service->pcmdump = false;
@@ -969,13 +1114,12 @@ static int mtk_asoc_dloffload_new(struct snd_soc_component *component,
 	return 0;
 }
 
-static int mtk_dloffload_remove(struct platform_device *pdev)
+static void mtk_dloffload_remove(struct platform_device *pdev)
 {
 	pr_debug("%s\n", __func__);
 #ifdef use_wake_lock
 	aud_wake_lock_destroy(Offload_suspend_lock);
 #endif
-	return 0;
 }
 
 static struct snd_compress_ops mtk_offload_compr_ops = {
@@ -1000,9 +1144,54 @@ static const struct snd_soc_component_driver mtk_dloffload_soc_platform = {
 	.probe      = mtk_afe_dloffload_probe,
 };
 
+int offload_vp_function(void *data)
+{
+	int ret = 0;
+
+	while (!kthread_should_stop()) {
+		ret = wait_event_interruptible(afe_offload_service.offload_wq,
+					       afe_offload_service.vp_sync_event);
+		afe_offload_service.vp_sync_event = false;
+		if (ret == 0 )
+			notify_vb_audio_control(NOTIFIER_VP_AUDIO_TIMER, NULL);
+		else
+			pr_info("%s ret = %d\n", __func__, ret);
+	}
+	return 0;
+}
+
+// initialize one thread at a time.
+static int offload_init_thread(struct task_struct *kth)
+{
+	kth = kthread_create(offload_vp_function, NULL, "offload_work_thread");
+
+	if (!IS_ERR(kth)) {
+		wake_up_process(kth);
+		pr_info("offload_work_thread is running\n");
+	} else {
+		pr_info("offload_work_thread could not be created\n");
+		return -1;
+	}
+	return 0;
+}
+
+/*timer op cannot do in atomic, using workqueue to do */
+int offload_vp_sync(void)
+{
+	if (afe_offload_service.vp_sync_support && afe_offload_codec_info.has_video) {
+		afe_offload_service.vp_sync_event = true;
+		wake_up_interruptible(&afe_offload_service.offload_wq);
+	}
+	return 0;
+}
+
 static int mtk_offload_init(void)
 {
 	mutex_init(&afe_offload_service.ts_lock);
+
+	init_waitqueue_head(&afe_offload_service.offload_wq);
+	offload_init_thread(afe_offload_service.offload_thread_task);
+
 	init_waitqueue_head(&afe_offload_service.ts_wq);
 	return 0;
 }
@@ -1019,13 +1208,6 @@ static int mtk_dloffload_probe(struct platform_device *pdev)
 	offload_dev = &pdev->dev;
 	dsp = (struct mtk_base_dsp *)get_dsp_base();
 
-	if (pdev->dev.of_node) {
-		dev_set_name(&pdev->dev, "%s", "mt_soc_offload_common");
-		pdev->name = pdev->dev.kobj.name;
-	} else {
-		pr_debug("%s(), offload_dev->dev.of_node = NULL!!!\n", __func__);
-	}
-
 	pr_info("%s: dev name %s\n", __func__, dev_name(offload_dev));
 
 	ret = snd_soc_register_component(offload_dev, &mtk_dloffload_soc_platform,
@@ -1035,13 +1217,15 @@ static int mtk_dloffload_probe(struct platform_device *pdev)
 
 	mtk_offload_init();
 
+	hook_has_video_cb(offload_has_video);
+	hook_vp_sync_cb(offload_vp_sync);
 	return 0;
 }
 
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id mt_soc_offload_common_dt_match[] = {
-	{ .compatible = "mediatek,mt_soc_offload_common", },
+	{ .compatible = "mediatek,mt-soc-offload-common", },
 	{}
 };
 MODULE_DEVICE_TABLE(of, mt_soc_offload_common_dt_match);
@@ -1050,7 +1234,7 @@ MODULE_DEVICE_TABLE(of, mt_soc_offload_common_dt_match);
 
 static struct platform_driver mtk_offloadplayback_driver = {
 	.driver = {
-		.name = "mt_soc_offload_common",
+		.name = "mt-soc-offload-common",
 		.owner = THIS_MODULE,
 #if IS_ENABLED(CONFIG_OF)
 		.of_match_table = mt_soc_offload_common_dt_match,

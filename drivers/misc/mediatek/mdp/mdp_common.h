@@ -11,6 +11,23 @@
 #include "cmdq_helper_ext.h"
 #include <linux/types.h>
 
+/* Compatibility with 32-bit shift operation */
+#if IS_ENABLED(CONFIG_ARCH_DMA_ADDR_T_64BIT)
+#define DO_SHIFT_RIGHT(x, n) ({     \
+	(n) < (8 * sizeof(u64)) ? (x) >> (n) : 0;	\
+})
+#define DO_SHIFT_LEFT(x, n) ({      \
+	(n) < (8 * sizeof(u64)) ? (x) << (n) : 0;	\
+})
+#else
+#define DO_SHIFT_RIGHT(x, n) ({     \
+	(n) < (8 * sizeof(u32)) ? (x) >> (n) : 0;	\
+})
+#define DO_SHIFT_LEFT(x, n) ({      \
+	(n) < (8 * sizeof(u32)) ? (x) << (n) : 0;	\
+})
+#endif
+
 extern struct cmdqMDPFuncStruct mdp_funcs;
 extern int gCmdqRdmaPrebuiltSupport;
 
@@ -89,11 +106,21 @@ typedef const char *(*CmdqPraseErrorModByEngFlag) (
 
 typedef u64 (*CmdqMdpGetEngineGroupBits) (u32 engine_group);
 
-typedef void (*CmdqMdpEnableCommonClock) (bool enable, u64 engine_flag);
+typedef s32 (*CmdqMdpEnableCommonClock) (bool enable, u64 engine_flag);
+
+typedef u64 (*CmdqMdpGetEngLarb) (void);
+
+typedef u32 (*CmdqMdpGetLarbCount) (void);
+
+typedef struct device *(*CmdqMdpGetLarbDev) (void);
+
+typedef struct device *(*CmdqMdpGetMdpDev) (void);
 
 typedef void (*CmdqCheckHwStatus) (struct cmdqRecStruct *handle);
 
-typedef u64(*CmdqMdpGetSecEngine) (u64 engine_flag);
+typedef u64 (*CmdqMdpGetSecEngine) (u64 engine_flag);
+
+typedef u16 (*CmdqMdpGetSecPath) (u64 engine_flag);
 
 typedef void (*CmdqMdpResolveToken) (u64 engine_flag,
 	const struct cmdqRecStruct *task);
@@ -109,11 +136,13 @@ typedef void *(*MdpQosPathGet) (u32 thread_id, u32 port);
 
 typedef void (*MdpQosClearAll) (u32 thread_id);
 
+typedef void (*MdpQosCheckBWLimit) (u32 thread_id, u32 port, u32 user_bw, u32 set_bw);
+
 typedef u32 (*MdpGetGroup) (void);
 
-typedef const char *const (*MdpGetEngineGroupName) (void);
+typedef const char ** (*MdpGetEngineGroupName) (void);
 
-typedef u32 *(*MdpGetEngineBase) (void);
+typedef phys_addr_t *(*MdpGetEngineBase) (void);
 
 typedef u32 (*MdpGetEngineBaseCount) (void);
 
@@ -122,6 +151,8 @@ typedef void (*CmdqMdpComposeReadback) (struct cmdqRecStruct *handle,
 
 typedef void (*CmdqMdpReadbackEngine) (struct cmdqRecStruct *handle,
 	u16 engine, phys_addr_t base, dma_addr_t pa, u32 param, u32 pipe);
+
+typedef s32 (*MdpGetHdrHistData) (void);
 
 typedef s32 (*MdpGetRDMAIndex) (u32);
 
@@ -133,6 +164,19 @@ typedef bool (*MdpVcpPQReadbackSupport) (void);
 
 typedef void (*MdpVcpPQReadback) (struct cmdqRecStruct *handle,
 	u16 engine, u32 vcp_offset, u32 count);
+
+typedef bool (*MdpSvpSupportMetaData) (void);
+
+typedef bool (*MdpIsEngineSupportReadback) (u16);
+
+typedef u16 (*MdpGetReadbackEventLock) (void);
+typedef u16 (*MdpGetReadbackEventUnlock) (void);
+typedef u32 (*MdpGetPollGpr) (u16 engine, u32 reg_addr);
+
+typedef void (*CmdqMdpSetResourceCallback) (enum cmdq_event res_event,
+	CmdqResourceAvailableCB res_available,
+	CmdqResourceReleaseCB res_release);
+
 
 struct cmdqMDPFuncStruct {
 #ifdef CONFIG_MTK_SMI_EXT
@@ -168,12 +212,18 @@ struct cmdqMDPFuncStruct {
 	CmdqMdpGetEngineGroupBits getEngineGroupBits;
 	CmdqErrorResetCB errorReset;
 	CmdqMdpEnableCommonClock mdpEnableCommonClock;
+	CmdqMdpGetEngLarb mdpGetEngLarb;
+	CmdqMdpGetEngLarb mdpGetIspFlag;
+	CmdqMdpGetLarbDev mdpGetLarbDev;
+	CmdqMdpGetMdpDev mdpGetMdpDev;
+	CmdqMdpGetLarbCount mdpGetLarbCount;
 	CmdqBeginTaskCB beginTask;
 	CmdqEndTaskCB endTask;
 	CmdqBeginTaskCB beginISPTask;
 	CmdqEndTaskCB endISPTask;
 	CmdqCheckHwStatus CheckHwStatus;
 	CmdqMdpGetSecEngine mdpGetSecEngine;
+	CmdqMdpGetSecPath mdpGetSecPath;
 	CmdqMdpResolveToken resolve_token;
 	MdpParseModule mdpParseMod;
 
@@ -182,6 +232,7 @@ struct cmdqMDPFuncStruct {
 	MdpQosPathGet qosGetPath;
 	MdpQosClearAll qosClearAll;
 	MdpQosClearAll qosClearAllIsp;
+	MdpQosCheckBWLimit qosCheckBWLimit;
 	MdpGetGroup getGroupMax;
 	MdpGetGroup getGroupIsp;
 	MdpGetGroup getGroupMdp;
@@ -192,12 +243,21 @@ struct cmdqMDPFuncStruct {
 	CmdqMdpComposeReadback mdpComposeReadback;
 	CmdqMdpReadbackEngine mdpReadbackAal;
 	CmdqMdpReadbackEngine mdpReadbackHdr;
+	MdpGetHdrHistData getHdrHistData;
 	MdpGetRDMAIndex getRDMAIndex;
 	MdpGetRegMSBOffset getRegMSBOffset;
 	MdpCheckIsCaminSupport mdpIsCaminSupport;
 	MdpVcpPQReadbackSupport mdpVcpPQReadbackSupport;
 	MdpVcpPQReadback mdpVcpPQReadback;
-
+	MdpSvpSupportMetaData mdpSvpSupportMetaData;
+	MdpGetReadbackEventLock mdpGetReadbackEventLock;
+	MdpGetReadbackEventUnlock mdpGetReadbackEventUnlock;
+	MdpGetPollGpr mdpGetPollGpr;
+	MdpIsEngineSupportReadback mdpIsEngineSupportReadback;
+	CmdqMdpSetResourceCallback cmdqMdpSetResourceCallback;
+	u16 (*mdpGetInputEngineFlagGpr)(u64 engine_flag);
+	bool (*mdpGetPollSleepSupport)(void);
+	bool (*mdpGetTwoCruveSupport)(void);
 };
 
 struct mdp_pmqos_record {
@@ -222,6 +282,9 @@ struct mdp_pmqos_record {
 #define MDP_THREAD_START CMDQ_DYNAMIC_THREAD_ID_START
 #endif
 
+/* MDP hdr hist data addr offset */
+#define MDP_HDR_HIST_DATA 0x0E0
+#define MDP_HDR_HIST_DATA_LEGACY 0x0D8
 /* MDP common kernel logic */
 
 void cmdq_mdp_fix_command_scenario_for_user_space(
@@ -248,13 +311,10 @@ void cmdq_mdp_set_resource_callback(enum cmdq_event res_event,
 void cmdq_mdp_unlock_thread(struct cmdqRecStruct *handle);
 void cmdq_mdp_op_readback(struct cmdqRecStruct *handle, u16 engine,
 	dma_addr_t dma, u32 param);
-s32 cmdq_mdp_flush_async(struct cmdqCommandStruct *desc, bool user_space,
-	struct cmdqRecStruct **handle_out);
 s32 cmdq_mdp_flush_async_impl(struct cmdqRecStruct *handle);
 struct cmdqRecStruct *cmdq_mdp_get_valid_handle(unsigned long job);
 s32 cmdq_mdp_wait(struct cmdqRecStruct *handle,
 	struct cmdqRegValueStruct *results);
-s32 cmdq_mdp_flush(struct cmdqCommandStruct *desc, bool user_space);
 void cmdq_mdp_suspend(void);
 void cmdq_mdp_resume(void);
 void cmdq_mdp_release_task_by_file_node(void *file_node);
@@ -264,6 +324,8 @@ s32 cmdq_mdp_handle_create(struct cmdqRecStruct **handle_out);
 s32 cmdq_mdp_handle_flush(struct cmdqRecStruct *handle);
 s32 cmdq_mdp_handle_sec_setup(struct cmdqSecDataStruct *secData,
 			struct cmdqRecStruct *handle);
+void cmdq_mdp_cmdqSecIspMeta_fd_to_handle(struct cmdqSecIspMeta *ispMeta);
+s32 cmdq_mdp_init_secure_id(void *meta_array, u32 count, bool mtee);
 s32 cmdq_mdp_update_sec_addr_index(struct cmdqRecStruct *handle,
 	u32 sec_handle, u32 index, u32 instr_index);
 u32 cmdq_mdp_handle_get_instr_count(struct cmdqRecStruct *handle);
@@ -291,9 +353,11 @@ void cmdq_mdp_loop_off(u32 engine,
 	const u32 resetValue, const bool pollInitResult);
 
 const char *cmdq_mdp_get_rsz_state(const u32 state);
+const char *cmdq_mdp_get_special_rsz_state(const u32 state);
 
 void cmdq_mdp_dump_venc(const unsigned long base, const char *label);
 void cmdq_mdp_dump_rdma(const unsigned long base, const char *label);
+void cmdq_mdp_dump_birsz(const unsigned long base, const char *label);
 void cmdq_mdp_dump_rot(const unsigned long base, const char *label);
 void cmdq_mdp_dump_color(const unsigned long base, const char *label);
 void cmdq_mdp_dump_wdma(const unsigned long base, const char *label);
@@ -321,20 +385,29 @@ u32 cmdq_mdp_wdma_get_reg_offset_dst_addr(void);
 
 void testcase_clkmgr_mdp(void);
 
-u32 cmdq_mdp_get_hw_reg(u32 base, u16 offset);
-u32 cmdq_mdp_get_hw_reg_msb(u32 base, u16 offset);
+phys_addr_t cmdq_mdp_get_hw_reg(u32 base, u16 offset);
+phys_addr_t cmdq_mdp_get_hw_reg_msb(u32 base, u16 offset);
 u32 cmdq_mdp_get_hw_port(u32 base);
 s32 cmdq_mdp_get_rdma_idx(u32 base);
 u32 cmdq_mdp_vcp_pq_readback_support(void);
 void cmdq_mdp_vcp_pq_readback(struct cmdqRecStruct *handle, u16 engine,
 	u32 vcp_offset, u32 count);
+u32 cmdq_mdp_get_poll_gpr(u16 engine, u32 reg_addr);
+u32 cmdq_mdp_get_input_engine_gpr(u64 engine_flag);
+bool cmdq_mdp_poll_sleep_support(void);
+bool cmdq_mdp_get_two_curve_support(void);
+u16 mdp_get_rb_event_lock(void);
+u16 mdp_get_rb_event_unlock(void);
+bool cmdq_mdp_eng_readback_support(u16);
 
 struct device *mdp_larb_dev_get(void);
-
 
 /* Platform virtual function setting */
 void cmdq_mdp_platform_function_setting(void);
 
 long cmdq_mdp_get_module_base_VA_MDP_WROT0(void);
+
+extern phys_addr_t *mdp_engine_base_get(void);
+extern u32 mdp_engine_base_count(void);
 
 #endif				/* __MDP_COMMON_H__ */

@@ -69,6 +69,7 @@ struct mnoc_plat_drv mnoc_drv;
 
 struct apusys_core_info *mnoc_core_info;
 
+int nr_apu_qos_engine;
 
 phys_addr_t get_apu_iommu_tfrp(unsigned int id)
 {
@@ -244,9 +245,9 @@ static int mnoc_probe(struct platform_device *pdev)
 	create_debugfs(mnoc_core_info->dbg_root);
 	mnoc_qos_create_sys(&pdev->dev);
 	spin_lock_init(&mnoc_spinlock);
-	apu_qos_counter_init(&pdev->dev);
 	mnoc_pmu_init();
 	mnoc_drv.init();
+	apu_qos_counter_init(&pdev->dev);
 
 	node = pdev->dev.of_node;
 	if (!node) {
@@ -309,7 +310,7 @@ static int mnoc_resume(struct platform_device *pdev)
 	return 0;
 }
 
-static int mnoc_remove(struct platform_device *pdev)
+static void mnoc_remove(struct platform_device *pdev)
 {
 	struct device_node *node = NULL;
 	struct apu_mnoc *p_mnoc = NULL;
@@ -318,7 +319,7 @@ static int mnoc_remove(struct platform_device *pdev)
 
 #if MNOC_APU_PWR_CHK
 	if (!apusys_power_check())
-		return 0;
+		return;
 #endif
 
 	apu_power_callback_device_unregister(MNOC);
@@ -331,7 +332,7 @@ static int mnoc_remove(struct platform_device *pdev)
 	node = pdev->dev.of_node;
 	if (!node) {
 		LOG_ERR("get apusys_mnoc device node err\n");
-		return -ENODEV;
+		return;
 	}
 
 #if MNOC_INT_ENABLE
@@ -352,8 +353,6 @@ static int mnoc_remove(struct platform_device *pdev)
 #endif
 
 	LOG_DEBUG("-\n");
-
-	return 0;
 }
 
 static struct platform_driver mnoc_driver = {
@@ -369,26 +368,30 @@ static struct platform_driver mnoc_driver = {
 
 int mnoc_init(struct apusys_core_info *info)
 {
+	int ret = 0;
 	LOG_DEBUG("mnoc driver init start\n");
-
 	mnoc_core_info = info;
-
 	memset(&mnoc_drv, 0, sizeof(struct mnoc_plat_drv));
-
 	mnoc_driver.driver.of_match_table = mnoc_util_get_device_id();
 
-	mnoc_rv_setup(info);
+	ret = mnoc_rv_setup(info);
+	if (ret) {
+		LOG_ERR("failed to set mnoc rv\n");
+		goto out;
+	}
 
 	if (platform_driver_register(&mnoc_driver)) {
-		LOG_ERR("failed to register %s driver", APUSYS_MNOC_DEV_NAME);
+		LOG_ERR("failed to register %s driver\n", APUSYS_MNOC_DEV_NAME);
 		return -ENODEV;
 	}
 
-	return 0;
+out:
+	return ret;
 }
 
 void mnoc_exit(void)
 {
 	LOG_DEBUG("de-initialization\n");
 	platform_driver_unregister(&mnoc_driver);
+	mnoc_rv_clear();
 }

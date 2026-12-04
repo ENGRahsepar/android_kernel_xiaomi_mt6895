@@ -9,32 +9,47 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <linux/slab.h>
+
+extern struct provider_clk *get_all_provider_clks(bool is_internal);
+
+struct clk_bringup_state {
+	struct clk_bulk_data *clks;
+	int count;
+};
+
+static void clk_bringup_disable(void *data)
+{
+	struct clk_bringup_state *state = data;
+
+	clk_bulk_disable_unprepare(state->count, state->clks);
+}
 
 static int __bring_up_enable(struct platform_device *pdev)
 {
-	struct clk *clk;
-	int clk_con, i;
+	struct device *dev = &pdev->dev;
+	struct clk_bringup_state *state;
+	int ret;
 
-	clk_con = of_count_phandle_with_args(pdev->dev.of_node, "clocks",
-			"#clock-cells");
+	state = devm_kzalloc(dev, sizeof(*state), GFP_KERNEL);
+	if (!state)
+		return -ENOMEM;
 
-	for (i = 0; i < clk_con; i++) {
-		clk = of_clk_get(pdev->dev.of_node, i);
-		if (IS_ERR(clk)) {
-			long ret = PTR_ERR(clk);
+	state->count = devm_clk_bulk_get_all(dev, &state->clks);
+	if (state->count < 0)
+		return dev_err_probe(dev, state->count, "Failed to get bring-up clocks\n");
 
-			if (ret == -EPROBE_DEFER)
-				pr_notice("clk %d is not ready\n", i);
-			else
-				pr_notice("get clk %d fail, ret=%d, clk_con=%d\n",
-				       i, (int)ret, clk_con);
-		} else {
-			pr_notice("get clk [%d]: %s ok\n", i,
-					__clk_get_name(clk));
-			clk_prepare_enable(clk);
-		}
-	}
+	ret = clk_bulk_prepare_enable(state->count, state->clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to enable bring-up clocks\n");
 
+	ret = devm_add_action_or_reset(dev, clk_bringup_disable, state);
+	if (ret)
+		return ret;
+
+	/* Populate the original diagnostic provider cache after clocks are ready. */
+	get_all_provider_clks(true);
 	return 0;
 }
 
@@ -46,7 +61,7 @@ static int clk_bring_up_probe(struct platform_device *pdev)
 static int clk_post_ao_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
-	u32 enabled;
+	u32 enabled = 0;
 
 	of_property_read_u32(node, "mediatek,post_ao", &enabled);
 
@@ -70,6 +85,8 @@ static const struct of_device_id bring_up_id_table[] = {
 	}
 };
 
+MODULE_DEVICE_TABLE(of, bring_up_id_table);
+
 static int bring_up_probe(struct platform_device *pdev)
 {
 	int (*clk_probe)(struct platform_device *pd);
@@ -88,14 +105,8 @@ static int bring_up_probe(struct platform_device *pdev)
 	return r;
 }
 
-static int bring_up_remove(struct platform_device *pdev)
-{
-	return 0;
-}
-
 static struct platform_driver bring_up = {
 	.probe		= bring_up_probe,
-	.remove		= bring_up_remove,
 	.driver		= {
 		.name	= "bring_up",
 		.owner	= THIS_MODULE,

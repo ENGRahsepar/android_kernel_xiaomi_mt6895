@@ -10,9 +10,17 @@
 #include "ged_type.h"
 
 #define GED_TAG "[GPU/GED]"
-#define GED_LOGD(...) pr_debug(GED_TAG"[DEBUG]" __VA_ARGS__)
-#define GED_LOGI(...) pr_info(GED_TAG"[INFO]" __VA_ARGS__)
-#define GED_LOGE(...) pr_err(GED_TAG"[ERROR]" __VA_ARGS__)
+#ifdef GED_DEBUG_LOG
+	#define GED_LOGD(fmt, args...) \
+		pr_info(GED_TAG"[DEBUG]@%s: "fmt"\n", __func__, ##args)
+#else
+	#define GED_LOGD(fmt, args...) do {} while (0)
+#endif /* GED_DEBUG_LOG */
+
+#define GED_LOGD_IF(cond, ...)  do { if (cond) GED_LOGDD(__VA_ARGS__); } while (0)
+#define GED_LOGDD(fmt, args...) pr_info(GED_TAG"[D]@%s: "fmt"\n", __func__, ##args)
+#define GED_LOGI(fmt, args...) pr_info(GED_TAG"[INFO]@%s: "fmt"\n", __func__, ##args)
+#define GED_LOGE(fmt, args...) pr_info(GED_TAG"[ERROR]@%s: "fmt"\n", __func__, ##args)
 #define GED_CONTAINER_OF(ptr, type, member) \
 	((type *)(((char *)ptr) - offsetof(type, member)))
 
@@ -31,6 +39,8 @@ void ged_free(void *pvBuf, int i32Size);
 long ged_get_pid(void);
 
 unsigned long long ged_get_time(void);
+
+unsigned int ged_get_segment_id(void);
 
 struct GED_FILE_PRIVATE_BASE {
 	void (*free_func)(void *f);

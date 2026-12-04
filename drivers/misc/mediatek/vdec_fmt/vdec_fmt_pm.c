@@ -41,11 +41,12 @@ int32_t fmt_clock_on(struct mtk_vdec_fmt *fmt)
 {
 	int ret = 0;
 
+	//mtk_mmdvfs_enable_vcp(true, VCP_PWR_USR_VFMT);
 	cmdq_mbox_enable(fmt->clt_fmt[0]->chan);
 	if (fmt->fmtLarb) {
-		ret = mtk_smi_larb_get(fmt->fmtLarb);
+		ret = pm_runtime_resume_and_get(fmt->fmtLarb);
 		if (ret) {
-			fmt_debug(0, "mtk_smi_larb_get failed %d",
+			fmt_debug(0, "pm_runtime_resume_and_get failed %d",
 				ret);
 			return ret;
 		}
@@ -71,7 +72,7 @@ int32_t fmt_clock_off(struct mtk_vdec_fmt *fmt)
 	if (fmt->clk_VDEC)
 		clk_disable_unprepare(fmt->clk_VDEC);
 	if (fmt->fmtLarb)
-		mtk_smi_larb_put(fmt->fmtLarb);
+		pm_runtime_put_sync(fmt->fmtLarb);
 	cmdq_mbox_disable(fmt->clt_fmt[0]->chan);
 	atomic_set(&fmt->fmt_error, 0);
 	return 0;
@@ -90,9 +91,9 @@ void fmt_prepare_dvfs_emi_bw(struct mtk_vdec_fmt *fmt)
 		return;
 	}
 
-	fmt->fmt_reg = devm_regulator_get(fmt->dev,
-						"dvfsrc-vcore");
-	if (fmt->fmt_reg == 0) {
+	fmt->fmt_reg = devm_regulator_get_optional(fmt->dev,
+						"mmdvfs-dvfsrc-vcore");
+	if (IS_ERR_OR_NULL(fmt->fmt_reg)) {
 		fmt_debug(0, "Failed to get regulator\n");
 		return;
 	}
@@ -113,8 +114,8 @@ void fmt_prepare_dvfs_emi_bw(struct mtk_vdec_fmt *fmt)
 
 	i = 0;
 	fmt->fmt_qos_req[i++] = of_mtk_icc_get(fmt->dev, "path_mini_mdp_r0");
-	fmt->fmt_qos_req[i++] = of_mtk_icc_get(fmt->dev, "path_mini_mdp_w0");
 	fmt->fmt_qos_req[i++] = of_mtk_icc_get(fmt->dev, "path_mini_mdp_r1");
+	fmt->fmt_qos_req[i++] = of_mtk_icc_get(fmt->dev, "path_mini_mdp_w0");
 	fmt->fmt_qos_req[i++] = of_mtk_icc_get(fmt->dev, "path_mini_mdp_w1");
 
 }
@@ -129,7 +130,6 @@ void fmt_start_dvfs_emi_bw(struct mtk_vdec_fmt *fmt, struct fmt_pmqos pmqos_para
 	int volt = 0;
 	int ret = 0;
 	unsigned long request_freq;
-	u64 request_freq64;
 	struct timespec64 curr_time;
 	s32 duration;
 	u32 bandwidth;
@@ -142,11 +142,10 @@ void fmt_start_dvfs_emi_bw(struct mtk_vdec_fmt *fmt, struct fmt_pmqos pmqos_para
 			pmqos_param.wdma_datasize);
 
 	ktime_get_real_ts64(&curr_time);
-	fmt_debug(1, "curr time tv_sec %d tv_nsec %d", curr_time.tv_sec, curr_time.tv_nsec);
+	fmt_debug(1, "curr time tv_sec %lld tv_nsec %ld", curr_time.tv_sec, curr_time.tv_nsec);
 
 	FMT_TIMER_GET_DURATION_IN_MS(curr_time, pmqos_param, duration);
-	request_freq64 = (u64)pmqos_param.pixel_size * 1000 / duration;
-	request_freq = (unsigned long)((request_freq64 > ULONG_MAX) ? ULONG_MAX : request_freq64);
+	request_freq = (unsigned long)pmqos_param.pixel_size * 1000 / duration;
 
 	fmt_debug(1, "request_freq %lu", request_freq);
 
@@ -156,7 +155,7 @@ void fmt_start_dvfs_emi_bw(struct mtk_vdec_fmt *fmt, struct fmt_pmqos pmqos_para
 					request_freq, fmt->fmt_freqs[fmt->fmt_freq_cnt-1]);
 	}
 
-	if (fmt->fmt_reg != 0) {
+	if (!IS_ERR_OR_NULL(fmt->fmt_reg)) {
 		opp = dev_pm_opp_find_freq_ceil(fmt->dev,
 					&request_freq);
 		fmt_debug(1, "actual request freq %lu", request_freq);
@@ -164,32 +163,34 @@ void fmt_start_dvfs_emi_bw(struct mtk_vdec_fmt *fmt, struct fmt_pmqos pmqos_para
 		dev_pm_opp_put(opp);
 
 		ret = regulator_set_voltage(fmt->fmt_reg, volt, INT_MAX);
-		if (ret) {
+		if (ret)
 			fmt_debug(0, "Failed to set regulator voltage %d\n",
 			volt);
-		}
 	}
-	fmt_debug(1, "rdma cal MMqos (%d, %d, %d)",
+	fmt_debug(1, "rdma cal MMqos (%d, %d, %lu)",
 			pmqos_param.rdma_datasize,
 			pmqos_param.pixel_size,
 			request_freq);
-
-	FMT_BANDWIDTH(pmqos_param.rdma_datasize, pmqos_param.pixel_size, request_freq, bandwidth);
-	if (fmt->fmt_qos_req[id] != 0) {
-		mtk_icc_set_bw(fmt->fmt_qos_req[id],
+	if (id >= 0 && id < fmt->gce_th_num) {
+		FMT_BANDWIDTH(pmqos_param.rdma_datasize, pmqos_param.pixel_size,
+			request_freq, bandwidth);
+		if (fmt->fmt_qos_req[id] != 0) {
+			mtk_icc_set_bw(fmt->fmt_qos_req[id],
 			MBps_to_icc(bandwidth), 0);
-	}
-	fmt_debug(1, "rdma bandwidth %d", bandwidth);
-	fmt_debug(1, "wdma cal MMqos (%d, %d, %d)",
+		}
+		fmt_debug(1, "rdma bandwidth %d", bandwidth);
+		fmt_debug(1, "wdma cal MMqos (%d, %d, %lu)",
 			pmqos_param.wdma_datasize,
 			pmqos_param.pixel_size,
 			request_freq);
-	FMT_BANDWIDTH(pmqos_param.wdma_datasize, pmqos_param.pixel_size, request_freq, bandwidth);
-	if (fmt->fmt_qos_req[id+2] != 0) {
-		mtk_icc_set_bw(fmt->fmt_qos_req[id+2],
+		FMT_BANDWIDTH(pmqos_param.wdma_datasize, pmqos_param.pixel_size,
+			request_freq, bandwidth);
+		if (fmt->fmt_qos_req[id+2] != 0) {
+			mtk_icc_set_bw(fmt->fmt_qos_req[id+2],
 			MBps_to_icc(bandwidth), 0);
+		}
+		fmt_debug(1, "wdma bandwidth %d", bandwidth);
 	}
-	fmt_debug(1, "wdma bandwidth %d", bandwidth);
 }
 
 void fmt_end_dvfs_emi_bw(struct mtk_vdec_fmt *fmt, int id)
@@ -198,8 +199,9 @@ void fmt_end_dvfs_emi_bw(struct mtk_vdec_fmt *fmt, int id)
 	int volt = 0;
 	int ret = 0;
 
-	if (fmt->fmt_reg != 0) {
-		fmt_debug(1, "request freq %d", fmt->fmt_freqs[0]);
+	if (!IS_ERR_OR_NULL(fmt->fmt_reg)) {
+		fmt_debug(1, "request freq %lu", fmt->fmt_freqs[0]);
+
 		opp = dev_pm_opp_find_freq_ceil(fmt->dev,
 					&fmt->fmt_freqs[0]);
 		volt = dev_pm_opp_get_voltage(opp);
@@ -211,14 +213,15 @@ void fmt_end_dvfs_emi_bw(struct mtk_vdec_fmt *fmt, int id)
 			volt);
 		}
 	}
-
-	if (fmt->fmt_qos_req[id] != 0) {
-		mtk_icc_set_bw(fmt->fmt_qos_req[id],
-			MBps_to_icc(0), 0);
-	}
-	if (fmt->fmt_qos_req[id+2] != 0) {
-		mtk_icc_set_bw(fmt->fmt_qos_req[id+2],
-			MBps_to_icc(0), 0);
+	if (id >= 0 && id < fmt->gce_th_num) {
+		if (fmt->fmt_qos_req[id] != 0) {
+			mtk_icc_set_bw(fmt->fmt_qos_req[id],
+				MBps_to_icc(0), 0);
+		}
+		if (fmt->fmt_qos_req[id+2] != 0) {
+			mtk_icc_set_bw(fmt->fmt_qos_req[id+2],
+				MBps_to_icc(0), 0);
+		}
 	}
 }
 

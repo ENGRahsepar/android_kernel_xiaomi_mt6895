@@ -606,8 +606,7 @@ int ktz8863a_brightness_set(int level)
 }
 EXPORT_SYMBOL(ktz8863a_brightness_set);
 
-static int ktz8863a_probe(struct i2c_client *client,
-			const struct i2c_device_id *id)
+static int ktz8863a_probe(struct i2c_client *client)
 {
 	pr_info("ktz8863a_probe: %s\n", client->name);
 	g_ktz8863a_led.client = client;
@@ -617,11 +616,11 @@ static int ktz8863a_probe(struct i2c_client *client,
 	return 0;
 }
 
-static int ktz8863a_remove(struct i2c_client *client)
+static void ktz8863a_remove(struct i2c_client *client)
 {
-	i2c_unregister_device(client);
-
-	return 0;
+	mutex_lock(&g_ktz8863a_led.lock);
+	g_ktz8863a_led.client = NULL;
+	mutex_unlock(&g_ktz8863a_led.lock);
 }
 
 static const struct i2c_device_id ktz8863a_id[] = {

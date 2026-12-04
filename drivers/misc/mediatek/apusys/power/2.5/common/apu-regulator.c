@@ -34,7 +34,6 @@ static void _regulator_apu_settle_time(struct apu_regulator *reg,
 {
 	unsigned int ramp_delay = 0;
 	unsigned int settle_rate = 1;
-	unsigned int latency = 0;
 
 	/* check whehter kernel regulator frame work suggest delay time already */
 	ramp_delay =
@@ -43,7 +42,6 @@ static void _regulator_apu_settle_time(struct apu_regulator *reg,
 		goto delay;
 
 	/* kernel regulator frame work not provide delay time */
-	latency = reg->cstr.settling_time;
 	if (reg->cstr.settling_time_up &&
 		 (new_uV > old_uV))
 		settle_rate = reg->cstr.settling_time_up;
@@ -54,7 +52,7 @@ static void _regulator_apu_settle_time(struct apu_regulator *reg,
 	ramp_delay = DIV_ROUND_UP(abs(new_uV - old_uV), settle_rate);
 	ramp_delay += reg->cstr.settling_time;
 delay:
-	argul_info(reg->dev, "[%s] wait %s %d->%d diff:%d slew %lu(uv/us) %dus\n",
+	argul_info(reg->dev, "[%s] wait %s %d->%d diff:%d slew %u(uv/us) %dus\n",
 		"APUSYS_SETTLE_TIME_TEST", reg->name, TOMV(old_uV), TOMV(new_uV),
 		(new_uV - old_uV), settle_rate, ramp_delay);
 	udelay(ramp_delay);
@@ -106,7 +104,7 @@ static void apu_mdla_restore_default_opp(struct work_struct *work)
 	mutex_lock_nested(&ad->df->lock, ((struct apu_gov_data *)(ad->df->data))->depth);
 	if (round_Mhz(clk_ops->get_rate(ad->aclk), rate)) {
 		regulator_set_voltage(dst->vdd, volt, volt);
-		argul_info(ad->dev, "[%s] set voltage to %d\n", __func__, volt);
+		argul_info(ad->dev, "[%s] set voltage to %lu\n", __func__, volt);
 	}
 	mutex_unlock(&ad->df->lock);
 }
@@ -142,7 +140,7 @@ static int apu_vsram_mdla_constrain(struct notifier_block *nb,
 
 	if (diff < 0) {
 		/* the voltage of vsram ALWAYS bigger then vmdla */
-		WARN_ONCE(1, "[%s] pre_min/cur %d/%d\n",
+		WARN_ONCE(1, "[%s] pre_min/cur %lu/%d\n",
 			mdla_reg->name, pre_volt->min_uV, cur_volt);
 		ret = -EINVAL;
 		goto unlock;
@@ -337,7 +335,7 @@ static int regulator_apu_enable(struct apu_regulator_gp *rgul_gp)
 			ret = regulator_enable(dst->vdd);
 			if (ret) {
 				argul_err(rgul_gp->dev, "[%s] %s enable fail, ret = %d\n",
-					dst->name, ret);
+					__func__, dst->name, ret);
 				goto out;
 			}
 			dst->enabled = 1;
@@ -353,7 +351,7 @@ static int regulator_apu_enable(struct apu_regulator_gp *rgul_gp)
 			ret = regulator_enable(dst->vdd);
 			if (ret) {
 				argul_err(rgul_gp->dev, "[%s] %s enable fail, ret = %d\n",
-					dst->name, ret);
+					__func__, dst->name, ret);
 				goto out;
 			}
 			dst->enabled = 1;
@@ -564,6 +562,7 @@ static const struct apu_regulator_array apu_rgul_gps[] = {
 	{ .name = "mt688x_conn", .argul_gp = &mt688x_conn_rgul_gp },
 	{ .name = "mt6873_mdla", .argul_gp = &mt6873_mdla_rgul_gp },
 	{ .name = "mt688x_mdla", .argul_gp = &mt688x_mdla_rgul_gp },
+	{ .name = "mt6877_conn", .argul_gp = &mt6853_conn_rgul_gp },
 };
 
 struct apu_regulator_gp *regulator_apu_gp_get(struct apu_dev *ad, const char *name)

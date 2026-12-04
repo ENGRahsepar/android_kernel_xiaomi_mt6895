@@ -53,7 +53,7 @@ static void mtk_mmlsys_bypass_addon_config(struct mtk_ddp_comp *comp,
 				 struct cmdq_pkt *handle)
 {
 	DDPINFO("%s +\n", __func__);
-	cmdq_util_prebuilt_init(CMDQ_PREBUILT_MML);
+	//cmdq_util_prebuilt_init(CMDQ_PREBUILT_MML);
 	cmdq_pkt_write(handle, comp->cmdq_base,
 		comp->regs_pa + MDPSYS_CG_SET0,
 		0x00000000, ~0);
@@ -95,6 +95,10 @@ static void mtk_mmlsys_bypass_addon_config(struct mtk_ddp_comp *comp,
 
 void mtk_mmlsys_bypass_dump(struct mtk_ddp_comp *comp)
 {
+	if (!(comp->regs)) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return;
+	}
 	DDPINFO("%s\n", __func__);
 	DDPDUMP("== DISP %s REGS ==\n", mtk_dump_comp_str(comp));
 	DDPDUMP("MDP_DLI0_SEL_IN 0x%08x: 0x%08x\n",
@@ -221,14 +225,12 @@ static int mtk_mmlsys_bypass_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int mtk_mmlsys_bypass_remove(struct platform_device *pdev)
+static void mtk_mmlsys_bypass_remove(struct platform_device *pdev)
 {
 	struct mtk_mmlsys_bypass *priv = dev_get_drvdata(&pdev->dev);
 
 	component_del(&pdev->dev, &mtk_mmlsys_bypass_component_ops);
 	mtk_ddp_comp_pm_disable(&priv->ddp_comp);
-
-	return 0;
 }
 
 static const struct of_device_id mtk_mmlsys_bypass_driver_dt_match[] = {

@@ -12,23 +12,16 @@
 #include <linux/io.h>
 #include <linux/rtc.h>
 #include <linux/wakeup_reason.h>
+#include <linux/suspend.h>
 #include <linux/syscore_ops.h>
 #include <linux/ctype.h>
 
 #include <lpm.h>
-
 #include <mtk_lpm_sysfs.h>
 #include <mtk_cpupm_dbg.h>
 #include <lpm_dbg_common_v1.h>
 #include <lpm_timer.h>
 #include <lpm_module.h>
-
-#if IS_ENABLED(CONFIG_MTK_LPM_MT6983)
-#include <lpm_dbg_cpc_v5.h>
-#else
-#include <lpm_dbg_cpc_v3.h>
-#endif
-
 #include <lpm_dbg_syssram_v1.h>
 
 #define LPM_LOG_DEFAULT_MS		5000
@@ -47,14 +40,12 @@
 			buf_##Cnt[ix_##Cnt] = toupper(*str_##Cnt); \
 	buf_##Cnt; })
 
-//static struct lpm_spm_wake_status lpm_wake;
 static struct lpm_dbg_plat_ops _lpm_dbg_plat_ops;
 
 void __iomem *lpm_spm_base;
 EXPORT_SYMBOL(lpm_spm_base);
 
 struct lpm_log_helper lpm_logger_help = {
-	//.wakesrc = &lpm_wake,
 	.wakesrc = NULL,
 	.cur = 0,
 	.prev = 0,
@@ -87,7 +78,7 @@ static void lpm_check_cg_pll(void)
 				MT_LPM_SMC_ACT_GET, 0, 0);
 	if (block != 0) {
 		for (i = 0 ; i < spm_cond.pll_cnt ; i++) {
-			if (block & 1 << (16+i))
+			if (block & 1 << (spm_cond.pll_shift + i))
 				pr_info("suspend warning: pll: %s not closed\n"
 					, spm_cond.pll_str[i]);
 		}
@@ -122,6 +113,11 @@ int lpm_dbg_plat_ops_register(struct lpm_dbg_plat_ops *lpm_dbg_plat_ops)
 }
 EXPORT_SYMBOL(lpm_dbg_plat_ops_register);
 
+static void lpm_suspend_save_sleep_info_func(void)
+{
+	if (_lpm_dbg_plat_ops.lpm_save_sleep_info)
+		_lpm_dbg_plat_ops.lpm_save_sleep_info();
+}
 
 int lpm_issuer_func(int type, const char *prefix, void *data)
 {
@@ -161,12 +157,6 @@ struct notifier_block lpm_idle_save_sleep_info_nb = {
 	.notifier_call = lpm_idle_save_sleep_info_nb_func,
 };
 
-static void lpm_suspend_save_sleep_info_func(void)
-{
-	if (_lpm_dbg_plat_ops.lpm_save_sleep_info)
-		_lpm_dbg_plat_ops.lpm_save_sleep_info();
-}
-
 static struct syscore_ops lpm_suspend_save_sleep_info_syscore_ops = {
 	.resume = lpm_suspend_save_sleep_info_func,
 };
@@ -177,13 +167,13 @@ static int lpm_log_timer_func(unsigned long long dur, void *priv)
 			(struct lpm_logger_timer *)priv;
 	struct lpm_logger_fired_info *info = &lpm_logger_fired;
 	static unsigned int mcusys_cnt_prev, mcusys_cnt_cur;
+	char wakeup_sources[MAX_SUSPEND_ABORT_LEN];
 
 	if (timer->fired != info->fired) {
 		if (issuer.log_type >= LOG_SUCCEESS &&
 				info->mcusys_cnt_chk == 1) {
 			mcusys_cnt_cur =
-			mtk_cpupm_syssram_read(SYSRAM_MCUSYS_CNT) +
-			mtk_cpupm_syssram_read(SYSRAM_RECENT_MCUSYS_CNT);
+			mtk_cpupm_syssram_read(SYSRAM_MCUPM_MCUSYS_COUNTER);
 
 			if (mcusys_cnt_prev == mcusys_cnt_cur)
 				issuer.log_type = LOG_MCUSYS_NOT_OFF;
@@ -199,6 +189,10 @@ static int lpm_log_timer_func(unsigned long long dur, void *priv)
 			info->state_name[info->fired_index] :
 			"LPM");
 	}
+
+	pm_get_active_wakeup_sources(wakeup_sources, MAX_SUSPEND_ABORT_LEN);
+	pr_info("[name:spm&] %s\n", wakeup_sources);
+
 	timer->fired = info->fired;
 	return 0;
 }
@@ -284,6 +278,147 @@ int lpm_logger_timer_debugfs_init(void)
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_MTK_ECCCI_DRIVER)
+u32 *md_share_mem;
+struct md_sleep_status before_md_sleep_status;
+EXPORT_SYMBOL(before_md_sleep_status);
+struct md_sleep_status after_md_sleep_status;
+EXPORT_SYMBOL(after_md_sleep_status);
+struct md_sleep_status cur_md_sleep_status;
+EXPORT_SYMBOL(cur_md_sleep_status);
+#define MD_GUARD_NUMBER 0x536C702E
+#define GET_RECORD_CNT1(n) ((n >> 32) & 0xFFFFFFFF)
+#define GET_RECORD_CNT2(n) (n & 0xFFFFFFFF)
+#define GET_GUARD_L(n) (n & 0xFFFFFFFF)
+#define GET_GUARD_H(n) ((n >> 32) & 0xFFFFFFFF)
+#endif
+
+static void get_md_sleep_time_addr(void)
+{
+	/* dump subsystem sleep info */
+#if IS_ENABLED(CONFIG_MTK_ECCCI_DRIVER)
+	int ret;
+	u64 of_find;
+	struct device_node *mddriver = NULL;
+
+	mddriver = of_find_compatible_node(NULL, NULL, "mediatek,mddriver");
+	if (!mddriver) {
+		pr_info("mddriver not found in DTS\n");
+		return;
+	}
+
+	ret =  of_property_read_u64(mddriver, "md_low_power_addr", &of_find);
+
+	if (ret) {
+		pr_info("address not found in DTS");
+		return;
+	}
+
+	md_share_mem = (u32 *)ioremap_wc(of_find, 0x200);
+
+	if (md_share_mem == NULL) {
+		pr_info("[name:spm&][%s:%d] - No MD share mem\n",
+			 __func__, __LINE__);
+		return;
+	}
+#endif
+}
+#if IS_ENABLED(CONFIG_MTK_ECCCI_DRIVER)
+void get_md_sleep_time(struct md_sleep_status *md_data)
+{
+	if (!md_data)
+		return;
+
+	/* dump subsystem sleep info */
+	if (md_share_mem ==  NULL) {
+		pr_info("MD shared memory is NULL");
+	} else {
+		memset(md_data, 0, sizeof(struct md_sleep_status));
+		memcpy(md_data, md_share_mem, sizeof(struct md_sleep_status));
+		return;
+	}
+}
+EXPORT_SYMBOL(get_md_sleep_time);
+#endif
+#if IS_ENABLED(CONFIG_MTK_ECCCI_DRIVER)
+int is_md_sleep_info_valid(struct md_sleep_status *md_data)
+{
+	u32 guard_l, guard_h, cnt1, cnt2;
+
+	if (!md_data)
+		return 0;
+
+	guard_l = GET_GUARD_L(md_data->guard_sleep_cnt1);
+	guard_h = GET_GUARD_H(md_data->guard_sleep_cnt2);
+	cnt1 = GET_RECORD_CNT1(md_data->guard_sleep_cnt1);
+	cnt2 = GET_RECORD_CNT2(md_data->guard_sleep_cnt2);
+
+	if ((guard_l != MD_GUARD_NUMBER) || (guard_h != MD_GUARD_NUMBER))
+		return 0;
+
+	if (cnt1 != cnt2)
+		return 0;
+
+	return 1;
+}
+EXPORT_SYMBOL(is_md_sleep_info_valid);
+
+void log_md_sleep_info(void)
+{
+
+#define LOG_BUF_SIZE	256
+	char log_buf[LOG_BUF_SIZE] = { 0 };
+	int log_size = 0;
+
+	if (!is_md_sleep_info_valid(&before_md_sleep_status)
+		|| !is_md_sleep_info_valid(&after_md_sleep_status)) {
+		pr_info("[name:spm&][SPM] MD sleep info. is not valid");
+		return;
+	}
+
+	if (GET_RECORD_CNT1(after_md_sleep_status.guard_sleep_cnt1)
+		== GET_RECORD_CNT1(before_md_sleep_status.guard_sleep_cnt1)) {
+		pr_info("[name:spm&][SPM] MD sleep info. is not updated");
+		return;
+	}
+
+	if (after_md_sleep_status.sleep_time >= before_md_sleep_status.sleep_time) {
+		pr_info("[name:spm&][SPM] md_slp_duration = %llu (32k)\n",
+			after_md_sleep_status.sleep_time - before_md_sleep_status.sleep_time);
+
+		log_size += scnprintf(log_buf + log_size,
+		LOG_BUF_SIZE - log_size, "[name:spm&][SPM] ");
+		log_size += scnprintf(log_buf + log_size,
+		LOG_BUF_SIZE - log_size, "MD/2G/3G/4G/5G_FR1 = ");
+		log_size += scnprintf(log_buf + log_size,
+		LOG_BUF_SIZE - log_size, "%llu.%03llu/%llu.%03llu/%llu.%03llu/%llu.%03llu/%llu.%03llu seconds",
+			(after_md_sleep_status.md_sleep_time -
+				before_md_sleep_status.md_sleep_time) / 1000000,
+			(after_md_sleep_status.md_sleep_time -
+				before_md_sleep_status.md_sleep_time) % 1000000 / 1000,
+			(after_md_sleep_status.gsm_sleep_time -
+				before_md_sleep_status.gsm_sleep_time) / 1000000,
+			(after_md_sleep_status.gsm_sleep_time -
+				before_md_sleep_status.gsm_sleep_time) % 1000000 / 1000,
+			(after_md_sleep_status.wcdma_sleep_time -
+				before_md_sleep_status.wcdma_sleep_time) / 1000000,
+			(after_md_sleep_status.wcdma_sleep_time -
+				before_md_sleep_status.wcdma_sleep_time) % 1000000 / 1000,
+			(after_md_sleep_status.lte_sleep_time -
+				before_md_sleep_status.lte_sleep_time) / 1000000,
+			(after_md_sleep_status.lte_sleep_time -
+				before_md_sleep_status.lte_sleep_time) % 1000000 / 1000,
+			(after_md_sleep_status.nr_sleep_time -
+				before_md_sleep_status.nr_sleep_time) / 1000000,
+			(after_md_sleep_status.nr_sleep_time -
+				before_md_sleep_status.nr_sleep_time) % 1000000 / 1000);
+
+		WARN_ON(strlen(log_buf) >= LOG_BUF_SIZE);
+		pr_info("[name:spm&][SPM] %s", log_buf);
+	}
+}
+EXPORT_SYMBOL(log_md_sleep_info);
+#endif
 int lpm_logger_init(void)
 {
 	struct device_node *node = NULL;
@@ -386,6 +521,8 @@ int lpm_logger_init(void)
 	if (ret)
 		pr_info("[%s:%d] - spm_cond_init failed\n",
 			__func__, __LINE__);
+
+	get_md_sleep_time_addr();
 
 	register_syscore_ops(&lpm_suspend_save_sleep_info_syscore_ops);
 

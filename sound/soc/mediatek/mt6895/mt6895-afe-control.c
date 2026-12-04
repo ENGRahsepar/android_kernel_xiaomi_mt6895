@@ -57,7 +57,7 @@ unsigned int mt6895_general_rate_transform(struct device *dev,
 	case 384000:
 		return MTK_AFE_RATE_384K;
 	default:
-		dev_warn(dev, "%s(), rate %u invalid, use %d!!!\n",
+		dev_info(dev, "%s(), rate %u invalid, use %d!!!\n",
 			 __func__,
 			 rate, MTK_AFE_RATE_48K);
 		return MTK_AFE_RATE_48K;
@@ -77,7 +77,7 @@ static unsigned int dai_memif_rate_transform(struct device *dev,
 	case 48000:
 		return MTK_AFE_DAI_MEMIF_RATE_48K;
 	default:
-		dev_warn(dev, "%s(), rate %u invalid, use %d!!!\n",
+		dev_info(dev, "%s(), rate %u invalid, use %d!!!\n",
 			 __func__,
 			 rate, MTK_AFE_DAI_MEMIF_RATE_16K);
 		return MTK_AFE_DAI_MEMIF_RATE_16K;
@@ -97,7 +97,7 @@ static unsigned int pcm_rate_transform(struct device *dev,
 	case 48000:
 		return MTK_AFE_PCM_RATE_48K;
 	default:
-		dev_warn(dev, "%s(), rate %u invalid, use %d!!!\n",
+		dev_info(dev, "%s(), rate %u invalid, use %d!!!\n",
 			 __func__,
 			 rate, MTK_AFE_PCM_RATE_32K);
 		return MTK_AFE_PCM_RATE_32K;
@@ -134,6 +134,10 @@ int mt6895_dai_set_priv(struct mtk_base_afe *afe, int id,
 	if (priv_data)
 		memcpy(temp_data, priv_data, priv_size);
 
+	if (id < MT6895_MEMIF_DL1 || id >= MT6895_DAI_NUM) {
+		dev_info(afe->dev, "%s(), invalid DAI id %d\n", __func__, id);
+		return -EINVAL;
+	}
 	afe_priv->dai_priv[id] = temp_data;
 
 	return 0;
@@ -146,7 +150,7 @@ int mt6895_enable_dc_compensation(bool enable)
 		return -EPERM;
 
 	if (pm_runtime_status_suspended(local_afe->dev))
-		dev_warn(local_afe->dev, "%s(), status suspended\n", __func__);
+		dev_info(local_afe->dev, "%s(), status suspended\n", __func__);
 
 
 	pm_runtime_get_sync(local_afe->dev);
@@ -165,7 +169,7 @@ int mt6895_set_lch_dc_compensation(int value)
 		return -EPERM;
 
 	if (pm_runtime_status_suspended(local_afe->dev))
-		dev_warn(local_afe->dev, "%s(), status suspended\n", __func__);
+		dev_info(local_afe->dev, "%s(), status suspended\n", __func__);
 
 	pm_runtime_get_sync(local_afe->dev);
 	regmap_write(local_afe->regmap,
@@ -182,7 +186,7 @@ int mt6895_set_rch_dc_compensation(int value)
 		return -EPERM;
 
 	if (pm_runtime_status_suspended(local_afe->dev))
-		dev_warn(local_afe->dev, "%s(), status suspended\n", __func__);
+		dev_info(local_afe->dev, "%s(), status suspended\n", __func__);
 
 	pm_runtime_get_sync(local_afe->dev);
 	regmap_write(local_afe->regmap,
@@ -201,7 +205,7 @@ int mt6895_adda_dl_gain_control(bool mute)
 		return -EPERM;
 
 	if (pm_runtime_status_suspended(local_afe->dev))
-		dev_warn(local_afe->dev, "%s(), status suspended\n", __func__);
+		dev_info(local_afe->dev, "%s(), status suspended\n", __func__);
 
 	pm_runtime_get_sync(local_afe->dev);
 

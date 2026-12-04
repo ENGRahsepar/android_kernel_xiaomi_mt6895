@@ -9,17 +9,20 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_device.h>
+#include <linux/platform_device.h>
 #include <linux/of_irq.h>
 #include <linux/regmap.h>
 #include <linux/rtc.h>
 #include <linux/mfd/mt6685/rtc.h>
 #include <linux/mfd/mt6685/core.h>
+#include <linux/mfd/mt6685/registers.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/nvmem-provider.h>
 #include <linux/sched/clock.h>
 #include <linux/spmi.h>
 
-#ifdef SUPPORT_EOSC_CALI
-#include <linux/mfd/mt6685/registers.h>
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
+#include <mt-plat/aee.h>
 #endif
 
 #ifdef SUPPORT_PWR_OFF_ALARM
@@ -39,21 +42,28 @@ static int rtc_show_alarm;
 module_param(rtc_show_time, int, 0644);
 module_param(rtc_show_alarm, int, 0644);
 
-#define MT6685_E3_HWID 0x30
-#define MT6685_E2_HWID 0x20
-
 static int mtk_rtc_write_trigger(struct mt6685_rtc *rtc);
 
 static int counter;
-static int hwid;
+
+static const struct rtc_time default_alm = {
+	.tm_year = 1970 - RTC_MIN_YEAR,
+	.tm_mon = 1,
+	.tm_mday = 1,
+	.tm_hour = 0,
+	.tm_min = 0,
+	.tm_sec = 0,
+};
+
+static int rtc_is_shutdown;
+static struct rtc_wkalrm p_alm;
+static struct rtc_wkalrm set_alm;
 
 void power_on_mclk(struct mt6685_rtc *rtc)
 {
 	mutex_lock(&rtc->clk_lock);
-	/*Write Protection Key to unlock TOP_CKPDN_CON0*/
-	regmap_write(rtc->regmap, TOP_DIG_WPK, 0x15);
-	regmap_write(rtc->regmap, TOP_DIG_WPK_H, 0x63);
-	/*Power on RTC MCLK before write RTC register*/
+	/*Power on RTC MCLK and 32k clk before write RTC register*/
+	regmap_write(rtc->regmap, RG_RTC_32K_CK_PDN_CLR, RG_RTC_32K_CK_PDN_MASK);
 	regmap_write(rtc->regmap, RG_RTC_MCLK_PDN_CLR, RG_RTC_MCLK_PDN_MASK);
 	counter++;
 	mdelay(1);
@@ -69,10 +79,8 @@ static void power_down_mclk(struct mt6685_rtc *rtc)
 		pr_info("mclk_counter[%d]\n", counter);
 	}
 	if (counter == 0) {
-		/*Write Protection Key to unlock TOP_CKPDN_CON0*/
-		regmap_write(rtc->regmap, TOP_DIG_WPK, 0x15);
-		regmap_write(rtc->regmap, TOP_DIG_WPK_H, 0x63);
-		/*Power down RTC MCLK after write RTC register*/
+		/*Power down RTC MCLK and 32k clk after write RTC register*/
+		regmap_write(rtc->regmap, RG_RTC_32K_CK_PDN_SET, RG_RTC_32K_CK_PDN_MASK);
 		regmap_write(rtc->regmap, RG_RTC_MCLK_PDN_SET, RG_RTC_MCLK_PDN_MASK);
 		mdelay(1);
 	}
@@ -85,7 +93,15 @@ static int rtc_bulk_read(struct mt6685_rtc *rtc, unsigned int reg,
 {
 	int ret;
 
-	ret = regmap_bulk_read(rtc->regmap, reg, val, val_count);
+	if (rtc->data->single_read_write_is_supported)
+		ret = regmap_bulk_read(rtc->regmap, reg, val, val_count);
+	else {
+		int i;
+
+		for (i = 0; i < val_count; i += 2)
+			ret = regmap_bulk_read(rtc->regmap, reg+i, val+i, 2);
+	}
+
 	return ret;
 }
 
@@ -101,7 +117,14 @@ static int rtc_bulk_write(struct mt6685_rtc *rtc, unsigned int reg,
 {
 	int ret;
 
-	ret = regmap_bulk_write(rtc->regmap, reg, val, val_count);
+	if (rtc->data->single_read_write_is_supported)
+		ret = regmap_bulk_write(rtc->regmap, reg, val, val_count);
+	else {
+		int i;
+
+		for (i = 0; i < val_count; i += 2)
+			ret = regmap_bulk_write(rtc->regmap, reg+i, val+i, 2);
+	}
 
 	return ret;
 }
@@ -128,72 +151,94 @@ static int rtc_update_bits(struct mt6685_rtc *rtc, unsigned int reg,
 	return ret;
 }
 
-static unsigned int rtc_spare_reg[SPARE_RG_MAX][3] = {
-	{RTC_RG_FG2, 0xff, 0},
-	{RTC_RG_FG3, 0xff, 0},
-	{RTC_SPAR0, 0xff, 0},
+static struct reg_field mt6685_spare_reg_fields[SPARE_RG_MAX] = {
+	[SPARE_FG2] = REG_FIELD(RTC_RG_FG2, 0, 7),
+	[SPARE_FG3] = REG_FIELD(RTC_RG_FG3, 0, 7),
+	[SPARE_SPAR0]  = REG_FIELD(RTC_SPAR0, 0, 7),
 #ifdef SUPPORT_PWR_OFF_ALARM
-	{RTC_PDN1_H, 0x1, 6},
+	[SPARE_KPOC]   = REG_FIELD(RTC_PDN1_H, 6, 6),
 #endif
 };
 
-static int rtc_field_read(struct mt6685_rtc *rtc, enum mtk_rtc_spare_enum cmd)
+static int rtc_field_read(struct mt6685_rtc *rtc,
+				struct reg_field *field, unsigned int *val)
 {
-	unsigned int tmp_val = 0;
 	int ret;
+	unsigned int orig, mask;
 
-	if (cmd >= 0 && cmd < SPARE_RG_MAX) {
+	ret = rtc_read(rtc, rtc->addr_base + field->reg, &orig);
+	if (ret != 0)
+		return ret;
 
-		ret = rtc_read(rtc, rtc->addr_base + rtc_spare_reg[cmd][RTC_REG], &tmp_val);
-		if (ret < 0)
-			return ret;
-		tmp_val = (tmp_val >> rtc_spare_reg[cmd][RTC_SHIFT]) &
-		    rtc_spare_reg[cmd][RTC_MASK];
+	mask = GENMASK(field->msb, field->lsb);
+	orig &= mask;
+	orig >>= field->lsb;
+	*val = orig;
 
-		pr_info("%s: cmd[%d], get rg[0x%x, 0x%x , %d] = 0x%x\n",
-				__func__, cmd,
-				rtc_spare_reg[cmd][RTC_REG],
-				rtc_spare_reg[cmd][RTC_MASK],
-				rtc_spare_reg[cmd][RTC_SHIFT], tmp_val);
-		return tmp_val;
-	}
+	dev_notice(rtc->rtc_dev->dev.parent, "%s: rg:0x%x, val:0x%x\n",
+		__func__, field->reg, *val);
+
 	return 0;
 }
 
-static int rtc_spare_field_write(struct mt6685_rtc *rtc,
-				enum mtk_rtc_spare_enum cmd, unsigned int val)
+int rtc_unlock_fg_rg(struct mt6685_rtc *rtc, struct reg_field *field)
 {
-	unsigned int tmp_val = 0;
+	int ret = 0;
 
-	if (cmd >= 0 && cmd < SPARE_RG_MAX) {
-		pr_info("%s: cmd[%d], set rg[0x%x, 0x%x , %d] = 0x%x\n",
-				__func__, cmd,
-				rtc_spare_reg[cmd][RTC_REG],
-				rtc_spare_reg[cmd][RTC_MASK],
-				rtc_spare_reg[cmd][RTC_SHIFT], val);
-
-		rtc_read(rtc, rtc->addr_base + rtc_spare_reg[cmd][RTC_REG], &tmp_val);
-
-		tmp_val = tmp_val & ~(rtc_spare_reg[cmd][RTC_MASK] <<
-				rtc_spare_reg[cmd][RTC_SHIFT]);
-
-		if (rtc->data->unlock_version == UNLOCK_MT6685_SERIES) {
-			if (rtc_spare_reg[cmd][RTC_REG] == RTC_RG_FG2) {
-				rtc_write(rtc, rtc->addr_base + RTC_RG_FG2, 0xaf);
-				rtc_write(rtc, rtc->addr_base + RTC_RG_FG2, 0xaf);
-				rtc_write(rtc, rtc->addr_base + RTC_RG_FG2, 0x5e);
-			}
-			if (rtc_spare_reg[cmd][RTC_REG] == RTC_RG_FG3) {
-				rtc_write(rtc, rtc->addr_base + RTC_RG_FG3, 0x66);
-				rtc_write(rtc, rtc->addr_base + RTC_RG_FG3, 0x66);
-				rtc_write(rtc, rtc->addr_base + RTC_RG_FG3, 0xf1);
-			}
-		}
-
-		rtc_write(rtc, rtc->addr_base + rtc_spare_reg[cmd][RTC_REG],
-					tmp_val | ((val & rtc_spare_reg[cmd][RTC_MASK]) <<
-						rtc_spare_reg[cmd][RTC_SHIFT]));
+	if (field->reg == RTC_RG_FG2) {
+		ret = rtc_write(rtc, rtc->addr_base + RTC_RG_FG2, 0xaf);
+		ret |= rtc_write(rtc, rtc->addr_base + RTC_RG_FG2, 0xaf);
+		ret |= rtc_write(rtc, rtc->addr_base + RTC_RG_FG2, 0x5e);
+	} else if (field->reg == RTC_RG_FG3) {
+		ret = rtc_write(rtc, rtc->addr_base + RTC_RG_FG3, 0x66);
+		ret |= rtc_write(rtc, rtc->addr_base + RTC_RG_FG3, 0x66);
+		ret |= rtc_write(rtc, rtc->addr_base + RTC_RG_FG3, 0xf1);
 	}
+
+	if (ret != 0) {
+		dev_notice(rtc->rtc_dev->dev.parent, "%s failed\n", __func__);
+		return ret;
+	}
+
+	return 0;
+}
+
+static int rtc_field_write(struct mt6685_rtc *rtc,
+				struct reg_field *field, unsigned int val)
+{
+	int ret;
+	unsigned int tmp, orig = 0, latest;
+	unsigned int mask;
+
+	ret = rtc_read(rtc, rtc->addr_base + field->reg, &orig);
+	if (ret != 0)
+		return ret;
+
+	if (rtc->data->chip_version == MT6685_SERIES ||
+		rtc->data->chip_version == MT6687_SERIES) {
+		ret = rtc_unlock_fg_rg(rtc, field);
+		if (ret != 0)
+			return ret;
+	}
+
+	mask = GENMASK(field->msb, field->lsb);
+	tmp = orig & ~mask;
+	tmp |= (val << field->lsb) & mask;
+
+	ret = rtc_write(rtc, rtc->addr_base + field->reg, tmp);
+	if (ret != 0)
+		return ret;
+
+	mtk_rtc_write_trigger(rtc);
+
+	rtc_read(rtc, rtc->addr_base + field->reg, &latest);
+	latest &= mask;
+	latest >>= field->lsb;
+
+	if (latest != val)
+		pr_info("%s: reg:0x%x, val:0x%x, latest:0x%x",
+					__func__, field->reg, val, latest);
+
 	return 0;
 }
 
@@ -208,8 +253,9 @@ static u16 rtc_pwron_reg[RTC_OFFSET_COUNT][3] = {
 };
 
 
-
-#ifdef SUPPORT_EOSC_CALI
+static struct reg_field mt6685_cali_reg_fields[CALI_FILED_MAX] = {
+	[EOSC_CALI_TD]		= REG_FIELD(EOSC_CALI_TD_MT6685, 0, 2),
+};
 
 static int rtc_eosc_cali_td;
 module_param(rtc_eosc_cali_td, int, 0644);
@@ -226,9 +272,6 @@ static void mtk_rtc_enable_k_eosc(struct device *dev)
 		power_down_mclk(rtc);
 		return;
 	}
-
-	/* Truning on eosc cali mode clock */
-	rtc_update_bits(rtc, TOP_RTC_EOSC32_CK_PDN, TOP_RTC_EOSC32_CK_PDN_MASK, 0);
 
 	if (rtc_eosc_cali_td) {
 		dev_notice(dev, "%s: rtc_eosc_cali_td = %d\n",
@@ -251,17 +294,16 @@ static void mtk_rtc_enable_k_eosc(struct device *dev)
 			break;
 		}
 
-		rtc_update_bits(rtc, rtc->addr_base + EOSC_CALI_TD, EOSC_CALI_TD_MASK, td);
-		mtk_rtc_write_trigger(rtc);
+		rtc_field_write(rtc, &rtc->data->cali_reg_fields[EOSC_CALI_TD], td);
 	}
 	power_down_mclk(rtc);
 }
-#endif
 
 #ifdef SUPPORT_PWR_OFF_ALARM
 
 static u32 bootmode = NORMAL_BOOT;
 static struct wakeup_source *mt6685_rtc_suspend_lock;
+static struct mutex rtc_shutdown_lock;
 static bool rtc_pm_notifier_registered;
 static bool kpoc_alarm;
 static unsigned long rtc_pm_status;
@@ -276,8 +318,6 @@ static int rtc_pm_event(struct notifier_block *notifier, unsigned long pm_event,
 {
 	struct mt6685_rtc *rtc = container_of(notifier,
 		struct mt6685_rtc, pm_nb);
-
-	dev_notice(rtc->rtc_dev->dev.parent, "%s = %lu\n", __func__, pm_event);
 
 	switch (pm_event) {
 	case PM_SUSPEND_PREPARE:
@@ -305,8 +345,7 @@ static void rtc_mark_kpoc(struct mt6685_rtc *rtc)
 {
 	power_on_mclk(rtc);
 	mutex_lock(&rtc->lock);
-	rtc_spare_field_write(rtc, SPARE_KPOC, 1);
-	mtk_rtc_write_trigger(rtc);
+	rtc_field_write(rtc, &rtc->data->spare_reg_fields[SPARE_KPOC], 1);
 	mutex_unlock(&rtc->lock);
 	power_down_mclk(rtc);
 }
@@ -330,12 +369,32 @@ static void mtk_rtc_work_queue(struct work_struct *work)
 	}
 }
 
+static void mtk_rtc_delayed_work_queue(struct work_struct *work)
+{
+	struct mt6685_rtc *rtc = container_of(work, struct mt6685_rtc, delay_work.work);
+	unsigned long ret;
+	unsigned int msecs;
+
+	ret = wait_for_completion_timeout(&rtc->comp, msecs_to_jiffies(30000));
+	if (!ret) {
+		dev_notice(rtc->rtc_dev->dev.parent, "%s timeout\n", __func__);
+		WARN_ON(1);
+	} else {
+		msecs = jiffies_to_msecs(ret);
+		dev_notice(rtc->rtc_dev->dev.parent,
+				"%s timeleft= %d\n", __func__, msecs);
+		rtc_mark_kpoc(rtc);
+		kernel_restart("kpoc");
+	}
+}
+
 static void mtk_rtc_reboot(struct mt6685_rtc *rtc)
 {
 	__pm_stay_awake(mt6685_rtc_suspend_lock);
 
 	init_completion(&rtc->comp);
-	schedule_work_on(cpumask_first(cpu_online_mask), &rtc->work);
+//	schedule_work_on(cpumask_first(cpu_online_mask), &rtc->work);
+	schedule_delayed_work_on(cpumask_first(cpu_online_mask), &rtc->delay_work, msecs_to_jiffies(30000));
 
 	if (!rtc_pm_notifier_registered)
 		goto reboot;
@@ -382,28 +441,6 @@ exit:
 	dev_err(rtc->rtc_dev->dev.parent, "%s error\n", __func__);
 }
 
-static int mtk_rtc_update_alarm_irq_en(struct mt6685_rtc *rtc, int hardware_id, int value)
-{
-	int ret;
-
-	if (value == 0) {
-		ret =  rtc_update_bits(rtc,
-				rtc->addr_base + RTC_IRQ_EN,
-				RTC_IRQ_EN_ONESHOT_AL, value);
-	} else {
-		if (hardware_id >= MT6685_E3_HWID) {
-			ret =  rtc_update_bits(rtc,
-				rtc->addr_base + RTC_IRQ_EN,
-				RTC_IRQ_EN_ONESHOT_AL, RTC_IRQ_EN_AL);
-		} else {
-			ret =  rtc_update_bits(rtc,
-				rtc->addr_base + RTC_IRQ_EN,
-				RTC_IRQ_EN_ONESHOT_AL, RTC_IRQ_EN_ONESHOT_AL);
-		}
-	}
-	return ret;
-}
-
 static int mtk_rtc_restore_alarm(struct mt6685_rtc *rtc, struct rtc_time *tm)
 {
 	int ret;
@@ -444,7 +481,9 @@ static int mtk_rtc_restore_alarm(struct mt6685_rtc *rtc, struct rtc_time *tm)
 	if (ret < 0)
 		goto exit;
 
-	ret = mtk_rtc_update_alarm_irq_en(rtc, hwid, 1);
+	ret =  rtc_update_bits(rtc,
+				rtc->addr_base + RTC_IRQ_EN,
+				RTC_IRQ_EN_AL, RTC_IRQ_EN_AL);
 	if (ret < 0)
 		goto exit;
 
@@ -482,12 +521,10 @@ bool mtk_rtc_is_pwron_alarm(struct mt6685_rtc *rtc,
 				goto exit;
 			nowtm->tm_sec = data[RTC_OFFSET_SEC] & RTC_TC_SEC_MASK;
 			nowtm->tm_min = data[RTC_OFFSET_MIN] & RTC_TC_MIN_MASK;
-			nowtm->tm_hour =
-				data[RTC_OFFSET_HOUR] & RTC_TC_HOU_MASK;
+			nowtm->tm_hour = data[RTC_OFFSET_HOUR] & RTC_TC_HOU_MASK;
 			nowtm->tm_mday = data[RTC_OFFSET_DOM] & RTC_TC_DOM_MASK;
 			nowtm->tm_mon = data[RTC_OFFSET_MTH] & RTC_TC_MTH_MASK;
-			nowtm->tm_year =
-				data[RTC_OFFSET_YEAR] & RTC_TC_YEA_MASK;
+			nowtm->tm_year = data[RTC_OFFSET_YEAR] & RTC_TC_YEA_MASK;
 
 			ret = rtc_read(rtc,
 					rtc->addr_base + RTC_TC_SEC, &sec);
@@ -547,6 +584,92 @@ exit:
 	dev_err(rtc->rtc_dev->dev.parent, "%s error\n", __func__);
 	return false;
 }
+
+static u8 get_rtc_ext_status_value(struct mt6685_rtc *rtc)
+{
+	struct nvmem_cell *cell;
+	u8 *buf, data;
+
+	cell = nvmem_cell_get(rtc->rtc_dev->dev.parent, "rtc_status");
+	if (IS_ERR(cell)) {
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to get con cell = %p\n", cell);
+		return 0;
+	}
+
+	buf = nvmem_cell_read(cell, NULL);
+	nvmem_cell_put(cell);
+
+	if (IS_ERR(buf)) {
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to read con cell\n");
+		return 0;
+	}
+	data = *buf;
+	kfree(buf);
+
+	return data;
+}
+
+static void set_rtc_ext_status_value(struct mt6685_rtc *rtc, u8 val)
+{
+	struct nvmem_cell *cell;
+	u32 length = 1;
+	int ret;
+
+	cell = nvmem_cell_get(rtc->rtc_dev->dev.parent, "rtc_status");
+	if (IS_ERR(cell)) {
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to get status cell = %p\n", cell);
+		return;
+	}
+
+	ret = nvmem_cell_write(cell, &val, length);
+	nvmem_cell_put(cell);
+
+	if (ret != length)
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to write status cell\n");
+}
+
+static u8 get_rtc_ext_con_value(struct mt6685_rtc *rtc)
+{
+	struct nvmem_cell *cell;
+	u8 *buf, data;
+
+	cell = nvmem_cell_get(rtc->rtc_dev->dev.parent, "rtc_con");
+	if (IS_ERR(cell)) {
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to get con cell = %p\n", cell);
+		return 0;
+	}
+
+	buf = nvmem_cell_read(cell, NULL);
+	nvmem_cell_put(cell);
+
+	if (IS_ERR(buf)) {
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to read con cell\n");
+		return 0;
+	}
+	data = *buf;
+	kfree(buf);
+
+	return data;
+}
+
+static void set_rtc_ext_con_value(struct mt6685_rtc *rtc, u8 val)
+{
+	struct nvmem_cell *cell;
+	u32 length = 1;
+	int ret;
+
+	cell = nvmem_cell_get(rtc->rtc_dev->dev.parent, "rtc_con");
+	if (IS_ERR(cell)) {
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to get con cell = %p\n", cell);
+		return;
+	}
+
+	ret = nvmem_cell_write(cell, &val, length);
+	nvmem_cell_put(cell);
+
+	if (ret != length)
+		dev_notice(rtc->rtc_dev->dev.parent, "Failed to write con cell\n");
+}
 #endif
 
 static int mtk_rtc_write_trigger(struct mt6685_rtc *rtc)
@@ -601,8 +724,7 @@ exit:
 
 static int mtk_rtc_is_alarm_irq(struct mt6685_rtc *rtc)
 {
-	u32 irqsta = 0, bbpu;
-	u32 sck;
+	u32 irqsta = 0, bbpu = 0, sck = 0, sck_check = 0, irqsta_check = 0;
 	int ret;
 
 	power_on_mclk(rtc);
@@ -613,6 +735,22 @@ static int mtk_rtc_is_alarm_irq(struct mt6685_rtc *rtc)
 	rtc_read(rtc, SCK_TOP_INT_STATUS0, &sck);
 	rtc_write(rtc, SCK_TOP_INT_STATUS0, sck);
 
+	rtc_read(rtc, SCK_TOP_INT_STATUS0, &sck_check);
+	if (sck_check) {
+		udelay(70);
+		rtc_write(rtc, SCK_TOP_INT_STATUS0, 1);
+
+		rtc_read(rtc, SCK_TOP_INT_STATUS0, &sck_check);
+		if (sck_check) {
+			dev_notice(rtc->rtc_dev->dev.parent,
+				"%s: TOP INT STA 0x%x\n", __func__, sck_check);
+
+			rtc_read(rtc, rtc->addr_base + RTC_IRQ_STA, &irqsta_check);
+			dev_notice(rtc->rtc_dev->dev.parent,
+				"%s: IRQ STA 0x%x\n", __func__, irqsta_check);
+		}
+	}
+
 	if ((ret == 0) && (irqsta & RTC_IRQ_STA_AL)) {
 		bbpu = RTC_BBPU_KEY | RTC_BBPU_PWREN;
 		ret = rtc_write(rtc,
@@ -621,7 +759,9 @@ static int mtk_rtc_is_alarm_irq(struct mt6685_rtc *rtc)
 			dev_err(rtc->rtc_dev->dev.parent,
 				"%s: %d error\n", __func__, __LINE__);
 
-		ret = mtk_rtc_update_alarm_irq_en(rtc, hwid, 0);
+		ret =  rtc_update_bits(rtc,
+				rtc->addr_base + RTC_IRQ_EN,
+				RTC_IRQ_EN_AL, 0);
 		if (ret < 0)
 			dev_err(rtc->rtc_dev->dev.parent,
 				"%s: %d error\n", __func__, __LINE__);
@@ -633,6 +773,21 @@ static int mtk_rtc_is_alarm_irq(struct mt6685_rtc *rtc)
 	return RTC_NONE;
 }
 
+static void mtk_rtc_update_pwron_kpoc_flag(struct mt6685_rtc *rtc)
+{
+	int ret;
+
+	ret = regmap_update_bits(rtc->regmap,rtc->addr_base + RTC_PDN1, 1 << 14, 1 << 14);
+	if (ret < 0)
+		goto exit;
+
+	mtk_rtc_write_trigger(rtc);
+	return;
+
+exit:
+	dev_notice(rtc->rtc_dev->dev.parent, "%s error\n", __func__);
+}
+
 static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
 {
 	struct mt6685_rtc *rtc = data;
@@ -641,6 +796,7 @@ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
 #ifdef SUPPORT_PWR_OFF_ALARM
 	bool pwron_alarm = false;
 	struct rtc_time nowtm, tm;
+	u8 ext_rtc_con = 0;
 #endif
 
 	mutex_lock(&rtc->lock);
@@ -662,6 +818,15 @@ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
 	mtk_rtc_reset_bbpu_alarm_status(rtc);
 
 #ifdef SUPPORT_PWR_OFF_ALARM
+	if (rtc->ext_sts_support) {
+		ext_rtc_con = get_rtc_ext_con_value(rtc);
+		set_rtc_ext_con_value(rtc, ext_rtc_con | (0x80));
+		udelay(150);
+		set_rtc_ext_status_value(rtc, 0xC);
+		ext_rtc_con = get_rtc_ext_status_value(rtc);
+		dev_notice(rtc->rtc_dev->dev.parent, "ext_rtc_status= %x\n", ext_rtc_con);
+	}
+
 	pwron_alarm = mtk_rtc_is_pwron_alarm(rtc, &nowtm, &tm);
 	nowtm.tm_year += RTC_MIN_YEAR;
 	tm.tm_year += RTC_MIN_YEAR;
@@ -687,9 +852,15 @@ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
 		}
 
 		/* power on */
-		if (now_time >= time - 1 && now_time <= time + 4) {
+		if (now_time >= time - 1 && now_time <= time + 10) {
+			memset(&p_alm, 0, sizeof(struct rtc_wkalrm));
 			if (bootmode == KERNEL_POWER_OFF_CHARGING_BOOT ||
 				bootmode == LOW_POWER_OFF_CHARGING_BOOT) {
+				u32 __pdn1;
+
+				mtk_rtc_update_pwron_kpoc_flag(rtc);
+				regmap_read(rtc->regmap, rtc->addr_base + RTC_PDN1, &__pdn1);
+				dev_notice(rtc->rtc_dev->dev.parent, "kpoc pdn1 = 0x%x\n", __pdn1);
 				mtk_rtc_reboot(rtc);
 				mutex_unlock(&rtc->lock);
 				disable_irq_nosync(rtc->irq);
@@ -704,6 +875,28 @@ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
 			tm.tm_year -= RTC_MIN_YEAR_OFFSET;
 			tm.tm_mon += 1;
 			mtk_rtc_restore_alarm(rtc, &tm);
+		} else {
+			dev_notice(rtc->rtc_dev->dev.parent, "WARNING: poffalm may miss!\n");
+			dev_notice(rtc->rtc_dev->dev.parent, "now_time:%04d/%02d/%02d %02d:%02d:%02d\n",
+				nowtm.tm_year, nowtm.tm_mon, nowtm.tm_mday,nowtm.tm_hour, nowtm.tm_min, nowtm.tm_sec);
+			dev_notice(rtc->rtc_dev->dev.parent, "time(spare):%04d/%02d/%02d %02d:%02d:%02d\n",
+				tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour,tm.tm_min, tm.tm_sec);
+			if (bootmode == KERNEL_POWER_OFF_CHARGING_BOOT ||
+					bootmode == LOW_POWER_OFF_CHARGING_BOOT) {
+				u32 __pdn1;
+
+				pr_notice("[mt6685-rtc]%s now_time miss power on time\n", __func__);
+				if (now_time > time + 90)
+					dev_notice(rtc->rtc_dev->dev.parent, "%s now_time > time + 90", __func__);
+				mtk_rtc_update_pwron_kpoc_flag(rtc);
+				regmap_read(rtc->regmap, rtc->addr_base + RTC_PDN1, &__pdn1);
+				dev_notice(rtc->rtc_dev->dev.parent, "pdn1 = 0x%x\n", __pdn1);
+
+				mtk_rtc_reboot(rtc);
+				mutex_unlock(&rtc->lock);
+				disable_irq_nosync(rtc->irq);
+				goto out;
+			}
 		}
 	}
 #endif
@@ -724,15 +917,10 @@ static int __mtk_rtc_read_time(struct mt6685_rtc *rtc,
 			       struct rtc_time *tm, int *sec)
 {
 	int ret;
-	unsigned int reload = 0;
 	u16 data[RTC_OFFSET_COUNT] = { 0 };
 
 	power_on_mclk(rtc);
-
-	rtc_read(rtc, rtc->addr_base + RTC_BBPU, &reload);
-	reload = reload | RTC_BBPU_KEY | RTC_BBPU_RELOAD;
-	rtc_write(rtc, rtc->addr_base + RTC_BBPU, reload);
-	mtk_rtc_write_trigger(rtc);
+	udelay(60);
 	power_down_mclk(rtc);
 
 	mutex_lock(&rtc->lock);
@@ -859,10 +1047,81 @@ exit:
 	return ret;
 }
 
+static bool mtk_rtc_check_set_time(struct mt6685_rtc *rtc, struct rtc_time *tm,
+	int retry_time, int rtc_time_reg)
+{
+	int ret, i, j, write_fail = 0, prot_key = 0xDEAD, hwid = 0, mclk = 0;
+	u16 data[RTC_OFFSET_COUNT], latest[RTC_OFFSET_COUNT];
+
+	data[RTC_OFFSET_SEC] = tm->tm_sec;
+	data[RTC_OFFSET_MIN] = tm->tm_min;
+	data[RTC_OFFSET_HOUR] = tm->tm_hour;
+	data[RTC_OFFSET_DOM] = tm->tm_mday;
+	data[RTC_OFFSET_MTH] = tm->tm_mon;
+	data[RTC_OFFSET_YEAR] = tm->tm_year;
+
+	for (j = 1; j <= retry_time; j++) {
+
+		write_fail = 0;
+
+		ret = rtc_bulk_read(rtc, rtc->addr_base + rtc_time_reg,
+				       latest, RTC_OFFSET_COUNT * 2);
+		if (ret < 0)
+			return false;
+
+		for (i = 0; i < RTC_OFFSET_COUNT; i++) {
+			if (i == RTC_OFFSET_DOW)
+				continue;
+
+			latest[i] = latest[i] & rtc_time_mask[i];
+			if (latest[i] != data[i])
+				write_fail++;
+
+			if (j == retry_time) {
+				ret = rtc_read(rtc, rtc->data->hwid, &hwid);
+				if (ret < 0)
+					return false;
+
+				ret = rtc_read(rtc, RG_RTC_MCLK_PDN, &mclk);
+				if (ret < 0)
+					return false;
+				mclk = mclk >> RG_RTC_MCLK_PDN_STA_SHIFT & RG_RTC_MCLK_PDN_STA_MASK;
+
+				if (rtc->data->chip_version == MT6685_SERIES ||
+					rtc->data->chip_version == MT6687_SERIES) {
+					ret = rtc_read(rtc,
+						rtc->addr_base + RTC_SPAR_MACRO, &prot_key);
+
+					if (ret < 0)
+						return false;
+
+					prot_key =
+						prot_key >> SPAR_PROT_STAT_SHIFT
+						& SPAR_PROT_STAT_MASK;
+				}
+
+				dev_info(rtc->rtc_dev->dev.parent,
+				"[HWID 0x%x, MCLK 0x%x, prot key 0x%x] %s write %d, latest %d\n",
+				hwid, mclk, prot_key, rtc_time_reg_name[i], data[i], latest[i]);
+			}
+		}
+
+		if (write_fail > 0)
+			mdelay(2);
+		else
+			break;
+	}
+
+	if (write_fail > 0)
+		return false;
+
+	return true;
+}
+
 static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
 {
 	struct mt6685_rtc *rtc = dev_get_drvdata(dev);
-	int ret;
+	int ret, result = 0;
 	u16 data[RTC_OFFSET_COUNT];
 
 	power_on_mclk(rtc);
@@ -890,6 +1149,18 @@ static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
 
 	/* Time register write to hardware after call trigger function */
 	ret = mtk_rtc_write_trigger(rtc);
+	if (ret < 0)
+		goto exit;
+
+	result = mtk_rtc_check_set_time(rtc, tm, 2, RTC_TC_SEC);
+
+	if (!result) {
+		dev_info(rtc->rtc_dev->dev.parent, "check rtc set time\n");
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
+		aee_kernel_warning("mt6685-rtc", "mt6685-rtc: set tick time failed\n");
+#endif
+	}
+
 exit:
 	mutex_unlock(&rtc->lock);
 	power_down_mclk(rtc);
@@ -942,13 +1213,45 @@ err_exit:
 	return ret;
 }
 
+static int mtk_rtc_set_default_alarm(struct mt6685_rtc *rtc, const struct rtc_time *alm_time)
+{
+	u16 data[RTC_OFFSET_COUNT];
+	int ret = 0;
+
+	ret = rtc_bulk_read(rtc, rtc->addr_base + RTC_AL_SEC,
+				data, RTC_OFFSET_COUNT * 2);
+	if (ret < 0)
+		goto exit;
+
+	data[RTC_OFFSET_SEC] = ((data[RTC_OFFSET_SEC] & ~(RTC_AL_SEC_MASK)) |
+				(alm_time->tm_sec & RTC_AL_SEC_MASK));
+	data[RTC_OFFSET_MIN] = ((data[RTC_OFFSET_MIN] & ~(RTC_AL_MIN_MASK)) |
+				(alm_time->tm_min & RTC_AL_MIN_MASK));
+	data[RTC_OFFSET_HOUR] = ((data[RTC_OFFSET_HOUR] & ~(RTC_AL_HOU_MASK)) |
+				(alm_time->tm_hour & RTC_AL_HOU_MASK));
+	data[RTC_OFFSET_DOM] = ((data[RTC_OFFSET_DOM] & ~(RTC_AL_DOM_MASK)) |
+				(alm_time->tm_mday & RTC_AL_DOM_MASK));
+	data[RTC_OFFSET_MTH] = ((data[RTC_OFFSET_MTH] & ~(RTC_AL_MTH_MASK)) |
+				(alm_time->tm_mon & RTC_AL_MTH_MASK));
+	data[RTC_OFFSET_YEAR] = ((data[RTC_OFFSET_YEAR] & ~(RTC_AL_YEA_MASK)) |
+				(alm_time->tm_year & RTC_AL_YEA_MASK));
+
+	rtc_bulk_write(rtc, rtc->addr_base + RTC_AL_SEC,
+			data, RTC_OFFSET_COUNT * 2);
+
+	mtk_rtc_write_trigger(rtc);
+exit:
+	return ret;
+}
+
 static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 {
 	struct rtc_time *tm = &alm->time;
 	struct mt6685_rtc *rtc = dev_get_drvdata(dev);
-	int ret;
+	int ret = 0, result = 0;
 	u16 data[RTC_OFFSET_COUNT];
 	ktime_t target;
+	time64_t p_now, scheduled;
 
 	power_on_mclk(rtc);
 
@@ -959,6 +1262,8 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 		*tm = rtc_ktime_to_tm(target);
 	}
 
+	memcpy(&set_alm, alm, sizeof(struct rtc_wkalrm));
+
 	tm->tm_year -= RTC_MIN_YEAR_OFFSET;
 	tm->tm_mon++;
 
@@ -967,19 +1272,41 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 		  tm->tm_year + RTC_MIN_YEAR, tm->tm_mon, tm->tm_mday,
 		  tm->tm_hour, tm->tm_min, tm->tm_sec, alm->enabled);
 
+	mutex_lock(&rtc_shutdown_lock);
 	mutex_lock(&rtc->lock);
+	if (rtc_is_shutdown) {
+		dev_notice(rtc->rtc_dev->dev.parent, "WARNING, rtc already shutdown, can't set alm.\n");
+		goto exit;
+	}
 
 	switch (alm->enabled) {
 	case 3:
 		/* enable power-on alarm with logo */
 		mtk_rtc_save_pwron_time(rtc, true, tm);
+		memcpy(&p_alm, alm, sizeof(struct rtc_wkalrm));
+		p_alm.time.tm_year += RTC_MIN_YEAR_OFFSET;
+		p_alm.time.tm_mon--;
 		break;
 	case 4:
 		/* disable power-on alarm */
 		mtk_rtc_save_pwron_time(rtc, false, tm);
+		memcpy(&p_alm, alm, sizeof(struct rtc_wkalrm));
+		p_alm.time.tm_year += RTC_MIN_YEAR_OFFSET;
+		p_alm.time.tm_mon--;
 		break;
 	default:
 		break;
+	}
+
+	if (alm->enabled == 1) {
+		scheduled = rtc_tm_to_time64(&set_alm.time);
+		if (p_alm.enabled == 3) {
+			p_now = rtc_tm_to_time64(&p_alm.time);
+			if (scheduled >= p_now) {
+				dev_notice(rtc->rtc_dev->dev.parent, " keep original\n");
+				goto exit;
+			}
+		}
 	}
 
 	ret = rtc_update_bits(rtc,
@@ -1017,40 +1344,75 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 		if (ret < 0)
 			goto exit;
 
-		ret = mtk_rtc_update_alarm_irq_en(rtc, hwid, 1);
+		ret =  rtc_update_bits(rtc,
+				rtc->addr_base + RTC_IRQ_EN,
+				RTC_IRQ_EN_AL, RTC_IRQ_EN_AL);
 		if (ret < 0)
 			goto exit;
-		} else {
-			ret = mtk_rtc_update_alarm_irq_en(rtc, hwid, 0);
-			if (ret < 0)
-				goto exit;
-		}
+	} else {
+		ret =  rtc_update_bits(rtc,
+				rtc->addr_base + RTC_IRQ_EN,
+			RTC_IRQ_EN_AL, 0);
+		if (ret < 0)
+			goto exit;
+	}
 
 	/* All alarm time register write to hardware after calling
 	 * mtk_rtc_write_trigger. This can avoid race condition if alarm
 	 * occur happen during writing alarm time register.
 	 */
 	ret = mtk_rtc_write_trigger(rtc);
+	if (ret < 0)
+		goto exit;
+
+	result = mtk_rtc_check_set_time(rtc, tm, 2, RTC_AL_SEC);
+
+	if (!result) {
+		dev_info(rtc->rtc_dev->dev.parent, "check rtc set alarm\n");
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
+		aee_kernel_warning("mt6685-rtc", "mt6685-rtc: set alarm time failed\n");
+#endif
+	}
+	if ((alm->enabled == 3) || (alm->enabled == 4))
+		rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
 exit:
+	dev_notice(rtc->rtc_dev->dev.parent,
+		"set al time raw after start = %04d/%02d/%02d %02d:%02d:%02d (%d)\n",
+		  tm->tm_year, tm->tm_mon, tm->tm_mday,
+		  tm->tm_hour, tm->tm_min, tm->tm_sec, alm->enabled);
+
+	tm->tm_year += RTC_MIN_YEAR_OFFSET;
+	tm->tm_mon--;
+
+	dev_notice(rtc->rtc_dev->dev.parent,
+		"set al time raw after end = %04d/%02d/%02d %02d:%02d:%02d (%d)\n",
+		  tm->tm_year, tm->tm_mon, tm->tm_mday,
+		  tm->tm_hour, tm->tm_min, tm->tm_sec, alm->enabled);
 	mutex_unlock(&rtc->lock);
+	mutex_unlock(&rtc_shutdown_lock);
 	power_down_mclk(rtc);
 	return ret;
 }
 
 int rtc_alarm_set_power_on(struct device *dev, struct rtc_wkalrm *alm)
 {
+	struct mt6685_rtc *rtc = dev_get_drvdata(dev);
 	int err = 0;
 	struct rtc_time tm;
 	time64_t now, scheduled;
 
 	err = rtc_valid_tm(&alm->time);
-	if (err != 0)
+	if (err != 0) {
+		dev_err(rtc->rtc_dev->dev.parent,"%s: rtc_valid_tm failed\n", __func__);
 		return err;
+	}
 	scheduled = rtc_tm_to_time64(&alm->time);
 
 	err = mtk_rtc_read_time(dev, &tm);
-	if (err != 0)
+	if (err != 0) {
+		dev_err(rtc->rtc_dev->dev.parent,"%s: mtk_rtc_read_time failed\n", __func__);
 		return err;
+	}
 	now = rtc_tm_to_time64(&tm);
 
 	if (scheduled <= now)
@@ -1067,7 +1429,7 @@ static int mtk_rtc_ioctl(struct device *dev, unsigned int cmd, unsigned long arg
 {
 	void __user *uarg = (void __user *) arg;
 	int err = 0;
-	struct rtc_wkalrm alm;
+	struct rtc_wkalrm alm = { 0 };
 
 	switch (cmd) {
 	case RTC_POFF_ALM_SET:
@@ -1091,30 +1453,32 @@ static const struct rtc_class_ops mtk_rtc_ops = {
 	.set_alarm  = mtk_rtc_set_alarm,
 };
 
-int rtc_nvram_read(void *priv, unsigned int offset, void *val,
+static int rtc_nvram_read(void *priv, unsigned int offset, void *val,
 							size_t bytes)
 {
 	struct mt6685_rtc *rtc = dev_get_drvdata(priv);
-	unsigned int ret;
+	unsigned int ival;
+	int ret;
 	u8 *buf = val;
 
 	mutex_lock(&rtc->lock);
 
 	for (; bytes; bytes--) {
-		ret = rtc_field_read(rtc, (SPARE_FG2 + offset++));
-		if (ret < 0)
+		ret = rtc_field_read(rtc,
+			&rtc->data->spare_reg_fields[offset++], &ival);
+
+		if (ret)
 			goto out;
-		else {
-			*buf++ = (u8)ret;
-			ret = 0;
-		}
+
+		*buf++ = (u8)ival;
 	}
+
 out:
 	mutex_unlock(&rtc->lock);
 	return ret;
 }
 
-int rtc_nvram_write(void *priv, unsigned int offset, void *val,
+static int rtc_nvram_write(void *priv, unsigned int offset, void *val,
 							size_t bytes)
 {
 	struct mt6685_rtc *rtc = dev_get_drvdata(priv);
@@ -1128,11 +1492,13 @@ int rtc_nvram_write(void *priv, unsigned int offset, void *val,
 
 	for (; bytes; bytes--) {
 		ival = *buf++;
-		ret = rtc_spare_field_write(rtc, (SPARE_FG2 + offset++), ival);
-		if (ret < 0)
+		ret = rtc_field_write(rtc,
+			&rtc->data->spare_reg_fields[offset++], ival);
+
+		if (ret)
 			goto out;
 	}
-	mtk_rtc_write_trigger(rtc);
+
 out:
 	mutex_unlock(&rtc->lock);
 	power_down_mclk(rtc);
@@ -1153,7 +1519,7 @@ static int mtk_rtc_set_spare(struct device *dev)
 		.priv = dev,
 	};
 
-	ret = rtc_nvmem_register(rtc->rtc_dev, &nvmem_cfg);
+	ret = devm_rtc_nvmem_register(rtc->rtc_dev, &nvmem_cfg);
 	if (ret)
 		dev_err(rtc->rtc_dev->dev.parent, "nvmem register failed\n");
 
@@ -1165,11 +1531,15 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	struct mt6685_rtc *rtc;
 	struct device_node *np = pdev->dev.of_node;
 	int ret;
-
 #ifdef SUPPORT_PWR_OFF_ALARM
 	struct device_node *of_chosen = NULL;
 	struct tag_bootmode *tag = NULL;
 #endif
+
+	if (!of_device_is_available(np)) {
+		dev_err(&pdev->dev, "rtc disabled\n");
+		return -1;
+	}
 
 	rtc = devm_kzalloc(&pdev->dev, sizeof(struct mt6685_rtc), GFP_KERNEL);
 	if (!rtc) {
@@ -1190,12 +1560,13 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 
 	mutex_init(&rtc->lock);
 	mutex_init(&rtc->clk_lock);
+	mutex_init(&rtc_shutdown_lock);
 
 	platform_set_drvdata(pdev, rtc);
 
 	rtc->rtc_dev = devm_rtc_allocate_device(&pdev->dev);
 	if (IS_ERR(rtc->rtc_dev)) {
-		dev_err(&pdev->dev, "Failed devm_rtc_allocate_device: %d\n", rtc->rtc_dev);
+		dev_err(&pdev->dev, "Failed devm_rtc_allocate_device: %p\n", rtc->rtc_dev);
 		return PTR_ERR(rtc->rtc_dev);
 	}
 
@@ -1206,6 +1577,9 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	}
 
 #ifdef SUPPORT_PWR_OFF_ALARM
+	if (rtc->data->chip_version == MT6687_SERIES)
+		rtc->ext_sts_support = device_property_read_bool(&pdev->dev, "nvmem-cells");
+
 	mt6685_rtc_suspend_lock =
 		wakeup_source_register(NULL, "mt6685-rtc suspend wakelock");
 
@@ -1238,12 +1612,15 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 #endif /* CONFIG_PM */
 
 	INIT_WORK(&rtc->work, mtk_rtc_work_queue);
+	INIT_DELAYED_WORK(&rtc->delay_work, mtk_rtc_delayed_work_queue);
 #endif
 
-	/* Obtain interrupt ID from DTS */
-	rtc->irq = of_irq_get(np, 0);
+	/* Obtain interrupt ID from DTS or MFD */
+	rtc->irq = platform_get_irq(pdev, 0);
 	if (rtc->irq < 0) {
 		dev_err(&pdev->dev, "Failed to get irq(%d)\n", rtc->irq);
+		rtc_pm_notifier_registered = false;
+		unregister_pm_notifier(&rtc->pm_nb);
 		return rtc->irq;
 	}
 
@@ -1254,61 +1631,178 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to request alarm IRQ: %d: %d\n",
 			rtc->irq, ret);
+		rtc_pm_notifier_registered = false;
+		unregister_pm_notifier(&rtc->pm_nb);
 		return ret;
 	}
 
 	/*Enable SCK_TOP rtc interrupt*/
-	rtc_update_bits(rtc, SCK_TOP_INT_CON0, EN_RTC_INTERRUPT, 1);
+	ret = rtc_update_bits(rtc, SCK_TOP_INT_CON0, EN_RTC_INTERRUPT, 1);
+	if (ret < 0)
+		dev_err(&pdev->dev, "Failed to update RTC interrupt control register\n");
 
 	device_init_wakeup(&pdev->dev, 1);
 
 	rtc->rtc_dev->ops = &mtk_rtc_ops;
 
-	if (mtk_rtc_set_spare(&pdev->dev))
-		dev_err(&pdev->dev, "spare is not supported\n");
+	if (rtc->data->spare_reg_fields)
+		if (mtk_rtc_set_spare(&pdev->dev))
+			dev_info(&pdev->dev, "spare is not supported\n");
 
-	ret = rtc_register_device(rtc->rtc_dev);
+	ret = devm_rtc_register_device(rtc->rtc_dev);
 	if (ret) {
 		dev_err(&pdev->dev, "register rtc device failed\n");
 	};
 
 	enable_irq_wake(rtc->irq);
 
-	ret = rtc_read(rtc, HWCID, &hwid);
-	if (ret) {
-		hwid = MT6685_E3_HWID;
-		dev_err(&pdev->dev, "Failed to read mt6685 HWID\n");
-	};
-	hwid = hwid & HWCID_MASK;
-
-#ifdef SUPPORT_EOSC_CALI
-	rtc->cali_is_supported = true;
-#endif
+	if (rtc->data->cali_reg_fields)
+		rtc->cali_is_supported = true;
 
 	power_on_mclk(rtc);
 	power_down_mclk(rtc);
+	rtc_is_shutdown = 0;
 	return 0;
 }
 
 static void mtk_rtc_shutdown(struct platform_device *pdev)
 {
+	int ret = 0;
 	struct mt6685_rtc *rtc = dev_get_drvdata(&pdev->dev);
-
-	/*Normal sequence power off when PON falling*/
-	rtc_write(rtc, TOP2_ELR1, 1);
-
-#ifdef SUPPORT_EOSC_CALI
-	mtk_rtc_enable_k_eosc(&pdev->dev);
+	u32 bbpu = 0;
+#ifdef SUPPORT_PWR_OFF_ALARM
+	struct rtc_time rtc_time_now = { 0 };
+	struct rtc_time rtc_time_alarm = { 0 };
+	ktime_t ktime_now;
+	ktime_t ktime_alarm;
+	bool is_pwron_alarm = false;
+	u8 ext_rtc_con = 0;
 #endif
+
+	mutex_lock(&rtc_shutdown_lock);
+	rtc_is_shutdown = 1;
+
+	/* disable PWREN */
+	power_on_mclk(rtc);
+	bbpu = RTC_BBPU_KEY | RTC_BBPU_RESET_AL;
+	ret = rtc_write(rtc, rtc->addr_base + RTC_BBPU, bbpu);
+
+	if (ret < 0)
+		dev_info(rtc->rtc_dev->dev.parent, "%s: %d error\n",
+							__func__, __LINE__);
+
+	ret = rtc_update_bits(rtc, rtc->addr_base + RTC_IRQ_EN,
+			RTC_IRQ_EN_AL, 0);
+	if (ret < 0)
+		dev_info(rtc->rtc_dev->dev.parent, "%s: %d error\n",
+							__func__, __LINE__);
+
+	mtk_rtc_write_trigger(rtc);
+	mtk_rtc_set_default_alarm(rtc, &default_alm);
+	power_down_mclk(rtc);
+
+#ifdef SUPPORT_PWR_OFF_ALARM
+	is_pwron_alarm = mtk_rtc_is_pwron_alarm(rtc,
+				&rtc_time_now, &rtc_time_alarm);
+
+	if (rtc->ext_sts_support) {
+		ext_rtc_con = get_rtc_ext_con_value(rtc);
+		set_rtc_ext_con_value(rtc, ext_rtc_con | (0x80));
+		udelay(150);
+		set_rtc_ext_status_value(rtc, 0xC); /* Clear ext alarm status */
+		ext_rtc_con = get_rtc_ext_status_value(rtc);
+		dev_notice(rtc->rtc_dev->dev.parent, "ext_rtc_status= %x\n", ext_rtc_con);
+	}
+
+	if (is_pwron_alarm) {
+		rtc_time_now.tm_year += RTC_MIN_YEAR_OFFSET;
+		rtc_time_now.tm_mon--;
+		rtc_time_alarm.tm_year += RTC_MIN_YEAR_OFFSET;
+		rtc_time_alarm.tm_mon--;
+		pr_notice("now = %04d/%02d/%02d %02d:%02d:%02d\n",
+			rtc_time_now.tm_year + 1900,
+			rtc_time_now.tm_mon + 1,
+			rtc_time_now.tm_mday,
+			rtc_time_now.tm_hour,
+			rtc_time_now.tm_min,
+			rtc_time_now.tm_sec);
+		pr_notice("alarm = %04d/%02d/%02d %02d:%02d:%02d\n",
+			rtc_time_alarm.tm_year + 1900,
+			rtc_time_alarm.tm_mon + 1,
+			rtc_time_alarm.tm_mday,
+			rtc_time_alarm.tm_hour,
+			rtc_time_alarm.tm_min,
+			rtc_time_alarm.tm_sec);
+
+		ktime_now = rtc_tm_to_ktime(rtc_time_now);
+		ktime_alarm = rtc_tm_to_ktime(rtc_time_alarm);
+
+		if (ktime_after(ktime_alarm, ktime_now)) {
+			/* enable PWREN */
+			if (rtc->ext_sts_support) {
+				ext_rtc_con = get_rtc_ext_con_value(rtc);
+				set_rtc_ext_con_value(rtc, ext_rtc_con | (0x40));
+				ext_rtc_con = get_rtc_ext_con_value(rtc);
+				pr_notice("ext_rtc_con = %x\n", ext_rtc_con);
+			}
+
+			power_on_mclk(rtc);
+			bbpu = RTC_BBPU_KEY | RTC_BBPU_PWREN;
+			ret = rtc_write(rtc, rtc->addr_base + RTC_BBPU, bbpu);
+			if (ret < 0)
+				dev_info(rtc->rtc_dev->dev.parent,
+					"%s: %d error\n", __func__, __LINE__);
+
+			ret = rtc_update_bits(rtc, rtc->addr_base + RTC_IRQ_EN,
+						RTC_IRQ_EN_AL, RTC_IRQ_EN_AL);
+			if (ret < 0)
+				dev_info(rtc->rtc_dev->dev.parent,
+					"%s: %d error\n", __func__, __LINE__);
+			mtk_rtc_write_trigger(rtc);
+			power_down_mclk(rtc);
+
+			rtc_time_alarm.tm_year -= RTC_MIN_YEAR_OFFSET;
+			rtc_time_alarm.tm_mon++;
+			mtk_rtc_restore_alarm(rtc, &rtc_time_alarm);
+		} else
+			pr_notice("Alarm has happened before\n");
+	} else
+		pr_notice("No power-off alarm is set\n");
+#endif
+	mutex_unlock(&rtc_shutdown_lock);
+
+	if (rtc->data->chip_version == MT6685_SERIES) {
+		/*Normal sequence power off when PON falling*/
+		ret = rtc_update_bits(rtc, TOP2_ELR1, TOP2_ELR1_MASK, 1);
+		if (ret < 0)
+			dev_info(&pdev->dev, "check mt6685 TOP2_ELR1\n");
+	}
+
+	if (rtc->cali_is_supported)
+		mtk_rtc_enable_k_eosc(&pdev->dev);
 }
 
 static const struct mtk_rtc_data mt6685_rtc_data = {
-	.wrtgr = RTC_WRTGR_MT6685,
-	.unlock_version = UNLOCK_MT6685_SERIES,
+	.wrtgr = RTC_WRTGR,
+	.hwid = HWID_MT6685,
+	.chip_version = MT6685_SERIES,
+	.spare_reg_fields = mt6685_spare_reg_fields,
+	.cali_reg_fields = mt6685_cali_reg_fields,
+	.single_read_write_is_supported = true,
+};
+
+static const struct mtk_rtc_data mt6687_rtc_data = {
+	.wrtgr = RTC_WRTGR,
+	.hwid = HWID_MT6685,
+	.chip_version = MT6687_SERIES,
+	.spare_reg_fields = mt6685_spare_reg_fields,
+	.cali_reg_fields = mt6685_cali_reg_fields,
+	.single_read_write_is_supported = true,
 };
 
 static const struct of_device_id mt6685_rtc_of_match[] = {
 	{ .compatible = "mediatek,mt6685-rtc", .data = &mt6685_rtc_data },
+	{ .compatible = "mediatek,mt6687-rtc", .data = &mt6687_rtc_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mt6685_rtc_of_match);

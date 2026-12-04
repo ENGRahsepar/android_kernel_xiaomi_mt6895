@@ -12,9 +12,7 @@
 
 #include <linux/delay.h>
 
-#if IS_ENABLED(CONFIG_MTK_AUDIO_CM4_SUPPORT)
-#include <scp_ipi.h>
-#endif
+#include <scp_audio_ipi.h>
 
 #include "audio_log.h"
 #include "audio_assert.h"
@@ -257,9 +255,6 @@ int flush_ipi_queue_handler(struct ipi_queue_handler_t *handler)
 	struct msg_queue_t *msg_queue = NULL;
 	struct ipi_msg_t *p_ipi_msg = NULL;
 
-	const uint16_t k_max_wait_times = 100;
-	uint16_t i = 0;
-
 	unsigned long flags = 0;
 
 	/* error handling */
@@ -286,12 +281,6 @@ int flush_ipi_queue_handler(struct ipi_queue_handler_t *handler)
 	}
 	spin_unlock_irqrestore(&msg_queue->rw_lock, flags); /* TODO: check */
 
-	for (i = 0; i < k_max_wait_times; i++) {
-		if (check_queue_empty(msg_queue))
-			break;
-		usleep_range(500, 600);
-	}
-
 	return 0;
 }
 
@@ -307,6 +296,7 @@ int send_message(
 	struct ipi_msg_t *p_ipi_msg)
 {
 	struct msg_queue_t *msg_queue = NULL;
+	struct ipi_msg_t *p_ipi_msg_pop = NULL;
 	bool is_queue_empty = false;
 
 	unsigned long flags = 0;
@@ -383,8 +373,17 @@ int send_message(
 				retval = 0;
 				break;
 			}
-			if (!is_audio_task_dsp_ready(p_ipi_msg->task_scene)) {
+			if (msg_queue->idx_r == idx_msg &&
+				!is_audio_task_dsp_ready(p_ipi_msg->task_scene)) {
 				DUMP_IPI_MSG("dsp not ready", p_ipi_msg);
+
+				/* pop message from queue */
+				spin_lock_irqsave(&msg_queue->rw_lock, flags);
+				pop_msg(msg_queue, &p_ipi_msg_pop);
+				spin_unlock_irqrestore(&msg_queue->rw_lock, flags);
+
+				AUD_ASSERT(p_ipi_msg_pop == p_ipi_msg);
+
 				return 0;
 			}
 			if (msg_queue->idx_r == idx_msg) {
@@ -413,6 +412,14 @@ int send_message(
 		if (retval != 0) {
 			DUMP_IPI_MSG("task queue timeout", p_ipi_msg);
 			pr_notice("retval: %d!!", retval);
+
+			/* pop message from queue */
+			spin_lock_irqsave(&msg_queue->rw_lock, flags);
+			pop_msg(msg_queue, &p_ipi_msg_pop);
+			spin_unlock_irqrestore(&msg_queue->rw_lock, flags);
+
+			AUD_ASSERT(p_ipi_msg_pop == p_ipi_msg);
+
 		} else if (msg_queue->idx_r == idx_msg) {
 			retval = process_message_in_queue(
 					 msg_queue, p_ipi_msg, idx_msg);
@@ -435,7 +442,6 @@ int send_message_ack(
 	struct ipi_msg_t *p_ipi_msg_ack)
 {
 	struct msg_queue_t *msg_queue = NULL;
-	uint8_t task_scene = 0xFF;
 	unsigned long flags = 0;
 
 	/* error handling */
@@ -451,7 +457,6 @@ int send_message_ack(
 
 	/* get info */
 	msg_queue = (struct msg_queue_t *)handler->msg_queue;
-	task_scene = msg_queue->task_scene;
 
 	if (msg_queue->enable == false)
 		return -1;
@@ -610,7 +615,7 @@ static int process_message_in_queue(
 		}
 
 		if (check_print_msg_info(p_ack) == true)
-			DUMP_IPI_MSG("ack back", p_ipi_msg);
+			AUD_LOG_V("ack back");
 
 		/* should be in pair */
 		spin_lock_irqsave(&msg_queue->ack_lock, flags);

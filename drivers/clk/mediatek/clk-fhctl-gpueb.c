@@ -11,11 +11,11 @@
 #include <linux/platform_device.h>
 #include <linux/string.h>
 #include <linux/slab.h>
-#include "clk-fhctl.h"
+#include "clk-fhctl-mtk.h"
 #include "clk-fhctl-pll.h"
 #include "clk-fhctl-util.h"
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
-#include <include/gpueb_ipi.h>
+#include <gpueb_ipi.h>
 
 #define FHCTL_TARGET FHCTL_GPUEB
 #define FHCTL_IPI_TIMEOUT_MS 10
@@ -29,7 +29,7 @@ struct match {
 };
 struct id_map {
 	char *name;
-	int base;
+	unsigned int base;
 };
 struct hdlr_data_v1 {
 	struct pll_dts *array;
@@ -55,7 +55,7 @@ struct fhctl_ipi_data {
 	unsigned int cmd;
 	union {
 		struct freqhopping_ioctl fh_ctl;
-		unsigned int args[8];
+		int args[8];
 	} u;
 };
 enum FH_DEVCTL_CMD_ID {
@@ -76,11 +76,11 @@ enum FH_DEVCTL_CMD_ID {
 	FH_DBG_CMD_TR_END32 = 0x2008,
 };
 #define FHCTL_D_LEN (sizeof(struct fhctl_ipi_data)/\
-	sizeof(unsigned int))
+	sizeof(int))
 static unsigned int ack_data;
 static int channel_id;
 
-static int id_to_gpueb(struct id_map *map, char *domain, int fh_id)
+static unsigned int id_to_gpueb(struct id_map *map, char *domain, unsigned int fh_id)
 {
 	if (!map)
 		return fh_id;
@@ -104,7 +104,7 @@ static void ipi_get_data(unsigned int cmd)
 	ipi_data.cmd = cmd;
 
 	/* 3 sec for debug */
-	ret = mtk_ipi_send_compl(get_gpueb_ipidev(), channel_id,
+	ret = mtk_ipi_send_compl_to_gpueb(channel_id,
 			IPI_SEND_POLLING, &ipi_data,
 			FHCTL_D_LEN, 3000);
 	FHDBG("ret<%d>, ack_data<%x>\n",
@@ -125,7 +125,7 @@ static void dump_hw(struct fh_pll_regs *regs,
 			readl(regs->reg_con_pcw));
 }
 
-static int gpueb_hopping_v1(void *priv_data, char *domain_name, int fh_id,
+static int gpueb_hopping_v1(void *priv_data, char *domain_name, unsigned int fh_id,
 		unsigned int new_dds, int postdiv)
 {
 	int ret;
@@ -158,7 +158,7 @@ static int gpueb_hopping_v1(void *priv_data, char *domain_name, int fh_id,
 	/* make sure tr_id_local is set before send ipi */
 	mb();
 
-	ret = mtk_ipi_send_compl(get_gpueb_ipidev(), channel_id,
+	ret = mtk_ipi_send_compl_to_gpueb(channel_id,
 			IPI_SEND_POLLING, &ipi_data,
 			FHCTL_D_LEN, FHCTL_IPI_TIMEOUT_MS);
 
@@ -191,7 +191,7 @@ static int gpueb_hopping_v1(void *priv_data, char *domain_name, int fh_id,
 		dump_hw(regs, data);
 
 		/* tr/time via HW */
-		FHDBG("time_ns<%lx>\n", time_ns);
+		FHDBG("time_ns<%llx>\n", time_ns);
 		if (d->reg_tr) {
 			val = readl(d->reg_tr);
 			FHDBG("reg_tr<%x>\n", val);
@@ -225,7 +225,7 @@ static int gpueb_hopping_v1(void *priv_data, char *domain_name, int fh_id,
 }
 
 static int gpueb_ssc_enable_v1(void *priv_data,
-		char *domain_name, int fh_id, int rate)
+		char *domain_name, unsigned int fh_id, int rate)
 {
 	struct freqhopping_ioctl fh_ctl;
 	struct fhctl_ipi_data ipi_data;
@@ -252,7 +252,7 @@ static int gpueb_ssc_enable_v1(void *priv_data,
 					sizeof(struct freqhopping_ioctl));
 
 	ipi_data.cmd = FH_DCTL_CMD_SSC_ENABLE;
-	ret = mtk_ipi_send_compl(get_gpueb_ipidev(), channel_id,
+	ret = mtk_ipi_send_compl_to_gpueb(channel_id,
 			IPI_SEND_POLLING, &ipi_data,
 			FHCTL_D_LEN, IPI_TIMEOUT_LONG_MS);
 	FHDBG("ret<%d>\n", ret);
@@ -264,7 +264,7 @@ static int gpueb_ssc_enable_v1(void *priv_data,
 }
 
 static int gpueb_ssc_disable_v1(void *priv_data,
-		char *domain_name, int fh_id)
+		char *domain_name, unsigned int fh_id)
 {
 	struct freqhopping_ioctl fh_ctl;
 	struct fhctl_ipi_data ipi_data;
@@ -286,7 +286,7 @@ static int gpueb_ssc_disable_v1(void *priv_data,
 					sizeof(struct freqhopping_ioctl));
 
 	ipi_data.cmd = FH_DCTL_CMD_SSC_DISABLE;
-	ret = mtk_ipi_send_compl(get_gpueb_ipidev(), channel_id,
+	ret = mtk_ipi_send_compl_to_gpueb(channel_id,
 			IPI_SEND_POLLING, &ipi_data,
 			FHCTL_D_LEN, IPI_TIMEOUT_LONG_MS);
 	FHDBG("ret<%d>\n", ret);
@@ -304,8 +304,8 @@ static int gpueb_init_v1(struct pll_dts *array, struct match *match)
 	struct hdlr_data_v1 *priv_data, *match_data;
 	struct fh_hdlr *hdlr;
 
-	FHDBG("array<%x>, %s\n",
-			array,
+	FHDBG("array<%lx>, %s\n",
+			(unsigned long)array,
 			array->pll_name);
 
 	if (!ipi_inited) {
@@ -382,54 +382,6 @@ static struct fh_operation gpueb_ops_v1 = {
 	.ssc_enable = gpueb_ssc_enable_v1,
 	.ssc_disable = gpueb_ssc_disable_v1,
 };
-
-/*mt6983 begin*/
-static struct id_map map_6983[] = {
-	{"gpu0", 1000},
-	{"gpu2", 3000},
-	{"gpu3", 4000},
-	{}
-};
-
-struct hdlr_data_v1 hdlr_data_6983_gpueb = {
-	.reg_tr = NULL,
-	.map = map_6983,
-};
-static struct fh_hdlr gpueb_hdlr_6983 = {
-	.ops = &gpueb_ops_v1,
-	.data = &hdlr_data_6983_gpueb,
-};
-static struct match mt6983_match = {
-	.name = "mediatek,mt6983-fhctl",
-	.hdlr = &gpueb_hdlr_6983,
-	.init = &gpueb_init_v1,
-};
-/*mt6983 end*/
-
-/*mt6895 begin*/
-static struct match mt6895_match = {
-	.name = "mediatek,mt6895-fhctl",
-	.hdlr = &gpueb_hdlr_6983,
-	.init = &gpueb_init_v1,
-};
-/*mt6895 end*/
-
-/*mt6879 begin*/
-struct hdlr_data_v1 hdlr_data_6879_gpueb = {
-	.reg_tr = NULL,
-	.map = NULL,
-};
-static struct fh_hdlr gpueb_hdlr_6879 = {
-	.ops = &gpueb_ops_v1,
-	.data = &hdlr_data_6879_gpueb,
-};
-static struct match mt6879_match = {
-	.name = "mediatek,mt6879-fhctl",
-	.hdlr = &gpueb_hdlr_6879,
-	.init = &gpueb_init_v1,
-};
-/*mt6879 end*/
-
 /*mt6855 begin*/
 struct hdlr_data_v1 hdlr_data_6855_gpueb = {
 	.reg_tr = NULL,
@@ -446,11 +398,125 @@ static struct match mt6855_match = {
 };
 /*mt6855 end*/
 
+/*mt6985 begin*/
+static struct id_map map_6985[] = {
+	{"gpu0", 1000},
+	{"gpu2", 3000},
+	{"gpu3", 4000},
+	{}
+};
+
+struct hdlr_data_v1 hdlr_data_6985_gpueb = {
+	.reg_tr = NULL,
+	.map = map_6985,
+};
+static struct fh_hdlr gpueb_hdlr_6985 = {
+	.ops = &gpueb_ops_v1,
+	.data = &hdlr_data_6985_gpueb,
+};
+
+static struct match mt6985_match = {
+	.name = "mediatek,mt6985-fhctl",
+	.hdlr = &gpueb_hdlr_6985,
+	.init = &gpueb_init_v1,
+};
+/*mt6985 end*/
+
+
+/*mt6897 begin*/
+static struct match mt6897_match = {
+	.name = "mediatek,mt6897-fhctl",
+	.hdlr = &gpueb_hdlr_6985,
+	.init = &gpueb_init_v1,
+};
+/*mt6897 end*/
+/*mt6983 begin*/
+static struct id_map map_6983[] = {
+	{"gpu0", 1000},
+	{"gpu2", 3000},
+	{"gpu3", 4000},
+	{}
+};
+
+struct hdlr_data_v1 hdlr_data_6983_gpueb = {
+	.reg_tr = NULL,
+	.map = map_6983,
+};
+static struct fh_hdlr gpueb_hdlr_6983 = {
+	.ops = &gpueb_ops_v1,
+	.data = &hdlr_data_6983_gpueb,
+};
+/*mt6895 begin*/
+static struct match mt6895_match = {
+	.name = "mediatek,mt6895-fhctl",
+	.hdlr = &gpueb_hdlr_6983,
+	.init = &gpueb_init_v1,
+};
+/*mt6895 end*/
+
+/*mt6989 begin*/
+static struct id_map map_6989[] = {
+	{"gpu0", 1000},
+	{"gpu1", 2000},
+	{"gpu2", 3000},
+	{}
+};
+
+struct hdlr_data_v1 hdlr_data_6989_gpueb = {
+	.reg_tr = NULL,
+	.map = map_6989,
+};
+static struct fh_hdlr gpueb_hdlr_6989 = {
+	.ops = &gpueb_ops_v1,
+	.data = &hdlr_data_6989_gpueb,
+};
+
+static struct match mt6989_match = {
+	.name = "mediatek,mt6989-fhctl",
+	.hdlr = &gpueb_hdlr_6989,
+	.init = &gpueb_init_v1,
+};
+/*mt6989 end*/
+
+/*mt6991 begin*/
+static struct match mt6991_match = {
+	.name = "mediatek,mt6991-fhctl",
+	.hdlr = &gpueb_hdlr_6989,
+	.init = &gpueb_init_v1,
+};
+/*mt6991 end*/
+
+/*mt6993 begin*/
+static struct id_map map_6993[] = {
+	{"gpu0", 1000},
+	{"gpu1", 2000},
+	{}
+};
+
+struct hdlr_data_v1 hdlr_data_6993_gpueb = {
+	.reg_tr = NULL,
+	.map = map_6993,
+};
+static struct fh_hdlr gpueb_hdlr_6993 = {
+	.ops = &gpueb_ops_v1,
+	.data = &hdlr_data_6993_gpueb,
+};
+
+static struct match mt6993_match = {
+	.name = "mediatek,mt6993-fhctl",
+	.hdlr = &gpueb_hdlr_6993,
+	.init = &gpueb_init_v1,
+};
+/*mt6993 end*/
+
 static struct match *matches[] = {
-	&mt6855_match,
-	&mt6879_match,
 	&mt6895_match,
-	&mt6983_match,
+	&mt6855_match,
+	&mt6897_match,
+	&mt6985_match,
+	&mt6989_match,
+	&mt6991_match,
+	&mt6993_match,
 	NULL,
 };
 

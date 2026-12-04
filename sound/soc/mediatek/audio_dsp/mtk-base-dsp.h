@@ -20,7 +20,6 @@ struct gen_pool;
 
 #include <linux/genalloc.h>
 #include <sound/soc.h>
-#include <linux/interrupt.h>
 
 #include "audio_buf.h"
 #include <audio_messenger_ipi.h>
@@ -34,6 +33,11 @@ struct mtk_dsp_ipi_ops {
 	void (*ipi_message_callback)(struct ipi_msg_t *ipi_msg);
 	void (*ipi_handler)(struct mtk_base_dsp *dsp,
 			    struct ipi_msg_t *ipi_msg);
+};
+
+struct mtk_dsp_offlad_cb {
+	bool (*query_has_video)(void);
+	int (*receive_vp_sync)(void);
 };
 
 struct mtk_base_dsp_mem {
@@ -86,9 +90,9 @@ struct mtk_base_dsp {
 	bool suspended;
 	int dsp_dram_resource_counter;
 	struct mtk_dsp_ipi_ops dsp_ipi_ops;
+	struct mtk_dsp_offlad_cb offload_cb;
 
 	struct mtk_ap_adsp_mem core_share_mem;
-	struct tasklet_struct dsp_tasklet[ADSP_CORE_TOTAL];
 
 	/*
 	 * 0: playback task direct to AFE DL ,
@@ -99,6 +103,13 @@ struct mtk_base_dsp {
 	int dsp_ver;
 };
 
+struct mtk_adsp_task_latency {
+	unsigned int rate;
+	unsigned int frame;
+	unsigned int irq_num;
+	bool adsp_support_latency;
+};
+
 struct mtk_adsp_task_attr {
 	unsigned int default_enable; /* default setting */
 	int afe_memif_dl;
@@ -107,7 +118,9 @@ struct mtk_adsp_task_attr {
 	int adsp_feature_id;
 	int runtime_enable;
 	int ref_runtime_enable;
-	unsigned int spk_protect_in_dsp;
+	unsigned int task_property;
+	unsigned int kernel_dynamic_config;
+	struct mtk_adsp_task_latency task_latency;
 };
 
 #endif

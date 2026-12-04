@@ -11,20 +11,18 @@
 
 #include "mtk_swpm_common_sysfs.h"
 
-#ifndef __weak
-#define __weak __attribute__((weak))
-#endif
-
 DEFINE_MUTEX(mtk_swpm_sysfs_locker);
 static LIST_HEAD(mtk_swpm_sysfs_parent);
 
-int __weak mtk_swpm_sysfs_entry_create_plat(const char *name,
+int __weak
+mtk_swpm_sysfs_entry_create_plat(const char *name,
 		int mode, struct mtk_swpm_sysfs_handle *parent,
 		struct mtk_swpm_sysfs_handle *handle)
 {
 	return 0;
 }
-int __weak mtk_swpm_sysfs_entry_node_add_plat(const char *name,
+int __weak
+mtk_swpm_sysfs_entry_node_add_plat(const char *name,
 		int mode, const struct mtk_swpm_sysfs_op *op,
 		struct mtk_swpm_sysfs_handle *parent,
 		struct mtk_swpm_sysfs_handle *handle)
@@ -32,13 +30,14 @@ int __weak mtk_swpm_sysfs_entry_node_add_plat(const char *name,
 	return 0;
 }
 
-int __weak mtk_swpm_sysfs_entry_node_remove_plat(
-		struct mtk_swpm_sysfs_handle *node)
+int __weak
+mtk_swpm_sysfs_entry_node_remove_plat(struct mtk_swpm_sysfs_handle *node)
 {
 	return 0;
 }
 
-int __weak mtk_swpm_sysfs_entry_group_create_plat(const char *name,
+int __weak
+mtk_swpm_sysfs_entry_group_create_plat(const char *name,
 		int mode, struct mtk_swpm_sysfs_group *_group,
 		struct mtk_swpm_sysfs_handle *parent,
 		struct mtk_swpm_sysfs_handle *handle)

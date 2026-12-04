@@ -6,12 +6,14 @@
 #ifndef APU_CONFIG_H
 #define APU_CONFIG_H
 
+#include "apu_ipi.h"
+
 struct mtk_apu;
 
 struct apu_ipi_config {
 	u64 in_buf_da;
 	u64 out_buf_da;
-} __attribute__((__packed__));
+} __packed;
 
 struct vpu_init_info {
 	uint32_t vpu_num;
@@ -25,31 +27,42 @@ struct vpu_init_info {
 	uint32_t cmd_addr[3];
 	uint32_t log_addr[3];
 	uint32_t log_size[3];
-} __attribute__((__packed__));
+} __packed;
 
 struct apusys_chip_data {
 	uint32_t s_code;
 	uint32_t b_code;
 	uint32_t r_code;
 	uint32_t a_code;
-} __attribute__((__packed__));
+} __packed;
 
 struct logger_init_info {
 	uint32_t iova;
 	uint32_t iova_h;
-} __attribute__((__packed__));
+	uint32_t aov_iova;
+	uint32_t aov_iova_h;
+	uint32_t aov_buf_sz;
+	uint32_t lbc_sz;
+	uint32_t buf_sz;
+	uint32_t burst_len;
+} __packed;
+
+struct apummu_init_info {
+	uint32_t boundary;
+	uint64_t dram[32];
+} __packed;
 
 struct reviser_init_info {
 	uint32_t boundary;
 	uint64_t dram[32];
-} __attribute__ ((__packed__));
+} __packed;
 
 struct mvpu_preempt_data {
 	uint32_t itcm_buffer_core_0[5];
 	uint32_t l1_buffer_core_0[5];
 	uint32_t itcm_buffer_core_1[5];
 	uint32_t l1_buffer_core_1[5];
-} __attribute__((__packed__));
+} __packed;
 
 enum user_config {
 	eAPU_IPI_CONFIG = 0x0,
@@ -63,7 +76,15 @@ enum user_config {
 
 struct config_v1_entry_table {
 	u32 user_entry[eUSER_CONFIG_MAX];
-} __attribute__((__packed__));
+} __packed;
+
+struct tag_chipid {
+	u32 size;
+	u32 hw_code;
+	u32 hw_subcode;
+	u32 hw_ver;
+	u32 sw_ver;
+ };
 
 struct config_v1 {
 	/* header begin */
@@ -79,6 +100,11 @@ struct config_v1 {
 	u32 ramdump_type;
 	u32 ramdump_module;
 	u64 time_offset;
+	u64 time_diff;
+	u64 time_diff_cycle;
+	u32 debug_memory_iova;
+	u32 chip_sw_ver;
+	u32 ipi_krn_cb_rdy[(APU_IPI_MAX+31)/32];
 	/* system related config end */
 
 	/* entry table */
@@ -92,7 +118,7 @@ struct config_v1 {
 	u8 user4_data[sizeof(struct reviser_init_info)];
 	u8 user5_data[sizeof(struct mvpu_preempt_data)];
 	/* user data payload end */
-} __attribute__((__packed__));
+} __packed;
 
 void apu_ipi_config_remove(struct mtk_apu *apu);
 int apu_ipi_config_init(struct mtk_apu *apu);

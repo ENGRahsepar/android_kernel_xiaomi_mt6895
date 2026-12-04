@@ -5,6 +5,7 @@
 #include <linux/interrupt.h>
 #include <linux/mfd/mt6373/registers.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -23,6 +24,7 @@
 
 #define DEFAULT_DELAY_MS		10
 
+#define MT6373_RG_RSV_SWREG_H		0xa09
 #define MT6373_PLG_CFG_ELR1		0x3ab
 #define MT6373_ELR_MASK			0xc
 
@@ -193,14 +195,25 @@ static const unsigned int ldo_volt_table5[] = {
 	900000, 1000000, 1100000, 1200000, 1300000, 1700000, 1800000, 1810000,
 };
 
+static const unsigned int ldo_volt_table6[] = {
+	550000, 600000, 650000, 700000, 750000, 800000, 900000, 950000,
+	1000000, 1050000, 1100000, 1150000, 1700000, 1750000, 1800000, 1850000,
+};
+
 static int mt6373_buck_enable(struct regulator_dev *rdev)
 {
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only"))
+		return 0;
+
 	return regmap_write(rdev->regmap, rdev->desc->enable_reg + SET_OFFSET,
 			    rdev->desc->enable_mask);
 }
 
 static int mt6373_buck_disable(struct regulator_dev *rdev)
 {
+	if (of_property_read_bool(rdev->dev.of_node, "regulator-read-only"))
+		return 0;
+
 	return regmap_write(rdev->regmap, rdev->desc->enable_reg + CLR_OFFSET,
 			    rdev->desc->enable_mask);
 }
@@ -449,7 +462,16 @@ static struct mt6373_regulator_info mt6373_regulators[] = {
 		    MT6373_PMIC_RG_BUCK_VBUCK3_LP_SHIFT,
 		    MT6373_PMIC_RG_VBUCK3_FCCM_ADDR,
 		    MT6373_PMIC_RG_VBUCK3_FCCM_SHIFT),
-	MT6373_BUCK(VBUCK4, 0, 2650125, 13875, mt_volt_range1,
+	MT6373_BUCK(VBUCK4, 0, 1193750, 6250, mt_volt_range0,
+		    MT6373_PMIC_RG_BUCK_VBUCK4_EN_ADDR,
+		    MT6373_PMIC_RG_BUCK_VBUCK4_EN_SHIFT,
+		    MT6373_PMIC_RG_BUCK_VBUCK4_VOSEL_ADDR,
+		    MT6373_PMIC_RG_BUCK_VBUCK4_VOSEL_MASK,
+		    MT6373_PMIC_RG_BUCK_VBUCK4_LP_ADDR,
+		    MT6373_PMIC_RG_BUCK_VBUCK4_LP_SHIFT,
+		    MT6373_PMIC_RG_VBUCK4_FCCM_ADDR,
+		    MT6373_PMIC_RG_VBUCK4_FCCM_SHIFT),
+	MT6373_BUCK(VBUCK4_UFS, 0, 2650125, 13875, mt_volt_range1,
 		    MT6373_PMIC_RG_BUCK_VBUCK4_EN_ADDR,
 		    MT6373_PMIC_RG_BUCK_VBUCK4_EN_SHIFT,
 		    MT6373_PMIC_RG_BUCK_VBUCK4_VOSEL_ADDR,
@@ -672,6 +694,14 @@ static struct mt6373_regulator_info mt6373_regulators[] = {
 		   MT6373_PMIC_RG_LDO_VEFUSE_LP_SHIFT),
 	MT6373_VMCH_EINT(EINT_HIGH, ldo_volt_table4),
 	MT6373_VMCH_EINT(EINT_LOW, ldo_volt_table4),
+	MT6373_LDO(VMDDR, ldo_volt_table6,
+		   MT6373_PMIC_RG_LDO_VMDDR_EN_ADDR, MT6373_PMIC_RG_LDO_VMDDR_EN_SHIFT,
+		   MT6373_PMIC_RG_VMDDR_VOSEL_ADDR,
+		   MT6373_PMIC_RG_VMDDR_VOSEL_MASK,
+		   MT6373_PMIC_RG_VMDDR_VOCAL_ADDR,
+		   MT6373_PMIC_RG_VMDDR_VOCAL_MASK,
+		   MT6373_PMIC_RG_LDO_VMDDR_LP_ADDR,
+		   MT6373_PMIC_RG_LDO_VMDDR_LP_SHIFT),
 };
 
 static void mt6373_oc_irq_enable_work(struct work_struct *work)
@@ -718,7 +748,7 @@ static int mt6373_of_parse_cb(struct device_node *np,
 
 static bool mt6373_bypass_register(struct mt6373_regulator_info *info)
 {
-	return info->desc.id == MT6373_ID_VBUCK4;
+	return info->desc.id == MT6373_ID_VBUCK4_UFS;
 }
 
 static int mt6373_regulator_probe(struct platform_device *pdev)
@@ -727,8 +757,8 @@ static int mt6373_regulator_probe(struct platform_device *pdev)
 	struct regulator_dev *rdev;
 	struct mt6373_regulator_info *info;
 	int i, ret;
-	bool is_mt6373_cw = false;
 	unsigned int val = 0;
+	bool is_mt6373_cw = false;
 
 	config.dev = pdev->dev.parent;
 	config.regmap = dev_get_regmap(pdev->dev.parent, NULL);
@@ -739,12 +769,19 @@ static int mt6373_regulator_probe(struct platform_device *pdev)
 	else if ((val & MT6373_ELR_MASK) == 0x4)
 		is_mt6373_cw = true;
 
+	/* MT6373_RG_RSV_SWREG_H for checking 6989p */
+	ret = regmap_read(config.regmap, MT6373_RG_RSV_SWREG_H, &val);
+
 	for (i = 0; i < MT6373_MAX_REGULATOR; i++) {
 		info = &mt6373_regulators[i];
 		info->irq = platform_get_irq_byname_optional(pdev, info->desc.name);
 		config.driver_data = info;
 		if (is_mt6373_cw && mt6373_bypass_register(info))
 			continue;
+		if ((info->desc.id == MT6373_ID_VBUCK4) && (val & 0x1)) {
+			dev_info(&pdev->dev, "skip registering %s\n", info->desc.name);
+			continue;
+		}
 
 		rdev = devm_regulator_register(&pdev->dev, &info->desc, &config);
 		if (IS_ERR(rdev)) {

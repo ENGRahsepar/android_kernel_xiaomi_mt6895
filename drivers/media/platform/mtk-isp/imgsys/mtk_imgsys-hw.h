@@ -174,3 +174,4 @@ struct mtk_imgsys_init_array {
 	unsigned int    val;
 };
 #endif /* _MTK_DIP_HW_H_ */
+

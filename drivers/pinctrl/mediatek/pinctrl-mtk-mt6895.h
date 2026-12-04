@@ -8,7 +8,7 @@
 #ifndef __PINCTRL_MTK_MT6895_H
 #define __PINCTRL_MTK_MT6895_H
 
-#include "pinctrl-paris.h"
+#include "pinctrl-paris-mtk.h"
 
 static const struct mtk_pin_desc mtk_pins_mt6895[] = {
 	MTK_PIN_NODRV(

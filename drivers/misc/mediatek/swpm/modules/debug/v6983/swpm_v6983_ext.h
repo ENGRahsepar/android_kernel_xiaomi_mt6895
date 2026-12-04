@@ -6,7 +6,8 @@
 #ifndef __MTK_SWPM_SP_PLATFORM_H__
 #define __MTK_SWPM_SP_PLATFORM_H__
 
-#include <swpm_v6983.h>
+#include <swpm_mem_v6983.h>
+#include <swpm_core_v6983.h>
 
 /* numbers of power state (active, idle, off) */
 enum pmsr_power_state {
@@ -18,11 +19,8 @@ enum pmsr_power_state {
 };
 /* #define NR_POWER_STATE (3) */
 
-/* core ip (cam, img, isp, mmsys, venc, vdec, scp */
+/* core ip (mmsys, venc, vdec, scp */
 enum core_ip_state {
-	CORE_IP_CAM,
-	CORE_IP_IMG,
-	CORE_IP_ISP,
 	CORE_IP_MMSYS,
 	CORE_IP_VENC,
 	CORE_IP_VDEC,
@@ -30,7 +28,7 @@ enum core_ip_state {
 
 	NR_CORE_IP,
 };
-/* #define NR_CORE_IP (8) */
+/* #define NR_CORE_IP (4) */
 
 /* ddr byte count ip (total read, total write, cpu, mm, gpu, others) */
 enum ddr_bc_ip {
@@ -103,11 +101,6 @@ struct share_ctrl_ext {
 	unsigned int clear_flag;
 };
 
-extern struct core_swpm_rec_data *core_ptr;
-extern struct mem_swpm_rec_data *mem_ptr;
-
-//extern void swpm_v6983_ext_init(phys_addr_t ref_addr,
-			 //phys_addr_t ctrl_addr);
 extern void swpm_v6983_ext_init(void);
 extern void swpm_v6983_ext_exit(void);
 

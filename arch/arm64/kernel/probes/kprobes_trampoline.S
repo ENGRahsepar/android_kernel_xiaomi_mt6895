@@ -4,26 +4,17 @@
  */
 
 #include <linux/linkage.h>
-#include <asm/asm-offsets.h>
+#include <asm/asm-bug.h>
 #include <asm/assembler.h>
-#include "base_regs.h"
 
 	.text
 
-SYM_CODE_START(kretprobe_trampoline)
-
-	save_all_base_regs
-
-	mov x0, sp
-	bl trampoline_probe_handler
+SYM_CODE_START(__kretprobe_trampoline)
 	/*
-	 * Replace trampoline address in lr with actual orig_ret_addr return
-	 * address.
+	 * Trigger a breakpoint exception. The PC will be adjusted by
+	 * kretprobe_brk_handler(), and no subsequent instructions will
+	 * be executed from the trampoline.
 	 */
-	mov lr, x0
-
-	restore_all_base_regs
-
-	ret
-
-SYM_CODE_END(kretprobe_trampoline)
+	brk #KRETPROBES_BRK_IMM
+	ASM_BUG()
+SYM_CODE_END(__kretprobe_trampoline)

@@ -23,7 +23,8 @@ enum adsp_excep_id {
 };
 
 /* adsp reg dump */
-struct adsp_coredump {
+/* hifi: size 512B */
+struct adsp_coredump_hifi {
 	u32 reserved_0[67];
 	u32 pc;
 	u32 exccause;
@@ -31,6 +32,24 @@ struct adsp_coredump {
 	u32 reserved_1[7];
 	u8 task_name[16];
 	u32 reserved_2[47];
+};
+/* rv: size 512B */
+struct adsp_coredump_rv {
+	u32 reserved_0[32];
+	u32 pc;
+	u32 exccause;
+	u32 excvaddr;
+	u32 reserved_1[15];
+	u8 task_name[16];
+	u32 reserved_2[74];
+};
+
+/* coredump: total 1KB */
+struct adsp_coredump {
+	union {
+		struct adsp_coredump_hifi hifi;
+		struct adsp_coredump_rv rv;
+	};
 	u8 assert_log[512];
 };
 
@@ -40,6 +59,7 @@ struct adsp_exception_control {
 	void *buf_backup;
 	size_t buf_size;
 
+	struct mutex lock;
 	struct workqueue_struct *workq;
 	struct wait_queue_head *waitq;
 	struct work_struct aed_work;
@@ -50,11 +70,18 @@ struct adsp_exception_control {
 	unsigned int wdt_counter;
 };
 
+struct adsp_mem_header {
+	u32 magic;
+	u32 size;
+	u8 name[8];
+};
+
 void adsp_wdt_handler(int irq, void *data, int cid);
 bool adsp_aed_dispatch(enum adsp_excep_id type, void *data);
 int init_adsp_exception_control(struct device *dev,
 				struct workqueue_struct *wq,
 				struct wait_queue_head *waitq);
 int deinit_adsp_exception_control(void);
+bool is_aed_work_busy(void);
 
 #endif

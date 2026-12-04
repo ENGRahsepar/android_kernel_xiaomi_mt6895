@@ -44,13 +44,27 @@ struct mtk_iommu_suspend_reg {
 enum mtk_iommu_plat {
 	M4U_MT2701,
 	M4U_MT2712,
+	M4U_MT6761,
+	M4U_MT6765,
+	M4U_MT6768,
 	M4U_MT6779,
+	M4U_MT6781,
+	M4U_MT6789,
+	M4U_MT6833,
 	M4U_MT6853,
 	M4U_MT6855,
+	M4U_MT6858,
 	M4U_MT6873,
+	M4U_MT6877,
+	M4U_MT6878,
 	M4U_MT6879,
+	M4U_MT6881,
+	M4U_MT6886,
 	M4U_MT6895,
+	M4U_MT6897,
+	M4U_MT6899,
 	M4U_MT6983,
+	M4U_MT6985,
 	M4U_MT8167,
 	M4U_MT6893,
 	M4U_MT8173,
@@ -155,15 +169,18 @@ struct mtk_iommu_data {
 	phys_addr_t			protect_base; /* protect memory base */
 	struct mtk_iommu_suspend_reg	reg;
 	struct mtk_iommu_domain		*m4u_dom;
+#ifdef CONFIG_ARM64
 	struct iommu_group		*m4u_group[MTK_IOMMU_GROUP_MAX];
+	struct dma_iommu_mapping	*mapping; /* For mtk_iommu_v1.c */
+#else
+	struct dma_iommu_mapping	*mapping[MTK_IOMMU_GROUP_MAX];
+#endif
 	bool                            enable_4GB;
 	spinlock_t			tlb_lock; /* lock for tlb range flush */
 
 	struct iommu_device		iommu;
 	const struct mtk_iommu_plat_data *plat_data;
 	struct device			*smicomm_dev;
-
-	struct dma_iommu_mapping	*mapping; /* For mtk_iommu_v1.c */
 
 	int				isr_cnt;
 	unsigned long			first_jiffies;
@@ -173,6 +190,16 @@ struct mtk_iommu_data {
 	struct list_head		hw_list_head;
 	struct list_head		list;
 	struct mtk_smi_larb_iommu	larb_imu[MTK_LARB_NR_MAX];
+};
+
+struct mtk_iommu_mm_pm_ops {
+	int (*pm_get)(void);
+	int (*pm_put)(void);
+};
+
+struct mtk_iommu_ops {
+	int (*update_pm_status)(u32 type, u32 id, bool pm_sta);
+	void (*set_pm_ops)(const struct mtk_iommu_mm_pm_ops *ops);
 };
 
 static inline int compare_of(struct device *dev, void *data)
@@ -199,28 +226,44 @@ static inline void mtk_iommu_unbind(struct device *dev)
 	component_unbind_all(dev, &data->larb_imu);
 }
 
-#if IS_ENABLED(CONFIG_MTK_IOMMU)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_IOMMU) || IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_IOMMU_ARM32)
 
-int dev_is_normal_region(struct device *dev);
+static inline int dev_is_normal_region(struct device *dev)
+{
+	struct mtk_iommu_data *data = dev_iommu_priv_get(dev);
+	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+	int domid;
+
+	if (!data || !fwspec) {
+		pr_info("%s err, dev(%s) is not iommu-dev\n", __func__, dev_name(dev));
+		return 0;
+	}
+
+	domid = MTK_M4U_TO_DOM(fwspec->ids[0]);
+
+	pr_debug("%s, domid:%d -- %u\n", __func__, domid, data->plat_data->normal_dom);
+	return domid == data->plat_data->normal_dom;
+}
 
 void mtk_iommu_dbg_hang_detect(enum mtk_iommu_type type, int id);
 
 uint64_t mtee_iova_to_phys(unsigned long iova, u32 tab_id, u32 *sr_info,
-				u64 *pa, u32 *type, u32 *lvl);
+			   u64 *pa, u32 *type, u32 *lvl);
 
 #else
 
-int dev_is_normal_region(struct device *dev)
+static inline int dev_is_normal_region(struct device *dev)
 {
 	return 0;
 }
 
-void mtk_iommu_dbg_hang_detect(enum mtk_iommu_type type, int id)
+static inline void mtk_iommu_dbg_hang_detect(enum mtk_iommu_type type, int id)
 {
 }
 
-uint64_t mtee_iova_to_phys(unsigned long iova, u32 tab_id, u32 *sr_info,
-			u64 *pa, u32 *type, u32 *lvl)
+static inline uint64_t mtee_iova_to_phys(unsigned long iova, u32 tab_id,
+					 u32 *sr_info, u64 *pa, u32 *type,
+					 u32 *lvl)
 {
 	return 0;
 }

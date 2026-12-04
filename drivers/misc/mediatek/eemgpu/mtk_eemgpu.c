@@ -55,7 +55,7 @@
 #include "mtk_eemgpu_internal_ap.h"
 #include "mtk_eemgpu_internal.h"
 #if IS_ENABLED(CONFIG_MTK_GPU_SUPPORT)
-#include "mtk_gpufreq.h"
+#include "gpu_misc.h"
 #endif
 #include <regulator/consumer.h>
 
@@ -65,6 +65,7 @@
 #define LVTS_COEFF_B_X_1000                      (250460)
 #define DEFAULT_EFUSE_GOLDEN_TEMP                (50)
 #define WAIT_TIME       (2500000)
+#define AGING_VAL_SIZE        (2)
 
 enum thermal_bank_name {
 	THERMAL_BANK0 = 0,
@@ -100,6 +101,7 @@ static u32 eemg_irq_number;
 unsigned int gpu_vb;
 unsigned int gpu_vb_volt;
 unsigned int gpu_vb_turn_pt;
+unsigned int bank_num;
 
 DEFINE_MUTEX(gpu_mutex_g);
 
@@ -130,6 +132,7 @@ static int get_devinfo(struct platform_device *pdev)
 	int devinfo = 0, efuse = 0, efuse_mask = 0;
 	int count = 0;
 	int mcl50 = 0;
+	unsigned long ul_mask;
 
 	FUNC_ENTER(FUNC_LV_HELP);
 	val = (int *)&eemg_devinfo;
@@ -146,16 +149,22 @@ static int get_devinfo(struct platform_device *pdev)
 	}
 
 	node = pdev->dev.of_node;
+	ret = of_property_read_u32(node, "thermal-bank", &bank_num);
+	if(ret) {
+		eemg_error("thermal-bank property does not exist in dts\n");
+		bank_num = 0;
+	}
 	ret = of_property_read_u32(node, "gpu-vb", &efuse);
 	if (efuse == 1) {
 		gpu_vb = 1;
 		of_property_read_u32_index(node, "gpu-vb-efuse", 0, &efuse);
 		of_property_read_u32_index(node, "gpu-vb-efuse", 1,
 			&efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		nvmem_device_read(nvmem_dev, efuse, sizeof(__u32), &devinfo);
 		of_property_read_u32_index(node, "gpu-vb-opp0",
 			(devinfo & efuse_mask) >> find_first_bit(
-			(unsigned long *)&efuse_mask, 32), &gpu_vb_volt);
+			&ul_mask, 32), &gpu_vb_volt);
 		if (mcl50) {
 			ret = of_property_read_u32(node, "gpu-vb-opp0-mcl50",
 				&gpu_vb_volt);
@@ -208,8 +217,8 @@ static int get_devinfo(struct platform_device *pdev)
 	nvmem_device_read(nvmem_dev, efuse, sizeof(__u32), &devinfo);
 
 	ret = of_property_read_u32(node, "golden-temp-mask", &efuse);
-
-	golden_temp = ((devinfo & efuse)) >> find_first_bit((unsigned long *)&efuse, 32);
+	ul_mask = (unsigned long)efuse;
+	golden_temp = ((devinfo & efuse)) >> find_first_bit(&ul_mask, 32);
 
 	if (golden_temp != 0) {
 		ret = of_property_read_u32(node, "golden-temp-default", &efuse);
@@ -262,6 +271,7 @@ static void _mt_eemg_aee_init(void)
 #endif
 
 #ifdef CONFIG_THERMAL
+#if !IS_ENABLED(CONFIG_MTK_LEGACY_THERMAL)
 /* common part in thermal */
 int tscpu_get_temp_by_bank(enum thermal_bank_name ts_bank)
 {
@@ -328,6 +338,7 @@ int tscpu_get_temp_by_bank(enum thermal_bank_name ts_bank)
 	}
 	return total;
 }
+#endif
 #endif
 
 
@@ -401,6 +412,7 @@ void base_ops_disable_locked_gpu(struct eemg_det *det, int reason)
 
 		/* Clear EEM interrupt EEMGINTSTS */
 		eemg_write(EEMGINTSTS, 0x00ffffff);
+		fallthrough;
 
 	case BY_PROCFS: /* 1 */
 		det->disabled |= reason;
@@ -795,11 +807,11 @@ int base_ops_get_temp_gpu(struct eemg_det *det)
 	enum thermal_bank_name ts_bank;
 
 	if (det_to_id(det) == EEMG_DET_GPU)
-		ts_bank = THERMAL_BANK4;
+		ts_bank = bank_num;
 	else if (det_to_id(det) == EEMG_DET_GPU_HI)
-		ts_bank = THERMAL_BANK4;
+		ts_bank = bank_num;
 	else
-		ts_bank = THERMAL_BANK4;
+		ts_bank = bank_num;
 	return tscpu_get_temp_by_bank(ts_bank);
 #else
 	return 0;
@@ -908,7 +920,7 @@ static void eemg_calculate_aging_margin(struct eemg_det *det,
 	int start_oft, int end_oft)
 {
 
-	int num_bank_freq, offset, i = 0;
+	int num_bank_freq __maybe_unused, offset, i = 0;
 
 
 	num_bank_freq = det->num_freq_tbl;
@@ -1082,7 +1094,6 @@ static void get_volt_table_in_thread(struct eemg_det *det)
 	/* Check Temperature */
 	ndet->temp = ndet->ops->get_temp_gpu(det);
 
-
 	if (ndet->temp <= EXTRA_LOW_TEMP_VAL)
 		ndet->isTempInv = EEM_EXTRALOW_T;
 	else if (ndet->temp <= LOW_TEMP_VAL)
@@ -1091,7 +1102,6 @@ static void get_volt_table_in_thread(struct eemg_det *det)
 		ndet->isTempInv = EEM_HIGH_T;
 	else
 		ndet->isTempInv = 0;
-
 	if (ndet->ctrl_id == EEMG_CTRL_GPU) {
 		if ((ndet->isTempInv == EEM_EXTRALOW_T) ||
 			(ndet->isTempInv == EEM_LOW_T)) {
@@ -1142,7 +1152,7 @@ static void get_volt_table_in_thread(struct eemg_det *det)
 					gpu_vb_volt))),
 					ndet->ops->eemg_2_pmic(ndet,
 					ndet->VMIN), ndet->ops->eemg_2_pmic(
-					ndet, VMAX_VAL_GPU)) + low_temp_offset
+					ndet, ndet->VMAX-ndet->DVTFIXED)) + low_temp_offset
 					), ndet->volt_tbl_orig[i] +
 					ndet->volt_clamp + t_clamp);
 			else
@@ -1151,7 +1161,7 @@ static void get_volt_table_in_thread(struct eemg_det *det)
 					(ndet->volt_tbl[i] + ndet->volt_offset +
 					ndet->volt_aging[i]) + rm_dvtfix_offset),
 					ndet->ops->eemg_2_pmic(ndet, ndet->VMIN),
-					ndet->ops->eemg_2_pmic(ndet, VMAX_VAL_GPU)
+					ndet->ops->eemg_2_pmic(ndet, ndet->VMAX-ndet->DVTFIXED)
 					) + low_temp_offset), ndet->volt_tbl_orig[i] +
 					ndet->volt_clamp + t_clamp);
 
@@ -1163,8 +1173,7 @@ static void get_volt_table_in_thread(struct eemg_det *det)
 		}
 
 		if ((i > 0) && (ndet->volt_tbl_pmic[i] >
-			ndet->volt_tbl_pmic[i-1]) &&
-			(ndet->set_volt_to_upower)) {
+			ndet->volt_tbl_pmic[i-1])) {
 				/*                 _ /            */
 				/*                /_/             */
 				/*               /                */
@@ -1227,7 +1236,7 @@ static int eemg_volt_thread_handler(void *data)
 	struct eemg_ctrl *ctrl = (struct eemg_ctrl *)data;
 	struct eemg_det *det = id_to_eemg_det(ctrl->det_id);
 #ifdef CONFIG_EEMG_AEE_RR_REC
-	int temp = -1;
+	int temp __maybe_unused = -1;
 #endif
 
 	FUNC_ENTER(FUNC_LV_HELP);
@@ -1316,7 +1325,7 @@ static void eemg_init_ctrl(struct eemg_ctrl *ctrl)
 	if (1) {
 		init_waitqueue_head(&ctrl->wq);
 		ctrl->thread = kthread_run(eemg_volt_thread_handler,
-				ctrl, ctrl->name);
+				ctrl, "%s", ctrl->name);
 
 		if (IS_ERR(ctrl->thread))
 			eemg_error("Create %s thread failed: %ld\n",
@@ -1335,7 +1344,8 @@ static void eemg_init_det(struct eemg_det *det, struct eemg_devinfo *devinfo,
 	struct device_node *node = pdev->dev.of_node, *np;
 	const char *domain;
 	int *val;
-	int ret, efuse_offset = 0, efuse_mask = 0, efuse = 0;
+	int ret __maybe_unused, efuse_offset = 0, efuse_mask = 0, efuse = 0;
+	unsigned long ul_mask;
 	struct eemg_det *h_det, *l_det;
 
 	FUNC_ENTER(FUNC_LV_HELP);
@@ -1352,46 +1362,61 @@ static void eemg_init_det(struct eemg_det *det, struct eemg_devinfo *devinfo,
 	if (np) {
 		of_property_read_u32_index(np, "MDES", 0, &efuse_offset);
 		of_property_read_u32_index(np, "MDES", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->MDES      = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		of_property_read_u32_index(np, "BDES", 0, &efuse_offset);
 		of_property_read_u32_index(np, "BDES", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->BDES       = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		of_property_read_u32_index(np, "DCMDET", 0, &efuse_offset);
 		of_property_read_u32_index(np, "DCMDET", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->DCMDET       = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		of_property_read_u32_index(np, "DCBDET", 0, &efuse_offset);
 		of_property_read_u32_index(np, "DCBDET", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->DCBDET      = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		of_property_read_u32_index(np, "EEMINITEN", 0, &efuse_offset);
 		of_property_read_u32_index(np, "EEMINITEN", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->EEMINITEN = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		of_property_read_u32_index(np, "EEMMONEN", 0, &efuse_offset);
 		of_property_read_u32_index(np, "EEMMONEN", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->EEMMONEN      = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		of_property_read_u32_index(np, "MTDES", 0, &efuse_offset);
 		of_property_read_u32_index(np, "MTDES", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->MTDES      = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		of_property_read_u32_index(np, "SPEC", 0, &efuse_offset);
 		of_property_read_u32_index(np, "SPEC", 1, &efuse_mask);
+		ul_mask = (unsigned long)efuse_mask;
 		det->SPEC       = (*(val + efuse_offset) & efuse_mask) >>
-			find_first_bit((unsigned long *)&efuse_mask, 32);
+			find_first_bit(&ul_mask, 32);
 		ret = of_property_read_u32(np, "max_freq_khz",
 			&det->max_freq_khz);
 		ret = of_property_read_u32(np, "loo_role", &det->loo_role);
+		ret = of_property_read_u32(np, "VCO", &det->VCO);
+		ret = of_property_read_u32(np, "pmic_base", &det->pmic_base);
+		ret = of_property_read_u32(np, "pmic_step", &det->pmic_step);
+		ret = of_property_read_u32(np, "high_temp_off", &efuse_mask);
+		det->high_temp_off=efuse_mask;
+		eemg_debug("high_temp_off:%d",det->high_temp_off);
 		ret = of_property_read_u32(np, "DVTFIXED", &det->DVTFIXED);
 		of_property_read_u32_index(np, "VMIN", 0, &efuse_offset);
 		of_property_read_u32_index(np, "VMIN", 1, &efuse_mask);
 		nvmem_device_read(nvmem_dev, efuse_offset, sizeof(__u32),
 			&efuse);
+		ul_mask = (unsigned long)efuse_mask;
 		of_property_read_u32_index(np, "VMIN-idx", (efuse  & efuse_mask)
-			>> find_first_bit((unsigned long *)&efuse_mask, 32),
+			>> find_first_bit(&ul_mask, 32),
 			&det->VMIN);
 		ret = of_property_read_u32(np, "VMAX", &det->VMAX);
 		det->VMAX	+= det->DVTFIXED;
@@ -1748,7 +1773,9 @@ static void read_volt_from_VOP(struct eemg_det *det)
 
 static inline void handle_init02_isr(struct eemg_det *det)
 {
+#if DUMP_DATA_TO_DE
 	unsigned int i;
+#endif
 
 	FUNC_ENTER(FUNC_LV_LOCAL);
 
@@ -1789,7 +1816,7 @@ static inline void handle_init02_isr(struct eemg_det *det)
 
 static inline void handle_init_err_isr(struct eemg_det *det)
 {
-	int i;
+	//int i;
 	/* int *val = (int *)&eemg_devinfo; */
 
 	FUNC_ENTER(FUNC_LV_LOCAL);
@@ -1808,9 +1835,6 @@ static inline void handle_init_err_isr(struct eemg_det *det)
 		 det->turn_pt);
 
 	/* Depend on EFUSE location */
-	for (i = 0; i < sizeof(struct eemg_devinfo) / sizeof(unsigned int);
-		i++)
-		eemg_error("M_HW_RES%d= 0x%08X\n", i, val[i]);
 
 	eemg_error("EEM init err: EEMGEN(%p) = 0x%X, EEMGINTSTS(%p) = 0x%X\n",
 			 EEMGEN, eemg_read(EEMGEN),
@@ -1853,7 +1877,9 @@ static inline void handle_init_err_isr(struct eemg_det *det)
 
 static inline void handle_mon_mode_isr(struct eemg_det *det)
 {
+#if DUMP_DATA_TO_DE
 	unsigned int i;
+#endif
 #ifdef CONFIG_THERMAL
 #ifdef CONFIG_EEMG_AEE_RR_REC
 	unsigned long long temp_long;
@@ -2231,12 +2257,6 @@ static int eemg_probe(struct platform_device *pdev)
 		return 0;
 	}
 
-#if IS_ENABLED(CONFIG_MTK_GPU_SUPPORT)
-	if (mt_gpufreq_not_ready()) {
-		eemg_error("Check gpu status for EEMGPU\n");
-		return EPROBE_DEFER;
-	}
-#endif
 	/* Setup IO addresses */
 	eemg_base = of_iomap(node, 0);
 	eemg_debug("[EEMG] eemg_base = 0x%p\n", eemg_base);
@@ -2400,11 +2420,11 @@ void mt_eemg_opp_status(enum eemg_det_id id, unsigned int *temp,
 
 #ifdef CONFIG_THERMAL
 	if (id == EEMG_DET_GPU)
-		*temp = tscpu_get_temp_by_bank(THERMAL_BANK4);
+		*temp = tscpu_get_temp_by_bank(bank_num);
 	else if (id == EEMG_DET_GPU_HI)
-		*temp = tscpu_get_temp_by_bank(THERMAL_BANK4);
+		*temp = tscpu_get_temp_by_bank(bank_num);
 	else
-		*temp = tscpu_get_temp_by_bank(THERMAL_BANK4);
+		*temp = tscpu_get_temp_by_bank(bank_num);
 #else
 		*temp = 0;
 #endif
@@ -2476,7 +2496,7 @@ static ssize_t eemg_debug_proc_write(struct file *file,
 	int ret;
 	int enabled = 0;
 	char *buf = (char *) __get_free_page(GFP_USER);
-	struct eemg_det *det = (struct eemg_det *)PDE_DATA(file_inode(file));
+	struct eemg_det *det = (struct eemg_det *)pde_data(file_inode(file));
 
 	FUNC_ENTER(FUNC_LV_HELP);
 
@@ -2550,11 +2570,11 @@ static ssize_t eemg_setmargin_proc_write(struct file *file,
 			const char __user *buffer, size_t count, loff_t *pos)
 {
 	int ret;
-	int aging_val[2];
+	int aging_val[AGING_VAL_SIZE];
 	int i = 0;
 	int start_oft, end_oft;
 	char *buf = (char *) __get_free_page(GFP_USER);
-	struct eemg_det *det = (struct eemg_det *)PDE_DATA(file_inode(file));
+	struct eemg_det *det = (struct eemg_det *)pde_data(file_inode(file));
 	char *tok;
 	char *cmd_str = NULL;
 
@@ -2582,8 +2602,8 @@ static ssize_t eemg_setmargin_proc_write(struct file *file,
 		ret = -EINVAL;
 
 	while ((tok = strsep(&buf, " ")) != NULL) {
-		if (i == 3) {
-			eemg_error("number of arguments > 3!\n");
+		if (i == AGING_VAL_SIZE) {
+			eemg_error("number of arguments >= 2!\n");
 			goto out;
 		}
 
@@ -2853,7 +2873,7 @@ static ssize_t eemg_offset_proc_write(struct file *file,
 	int ret;
 	char *buf = (char *) __get_free_page(GFP_USER);
 	int offset = 0;
-	struct eemg_det *det = (struct eemg_det *)PDE_DATA(file_inode(file));
+	struct eemg_det *det = (struct eemg_det *)pde_data(file_inode(file));
 	unsigned long flags;
 
 	FUNC_ENTER(FUNC_LV_HELP);
@@ -2899,7 +2919,7 @@ out:
 		struct file *file)				\
 	{							\
 		return single_open(file, name ## _proc_show,	\
-			PDE_DATA(inode));			\
+			pde_data(inode));			\
 	}							\
 	static const struct proc_ops name ## _proc_fops = {	\
 		.proc_open		= name ## _proc_open,			\
@@ -2914,7 +2934,7 @@ out:
 		struct file *file)				\
 	{							\
 		return single_open(file, name ## _proc_show,	\
-			PDE_DATA(inode));			\
+			pde_data(inode));			\
 	}							\
 	static const struct proc_ops name ## _proc_fops = {	\
 		.proc_open		= name ## _proc_open,			\

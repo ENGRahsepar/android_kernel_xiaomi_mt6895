@@ -4,15 +4,20 @@
  */
 #include <linux/bits.h>
 #include <linux/device.h>
+#include <linux/iio/consumer.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/thermal.h>
+#include <linux/math64.h>
+#include "thermal_core.h"
 
+#define READ_TIA_REG_COUNT_MAX 3
 
 #define get_tia_rc_sel(val, offset, mask) (((val) & (mask)) >> (offset))
 #define is_adc_data_valid(val, bit)       (((val) & BIT(bit)) != 0)
@@ -50,6 +55,7 @@ struct tia_data {
 struct pmic_auxadc_data {
 	bool is_initialized;
 	unsigned int default_pullup_v;
+	unsigned int default_pullup_r;
 	unsigned int *pullup_v;
 	unsigned int *pullup_r;
 	unsigned int num_of_pullup_r_type;
@@ -67,6 +73,9 @@ struct board_ntc_info {
 	void __iomem *dbg_reg;
 	void __iomem *en_reg;
 	struct pmic_auxadc_data *adc_data;
+	int is_tia;
+	struct iio_channel *channel;
+	struct thermal_zone_device *tz_dev;
 };
 
 unsigned int tia2_rc_sel_to_value(unsigned int sel)
@@ -94,6 +103,11 @@ unsigned long long mt6685_adc2volt(unsigned int adc_raw)
 	return ((unsigned long long)adc_raw * 184000) >> 15;
 }
 
+unsigned long long mt6661_adc2volt(unsigned int adc_raw)
+{
+	return ((unsigned long long)adc_raw * 180000) >> 15;
+}
+
 static struct tia_data tia2_data = {
 	.valid_bit = 15,
 	.rc_offset = 16,
@@ -103,28 +117,34 @@ static struct tia_data tia2_data = {
 
 static struct pmic_auxadc_data mt6685_pmic_auxadc_data = {
 	.default_pullup_v = 184000,
+	.default_pullup_r = 100000,
 	.num_of_pullup_r_type = 3,
 	.pullup_r_calibration = NULL,
 	.adc2volt = mt6685_adc2volt,
 	.tia_param = &tia2_data,
 };
 
+static struct pmic_auxadc_data mt6661_pmic_auxadc_data = {
+	.default_pullup_v = 180000,
+	.default_pullup_r = 100000,
+	.num_of_pullup_r_type = 1,
+	.pullup_r_calibration = NULL,
+	.adc2volt = mt6661_adc2volt,
+	.tia_param = NULL,
+};
+
 static const struct of_device_id board_ntc_of_match[] = {
-	{
-		.compatible = "mediatek,mt6983-board-ntc",
-		.data = (void *)&mt6685_pmic_auxadc_data,
-	},
-	{
-		.compatible = "mediatek,mt6879-board-ntc",
-		.data = (void *)&mt6685_pmic_auxadc_data,
-	},
 	{
 		.compatible = "mediatek,mt6895-board-ntc",
 		.data = (void *)&mt6685_pmic_auxadc_data,
 	},
 	{
-		.compatible = "mediatek,mt6855-board-ntc",
+		.compatible = "mediatek,mt6685-tia-ntc",
 		.data = (void *)&mt6685_pmic_auxadc_data,
+	},
+	{
+		.compatible = "mediatek,thermal-auxadc-sensor",
+		.data = (void *)&mt6661_pmic_auxadc_data,
 	},
 	{},
 };
@@ -168,37 +188,75 @@ static unsigned int calculate_r_ntc(unsigned long long v_in,
 	if (v_in >= pullup_v)
 		return 0;
 
-	r_ntc = (unsigned int)(v_in * pullup_r / (pullup_v - v_in));
+	r_ntc = (unsigned int)div_u64(v_in * pullup_r, (pullup_v - v_in));
 
 	return r_ntc;
 }
 
-static int board_ntc_get_temp(void *data, int *temp)
+static int board_ntc_get_temp(struct thermal_zone_device *tz, int *temp)
 {
-	struct board_ntc_info *ntc_info = (struct board_ntc_info *)data;
+	struct board_ntc_info *ntc_info = (struct board_ntc_info *)tz->devdata;
 	struct pmic_auxadc_data *adc_data = ntc_info->adc_data;
 	struct tia_data *tia_param = ntc_info->adc_data->tia_param;
-	unsigned int val, r_type, r_ntc, dbg_reg, en_reg;
+	unsigned int val, r_type, r_ntc, dbg_reg, en_reg, count = 0;
 	unsigned long long v_in;
+	bool is_val_valid, is_rtype_valid;
+	int adc_raw, ret;
 
-	val = readl(ntc_info->data_reg);
-	r_type = get_tia_rc_sel(val, tia_param->rc_offset, tia_param->rc_mask);
-	if (r_type >= adc_data->num_of_pullup_r_type) {
-		dev_err(ntc_info->dev, "Invalid r_type = %d\n", r_type);
-		return -EINVAL;
+	if (!ntc_info->is_tia) {
+		ret = iio_read_channel_raw(ntc_info->channel, &adc_raw);
+		if (ret < 0) {
+			dev_info(ntc_info->dev, "IIO channel read failed %d\n", ret);
+			return ret;
+		}
+
+		v_in = ntc_info->adc_data->adc2volt(adc_raw);
+		r_type = 0;
+		r_ntc = calculate_r_ntc(v_in, adc_data->pullup_r[r_type], adc_data->pullup_v[r_type]);
+		*temp = board_ntc_r_to_temp(ntc_info, r_ntc);
+		dev_info_ratelimited(ntc_info->dev, "adc_raw=0x%x, v_in/r_type/r_ntc/t=%llu/%d/%d/%d pullup_r=%d pullup_v=%d\n",
+			adc_raw, v_in, r_type, r_ntc, *temp, adc_data->pullup_r[r_type], adc_data->pullup_v[r_type]);
+
+		return 0;
 	}
 
-	if (!is_adc_data_valid(val, tia_param->valid_bit)) {
-		if (ntc_info->dbg_reg && ntc_info->en_reg) {
-			dbg_reg = readl(ntc_info->dbg_reg);
-			en_reg = readl(ntc_info->en_reg);
-			dev_err(ntc_info->dev, "TIA data invalid, 0x%x, dbg=0x%x, en=0x%x\n",
-				val, dbg_reg, en_reg);
-		} else
-			dev_err(ntc_info->dev, "TIA data invalid, 0x%x\n", val);
+	while (count < READ_TIA_REG_COUNT_MAX) {
+		val = readl(ntc_info->data_reg);
 
+		is_val_valid = is_adc_data_valid(val, tia_param->valid_bit);
+		if (!is_val_valid) {
+			if (ntc_info->dbg_reg && ntc_info->en_reg) {
+				dbg_reg = readl(ntc_info->dbg_reg);
+				en_reg = readl(ntc_info->en_reg);
+				dev_info(ntc_info->dev,
+					"TIA data invalid, 0x%x, dbg=0x%x, en=0x%x\n",
+					val, dbg_reg, en_reg);
+			} else {
+				dev_info(ntc_info->dev, "TIA data invalid, 0x%x\n", val);
+			}
+			goto RETRY;
+		}
+
+		r_type = get_tia_rc_sel(val, tia_param->rc_offset, tia_param->rc_mask);
+		if (r_type >= adc_data->num_of_pullup_r_type) {
+			dev_info(ntc_info->dev, "Invalid r_type = %d\n", r_type);
+			is_rtype_valid = false;
+			goto RETRY;
+		} else {
+			is_rtype_valid = true;
+		}
+
+		break;
+RETRY:
+		mdelay(1);
+		count++;
+	}
+
+	if (!is_val_valid)
 		return -EAGAIN;
-	}
+
+	if (!is_rtype_valid)
+		return -EINVAL;
 
 	if (!ntc_info->adc_data->adc2volt) {
 		dev_err(ntc_info->dev, "adc2volt should exist\n");
@@ -211,7 +269,7 @@ static int board_ntc_get_temp(void *data, int *temp)
 
 	if (!r_ntc) {
 		dev_err(ntc_info->dev,
-			"r_ntc is 0! v_in/pullup_r/pullup_v=%d/%d/%d\n",
+			"r_ntc is 0! v_in/pullup_r/pullup_v=%llu/%d/%d\n",
 			v_in, adc_data->pullup_r[r_type],
 			adc_data->pullup_v[r_type]);
 		*temp = THERMAL_TEMP_INVALID;
@@ -219,13 +277,13 @@ static int board_ntc_get_temp(void *data, int *temp)
 		*temp = board_ntc_r_to_temp(ntc_info, r_ntc);
 	}
 
-	dev_dbg_ratelimited(ntc_info->dev, "val=0x%x, v_in/r_type/r_ntc/t=%d/%d/%d/%d\n",
+	dev_info_ratelimited(ntc_info->dev, "val=0x%x, v_in/r_type/r_ntc/t=%llu/%d/%d/%d\n",
 		val, v_in, r_type, r_ntc, *temp);
 
 	return 0;
 }
 
-static const struct thermal_zone_of_device_ops board_ntc_ops = {
+static const struct thermal_zone_device_ops board_ntc_ops = {
 	.get_temp = board_ntc_get_temp,
 };
 
@@ -248,8 +306,11 @@ static int board_ntc_init_auxadc_data(struct device *dev,
 		ret = adc_data->pullup_r_calibration(dev, adc_data);
 	} else {
 		for (i = 0; i < num; i++) {
-			adc_data->pullup_r[i] =
-				adc_data->tia_param->rc_sel_to_value(i);
+			if (adc_data->tia_param)
+				adc_data->pullup_r[i] = adc_data->tia_param->rc_sel_to_value(i);
+			else
+				adc_data->pullup_r[i] = adc_data->default_pullup_r;
+
 			adc_data->pullup_v[i] = adc_data->default_pullup_v;
 
 			dev_info(dev, "%d: default pullup_r=%d, pullup_v=%d\n",
@@ -294,7 +355,7 @@ static int board_ntc_parse_lookup_table(struct device *dev,
 		return ret;
 	}
 
-	ntc_info->lookup_table_num = num / 2;
+	ntc_info->lookup_table_num = div_u64(num, 2);
 
 	return 0;
 }
@@ -302,6 +363,7 @@ static int board_ntc_parse_lookup_table(struct device *dev,
 static int board_ntc_probe(struct platform_device *pdev)
 {
 	struct board_ntc_info *ntc_info;
+	const struct pmic_auxadc_data *template;
 	struct resource *res;
 	void __iomem *tia_reg;
 	struct thermal_zone_device *tz_dev;
@@ -316,13 +378,25 @@ static int board_ntc_probe(struct platform_device *pdev)
 	if (!ntc_info)
 		return -ENOMEM;
 
+	template = of_device_get_match_data(&pdev->dev);
+	if (!template)
+		return -EINVAL;
+	ntc_info->adc_data = devm_kmemdup(&pdev->dev, template,
+					 sizeof(*template), GFP_KERNEL);
+	if (!ntc_info->adc_data)
+		return -ENOMEM;
+	ntc_info->is_tia = !!ntc_info->adc_data->tia_param;
+	if (!ntc_info->is_tia) {
+		ntc_info->channel = devm_iio_channel_get(&pdev->dev, "sensor-channel");
+		if (IS_ERR(ntc_info->channel))
+			return PTR_ERR(ntc_info->channel);
+	}
+
 	ret = board_ntc_parse_lookup_table(&pdev->dev, ntc_info);
 	if (ret < 0)
 		return ret;
 
 	ntc_info->dev = &pdev->dev;
-	ntc_info->adc_data = (struct pmic_auxadc_data *)
-		of_device_get_match_data(&pdev->dev);
 	if (!ntc_info->adc_data->is_initialized) {
 		ret = board_ntc_init_auxadc_data(&pdev->dev,
 						ntc_info->adc_data);
@@ -332,26 +406,27 @@ static int board_ntc_probe(struct platform_device *pdev)
 		ntc_info->adc_data->is_initialized = true;
 	}
 
-	platform_set_drvdata(pdev, ntc_info);
 
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	tia_reg = devm_ioremap_resource(&pdev->dev, res);
-	if (IS_ERR(tia_reg))
-		return PTR_ERR(tia_reg);
+	if (ntc_info->is_tia) {
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+		tia_reg = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(tia_reg))
+			return PTR_ERR(tia_reg);
 
-	ntc_info->data_reg = tia_reg;
+		ntc_info->data_reg = tia_reg;
 
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-	tia_reg = devm_ioremap_resource(&pdev->dev, res);
-	if (!IS_ERR(tia_reg))
-		ntc_info->en_reg = tia_reg;
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+		tia_reg = devm_ioremap_resource(&pdev->dev, res);
+		if (!IS_ERR(tia_reg))
+			ntc_info->en_reg = tia_reg;
 
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 2);
-	tia_reg = devm_ioremap_resource(&pdev->dev, res);
-	if (!IS_ERR(tia_reg))
-		ntc_info->dbg_reg = tia_reg;
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 2);
+		tia_reg = devm_ioremap_resource(&pdev->dev, res);
+		if (!IS_ERR(tia_reg))
+			ntc_info->dbg_reg = tia_reg;
+	}
 
-	tz_dev = devm_thermal_zone_of_sensor_register(
+	tz_dev = devm_thermal_of_zone_register(
 			&pdev->dev, 0, ntc_info, &board_ntc_ops);
 	if (IS_ERR(tz_dev)) {
 		ret = PTR_ERR(tz_dev);
@@ -359,6 +434,8 @@ static int board_ntc_probe(struct platform_device *pdev)
 			ret);
 		return ret;
 	}
+
+	platform_set_drvdata(pdev, ntc_info);
 
 	return 0;
 }

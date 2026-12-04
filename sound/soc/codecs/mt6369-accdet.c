@@ -56,6 +56,9 @@
 #define EINT_PLUG_IN			(1)
 #define EINT_MOISTURE_DETECTED	(2)
 
+/* Define the minimum allowed wakelock time in ms */
+#define MIN_APP_WAKELOCK_TIME_MS	(1000)
+
 struct mt6369_accdet_data {
 	struct snd_soc_jack jack;
 	struct platform_device *pdev;
@@ -89,9 +92,9 @@ struct mt6369_accdet_data {
 	/* when caps include ACCDET_AP_GPIO_EINT */
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *pins_eint;
-	u32 gpiopin;
+	int gpiopin;
 	u32 gpio_hp_deb;
-	u32 gpioirq;
+	int gpioirq;
 	u32 accdet_eint_type;
 	/* when MICBIAS_DISABLE_TIMER timeout, queue work: dis_micbias_work */
 	struct work_struct delay_init_work;
@@ -162,7 +165,6 @@ static u32 button_press_debounce_01 = 0x800;
 static void accdet_init_once(void);
 static inline void accdet_init(void);
 static void accdet_init_debounce(void);
-static void accdet_modify_vref_volt_self(void);
 static u32 adjust_eint_analog_setting(void);
 static u32 adjust_moisture_analog_setting(u32 eintID);
 static u32 adjust_moisture_setting(u32 moistureID, u32 eintID);
@@ -237,7 +239,7 @@ static void mini_dump_register(void)
 	int addr = 0, st_addr = 0, end_addr = 0, idx = 0, log_size = 0;
 
 	log_size +=
-	sprintf(accdet_log_buf,
+	snprintf(accdet_log_buf, sizeof(accdet_log_buf),
 		"(0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x",
 		ACCDET_SW_EN_ADDR,
 		accdet_read(ACCDET_SW_EN_ADDR),
@@ -247,7 +249,7 @@ static void mini_dump_register(void)
 		accdet_read(ACCDET_IRQ_ADDR),
 		ACCDET_DA_STABLE_ADDR,
 		accdet_read(ACCDET_DA_STABLE_ADDR));
-	log_size += sprintf(accdet_log_buf + log_size,
+	log_size += snprintf(accdet_log_buf + log_size, sizeof(accdet_log_buf) - log_size,
 		"(0x%x)=0x%x (0x%x)=0x%x\naccdet (0x%x)=0x%x (0x%x)=0x%x",
 		ACCDET_HWMODE_EN_ADDR,
 		accdet_read(ACCDET_HWMODE_EN_ADDR),
@@ -257,7 +259,7 @@ static void mini_dump_register(void)
 		accdet_read(ACCDET_CMPEN_SW_ADDR),
 		AD_AUDACCDETCMPOB_ADDR,
 		accdet_read(AD_AUDACCDETCMPOB_ADDR));
-	log_size += sprintf(accdet_log_buf + log_size,
+	log_size += snprintf(accdet_log_buf + log_size, sizeof(accdet_log_buf) - log_size,
 		"(0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x\n",
 		AD_EINT0CMPMOUT_ADDR,
 		accdet_read(AD_EINT0CMPMOUT_ADDR),
@@ -271,7 +273,7 @@ static void mini_dump_register(void)
 	end_addr = RG_ACCDETSPARE_H_ADDR;
 	for (addr = st_addr; addr <= end_addr; addr += 4) {
 		idx = addr;
-		log_size += sprintf(accdet_log_buf + log_size,
+		log_size += snprintf(accdet_log_buf + log_size, sizeof(accdet_log_buf) - log_size,
 			"(0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x\n",
 			idx, accdet_read(idx),
 			idx+1, accdet_read(idx+1),
@@ -353,60 +355,60 @@ static void cat_register(char *buf)
 {
 	int addr = 0, st_addr = 0, end_addr = 0, idx = 0, ret = 0;
 
-	ret = sprintf(accdet_log_buf, "[Accdet EINTx support][MODE_%d]regs:\n",
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf), "[Accdet EINTx support][MODE_%d]regs:\n",
 		accdet_dts.mic_mode);
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 
 	dump_reg = true;
 	dump_register();
 	dump_reg = false;
-	ret = sprintf(accdet_log_buf, "ACCDET_RG\n");
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf), "ACCDET_RG\n");
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 	st_addr = ACCDET_AUXADC_SEL_ADDR;
 	end_addr = ACCDET_MON_FLAG_EN_ADDR;
-	for (addr = st_addr; addr <= end_addr; addr += 8) {
+	for (addr = st_addr; addr <= end_addr; addr += 4) {
 		idx = addr;
-		ret = sprintf(accdet_log_buf,
+		ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf),
 			"(0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x\n",
 			idx, accdet_read(idx),
+			idx+1, accdet_read(idx+1),
 			idx+2, accdet_read(idx+2),
-			idx+4, accdet_read(idx+4),
-			idx+6, accdet_read(idx+6));
+			idx+3, accdet_read(idx+3));
 		if (ret < 0)
-			pr_notice("sprintf failed\n");
+			pr_notice("snprintf failed\n");
 		strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 	}
-	ret = sprintf(accdet_log_buf, "AUDDEC_ANA_RG\n");
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf), "AUDDEC_ANA_RG\n");
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 	st_addr = RG_AUDPREAMPLON_ADDR;
-	end_addr = RG_CLKSQ_EN_ADDR;
-	for (addr = st_addr; addr <= end_addr; addr += 8) {
+	end_addr = MT6369_AUDENC_ANA_CON32;
+	for (addr = st_addr; addr <= end_addr; addr += 4) {
 		idx = addr;
-		ret = sprintf(accdet_log_buf,
+		ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf),
 			"(0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x (0x%x)=0x%x\n",
 			idx, accdet_read(idx),
+			idx+1, accdet_read(idx+1),
 			idx+2, accdet_read(idx+2),
-			idx+4, accdet_read(idx+4),
-			idx+6, accdet_read(idx+6));
+			idx+3, accdet_read(idx+3));
 		if (ret < 0)
-			pr_notice("sprintf failed\n");
+			pr_notice("snprintf failed\n");
 		strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 	}
 
-	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x\n",
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf), "[0x%x]=0x%x\n",
 		RG_ACCDET_RST_ADDR,
 		accdet_read(RG_ACCDET_RST_ADDR));
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 
-	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x, [0x%x]=0x%x, [0x%x]=0x%x\n",
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf), "[0x%x]=0x%x, [0x%x]=0x%x, [0x%x]=0x%x\n",
 		RG_INT_EN_ACCDET_ADDR,
 		accdet_read(RG_INT_EN_ACCDET_ADDR),
 		RG_INT_MASK_ACCDET_ADDR,
@@ -414,33 +416,33 @@ static void cat_register(char *buf)
 		RG_INT_STATUS_ACCDET_ADDR,
 		accdet_read(RG_INT_STATUS_ACCDET_ADDR));
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 
-	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x,[0x%x]=0x%x\n",
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf), "[0x%x]=0x%x,[0x%x]=0x%x\n",
 		RG_AUDPWDBMICBIAS1_ADDR,
 		accdet_read(RG_AUDPWDBMICBIAS1_ADDR),
 		RG_AUDACCDETMICBIAS0PULLLOW_ADDR,
 		accdet_read(RG_AUDACCDETMICBIAS0PULLLOW_ADDR));
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 
-	ret = sprintf(accdet_log_buf, "[0x%x]=0x%x, [0x%x]=0x%x\n",
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf), "[0x%x]=0x%x, [0x%x]=0x%x\n",
 		AUXADC_RQST_CH5_ADDR,
 		accdet_read(AUXADC_RQST_CH5_ADDR),
 		AUXADC_ACCDET_AUTO_SPL_ADDR,
 		accdet_read(AUXADC_ACCDET_AUTO_SPL_ADDR));
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 
-	ret = sprintf(accdet_log_buf,
+	ret = snprintf(accdet_log_buf, sizeof(accdet_log_buf),
 		"dtsInfo:deb0=0x%x,deb1=0x%x,deb3=0x%x,deb4=0x%x\n",
 		 cust_pwm_deb->debounce0, cust_pwm_deb->debounce1,
 		 cust_pwm_deb->debounce3, cust_pwm_deb->debounce4);
 	if (ret < 0)
-		pr_notice("sprintf failed\n");
+		pr_notice("snprintf failed\n");
 	strncat(buf, accdet_log_buf, strlen(accdet_log_buf));
 }
 
@@ -504,7 +506,7 @@ static ssize_t set_reg_store(struct device_driver *ddri,
 
 	pr_info("%s() set addr[0x%x]=0x%x\n", __func__, addr_tmp, value_tmp);
 
-	if (addr_tmp < AUD_TOP_ANA_ID_ADDR)
+	if (addr_tmp > ACCDET_MON_FLAG_EN_ADDR)
 		pr_notice("%s() Illegal addr[0x%x]!!\n", __func__, addr_tmp);
 	else
 		accdet_write(addr_tmp, value_tmp);
@@ -715,14 +717,12 @@ static void accdet_get_efuse(void)
 	unsigned short efuseval = 0;
 	int ret = 0;
 	int tmp_div;
-	unsigned int moisture_eint0;
-	unsigned int moisture_eint1;
 
 	/* accdet offset efuse:
 	 * this efuse must divided by 2
 	 */
-	ret = nvmem_device_read(accdet->accdet_efuse, 91*2, 2, &efuseval);
-	accdet->auxadc_offset = efuseval & 0xFF;
+	ret = nvmem_device_read(accdet->accdet_efuse, 67*2, 2, &efuseval);
+	accdet->auxadc_offset = (int)((efuseval >> 8) & 0xFF);
 	if (accdet->auxadc_offset > 128)
 		accdet->auxadc_offset -= 256;
 	accdet->auxadc_offset = (accdet->auxadc_offset >> 1);
@@ -730,17 +730,17 @@ static void accdet_get_efuse(void)
  * we need to transfer it
  */
 	/* moisture vdd efuse offset */
-	ret = nvmem_device_read(accdet->accdet_efuse, 94*2, 2, &efuseval);
+	ret = nvmem_device_read(accdet->accdet_efuse, 71*2, 2, &efuseval);
 	accdet->moisture_vdd_offset =
-		(int)((efuseval >> 8) & ACCDET_CALI_MASK0);
+		(int)(efuseval & ACCDET_CALI_MASK0);
 	if (accdet->moisture_vdd_offset > 128)
 		accdet->moisture_vdd_offset -= 256;
 	pr_info("%s moisture_vdd efuse=0x%x, moisture_vdd_offset=%d mv\n",
 		__func__, efuseval, accdet->moisture_vdd_offset);
 
 	/* moisture offset */
-	ret = nvmem_device_read(accdet->accdet_efuse, 95*2, 2, &efuseval);
-	accdet->moisture_offset = (int)(efuseval & ACCDET_CALI_MASK0);
+	ret = nvmem_device_read(accdet->accdet_efuse, 71*2, 2, &efuseval);
+	accdet->moisture_offset = (int)((efuseval >> 8) & ACCDET_CALI_MASK0);
 	if (accdet->moisture_offset > 128)
 		accdet->moisture_offset -= 256;
 	pr_info("%s moisture_efuse efuse=0x%x,moisture_offset=%d mv\n",
@@ -749,20 +749,12 @@ static void accdet_get_efuse(void)
 	if (accdet_dts.moisture_use_ext_res == 0x0) {
 		/* moisture eint efuse offset */
 		ret = nvmem_device_read(accdet->accdet_efuse,
-				93*2, 2, &efuseval);
-		moisture_eint0 =
-			(int)((efuseval >> 8) & ACCDET_CALI_MASK0);
-		pr_info("%s moisture_eint0 efuse=0x%x,moisture_eint0=0x%x\n",
-			__func__, efuseval, moisture_eint0);
+				70*2, 2, &efuseval);
+		accdet->moisture_eint_offset = (int)(efuseval);
+		pr_info("%s moisture_eint0/1 efuse=0x%x\n",
+			__func__, efuseval);
 
-		ret = nvmem_device_read(accdet->accdet_efuse,
-				94*2, 2, &efuseval);
-		moisture_eint1 = (int)(efuseval & ACCDET_CALI_MASK0);
-		pr_info("%s moisture_eint1 efuse=0x%x,moisture_eint1=0x%x\n",
-			__func__, efuseval, moisture_eint1);
 
-		accdet->moisture_eint_offset =
-			(moisture_eint1 << 8) | moisture_eint0;
 		if (accdet->moisture_eint_offset > 32768)
 			accdet->moisture_eint_offset -= 65536;
 		pr_info("%s moisture_eint_offset=%d ohm\n", __func__,
@@ -806,15 +798,16 @@ static void accdet_get_efuse_4key(void)
 	 * BC efuse: key-B Voltage:DB--BC;
 	 * key-C Voltage: BC--600;
 	 */
-	ret = nvmem_device_read(accdet->accdet_efuse, 92*2, 2, &tmp_val);
-	tmp_8bit = tmp_val & ACCDET_CALI_MASK0;
+	ret = nvmem_device_read(accdet->accdet_efuse, 68*2, 2, &tmp_val);
+	tmp_8bit = (tmp_val >> 8) & ACCDET_CALI_MASK0;
 	accdet_dts.four_key.mid = tmp_8bit << 2;
 
-	tmp_8bit = (tmp_val >> 8) & ACCDET_CALI_MASK0;
+	ret = nvmem_device_read(accdet->accdet_efuse, 69*2, 2, &tmp_val);
+	tmp_8bit = tmp_val & ACCDET_CALI_MASK0;
 	accdet_dts.four_key.voice = tmp_8bit << 2;
 
-	ret = nvmem_device_read(accdet->accdet_efuse, 93*2, 2, &tmp_val);
-	tmp_8bit = tmp_val & ACCDET_CALI_MASK0;
+	tmp_8bit = (tmp_val >> 8) & ACCDET_CALI_MASK0;
+
 	accdet_dts.four_key.up = tmp_8bit << 2;
 
 	accdet_dts.four_key.down = 600;
@@ -1086,6 +1079,9 @@ static u32 adjust_eint_analog_setting(void)
 			/* enable RG_EINT0CONFIGACCDET */
 			accdet_update_bit(RG_EINT0CONFIGACCDET_ADDR,
 				RG_EINT0CONFIGACCDET_SFT);
+			/*select 500k, use internal resistor */
+			accdet_update_bit(RG_EINT0HIRENB_ADDR,
+				RG_EINT0HIRENB_SFT);
 		} else if (HAS_CAP(accdet->data->caps,
 				ACCDET_PMIC_EINT1)) {
 			/* enable RG_EINT1CONFIGACCDET */
@@ -1205,13 +1201,19 @@ static u32 adjust_moisture_digital_setting(u32 eintID)
 			accdet_update_bit(ACCDET_EINT1_M_SW_EN_ADDR,
 				ACCDET_EINT1_M_SW_EN_SFT);
 		}
+	} else if (accdet_dts.moisture_detect_mode == 0x5) {
+		/* follow mt6338 moisture */
+		accdet_update_bit(ACCDET_EINT0_CMPMEN_SW_ADDR,
+			ACCDET_EINT0_CMPMEN_SW_SFT);
+		pr_info("%s [M_Check_Flow] (0x%x)=0x%x\n", __func__,
+			ACCDET_EINT0_CMPMEN_SW_ADDR,
+			accdet_read(ACCDET_EINT0_CMPMEN_SW_ADDR));
 	}
 	return 0;
 }
 
 static u32 adjust_moisture_analog_setting(u32 eintID)
 {
-	unsigned int efuseval = 0, vref2val = 0, vref2hi = 0;
 
 	if (accdet_dts.moisture_detect_mode == 0x1) {
 		/* select VTH to 2.8v(default), can set to 2.4 or 2.0v by dts */
@@ -1237,34 +1239,6 @@ static u32 adjust_moisture_analog_setting(u32 eintID)
 	} else if (accdet_dts.moisture_detect_mode == 0x4) {
 		/* do nothing */
 	} else if (accdet_dts.moisture_detect_mode == 0x5) {
-		/* enable VREF2 */
-		vref2hi = 0x1;
-		switch (accdet_dts.moisture_comp_vref2) {
-		case 0:
-			vref2val = 0x3;
-			break;
-		case 1:
-			vref2val = 0x7;
-			break;
-		case 2:
-			vref2val = 0xc;
-			break;
-		default:
-			vref2val = 0x3;
-			break;
-		}
-		pr_info("%s efuse=0x%x,vref2val=0x%x, vref2hi=0x%x\n",
-			__func__, efuseval, vref2val, vref2hi);
-		/* voltage 880~1330mV */
-		accdet_update_bit(RG_ACCDETSPARE_H_ADDR, 7);
-		accdet_update_bits(RG_EINTCOMPVTH_ADDR,
-			6, 0x3, (vref2val & 0xc) >> 2);
-		accdet_update_bits(RG_ACCDETSPARE_H_ADDR,
-			5, 0x3, (vref2val & 0x3));
-		/* golden setting
-		 * accdet_update_bits(RG_ACCDETSPARE_ADDR,
-		 * 3, 0x1f, 0x1e);
-		 */
 	}
 	return 0;
 }
@@ -1319,7 +1293,18 @@ static u32 adjust_moisture_setting(u32 moistureID, u32 eintID)
 		}
 		return M_NO_ACT;
 	} else if (moistureID == M_WATER_IN) {
-		accdet->cur_eint_state = EINT_MOISTURE_DETECTED;
+		/* follow mt6338 moisture */
+		pr_info("[M_Check_Flow] IN.3 cur_eint:%d\n", accdet->cur_eint_state);
+		/* water in then HP in the HP out, set PLUG_IN state */
+		if (accdet->cur_eint_state == EINT_PLUG_OUT) {
+			pr_info("[M_Check_Flow] IN.4 cur_eint:%d\n", accdet->cur_eint_state);
+			accdet->cur_eint_state = EINT_MOISTURE_DETECTED;
+		} else {
+			pr_info("[M_Check_Flow] OUT.1 cur_eint:%d\n", accdet->cur_eint_state);
+			/* set debounce to 1ms for w in h in h out recover */
+			accdet_set_debounce(eint_state000,
+				accdet_dts.pwm_deb.eint_debounce0);
+		}
 		if (accdet_dts.moisture_detect_mode == 0x5) {
 			/* Case 5: water in need 128ms to detect plug out
 			 * set debounce to 128ms
@@ -1336,28 +1321,19 @@ static u32 adjust_moisture_setting(u32 moistureID, u32 eintID)
 		}
 		clear_accdet_eint(eintID);
 		clear_accdet_eint_check(eintID);
-		return M_NO_ACT;
+		if (accdet->cur_eint_state == EINT_MOISTURE_DETECTED) {
+			pr_info("[M_Check_Flow] IN.6 cur_eint:%d\n", accdet->cur_eint_state);
+			return M_NO_ACT;
+		}
 	} else if (moistureID == M_HP_PLUG_IN) {
+		pr_info("[M_Check_Flow] IN.7 cur_eint:%d (0x%x)=0x%x\n",
+			accdet->cur_eint_state,
+			ACCDET_EINT0_CMPMEN_SW_ADDR,
+			accdet_read(ACCDET_EINT0_CMPMEN_SW_ADDR));
 		/* water in then HP in, recover state */
 		if (accdet->cur_eint_state == EINT_MOISTURE_DETECTED)
 			accdet->cur_eint_state = EINT_PLUG_OUT;
 
-		if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_EINT0)) {
-			/* wk1, disable moisture detection */
-			accdet_clear_bit(ACCDET_EINT0_M_SW_EN_ADDR,
-				ACCDET_EINT0_M_SW_EN_SFT);
-		} else if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_EINT1)) {
-			/* wk1, disable moisture detection */
-			accdet_clear_bit(ACCDET_EINT1_M_SW_EN_ADDR,
-			ACCDET_EINT1_M_SW_EN_SFT);
-		} else if (HAS_CAP(accdet->data->caps,
-				ACCDET_PMIC_BI_EINT)) {
-			/* wk1, disable moisture detection */
-			accdet_clear_bit(ACCDET_EINT0_M_SW_EN_ADDR,
-				ACCDET_EINT0_M_SW_EN_SFT);
-			accdet_clear_bit(ACCDET_EINT1_M_SW_EN_ADDR,
-				ACCDET_EINT1_M_SW_EN_SFT);
-		}
 		/* wk3, if HP + W together, after detect HP, we should
 		 * set accdet_sync_flag to true to avoid receive W interrupt
 		 */
@@ -1501,16 +1477,11 @@ static void recover_moisture_analog_setting(void)
 	} else if (accdet_dts.moisture_detect_mode == 0x3) {
 	} else if (accdet_dts.moisture_detect_mode == 0x4) {
 	} else if (accdet_dts.moisture_detect_mode == 0x5) {
-		/* enable comp1 delay window */
-		accdet_clear_bit(RG_EINT0NOHYS_ADDR,
-			RG_EINT0NOHYS_SFT);
-
 		accdet_set_debounce(eint_state011,
 			accdet_dts.pwm_deb.eint_debounce3);
-		/* disconnect VREF2 to EINT0CMP and recover to vref */
-		accdet_update_bits(RG_EINTCOMPVTH_ADDR,
-			RG_EINTCOMPVTH_SFT, RG_EINTCOMPVTH_MASK,
-			accdet_dts.moisture_comp_vth);
+		pr_info("%s [M_Check_Flow] done\n", __func__);
+		accdet_clear_bit(ACCDET_EINT0_CMPMEN_SW_ADDR,
+			ACCDET_EINT0_CMPMEN_SW_SFT);
 	}
 }
 
@@ -1526,8 +1497,6 @@ static void recover_moisture_setting(u32 moistureID)
 		recover_eint_analog_setting();
 		recover_moisture_analog_setting();
 		recover_eint_digital_setting();
-		pr_info("%s done\n", __func__);
-
 	}
 }
 
@@ -1617,24 +1586,26 @@ static void dis_micbias_work_callback(struct work_struct *work)
 {
 	u32 cur_AB = 0, eintID = 0;
 
-	/* check EINT0 status, if plug out,
-	 * not need to disable accdet here
-	 */
-	eintID = accdet_read_bits(ACCDET_EINT0_MEM_IN_ADDR,
-		ACCDET_EINT0_MEM_IN_SFT,
-		ACCDET_EINT0_MEM_IN_MASK);
-	if (eintID == M_PLUG_OUT) {
-		pr_notice("%s Plug-out, no dis micbias\n", __func__);
-		return;
-	}
-	/* if modify_vref_volt called, not need to dis micbias again */
-	if (dis_micbias_done == true) {
-		pr_notice("%s modify_vref_volt called\n", __func__);
-		return;
+	if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_EINT_IRQ)) {
+		/* check EINT0 status, if plug out,
+		 * not need to disable accdet here
+		 */
+		eintID = accdet_read_bits(ACCDET_EINT0_MEM_IN_ADDR,
+			ACCDET_EINT0_MEM_IN_SFT,
+			ACCDET_EINT0_MEM_IN_MASK);
+		if (eintID == M_PLUG_OUT) {
+			pr_notice("%s Plug-out, no dis micbias\n", __func__);
+			return;
+		}
+		/* if modify_vref_volt called, not need to dis micbias again */
+		if (dis_micbias_done == true) {
+			pr_notice("%s modify_vref_volt called\n", __func__);
+			return;
+		}
 	}
 
 	cur_AB = accdet_read(ACCDET_MEM_IN_ADDR) >> ACCDET_STATE_MEM_IN_OFFSET;
-		cur_AB = cur_AB & ACCDET_STATE_AB_MASK;
+	cur_AB = cur_AB & ACCDET_STATE_AB_MASK;
 
 	/* if 3pole disable accdet
 	 * if <20k + 4pole, disable accdet will disable accdet
@@ -1656,7 +1627,6 @@ static void eint_work_callback(struct work_struct *work)
 {
 	if (accdet->cur_eint_state == EINT_PLUG_IN) {
 		/* disable vusb LP */
-		accdet_write(RG_LDO_VUSB_HW0_OP_EN_ADDR, 0x80);
 
 		mutex_lock(&accdet->res_lock);
 		accdet->eint_sync_flag = true;
@@ -1893,7 +1863,7 @@ static void accdet_work_callback(struct work_struct *work)
 {
 	u32 pre_cable_type = accdet->cable_type;
 
-	__pm_stay_awake(accdet->wake_lock);
+	__pm_wakeup_event(accdet->wake_lock, accdet_dts.app_wakelock_time);
 	check_cable_type();
 
 	mutex_lock(&accdet->res_lock);
@@ -1902,13 +1872,7 @@ static void accdet_work_callback(struct work_struct *work)
 			send_status_event(accdet->cable_type, 1);
 	}
 	mutex_unlock(&accdet->res_lock);
-	if (accdet->cable_type != NO_DEVICE) {
-		accdet_modify_vref_volt_self();
-		/* enable vusb LP */
-		accdet_write(RG_LDO_VUSB_HW0_OP_EN_ADDR, 0x85);
-	}
 
-	__pm_relax(accdet->wake_lock);
 }
 
 static void accdet_queue_work(void)
@@ -2095,7 +2059,7 @@ static u32 config_moisture_detect_2_1(void)
 	 */
 
 	/* EINTVTH1K/5K/10K efuse */
-	ret = nvmem_device_read(accdet->accdet_efuse, 96*2, 2, &efuseval);
+	ret = nvmem_device_read(accdet->accdet_efuse, 76*2, 2, &efuseval);
 	eintvth = (int)(efuseval & ACCDET_CALI_MASK0);
 	pr_info("%s moisture_eint0 efuse=0x%x,eintvth=0x%x\n",
 		__func__, efuseval, eintvth);
@@ -2114,17 +2078,23 @@ static u32 config_moisture_detect_2_1_1(void)
 		accdet_dts.moisture_comp_vth);
 
 	/* EINTVTH1K/5K/10K efuse */
-	ret = nvmem_device_read(accdet->accdet_efuse, 96*2, 2, &efuseval);
+	ret = nvmem_device_read(accdet->accdet_efuse, 77*2, 2, &efuseval);
 	eintvth = (int)(efuseval & ACCDET_CALI_MASK0);
-	pr_info("%s moisture_eint0 efuse=0x%x,eintvth=0x%x\n",
+	pr_info("%s moisture_eint2 - 1231 efuse=0x%x,eintvth=0x%x\n",
 		__func__, efuseval, eintvth);
+
 	/* set moisture reference voltage MVTH */
 	if (eintvth == 0) {
-		pr_info("%s vref_1v = 0x81\n", __func__);
-		accdet_write(RG_ACCDETSPARE_H_ADDR, 0x81);
+		pr_info("accdet efuse not read\n");
+		/* This is hardcode for no efuse chip */
+		pr_info("%s 0x2525 = 0x83\n", __func__);
+		accdet_write(0x2525, 0x83);
+		/* This is adjust for vref2 config*/
+		accdet_write(0x2526, 0x6);
 	} else {
-		pr_info("%s vref_1v = 0x%x\n", __func__, eintvth);
-		accdet_write(RG_ACCDETSPARE_H_ADDR, eintvth);
+		/* TODO check detail with DE */
+		accdet_update_bits(0x2525, 7, 0x1, ((eintvth >> 5) & 0x1));
+		accdet_update_bits(0x2526, 0, 0xf, (eintvth & 0xf));
 	}
 	return 0;
 }
@@ -2173,7 +2143,7 @@ static irqreturn_t mtk_accdet_irq_handler_thread(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static irqreturn_t ex_eint_handler(int irq, void *data)
+static irqreturn_t ext_eint_handler(int irq, void *data)
 {
 	int ret = 0;
 
@@ -2185,8 +2155,9 @@ static irqreturn_t ex_eint_handler(int irq, void *data)
 			irq_set_irq_type(accdet->gpioirq, IRQ_TYPE_LEVEL_HIGH);
 		else
 			irq_set_irq_type(accdet->gpioirq, IRQ_TYPE_LEVEL_LOW);
-		gpio_set_debounce(accdet->gpiopin, accdet->gpio_hp_deb);
-
+		if (gpio_is_valid(accdet->gpiopin))
+			gpiod_set_debounce(gpio_to_desc(accdet->gpiopin),
+				accdet->gpio_hp_deb);
 		accdet->cur_eint_state = EINT_PLUG_OUT;
 	} else {
 		/* To trigger EINT when the headset was plugged out
@@ -2197,39 +2168,37 @@ static irqreturn_t ex_eint_handler(int irq, void *data)
 		else
 			irq_set_irq_type(accdet->gpioirq, IRQ_TYPE_LEVEL_HIGH);
 
-		gpio_set_debounce(accdet->gpiopin,
+		if (gpio_is_valid(accdet->gpiopin))
+			gpiod_set_debounce(gpio_to_desc(accdet->gpiopin),
 				accdet_dts.plugout_deb * 1000);
-
 		accdet->cur_eint_state = EINT_PLUG_IN;
 
 		if (accdet_dts.moisture_detect_mode != 0x5) {
 			mod_timer(&micbias_timer,
 				jiffies + MICBIAS_DISABLE_TIMER);
 		}
-
 	}
 
 	disable_irq_nosync(accdet->gpioirq);
 	ret = queue_work(accdet->eint_workqueue, &accdet->eint_work);
+
 	return IRQ_HANDLED;
 }
 
-static inline int ext_eint_setup(struct platform_device *platform_device)
+static inline int ext_eint_setup(struct platform_device *pdev)
 {
 	int ret = 0;
-	u32 ints[4] = { 0 };
-	struct device_node *node = NULL;
-	struct pinctrl_state *pins_default = NULL;
+	struct device_node *node = pdev->dev.of_node;
+	struct irq_data *irq_data;
 
-	accdet->pinctrl = devm_pinctrl_get(&platform_device->dev);
+	if (!node)
+		return -ENODEV;
+
+	accdet->pinctrl = devm_pinctrl_get(&pdev->dev);
 	if (IS_ERR(accdet->pinctrl)) {
 		ret = PTR_ERR(accdet->pinctrl);
 		return ret;
 	}
-
-	pins_default = pinctrl_lookup_state(accdet->pinctrl, "default");
-	if (IS_ERR(pins_default))
-		ret = PTR_ERR(pins_default);
 
 	accdet->pins_eint = pinctrl_lookup_state(accdet->pinctrl,
 			"state_eint_as_int");
@@ -2237,29 +2206,38 @@ static inline int ext_eint_setup(struct platform_device *platform_device)
 		ret = PTR_ERR(accdet->pins_eint);
 		return ret;
 	}
-	pinctrl_select_state(accdet->pinctrl, accdet->pins_eint);
-
-	node = of_find_matching_node(node, mt6369_accdet_of_match);
-	if (!node)
-		return -1;
-
-	accdet->gpiopin = of_get_named_gpio(node, "deb-gpios", 0);
-	ret = of_property_read_u32(node, "debounce",
-			&accdet->gpio_hp_deb);
+	ret = pinctrl_select_state(accdet->pinctrl, accdet->pins_eint);
 	if (ret < 0)
 		return ret;
 
-	gpio_set_debounce(accdet->gpiopin, accdet->gpio_hp_deb);
+	accdet->gpiopin = of_get_named_gpio(node, "deb-gpios", 0);
+	if (!gpio_is_valid(accdet->gpiopin))
+		dev_info(&pdev->dev, "No deb-gpios found\n");
+	else {
+		ret = of_property_read_u32(node, "debounce", &accdet->gpio_hp_deb);
+		if (ret < 0)
+			return ret;
 
-	accdet->gpioirq = irq_of_parse_and_map(node, 0);
-	ret = of_property_read_u32_array(node, "interrupts", ints,
-			ARRAY_SIZE(ints));
-	if (ret)
-		return ret;
+		gpiod_set_debounce(gpio_to_desc(accdet->gpiopin),
+			accdet->gpio_hp_deb);
+	}
 
-	accdet->accdet_eint_type = ints[1];
-	ret = request_irq(accdet->gpioirq, ex_eint_handler, IRQF_TRIGGER_NONE,
-		"accdet-eint", NULL);
+	accdet->gpioirq = platform_get_irq_byname(pdev, "ap_eint");
+	if (accdet->gpioirq < 0) {
+		dev_notice(&pdev->dev, "Get ap_eint failed (%d)\n", accdet->gpioirq);
+		return accdet->gpioirq;
+	}
+
+	irq_data = irq_get_irq_data(accdet->gpioirq);
+	if (!irq_data)
+		dev_info(&pdev->dev, "irq_data is null\n");
+	else
+		accdet->accdet_eint_type = irqd_get_trigger_type(irq_data);
+
+	/* Enable interrupt when acccet init done */
+	irq_set_status_flags(accdet->gpioirq, IRQ_NOAUTOEN);
+	ret = devm_request_threaded_irq(&pdev->dev, accdet->gpioirq, NULL, ext_eint_handler,
+					IRQF_ONESHOT, "accdet-eint", NULL);
 	if (ret)
 		return ret;
 
@@ -2472,6 +2450,14 @@ static int accdet_get_dts_data(void)
 		pr_info("Moisture_INT support water_r=%d, int_r=%d\n",
 		     accdet->water_r, accdet->moisture_int_r);
 	}
+
+	ret = of_property_read_u32(node, "app-wakelock-time",
+		&accdet_dts.app_wakelock_time);
+
+	/* make sure app-wakelock-time >= 1sec to avoid known issue */
+	if (ret || (accdet_dts.app_wakelock_time < MIN_APP_WAKELOCK_TIME_MS))
+		accdet_dts.app_wakelock_time = MIN_APP_WAKELOCK_TIME_MS;
+	pr_notice("(%s) app_wakelock_time=%d ms\n", __func__, accdet_dts.app_wakelock_time);
 	return 0;
 }
 
@@ -2518,9 +2504,6 @@ static void config_digital_init_by_mode(void)
 				ACCDET_EINT1_CEN_STABLE_SFT);
 		}
 	}
-	/* after receive n+1 number, interrupt issued. now is 2 times */
-	accdet_update_bit(ACCDET_EINT_M_PLUG_IN_NUM_ADDR,
-	  ACCDET_EINT_M_PLUG_IN_NUM_SFT);
 
 	/* setting HW mode, enable digital fast discharge
 	 * if use EINT0 & EINT1 detection, please modify
@@ -2580,6 +2563,10 @@ static void config_digital_init_by_mode(void)
 		accdet_update_bit(ACCDET_EINT_M_DETECT_EN_ADDR,
 			ACCDET_EINT_M_DETECT_EN_SFT);
 
+		accdet_update_bit(ACCDET_EINT0_CMPMEN_STABLE_ADDR,
+			ACCDET_EINT0_CMPMEN_STABLE_SFT);
+		accdet_update_bit(ACCDET_EINT_CMPMEN_SEL_ADDR,
+			ACCDET_EINT_CMPMEN_SEL_SFT);
 		/* wk1, disable hwmode */
 		accdet_write(ACCDET_EINT_HWMODE_EN_ADDR, 0x5);
 		accdet_update_bit(RG_HPLOUTPUTSTBENH_VAUDP15_ADDR,
@@ -2666,11 +2653,6 @@ static void config_eint_init_by_mode(void)
 		accdet_update_bit(RG_EINT1EN_ADDR,
 				RG_EINT1EN_SFT);
 	}
-	/* ESD switches on */
-	accdet_update_bit(RG_ACCDETSPARE_H_ADDR, 0);
-	/* before playback, set NCP pull low before nagative voltage */
-	accdet_update_bit(RG_NCP_PDDIS_EN_ADDR,
-			RG_NCP_PDDIS_EN_SFT);
 
 	if ((accdet_dts.eint_detect_mode == 0x1) ||
 		(accdet_dts.eint_detect_mode == 0x2) ||
@@ -2816,9 +2798,6 @@ static void accdet_init_once(void)
 		}
 		config_digital_init_by_mode();
 	} else if (HAS_CAP(accdet->data->caps, ACCDET_AP_GPIO_EINT)) {
-		/* set pull low pads and DCC mode */
-		accdet_write(RG_AUDACCDETMICBIAS0PULLLOW_ADDR,
-				0x8F);
 		/* disconnect configaccdet */
 		accdet_write(RG_EINT1CONFIGACCDET_ADDR,
 				0x0);
@@ -2833,7 +2812,6 @@ static void accdet_init_once(void)
 		/* disable eint/inverter/sw_en */
 		accdet_write(ACCDET_SW_EN_ADDR, 0x0);
 	}
-	pr_info("%s done!\n", __func__);
 }
 
 static void accdet_init_debounce(void)
@@ -2874,7 +2852,6 @@ static inline void accdet_init(void)
 	accdet_set_debounce(eint_inverter_state000,
 		accdet_dts.pwm_deb.eint_inverter_debounce);
 
-	pr_info("%s() done.\n", __func__);
 }
 
 /* late init for DC trim, and this API  Will be called by audio */
@@ -2886,6 +2863,8 @@ void mt6369_accdet_late_init(unsigned long data)
 		accdet_init();
 		accdet_init_debounce();
 		accdet_init_once();
+		if (HAS_CAP(accdet->data->caps, ACCDET_AP_GPIO_EINT))
+			enable_irq(accdet->gpioirq);
 	} else
 		pr_info("%s inited dts fail\n", __func__);
 }
@@ -2896,66 +2875,14 @@ void mt6369_accdet_modify_vref_volt(void)
 }
 EXPORT_SYMBOL_GPL(mt6369_accdet_modify_vref_volt);
 
-static void accdet_modify_vref_volt_self(void)
-{
-	u32 cur_AB, eintID;
-
-	if (accdet_dts.moisture_detect_mode == 0x5) {
-		/* make sure seq is disable micbias then connect vref2 */
-
-		/* check EINT0 status, if plug out,
-		 * not need to disable accdet here
-		 */
-		eintID = accdet_read_bits(ACCDET_EINT0_MEM_IN_ADDR,
-			ACCDET_EINT0_MEM_IN_SFT,
-			ACCDET_EINT0_MEM_IN_MASK);
-		if (eintID == M_PLUG_OUT) {
-			pr_info("%s Plug-out, no dis micbias\n", __func__);
-			return;
-		}
-		cur_AB = accdet_read(ACCDET_MEM_IN_ADDR) >>
-				ACCDET_STATE_MEM_IN_OFFSET;
-		cur_AB = cur_AB & ACCDET_STATE_AB_MASK;
-
-		/* if 3pole disable accdet
-		 * if <20k + 4pole, disable accdet will disable accdet
-		 * plug out interrupt. The behavior will same as 3pole
-		 */
-		if (accdet->cable_type == HEADSET_MIC) {
-			/* do nothing */
-		} else if ((accdet->cable_type == HEADSET_NO_MIC) ||
-			(cur_AB == ACCDET_STATE_AB_00) ||
-			(cur_AB == ACCDET_STATE_AB_11)) {
-			/* disable accdet_sw_en=0
-			 * disable accdet_hwmode_en=0
-			 */
-			accdet_clear_bit(ACCDET_SW_EN_ADDR,
-				ACCDET_SW_EN_SFT);
-			disable_accdet();
-			pr_info("%s MICBIAS:Disabled AB:0x%x c_type:0x%x\n",
-				__func__, cur_AB, accdet->cable_type);
-			dis_micbias_done = true;
-		}
-		/* disable comp1 delay window */
-		accdet_update_bit(RG_EINT0NOHYS_ADDR,
-			RG_EINT0NOHYS_SFT);
-		/* connect VREF2 to EINT0CMP */
-		accdet_update_bits(RG_EINTCOMPVTH_ADDR,
-			RG_EINTCOMPVTH_SFT, 0x3, 0x3);
-		pr_info("%s [0x%x]=0x%x [0x%x]=0x%x\n", __func__,
-			RG_EINT0NOHYS_ADDR,
-			accdet_read(RG_EINT0NOHYS_ADDR),
-			RG_EINTCOMPVTH_ADDR,
-			accdet_read(RG_EINTCOMPVTH_ADDR));
-	}
-}
 
 static void delay_init_work_callback(struct work_struct *work)
 {
 	accdet_init();
 	accdet_init_debounce();
 	accdet_init_once();
-	pr_info("%s() done\n", __func__);
+	if (HAS_CAP(accdet->data->caps, ACCDET_AP_GPIO_EINT))
+		enable_irq(accdet->gpioirq);
 }
 
 static void delay_init_timerhandler(struct timer_list *t)
@@ -2979,8 +2906,7 @@ int mt6369_accdet_init(struct snd_soc_component *component,
 				    SND_JACK_HEADSET |
 				    SND_JACK_LINEOUT |
 				    SND_JACK_MECHANICAL,
-				    &accdet->jack,
-				    NULL, 0);
+				    &accdet->jack);
 	if (ret) {
 		pr_notice("Property 'mediatek,soc-accdet' missing/invalid\n");
 		return ret;
@@ -3004,6 +2930,7 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 	struct resource *res;
 	const struct of_device_id *of_id =
 				of_match_device(mt6369_accdet_of_match, &pdev->dev);
+
 	if (!of_id) {
 		dev_dbg(&pdev->dev, "Error: No device match found\n");
 		return -ENODEV;
@@ -3063,7 +2990,7 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 	accdet_get_efuse();
 
 	/* register pmic interrupt */
-	accdet->accdet_irq = platform_get_irq(pdev, 0);
+	accdet->accdet_irq = platform_get_irq_byname(pdev, "ACCDET_IRQ");
 	if (accdet->accdet_irq < 0) {
 		dev_dbg(&pdev->dev,
 			"Error: Get accdet irq failed (%d)\n",
@@ -3082,7 +3009,7 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 	}
 
 	if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_EINT0)) {
-		accdet->accdet_eint0 = platform_get_irq(pdev, 1);
+		accdet->accdet_eint0 = platform_get_irq_byname(pdev, "ACCDET_EINT0");
 		if (accdet->accdet_eint0 < 0) {
 			dev_dbg(&pdev->dev,
 				"Error: Get eint0 irq failed (%d)\n",
@@ -3101,7 +3028,7 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 			return ret;
 		}
 	} else if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_EINT1)) {
-		accdet->accdet_eint1 = platform_get_irq(pdev, 2);
+		accdet->accdet_eint1 = platform_get_irq_byname(pdev, "ACCDET_EINT1");
 		if (accdet->accdet_eint1 < 0) {
 			dev_dbg(&pdev->dev,
 				"Error: Get eint1 irq failed (%d)\n",
@@ -3120,7 +3047,7 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 			return ret;
 		}
 	} else if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_BI_EINT)) {
-		accdet->accdet_eint0 = platform_get_irq(pdev, 1);
+		accdet->accdet_eint0 = platform_get_irq_byname(pdev, "ACCDET_EINT0");
 		if (accdet->accdet_eint0 < 0) {
 			dev_dbg(&pdev->dev,
 				"Error: Get eint0 irq failed (%d)\n",
@@ -3138,7 +3065,7 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 				ret);
 			return ret;
 		}
-		accdet->accdet_eint1 = platform_get_irq(pdev, 2);
+		accdet->accdet_eint1 = platform_get_irq_byname(pdev, "ACCDET_EINT1");
 		if (accdet->accdet_eint1 < 0) {
 			dev_dbg(&pdev->dev,
 				"Error: Get eint1 irq failed (%d)\n",
@@ -3166,7 +3093,7 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 	/* create class in sysfs, "sys/class/", so udev in userspace can create
 	 * device node, when device_create is called
 	 */
-	accdet->accdet_class = class_create(THIS_MODULE, ACCDET_DEVNAME);
+	accdet->accdet_class = class_create(ACCDET_DEVNAME);
 	if (!accdet->accdet_class) {
 		dev_dbg(&pdev->dev,
 			"Error: Create class failed (%d)\n", ret);
@@ -3211,23 +3138,27 @@ static int mt6369_accdet_probe(struct platform_device *pdev)
 		ret = -1;
 		goto err_create_workqueue;
 	}
+
 	if (HAS_CAP(accdet->data->caps, ACCDET_AP_GPIO_EINT)) {
-		accdet->accdet_eint_type = IRQ_TYPE_LEVEL_LOW;
 		ret = ext_eint_setup(pdev);
-		if (ret)
-			destroy_workqueue(accdet->eint_workqueue);
+		if (ret) {
+			dev_notice(&pdev->dev, "ext_eint_setup failed, ret = %d\n", ret);
+			goto err_create_attr;
+		}
 	}
 
 	ret = accdet_create_attr(&mt6369_accdet_driver.driver);
 	if (ret) {
 		pr_notice("%s create_attr fail, ret = %d\n", __func__, ret);
-		goto err_create_workqueue;
+		goto err_create_attr;
 	}
 	atomic_set(&accdet_first, 1);
 	mod_timer(&accdet_init_timer, (jiffies + ACCDET_INIT_WAIT_TIMER));
 
 	return 0;
 
+err_create_attr:
+	destroy_workqueue(accdet->eint_workqueue);
 err_create_workqueue:
 	destroy_workqueue(accdet->dis_micbias_workqueue);
 err:
@@ -3240,7 +3171,7 @@ err_chrdevregion:
 	return ret;
 }
 
-static int mt6369_accdet_remove(struct platform_device *pdev)
+static void mt6369_accdet_remove(struct platform_device *pdev)
 {
 	destroy_workqueue(accdet->eint_workqueue);
 	destroy_workqueue(accdet->dis_micbias_workqueue);
@@ -3249,7 +3180,6 @@ static int mt6369_accdet_remove(struct platform_device *pdev)
 	class_destroy(accdet->accdet_class);
 	unregister_chrdev_region(accdet->accdet_devno, 1);
 	devm_kfree(&pdev->dev, accdet);
-	return 0;
 }
 
 static struct platform_driver mt6369_accdet_driver = {
@@ -3257,7 +3187,7 @@ static struct platform_driver mt6369_accdet_driver = {
 	.remove = mt6369_accdet_remove,
 	.driver = {
 		.name = "pmic-codec-accdet",
-		.of_match_table = of_match_ptr(mt6369_accdet_of_match),
+		.of_match_table = mt6369_accdet_of_match,
 	},
 };
 
@@ -3265,4 +3195,4 @@ module_platform_driver(mt6369_accdet_driver)
 
 /* Module information */
 MODULE_DESCRIPTION("MT6369 ALSA SoC accdet driver");
-MODULE_LICENSE("GPL v2");
+MODULE_LICENSE("GPL");

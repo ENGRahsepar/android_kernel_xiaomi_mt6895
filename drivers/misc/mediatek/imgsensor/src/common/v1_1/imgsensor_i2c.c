@@ -8,6 +8,7 @@
 #include "kd_imgsensor_api.h"
 #include <linux/ratelimit.h>
 #include <linux/thermal.h>
+#include "thermal_core.h"
 
 struct IMGSENSOR_I2C gi2c;
 #ifdef SENSOR_PARALLEISM
@@ -89,14 +90,14 @@ static const struct of_device_id gof_device_id_7[] = {
 
 #endif
 
-static int imgsensor_get_temp(void *data, int *temperature)
+static int imgsensor_get_temp(struct thermal_zone_device *tz, int *temperature)
 {
 	u32 ret;
 	u8 valid;
 	s32 temp;
 
 	ret = Get_Camera_Temperature(
-		(enum CAMERA_DUAL_CAMERA_SENSOR_ENUM)data,
+		(enum CAMERA_DUAL_CAMERA_SENSOR_ENUM)tz->devdata,
 		&valid, &temp);
 
 	if (ret != IMGSENSOR_RETURN_SUCCESS ||
@@ -110,95 +111,86 @@ static int imgsensor_get_temp(void *data, int *temperature)
 	return 0;
 }
 
-static const struct thermal_zone_of_device_ops imgsensor_tz_ops = {
+static const struct thermal_zone_device_ops imgsensor_tz_ops = {
 	.get_temp = imgsensor_get_temp,
 };
 
-static int imgsensor_i2c_probe_0(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_0(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_0].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_MAIN_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 
-static int imgsensor_i2c_probe_1(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_1(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_1].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_SUB_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 
-static int imgsensor_i2c_probe_2(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_2(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_2].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_MAIN_2_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 
 #ifdef IMGSENSOR_I2C_DRV_NAME_3
-static int imgsensor_i2c_probe_3(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_3(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_3].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_SUB_2_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 #endif
 
 #ifdef IMGSENSOR_I2C_DRV_NAME_4
-static int imgsensor_i2c_probe_4(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_4(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_4].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_MAIN_3_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 #endif
 
 #ifdef IMGSENSOR_I2C_DRV_NAME_5
-static int imgsensor_i2c_probe_5(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_5(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_5].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_SUB_3_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 #endif
 
 #ifdef IMGSENSOR_I2C_DRV_NAME_6
-static int imgsensor_i2c_probe_6(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_6(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_6].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_MAIN_4_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 #endif
 
 #ifdef IMGSENSOR_I2C_DRV_NAME_7
-static int imgsensor_i2c_probe_7(struct i2c_client *client,
-				const struct i2c_device_id *id)
+static int imgsensor_i2c_probe_7(struct i2c_client *client)
 {
 	gi2c.inst[IMGSENSOR_I2C_DEV_7].pi2c_client = client;
-	devm_thermal_zone_of_sensor_register(&client->dev, 0,
+	devm_thermal_of_zone_register(&client->dev, 0,
 		(void *)DUAL_CAMERA_SUB_4_SENSOR, &imgsensor_tz_ops);
 	return 0;
 }
 #endif
 
-static int imgsensor_i2c_remove(struct i2c_client *client)
+static void imgsensor_i2c_remove(struct i2c_client *client)
 {
-	return 0;
 }
 
 static struct i2c_driver gi2c_driver[IMGSENSOR_I2C_DEV_MAX_NUM] = {
@@ -335,8 +327,7 @@ enum IMGSENSOR_RETURN imgsensor_i2c_init(
 		enum IMGSENSOR_I2C_DEV device)
 {
 	if (!pi2c_cfg ||
-			device >= IMGSENSOR_I2C_DEV_MAX_NUM ||
-			device < IMGSENSOR_I2C_DEV_0)
+			device >= IMGSENSOR_I2C_DEV_MAX_NUM)
 		return IMGSENSOR_RETURN_ERROR;
 
 	pi2c_cfg->pinst       = &gi2c.inst[device];
@@ -392,7 +383,7 @@ enum IMGSENSOR_RETURN imgsensor_i2c_read(
 	int i2c_ret = 0;
 
 	if (pinst->pi2c_client == NULL) {
-		PK_PR_ERR("pi2c_client is NULL!\n");
+		pr_info("NOTICE: pi2c_client is NULL!\n");
 		return IMGSENSOR_RETURN_ERROR;
 	}
 
@@ -420,9 +411,8 @@ enum IMGSENSOR_RETURN imgsensor_i2c_read(
 		static DEFINE_RATELIMIT_STATE(ratelimit, 1 * HZ, 30);
 
 		if (__ratelimit(&ratelimit))
-			PK_PR_ERR(
-			"I2C read failed (%d)! speed(0=%d) (0x%x)\n",
-			i2c_ret, speed, *pwrite_data);
+			pr_info("NOTICE: I2C read failed (%d)! speed(0=%d) (0x%x)\n",
+				i2c_ret, speed, *pwrite_data);
 		ret = IMGSENSOR_RETURN_ERROR;
 	}
 
@@ -448,7 +438,7 @@ enum IMGSENSOR_RETURN imgsensor_i2c_write(
 	int i2c_ret = 0;
 
 	if (pinst->pi2c_client == NULL) {
-		PK_PR_ERR("pi2c_client is NULL!\n");
+		pr_info("NOTICE: slave_id %d pi2c_client is NULL!\n", id);
 		return IMGSENSOR_RETURN_ERROR;
 	}
 
@@ -477,9 +467,8 @@ enum IMGSENSOR_RETURN imgsensor_i2c_write(
 		static DEFINE_RATELIMIT_STATE(ratelimit, 1 * HZ, 30);
 
 		if (__ratelimit(&ratelimit))
-			PK_PR_ERR(
-				"I2C write failed (%d)! speed(0=%d) (0x%x)\n",
-				i2c_ret, speed, *pwrite_data);
+			pr_info("NOTICE: I2C id %d write failed (%d)! speed(0=%d) (0x%x)\n",
+				id, i2c_ret, speed, *pwrite_data);
 		ret = IMGSENSOR_RETURN_ERROR;
 	}
 

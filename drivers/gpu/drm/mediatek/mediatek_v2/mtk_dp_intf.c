@@ -3,6 +3,7 @@
  * Copyright (c) 2021 MediaTek Inc.
  */
 
+#include "mtk_drm_helper.h"
 #include <linux/clk.h>
 #include <linux/component.h>
 #include <linux/of_device.h>
@@ -27,66 +28,85 @@
 #include "mtk_drm_fb.h"
 #include "mtk_dp.h"
 
-#define DP_EN                             0x0000
-	#define DP_CONTROLLER_EN BIT(0)
-	#define CON_FLD_DP_EN		REG_FLD_MSB_LSB(0, 0)
-#define DP_RST                            0x0004
-	#define CON_FLD_DP_RST			REG_FLD_MSB_LSB(0, 0)
-	#define CON_FLD_DP_RST_SEL		REG_FLD_MSB_LSB(16, 16)
-#define DP_INTEN                          0x0008
-	#define INT_TARGET_LINE_EN BIT(3)
-	#define INT_UNDERFLOW_EN BIT(2)
-	#define INT_VDE_EN BIT(1)
-	#define INT_VSYNC_EN BIT(0)
-#define DP_INTSTA                         0x000C
-	#define INTSTA_TARGET_LINE BIT(3)
-	#define INTSTA_UNDERFLOW BIT(2)
-	#define INTSTA_VDE BIT(1)
-	#define INTSTA_VSYNC BIT(0)
-#define DP_CON                            0x0010
-	#define CON_FLD_DP_BG_EN		REG_FLD_MSB_LSB(0, 0)
-	#define CON_FLD_DP_INTL_EN		REG_FLD_MSB_LSB(2, 2)
-#define DP_OUTPUT_SETTING                 0x0014
-	#define RB_SWAP BIT(0)
-#define DP_SIZE                           0x0018
-#define DP_TGEN_HWIDTH                    0x0020
-#define DP_TGEN_HPORCH                    0x0024
-#define DP_TGEN_VWIDTH                    0x0028
-#define DP_TGEN_VPORCH                    0x002C
-#define DP_BG_HCNTL                       0x0030
-#define DP_BG_VCNTL                       0x0034
-#define DP_BG_COLOR                       0x0038
-#define DP_FIFO_CTL                       0x003C
-#define DP_STATUS                         0x0040
-	#define DP_BUSY BIT(24)
-#define DP_DCM                            0x004C
-#define DP_DUMMY                          0x0050
-#define DP_YUV                            0x0054
-	#define YUV_EN BIT(0)
-	#define YUV422_EN BIT(2)
-#define DP_TGEN_VWIDTH_LEVEN              0x0068
-#define DP_TGEN_VPORCH_LEVEN              0x006C
-#define DP_TGEN_VWIDTH_RODD               0x0070
-#define DP_TGEN_VPORCH_RODD               0x0074
-#define DP_TGEN_VWIDTH_REVEN              0x0078
-#define DP_TGEN_VPORCH_REVEN              0x007C
-#define DP_MUTEX_VSYNC_SETTING            0x00E0
-#define DP_SHEUDO_REG_UPDATE              0x00E4
-#define DP_INTERNAL_DCM_DIS               0x00E8
-#define DP_TARGET_LINE                    0x00F0
-#define DP_CHKSUM_EN                      0x0100
-#define DP_CHKSUM0                        0x0104
-#define DP_CHKSUM1                        0x0108
-#define DP_CHKSUM2                        0x010C
-#define DP_CHKSUM3                        0x0110
-#define DP_CHKSUM4                        0x0114
-#define DP_CHKSUM5                        0x0118
-#define DP_CHKSUM6                        0x011C
-#define DP_CHKSUM7                        0x0120
-#define DP_PATTERN_CTRL0                  0x0F00
-    #define DP_PATTERN_EN                 BIT(0)
-    #define DP_PATTERN_COLOR_BAR          BIT(6)
-#define DP_PATTERN_CTRL1                  0x0F04
+#define DP_EN							0x0000
+	#define DP_CONTROLLER_EN				BIT(0)
+	#define CON_FLD_DP_EN					BIT(0)
+#define DP_RST							0x0004
+	#define CON_FLD_DP_RST_SEL				BIT(16)
+	#define CON_FLD_DP_RST					BIT(0)
+#define DP_INTEN						0x0008
+	#define INT_TARGET_LINE_EN				BIT(3)
+	#define INT_UNDERFLOW_EN				BIT(2)
+	#define INT_VDE_EN						BIT(1)
+	#define INT_VSYNC_EN					BIT(0)
+#define DP_INTSTA						0x000C
+	#define INTSTA_TARGET_LINE				BIT(3)
+	#define INTSTA_UNDERFLOW				BIT(2)
+	#define INTSTA_VDE						BIT(1)
+	#define INTSTA_VSYNC					BIT(0)
+#define DP_CON							0x0010
+	#define CON_FLD_DP_INTL_EN				BIT(2)
+	#define CON_FLD_DP_BG_EN				BIT(0)
+#define DP_OUTPUT_SETTING				0x0014
+	#define RB_SWAP							BIT(0)
+#define DP_SIZE							0x0018
+#define DP_TGEN_HWIDTH					0x0020
+#define DP_TGEN_HPORCH					0x0024
+#define DP_TGEN_VWIDTH					0x0028
+#define DP_TGEN_VPORCH					0x002C
+#define DP_BG_HCNTL						0x0030
+#define DP_BG_VCNTL						0x0034
+#define DP_BG_COLOR						0x0038
+#define DP_FIFO_CTL						0x003C
+#define DP_STATUS						0x0040
+	#define DP_BUSY							BIT(24)
+#define DP_DCM							0x004C
+#define DP_DUMMY						0x0050
+#define DP_YUV							0x0054
+	#define YUV422_EN						BIT(2)
+	#define YUV_EN							BIT(0)
+#define DP_TGEN_VWIDTH_LEVEN			0x0068
+#define DP_TGEN_VPORCH_LEVEN			0x006C
+#define DP_TGEN_VWIDTH_RODD				0x0070
+#define DP_TGEN_VPORCH_RODD				0x0074
+#define DP_TGEN_VWIDTH_REVEN			0x0078
+#define DP_TGEN_VPORCH_REVEN			0x007C
+#define DP_MUTEX_VSYNC_SETTING			0x00E0
+    #define MUTEX_VSYNC_SEL					BIT(16)
+#define DP_SHEUDO_REG_UPDATE			0x00E4
+#define DP_INTERNAL_DCM_DIS				0x00E8
+#define DP_TARGET_LINE					0x00F0
+#define DP_CHKSUM_EN					0x0100
+#define DP_CHKSUM0						0x0104
+#define DP_CHKSUM1						0x0108
+#define DP_CHKSUM2						0x010C
+#define DP_CHKSUM3						0x0110
+#define DP_CHKSUM4						0x0114
+#define DP_CHKSUM5						0x0118
+#define DP_CHKSUM6						0x011C
+#define DP_CHKSUM7						0x0120
+#define DP_BUF_CON0						0x0210
+    #define BUF_BUF_EN						BIT(0)
+    #define BUF_BUF_FIFO_UNDERFLOW_DONT_BLOCK	BIT(4)
+#define DP_BUF_CON1						0x0214
+#define DP_BUF_RW_TIMES					0x0220
+#define DP_BUF_SODI_HIGH				0x0224
+#define DP_BUF_SODI_LOW					0x0228
+#define DP_BUF_PREULTRA_HIGH			0x0234
+#define DP_BUF_PREULTRA_LOW				0x0238
+#define DP_BUF_ULTRA_HIGH				0x023C
+#define DP_BUF_ULTRA_LOW				0x0240
+#define DP_BUF_URGENT_HIGH				0x0244
+#define DP_BUF_URGENT_LOW				0x0248
+#define DP_BUF_VDE						0x024C
+    #define BUF_VDE_BLOCK_URGENT			BIT(0)
+    #define BUF_NON_VDE_FORCE_PREULTRA		BIT(1)
+    #define BUF_VDE_BLOCK_ULTRA				BIT(2)
+#define DP_SW_NP_SEL					0x0250
+#define DP_PATTERN_CTRL0				0x0F00
+	#define DP_PATTERN_COLOR_BAR			BIT(6)
+    #define DP_PATTERN_EN					BIT(0)
+#define DP_PATTERN_CTRL1				0x0F04
 
 static const struct of_device_id mtk_dp_intf_driver_dt_match[];
 /**
@@ -104,7 +124,8 @@ struct mtk_dp_intf {
 	struct clk *hf_fmm_ck;
 	struct clk *hf_fdp_ck;
 	struct clk *pclk;
-	struct clk *pclk_src[5];
+	struct clk *vcore_pclk;
+	struct clk *pclk_src[6];
 	int irq;
 	struct drm_display_mode mode;
 	int enable;
@@ -114,6 +135,9 @@ struct mtk_dp_intf {
 struct mtk_dp_intf_resolution_cfg {
 	unsigned int clksrc;
 	unsigned int con1;
+	unsigned int clk;
+	unsigned int tvppll_clk;
+	unsigned int dp_clk;
 };
 
 enum TVDPLL_CLK {
@@ -122,6 +146,30 @@ enum TVDPLL_CLK {
 	TVDPLL_D4 = 2,
 	TVDPLL_D8 = 3,
 	TVDPLL_D16 = 4,
+};
+
+enum MT6897_TVDPLL_CLK {
+	MT6897_TCK_26M = 0,
+	MT6897_TVDPLL_D4 = 1,
+	MT6897_TVDPLL_D8 = 2,
+	MT6897_TVDPLL_D16 = 3,
+};
+
+enum MT6989_TVDPLL_CLK {
+	MT6989_TCK_26M = 0,
+	MT6989_TVDPLL_D16 = 1,
+	MT6989_TVDPLL_D8 = 2,
+	MT6989_TVDPLL_D4 = 3,
+	MT6989_TVDPLL_D2 = 4,
+};
+
+enum MT6991_TVDPLL_CLK {
+	MT6991_TCK_26M = 0,
+	MT6991_TVDPLL_D16 = 1,
+	MT6991_TVDPLL_D8 = 2,
+	MT6991_TVDPLL_D4 = 3,
+	MT6991_TVDPLL_D2 = 4,
+	MT6991_TVDPLL_PLL = 5,
 };
 
 static const struct mtk_dp_intf_resolution_cfg mt6895_resolution_cfg[SINK_MAX] = {
@@ -208,6 +256,14 @@ static const struct mtk_dp_intf_resolution_cfg mt6983_resolution_cfg[SINK_MAX] =
 					.clksrc = TVDPLL_D16,
 					.con1 = 0x8216D89D
 				},
+	[SINK_1920_1080_120_RB] = {
+					.clksrc = TVDPLL_D8,
+					.con1 = 0x82160000
+				},
+	[SINK_1920_1080_120] = {
+					.clksrc = TVDPLL_D8,
+					.con1 = 0x8216D89D
+				},
 	[SINK_1080_2460] = {
 					.clksrc = TVDPLL_D16,
 					.con1 = 0x821AC941
@@ -242,6 +298,306 @@ static const struct mtk_dp_intf_resolution_cfg mt6983_resolution_cfg[SINK_MAX] =
 				},
 };
 
+static const struct mtk_dp_intf_resolution_cfg mt6985_resolution_cfg[SINK_MAX] = {
+	[SINK_640_480] = {
+					.clksrc = TVDPLL_D16,
+					.con1 = 0x840F81F8
+				},
+	[SINK_800_600] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1280_720] = {
+					.clksrc = TVDPLL_D8,
+					.con1 = 0x8416DFB4
+				},
+	[SINK_1280_960] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1280_1024] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1920_1080] = {
+					.clksrc = TVDPLL_D16,
+					.con1 = 0x8216D89D
+				},
+	[SINK_1920_1080_120] = {
+					.clksrc = TVDPLL_D8,
+					.con1 = 0x8216D89D
+				},
+	[SINK_1080_2460] = {
+					.clksrc = TVDPLL_D16,
+					.con1 = 0x821AC941
+				},
+	[SINK_1920_1200] = {
+					.clksrc = TVDPLL_D16,
+					.con1 = 0x8217B645
+				},
+	[SINK_1920_1440] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_2560_1440] = {
+					.clksrc = TVDPLL_D8,
+					.con1 = 0x821293B1
+				},
+	[SINK_2560_1600] = {
+					.clksrc = TVDPLL_D8,
+					.con1 = 0x8214A762
+				},
+	[SINK_3840_2160_30] = {
+					.clksrc = TVDPLL_D8,
+					.con1 = 0x8216D89D
+				},
+	[SINK_3840_2160] = {
+					.clksrc = TVDPLL_D4,
+					.con1 = 0x8216D89D
+				}, //htotal = 1500  //con1 = 0x83109D89; //htotal = 1600
+	[SINK_7680_4320] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+};
+
+static const struct mtk_dp_intf_resolution_cfg mt6897_resolution_cfg[SINK_MAX] = {
+	[SINK_640_480] = {
+					.clksrc = MT6897_TVDPLL_D16,
+					.con1 = 0x840F81F8
+				},
+	[SINK_800_600] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1280_720] = {
+					.clksrc = MT6897_TVDPLL_D8,
+					.con1 = 0x8416DFB4
+				},
+	[SINK_1280_960] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1280_1024] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1920_1080] = {
+					.clksrc = MT6897_TVDPLL_D16,
+					.con1 = 0x8216D89D
+				},
+	[SINK_1920_1080_120] = {
+					.clksrc = MT6897_TVDPLL_D8,
+					.con1 = 0x8216D89D
+				},
+	[SINK_1080_2460] = {
+					.clksrc = MT6897_TVDPLL_D16,
+					.con1 = 0x821AC941
+				},
+	[SINK_1920_1200] = {
+					.clksrc = MT6897_TVDPLL_D16,
+					.con1 = 0x8217B645
+				},
+	[SINK_1920_1440] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_2560_1440] = {
+					.clksrc = MT6897_TVDPLL_D8,
+					.con1 = 0x821293B1
+				},
+	[SINK_2560_1600] = {
+					.clksrc = MT6897_TVDPLL_D8,
+					.con1 = 0x8214A762
+				},
+	[SINK_3840_2160_30] = {
+					.clksrc = MT6897_TVDPLL_D8,
+					.con1 = 0x8216D89D
+				},
+	[SINK_3840_2160] = {
+					.clksrc = MT6897_TVDPLL_D4,
+					.con1 = 0x8216D89D
+				}, //htotal = 1500  //con1 = 0x83109D89; //htotal = 1600
+	[SINK_7680_4320] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+};
+
+static const struct mtk_dp_intf_resolution_cfg mt6989_resolution_cfg[SINK_MAX] = {
+	[SINK_640_480] = {
+					.clksrc = MT6989_TVDPLL_D16,
+					.con1 = 0x840F81F8
+				},
+	[SINK_800_600] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1280_720] = {
+					.clksrc = MT6989_TVDPLL_D8,
+					.con1 = 0x8416DFB4
+				},
+	[SINK_1280_960] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1280_1024] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_1920_1080] = {
+					.clksrc = MT6989_TVDPLL_D16,
+					.con1 = 0x8216D89D
+				},
+	[SINK_1920_1080_120] = {
+					.clksrc = MT6989_TVDPLL_D8,
+					.con1 = 0x8216D89D
+				},
+	[SINK_1080_2460] = {
+					.clksrc = MT6989_TVDPLL_D16,
+					.con1 = 0x821AC941
+				},
+	[SINK_1920_1200] = {
+					.clksrc = MT6989_TVDPLL_D16,
+					.con1 = 0x8217B645
+				},
+	[SINK_1920_1440] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+	[SINK_2560_1440] = {
+					.clksrc = MT6989_TVDPLL_D8,
+					.con1 = 0x821293B1
+				},
+	[SINK_2560_1600] = {
+					.clksrc = MT6989_TVDPLL_D8,
+					.con1 = 0x8214A762
+				},
+	[SINK_3840_2160_30] = {
+					.clksrc = MT6989_TVDPLL_D8,
+					.con1 = 0x8216D89D
+				},
+	[SINK_3840_2160] = {
+					.clksrc = MT6989_TVDPLL_D4,
+					.con1 = 0x8216D89D
+				}, //htotal = 1500  //con1 = 0x83109D89; //htotal = 1600
+	[SINK_7680_4320] = {
+					.clksrc = 0,
+					.con1 = 0
+				},
+};
+
+static const struct mtk_dp_intf_resolution_cfg mt6991_resolution_cfg[SINK_MAX] = {
+	[SINK_640_480] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x840F81F8,
+					.dp_clk = 37125,
+					.tvppll_clk = 25200000*4
+				},
+	[SINK_800_600] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x84187E07,
+					.dp_clk = 37125,
+					.tvppll_clk = 39822000*4
+				},
+	[SINK_848_480] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x8414C4EC,
+					.dp_clk = 37125,
+					.tvppll_clk = 33734000*4
+				},
+	[SINK_1280_720] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x8316D89D,
+					.dp_clk = 37125,
+					.tvppll_clk = 74250000*4
+				},
+	[SINK_1280_800] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x8315D89D,
+					.dp_clk = 37125,
+					.tvppll_clk = 83635000*4
+				},
+	[SINK_1280_960] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x82109D89,
+					.dp_clk = 37125,
+					.tvppll_clk = 108000000*4
+				},
+	[SINK_1280_1024] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x820F6276,
+					.dp_clk = 37125,
+					.tvppll_clk = 107806000*4
+				},
+	[SINK_1920_1080] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x8216D89D,
+					.dp_clk = 37125,
+					.tvppll_clk = 148500000*4
+				},
+	[SINK_1920_1080_120] = {
+					.clksrc = MT6991_TVDPLL_D8,
+					.con1 = 0x8216D89D,
+					.dp_clk = 74250,
+					.tvppll_clk = 148500000*4
+				},
+	[SINK_1080_2460] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x821AC955,
+					.dp_clk = 37125,
+					.tvppll_clk = 174276000*4
+				},
+	[SINK_1920_1200] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x8217B645,
+					.dp_clk = 37125,
+					.tvppll_clk = 154440000*4
+				},
+	[SINK_1920_1440] = {
+					.clksrc = MT6991_TVDPLL_D16,
+					.con1 = 0x82240000,
+					.dp_clk = 37125,
+					.tvppll_clk = 234000000*4
+				},
+	[SINK_2048_1536] = {
+					.clksrc = MT6991_TVDPLL_D8,
+					.con1 = 0x821293B1,
+					.dp_clk = 74250,
+					.tvppll_clk = 209510000*2
+				},
+	[SINK_2560_1440] = {
+					.clksrc = MT6991_TVDPLL_D8,
+					.con1 = 0x821293B1,
+					.dp_clk = 74250,
+					.tvppll_clk = 241392000*2
+				},
+	[SINK_2560_1600] = {
+					.clksrc = MT6991_TVDPLL_D8,
+					.con1 = 0x8214A9E3,
+					.dp_clk = 74250,
+					.tvppll_clk = 269683000*2
+				},
+	[SINK_3840_2160_30] = {
+					.clksrc = MT6991_TVDPLL_D8,
+					.con1 = 0x8216D89D,
+					.dp_clk = 74250,
+					.tvppll_clk = 297000000*2
+				},
+	[SINK_3840_2160] = {
+					.clksrc = MT6991_TVDPLL_D4,
+					.con1 = 0x8216D89D,
+					.dp_clk = 148500,
+					.tvppll_clk = 594000000
+				}, //htotal = 1500  //con1 = 0x83109D89; //htotal = 1600
+	[SINK_7680_4320] = {
+					.clksrc = 0,
+					.con1 = 0,
+					.dp_clk = 0,
+					.tvppll_clk = 0
+				},
+};
+
 struct mtk_dp_intf_video_clock {
 	char	compatible[128];
 	const struct mtk_dp_intf_resolution_cfg *resolution_cfg;
@@ -263,11 +619,41 @@ static const struct mtk_dp_intf_video_clock mt6983_dp_intf_video_clock = {
 	.con1_reg = 0x24C
 };
 
+static const struct mtk_dp_intf_video_clock mt6985_dp_intf_video_clock = {
+	.compatible = "mediatek,mt6985-apmixedsys",
+	.resolution_cfg = mt6985_resolution_cfg,
+	.con0_reg = 0x248,
+	.con1_reg = 0x24C
+};
+
+static const struct mtk_dp_intf_video_clock mt6897_dp_intf_video_clock = {
+	.compatible = "mediatek,mt6897-apmixedsys",
+	.resolution_cfg = mt6897_resolution_cfg,
+	.con0_reg = 0x248,
+	.con1_reg = 0x24C
+};
+
+static const struct mtk_dp_intf_video_clock mt6989_dp_intf_video_clock = {
+	.compatible = "mediatek,mt6989-apmixedsys",
+	.resolution_cfg = mt6989_resolution_cfg,
+	.con0_reg = 0x248,
+	.con1_reg = 0x24C
+};
+
+static const struct mtk_dp_intf_video_clock mt6991_dp_intf_video_clock = {
+	.compatible = "mediatek,mt6991-apmixedsys",
+	.resolution_cfg = mt6991_resolution_cfg,
+	.con0_reg = 0x248,
+	.con1_reg = 0x24C
+};
+
 struct mtk_dp_intf_driver_data {
 	const u32 reg_cmdq_ofs;
+	const u8 np_sel;
 	s32 (*poll_for_idle)(struct mtk_dp_intf *dp_intf,
 		struct cmdq_pkt *handle);
 	irqreturn_t (*irq_handler)(int irq, void *dev_id);
+	void (*get_pll_clk)(struct mtk_dp_intf *dp_intf);
 	const struct mtk_dp_intf_video_clock *video_clock_cfg;
 };
 
@@ -314,6 +700,7 @@ static int irq_intsa;
 static int irq_vdesa;
 static int irq_underflowsa;
 static int irq_tl;
+static unsigned long long dp_intf_bw;
 static struct mtk_dp_intf *g_dp_intf;
 
 static inline struct mtk_dp_intf *comp_to_dp_intf(struct mtk_ddp_comp *comp)
@@ -339,6 +726,21 @@ static void mtk_dp_intf_mask(struct mtk_dp_intf *dp_intf, u32 offset,
 	writel((temp & ~mask) | (data & mask), dp_intf->regs + offset);
 }
 
+void dp_intf_dump_reg(void)
+{
+	u32 i, val[4], reg;
+
+	for (i = 0x0; i < 0x100; i += 16) {
+		reg = i;
+		val[0] = readl(g_dp_intf->regs + reg);
+		val[1] = readl(g_dp_intf->regs + reg + 4);
+		val[2] = readl(g_dp_intf->regs + reg + 8);
+		val[3] = readl(g_dp_intf->regs + reg + 12);
+		DPTXMSG("dp_intf reg[0x%x] = 0x%x 0x%x 0x%x 0x%x\n",
+			reg, val[0], val[1], val[2], val[3]);
+	}
+}
+
 static void mtk_dp_intf_destroy_conn_enc(struct mtk_dp_intf *dp_intf)
 {
 	drm_encoder_cleanup(&dp_intf->encoder);
@@ -357,13 +759,14 @@ static void mtk_dp_intf_start(struct mtk_ddp_comp *comp,
 	irq_vdesa = 0;
 	irq_underflowsa = 0;
 	irq_tl = 0;
+	dp_intf_bw = 0;
 
 	mtk_dp_intf_mask(dp_intf, DP_INTSTA, 0xf, 0);
 	mtk_ddp_write_mask(comp, 1,
 		DP_RST, CON_FLD_DP_RST, handle);
 	mtk_ddp_write_mask(comp, 0,
 		DP_RST, CON_FLD_DP_RST, handle);
-#ifdef IF_ZERO
+#ifndef IF_ZERO
 	mtk_ddp_write_mask(comp,
 			(INT_UNDERFLOW_EN |
 			 INT_VDE_EN | INT_VSYNC_EN),
@@ -378,33 +781,41 @@ static void mtk_dp_intf_start(struct mtk_ddp_comp *comp,
 			 INT_VDE_EN | INT_VSYNC_EN), handle);
 
 #endif
+	//mtk_ddp_write_mask(comp, DP_PATTERN_EN,
+	//	DP_PATTERN_CTRL0, DP_PATTERN_EN, handle);
+	//mtk_ddp_write_mask(comp, DP_PATTERN_COLOR_BAR,
+	//	DP_PATTERN_CTRL0, DP_PATTERN_COLOR_BAR, handle);
+
 	mtk_ddp_write_mask(comp, DP_CONTROLLER_EN,
 		DP_EN, DP_CONTROLLER_EN, handle);
 
 	dp_intf->enable = 1;
-	DDPMSG("%s, dp_intf_start:0x%x!\n",
+	DPTXMSG("%s, dp_intf_start:0x%x!\n",
 		mtk_dump_comp_str(comp), readl(baddr + DP_EN));
+	dp_intf_dump_reg();
 }
 
 static void mtk_dp_intf_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	mtk_ddp_write_mask(comp, 0x0, DP_EN, DP_CONTROLLER_EN, handle);
-
 	//mtk_dp_video_trigger(video_mute<<16 | 0);
+	mtk_ddp_write_mask(comp, 0x0, DP_EN, DP_CONTROLLER_EN, handle);
 	irq_intsa = 0;
 	irq_vdesa = 0;
 	irq_underflowsa = 0;
 	irq_tl = 0;
+	dp_intf_bw = 0;
 
-	DDPMSG("%s, stop\n", mtk_dump_comp_str(comp));
+	DPTXMSG("%s, stop\n", mtk_dump_comp_str(comp));
 }
 
 static void mtk_dp_intf_prepare(struct mtk_ddp_comp *comp)
 {
 	struct mtk_dp_intf *dp_intf = NULL;
 	int ret;
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_drm_private *priv;
 
-	DDPFUNC();
+	DPTXFUNC();
 	mtk_dp_poweron();
 
 	dp_intf = comp_to_dp_intf(comp);
@@ -413,38 +824,108 @@ static void mtk_dp_intf_prepare(struct mtk_ddp_comp *comp)
 	if (dp_intf != NULL) {
 		ret = clk_prepare_enable(dp_intf->hf_fmm_ck);
 		if (ret < 0)
-			DDPPR_ERR("%s Failed to enable hf_fmm_ck clock: %d\n",
+			DPTXERR("%s Failed to enable hf_fmm_ck clock: %d\n",
 				__func__, ret);
 		ret = clk_prepare_enable(dp_intf->hf_fdp_ck);
 		if (ret < 0)
-			DDPPR_ERR("%s Failed to enable hf_fdp_ck clock: %d\n",
+			DPTXERR("%s Failed to enable hf_fdp_ck clock: %d\n",
 				__func__, ret);
+		mtk_crtc = dp_intf->ddp_comp.mtk_crtc;
+		priv = mtk_crtc->base.dev->dev_private;
+		if (priv->data->mmsys_id == MMSYS_MT6991) {
+			ret = clk_prepare_enable(dp_intf->pclk_src[MT6991_TVDPLL_PLL]);
+			if (ret < 0)
+				DPTXERR("%s Failed to enable pll clock: %d\n",
+					__func__, ret);
+		}
 		//ret = clk_prepare_enable(dp_intf->pclk);
-		if (ret < 0)
-			DDPPR_ERR("%s Failed to enable pclk clock: %d\n",
-				__func__, ret);
-		DDPMSG("%s:succesed enable dp_intf clock\n", __func__);
+		//if (ret < 0)
+		//	DPTXERR("%s Failed to enable pclk clock: %d\n",
+		//		__func__, ret);
+		//DPTXMSG("%s:succesed enable dp_intf clock\n", __func__);
 	} else
-		DDPPR_ERR("Failed to enable dp_intf clock\n");
+		DPTXERR("Failed to enable dp_intf clock\n");
 }
+
+void mtk_dp_intf_unprepare_clk(void)
+{
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_drm_private *priv;
+
+	mtk_crtc = g_dp_intf->ddp_comp.mtk_crtc;
+	priv = mtk_crtc->base.dev->dev_private;
+	/* disable dp intf clk */
+	if (g_dp_intf != NULL) {
+		if (priv->data->mmsys_id == MMSYS_MT6991) {
+			clk_set_rate(g_dp_intf->pclk_src[MT6991_TVDPLL_PLL], 594000000);
+		}
+		clk_disable_unprepare(g_dp_intf->pclk);
+		DPTXMSG("%s:succesed disable dp_intf and DP sel clock\n", __func__);
+	} else
+		DPTXERR("Failed to disable dp_intf clock\n");
+}
+EXPORT_SYMBOL(mtk_dp_intf_unprepare_clk);
+
+void mtk_dp_intf_PatternGenEn(int mode)
+{
+	uint32_t reg_val;
+
+	if (mode) {
+		reg_val = readl(g_dp_intf->regs + 0xF00);
+		// Modify the specific bits
+		reg_val &= ~((0x7 << 4) | 0x1);  // Clear bits [0] and [4:6]
+		reg_val |= (1 << 0);             // Set bit [0] to 1
+		reg_val |= (0x4 << 4);           // Set bits [4:6] to 100 (binary for 4)
+
+		// Write the modified value back to the register
+		writel(reg_val, g_dp_intf->regs + 0xF00);
+		DPTXMSG("[DP Debug]dp intf pg enable\n");
+	} else {
+		reg_val = readl(g_dp_intf->regs + 0xF00);
+		// Modify the specific bits
+		reg_val &= ~((0x7 << 4) | 0x1);  // Clear bits [0] and [4:6]
+		reg_val |= (0 << 0);             // Set bit [0] to 0
+		reg_val |= (0x0 << 4);           // Set bits [4:6] to 000 (binary for 4)
+
+		// Write the modified value back to the register
+		writel(reg_val, g_dp_intf->regs + 0xF00);
+		DPTXMSG("[DP Debug]dp intf pg disable\n");
+	}
+}
+EXPORT_SYMBOL(mtk_dp_intf_PatternGenEn);
 
 static void mtk_dp_intf_unprepare(struct mtk_ddp_comp *comp)
 {
 	struct mtk_dp_intf *dp_intf = NULL;
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_drm_private *priv = NULL;
 
-	DDPFUNC();
-	mtk_dp_poweroff();
-
+	DPTXFUNC();
 	dp_intf = comp_to_dp_intf(comp);
 
 	/* disable dp intf clk */
 	if (dp_intf != NULL) {
+		mtk_crtc = dp_intf->ddp_comp.mtk_crtc;
+		if(mtk_crtc)
+			priv = mtk_crtc->base.dev->dev_private;
+
+		if (priv && priv->data->mmsys_id == MMSYS_MT6991){
+			DPTXMSG("unprepare pixel clks\n");
+			mtk_dp_intf_unprepare_clk();
+		}
 		clk_disable_unprepare(dp_intf->hf_fmm_ck);
 		clk_disable_unprepare(dp_intf->hf_fdp_ck);
-		clk_disable_unprepare(dp_intf->pclk);
-		DDPMSG("%s:succesed disable dp_intf clock\n", __func__);
+
+		if (priv && priv->data->mmsys_id == MMSYS_MT6991){
+			clk_disable_unprepare(dp_intf->pclk_src[MT6991_TVDPLL_PLL]);
+		} else {
+			clk_disable_unprepare(dp_intf->pclk);
+			clk_disable_unprepare(dp_intf->vcore_pclk);
+		}
+		DPTXMSG("%s:succesed disable dp_intf clock\n", __func__);
+		mdrv_DPTx_put_device();
 	} else
-		DDPPR_ERR("Failed to disable dp_intf clock\n");
+		DPTXERR("Failed to disable dp_intf clock\n");
 }
 
 void mtk_dp_inf_video_clock(struct mtk_dp_intf *dp_intf)
@@ -455,18 +936,23 @@ void mtk_dp_inf_video_clock(struct mtk_dp_intf *dp_intf)
 	unsigned int con1_reg;
 	int ret = 0;
 	struct device_node *node;
-	if (dp_intf == NULL)
-		DDPPR_ERR("%s:input error\n", __func__);
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_drm_private *priv;
+
+	if (dp_intf == NULL) {
+		DPTXERR("%s:input error\n", __func__);
+		return;
+	}
 
 	if (dp_intf->res >= SINK_MAX || dp_intf->res < 0) {
-		DDPPR_ERR("%s:input res error: %d\n", __func__, dp_intf->res);
+		DPTXERR("%s:input res error: %d\n", __func__, dp_intf->res);
 		dp_intf->res = SINK_1920_1080;
 	}
 
 	if (mtk_de_get_clk_debug()) {
 		clksrc = mtk_de_get_clksrc();
 		con1 = mtk_de_get_con1();
-		DDPMSG("%s:clksrc change: %x, con1 change: %x", __func__,
+		DPTXMSG("%s:clksrc change: %x, con1 change: %x", __func__,
 			dp_intf->driver_data->video_clock_cfg->resolution_cfg[dp_intf->res].clksrc,
 			dp_intf->driver_data->video_clock_cfg->resolution_cfg[dp_intf->res].con1);
 	} else {
@@ -476,43 +962,150 @@ void mtk_dp_inf_video_clock(struct mtk_dp_intf *dp_intf)
 	con0_reg = dp_intf->driver_data->video_clock_cfg->con0_reg;
 	con1_reg = dp_intf->driver_data->video_clock_cfg->con1_reg;
 
-	DDPMSG("%s:clksrc %x\ncon1 %x\ncon0_reg %x\ncon1_reg %x\ncompatible %s",
+	mtk_crtc = dp_intf->ddp_comp.mtk_crtc;
+	priv = mtk_crtc->base.dev->dev_private;
+
+	if (priv->data->mmsys_id != MMSYS_MT6991) {
+		DPTXMSG("%s:clksrc %x,con1 %x,con0_reg %x,con1_reg %x,compatible %s",
 		__func__, clksrc, con1, con0_reg, con1_reg,
 		dp_intf->driver_data->video_clock_cfg->compatible);
-	if (clk_apmixed_base == NULL) {
-		node = of_find_compatible_node(NULL, NULL,
-			dp_intf->driver_data->video_clock_cfg->compatible);
-		if (!node)
-			DDPPR_ERR("dp_intf [CLK_APMIXED] find node failed\n");
-			clk_apmixed_base = of_iomap(node, 0);
 		if (clk_apmixed_base == NULL) {
-			DDPPR_ERR("dp_intf [CLK_APMIXED] io map failed\n");
-			return;
+			node = of_find_compatible_node(NULL, NULL,
+				dp_intf->driver_data->video_clock_cfg->compatible);
+			if (!node) {
+				DPTXERR("dp_intf [CLK_APMIXED] find node failed\n");
+				return;
+			}
+			clk_apmixed_base = of_iomap(node, 0);
+			if (clk_apmixed_base == NULL) {
+				DPTXERR("dp_intf [CLK_APMIXED] io map failed\n");
+				return;
+			}
 		}
+		DPTXMSG("clk_apmixed_base clk_apmixed_base 0x%lx!!!,res %d\n",
+			(unsigned long)clk_apmixed_base, dp_intf->res);
+		DISP_REG_SET(NULL, clk_apmixed_base + con1_reg, con1);
+
+		/*enable TVDPLL */
+		DISP_REG_SET_FIELD(NULL, REG_FLD_MSB_LSB(0, 0),
+				clk_apmixed_base + con0_reg, 1);
+		ret = clk_prepare_enable(dp_intf->pclk);
+		if (ret)
+			DPTXMSG("%s clk_prepare_enable dp_intf->pclk: err=%d\n",
+				__func__, ret);
+	} else
+		ret = clk_set_rate(dp_intf->pclk_src[MT6991_TVDPLL_PLL],
+		dp_intf->driver_data->video_clock_cfg->resolution_cfg[dp_intf->res].tvppll_clk);
+
+	ret = clk_set_parent(dp_intf->pclk, dp_intf->pclk_src[clksrc]);
+	if (ret)
+		DPTXMSG("%s clk_set_parent dp_intf->pclk: err=%d\n",
+			__func__, ret);
+
+	/* dptx vcore clk control */
+	if (priv->data->mmsys_id == MMSYS_MT6989) {
+		ret = clk_prepare_enable(dp_intf->vcore_pclk);
+		ret = clk_set_parent(dp_intf->vcore_pclk, dp_intf->pclk_src[clksrc]);
 	}
 
-	DDPMSG("clk_apmixed_base clk_apmixed_base 0x%lx!!!,res %d\n",
-		clk_apmixed_base, dp_intf->res);
-	ret = clk_prepare_enable(dp_intf->pclk);
-	ret = clk_set_parent(dp_intf->pclk, dp_intf->pclk_src[clksrc]);
+	DPTXMSG("%s set pclk2 and src %d\n", __func__, clksrc);
+}
 
-	DISP_REG_SET(NULL, clk_apmixed_base + con1_reg, con1);
+void mtk_dp_intf_prepare_clk(void)
+{
+	int ret;
 
-	/*enable TVDPLL */
-	DISP_REG_SET_FIELD(NULL, REG_FLD_MSB_LSB(0, 0),
-			clk_apmixed_base + con0_reg, 1);
+	ret = clk_prepare_enable(g_dp_intf->pclk);
+	if (ret < 0)
+		DPTXMSG("%s Failed to enable pclk: %d\n",
+			__func__, ret);
 
-	DDPMSG("%s set pclk2 and src %d\n", __func__, clksrc);
+	ret = clk_set_parent(g_dp_intf->pclk, g_dp_intf->pclk_src[TCK_26M]);
+	if (ret < 0)
+		DPTXMSG("%s Failed to clk_set_parent: %d\n",
+			__func__, ret);
+
+	DPTXMSG("%s dpintf->pclk =  %ld\n",
+		__func__, clk_get_rate(g_dp_intf->pclk));
+}
+EXPORT_SYMBOL(mtk_dp_intf_prepare_clk);
+
+static void mtk_dp_intf_golden_setting(struct mtk_ddp_comp *comp,
+					    struct cmdq_pkt *handle)
+{
+	struct mtk_dp_intf *dp_intf = comp_to_dp_intf(comp);
+	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+	unsigned int dp_buf_sodi_high, dp_buf_sodi_low;
+	unsigned int dp_buf_preultra_high, dp_buf_preultra_low;
+	unsigned int dp_buf_ultra_high, dp_buf_ultra_low;
+	unsigned int dp_buf_urgent_high, dp_buf_urgent_low;
+	unsigned int mmsys_clk, dp_clk; //{26000, 37125, 74250, 148500, 297000};
+	unsigned int twait = 12, twake = 5;
+	unsigned int fill_rate, consume_rate;
+
+	if (dp_intf->res >= SINK_MAX || dp_intf->res < 0) {
+		DPTXERR("%s:input res error: %d\n", __func__, dp_intf->res);
+		dp_intf->res = SINK_1920_1080;
+	}
+
+	dp_clk = dp_intf->driver_data->video_clock_cfg->resolution_cfg[dp_intf->res].dp_clk;
+	dp_clk = dp_clk > 0 ? dp_clk : 74250;
+	mmsys_clk = mtk_drm_get_mmclk(&mtk_crtc->base, __func__) / 1000;
+	mmsys_clk = mmsys_clk > 0 ? mmsys_clk : 273000;
+
+	fill_rate = mmsys_clk * 4 / 8;
+	consume_rate = dp_clk * 4 / 8;
+	DPTXMSG("%s mmsys_clk=%d, dp_intf->res=%d, dp_clk=%d, fill_rate=%d, consume_rate=%d\n",
+		__func__, mmsys_clk, dp_intf->res, dp_clk, fill_rate, consume_rate);
+
+	dp_buf_sodi_high = (5940000 - twait * 100 * fill_rate / 1000 - consume_rate) * 30 / 32000;
+	dp_buf_sodi_low = (25 + twake) * consume_rate * 30 / 32000;
+
+	dp_buf_preultra_high = 36 * consume_rate * 30 / 32000;
+	dp_buf_preultra_low = 35 * consume_rate * 30 / 32000;
+
+	dp_buf_ultra_high = 26 * consume_rate * 30 / 32000;
+	dp_buf_ultra_low = 25 * consume_rate * 30 / 32000;
+
+	dp_buf_urgent_high = 12 * consume_rate * 30 / 32000;
+	dp_buf_urgent_low = 11 * consume_rate * 30 / 32000;
+
+	DPTXDBG("dp_buf_sodi_high=%d, dp_buf_sodi_low=%d, dp_buf_preultra_high=%d, dp_buf_preultra_low=%d\n",
+			dp_buf_sodi_high, dp_buf_sodi_low, dp_buf_preultra_high, dp_buf_preultra_low);
+
+	DPTXDBG("dp_buf_ultra_high=%d, dp_buf_ultra_low=%d dp_buf_urgent_high=%d, dp_buf_urgent_low=%d\n",
+			dp_buf_ultra_high, dp_buf_ultra_low, dp_buf_urgent_high, dp_buf_urgent_low);
+
+	mtk_ddp_write_relaxed(comp, dp_buf_sodi_high, DP_BUF_SODI_HIGH, handle);
+	mtk_ddp_write_relaxed(comp, dp_buf_sodi_low, DP_BUF_SODI_LOW, handle);
+
+	mtk_ddp_write_relaxed(comp, dp_buf_preultra_high, DP_BUF_PREULTRA_HIGH, handle);
+	mtk_ddp_write_relaxed(comp, dp_buf_preultra_low, DP_BUF_PREULTRA_LOW, handle);
+
+	mtk_ddp_write_relaxed(comp, dp_buf_ultra_high, DP_BUF_ULTRA_HIGH, handle);
+	mtk_ddp_write_relaxed(comp, dp_buf_ultra_low, DP_BUF_ULTRA_LOW, handle);
+
+	mtk_ddp_write_relaxed(comp, dp_buf_urgent_high, DP_BUF_URGENT_HIGH, handle);
+	mtk_ddp_write_relaxed(comp, dp_buf_urgent_low, DP_BUF_URGENT_LOW, handle);
 
 }
 
 void mhal_DPTx_VideoClock(bool enable, int resolution)
 {
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_drm_private *priv;
+	mtk_crtc = g_dp_intf->ddp_comp.mtk_crtc;
+	priv = mtk_crtc->base.dev->dev_private;
+
 	if (enable) {
 		g_dp_intf->res = resolution;
 		mtk_dp_inf_video_clock(g_dp_intf);
-	} else
+	} else {
+		if (priv->data->mmsys_id == MMSYS_MT6991) {
+			clk_set_rate(g_dp_intf->pclk_src[MT6991_TVDPLL_PLL], 594000000);
+		}
 		clk_disable_unprepare(g_dp_intf->pclk);
+	}
 }
 
 static void mtk_dp_intf_config(struct mtk_ddp_comp *comp,
@@ -526,11 +1119,15 @@ static void mtk_dp_intf_config(struct mtk_ddp_comp *comp,
 	unsigned int hfp = 0, hbp = 0;
 	unsigned int vpw = 0;
 	unsigned int vfp = 0, vbp = 0;
+	unsigned int vtotal = 0;
 	unsigned int bg_left = 0, bg_right = 0;
 	unsigned int bg_top = 0, bg_bot = 0;
+	unsigned int rw_times = 0;
+	unsigned int vblank_time = 0, prefetch_time = 0, config_time = 0;
+	u32 val = 0, line_time = 0;
 
-	DDPMSG("%s w %d, h, %d, fps %d!\n",
-			__func__, cfg->w, cfg->h, cfg->vrefresh);
+	DPTXMSG("%s w %d, h, %d, clock %d, fps %d!\n",
+			__func__, cfg->w, cfg->h, cfg->clock, cfg->vrefresh);
 
 	hsize = cfg->w;
 	vsize = cfg->h;
@@ -560,6 +1157,25 @@ static void mtk_dp_intf_config(struct mtk_ddp_comp *comp,
 		vpw = 5;
 		vfp = 4;
 		vbp = 36;
+	} else if ((cfg->w == 1920) && (cfg->h == 1080)
+		   && (cfg->vrefresh == 120)) {
+		if (cfg->clock == 285500) {
+			dp_intf->res = SINK_1920_1080_120_RB;
+			hpw = 8;
+			hfp = 12;
+			hbp = 20;
+			vpw = 5;
+			vfp = 3;
+			vbp = 56;
+		} else {
+			dp_intf->res = SINK_1920_1080_120;
+			hpw = 11;
+			hfp = 22;
+			hbp = 37;
+			vpw = 5;
+			vfp = 4;
+			vbp = 36;
+		}
 	} else if ((cfg->w == 1080) && (cfg->h == 2460)
 			  && (cfg->vrefresh == 60)) {
 		dp_intf->res = SINK_1080_2460;
@@ -608,20 +1224,15 @@ static void mtk_dp_intf_config(struct mtk_ddp_comp *comp,
 	} else if ((cfg->w == 3840) && (cfg->h == 2160)
 		   && (cfg->vrefresh == 60)) {
 		dp_intf->res = SINK_3840_2160;
-		hpw = 10; //22;
-		hfp = 25; //134;
-		hbp = 20; //74;
+		hpw = 22;
+		hfp = 44;
+		hbp = 74;
 		vpw = 10;
 		vfp = 8;
 		vbp = 72;
-		hsize /= 3;/* with dsc on*/
-		mtk_ddp_write_mask(comp, RB_SWAP,
-			DP_OUTPUT_SETTING, RB_SWAP, handle);
-
 	} else
-		DDPPR_ERR("%s error, w %d, h, %d, fps %d!\n",
+		DPTXERR("%s error, w %d, h, %d, fps %d!\n",
 			__func__, cfg->w, cfg->h, cfg->vrefresh);
-
 
 	mtk_dp_inf_video_clock(dp_intf);
 
@@ -655,7 +1266,43 @@ static void mtk_dp_intf_config(struct mtk_ddp_comp *comp,
 			DISP_REG_DSC_SLICE_W, handle);
 	mtk_ddp_write(comp, 0x20000c03, DISP_REG_DSC_PPS6, handle);
 #endif
-	DDPMSG("%s config done\n",
+
+	if (hsize & 0x3)
+		rw_times = ((hsize >> 2) + 1) * vsize;
+	else
+		rw_times = (hsize >> 2) * vsize;
+
+	mtk_ddp_write_relaxed(comp, rw_times,
+			DP_BUF_RW_TIMES, handle);
+	mtk_ddp_write_mask(comp, BUF_BUF_EN,
+			DP_BUF_CON0, BUF_BUF_EN, handle);
+	mtk_ddp_write_mask(comp, BUF_BUF_FIFO_UNDERFLOW_DONT_BLOCK,
+			DP_BUF_CON0, BUF_BUF_FIFO_UNDERFLOW_DONT_BLOCK, handle);
+	mtk_ddp_write_relaxed(comp, dp_intf->driver_data->np_sel,
+			DP_SW_NP_SEL, handle);
+	mtk_dp_intf_golden_setting(comp, handle);
+	val = BUF_VDE_BLOCK_URGENT | BUF_NON_VDE_FORCE_PREULTRA | BUF_VDE_BLOCK_ULTRA;
+	mtk_ddp_write_relaxed(comp, val, DP_BUF_VDE, handle);
+
+	/* fix prefetch time at 133us as DE suggests, *100 for integer calculation,
+	 * and also use ceiling function for value (unit: line) written into register
+	 */
+	vtotal = vfp + vpw + vbp + cfg->h;
+	line_time = (vtotal * cfg->vrefresh) > 0 ? 1000000 * 100 / (vtotal * cfg->vrefresh) : 1400;
+	vblank_time = line_time * (vfp + vpw + vbp);
+	prefetch_time = 13300;
+	config_time = vblank_time - prefetch_time;
+	val = line_time > 0 ? (config_time + line_time - 100) / line_time : vfp;
+
+	DPTXMSG("line time: %dus, vblank time: %dus, prefetch time: %dus, config time: %dus\n",
+		line_time/100, vblank_time/100, prefetch_time/100, config_time/100);
+	DPTXMSG("vblank line: %d, mutex_vfp= %d line, prefetch= %d line\n",
+		(vfp + vpw + vbp), val, (vfp + vpw + vbp - val));
+
+	val = val | MUTEX_VSYNC_SEL;
+	mtk_ddp_write_relaxed(comp, val, DP_MUTEX_VSYNC_SETTING, handle);
+
+	DPTXMSG("%s config done\n",
 			mtk_dump_comp_str(comp));
 
 	dp_intf->enable = true;
@@ -663,7 +1310,14 @@ static void mtk_dp_intf_config(struct mtk_ddp_comp *comp,
 
 int mtk_dp_intf_dump(struct mtk_ddp_comp *comp)
 {
-	void __iomem *baddr = comp->regs;
+	void __iomem *baddr = NULL;
+
+	if (IS_ERR_OR_NULL(comp) || IS_ERR_OR_NULL(comp->regs)) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return 0;
+	}
+
+	baddr = comp->regs;
 
 	DDPDUMP("== %s REGS ==\n", mtk_dump_comp_str(comp));
 	DDPDUMP("(0x0000) DP_EN                 =0x%x\n",
@@ -740,6 +1394,12 @@ int mtk_dp_intf_dump(struct mtk_ddp_comp *comp)
 			readl(baddr + DP_CHKSUM6));
 	DDPDUMP("(0x0120) DP_CHKSUM7            =0x%x\n",
 			readl(baddr + DP_CHKSUM7));
+	DDPDUMP("(0x0210) DP_BUF_CON0      =0x%x\n",
+			readl(baddr + DP_BUF_CON0));
+	DDPDUMP("(0x0214) DP_BUF_CON1      =0x%x\n",
+			readl(baddr + DP_BUF_CON1));
+	DDPDUMP("(0x0220) DP_BUF_RW_TIMES      =0x%x\n",
+			readl(baddr + DP_BUF_RW_TIMES));
 	DDPDUMP("(0x0F00) DP_PATTERN_CTRL0      =0x%x\n",
 			readl(baddr + DP_PATTERN_CTRL0));
 	DDPDUMP("(0x0F04) DP_PATTERN_CTRL1      =0x%x\n",
@@ -752,19 +1412,102 @@ int mtk_dp_intf_analysis(struct mtk_ddp_comp *comp)
 {
 	void __iomem *baddr = comp->regs;
 
+	if (!baddr) {
+		DDPDUMP("%s, %s is NULL!\n", __func__, mtk_dump_comp_str(comp));
+		return 0;
+	}
+
 	DDPDUMP("== %s ANALYSIS ==\n", mtk_dump_comp_str(comp));
 	DDPDUMP("en=%d, rst_sel=%d, rst=%d, bg_en=%d, intl_en=%d\n",
-		 DISP_REG_GET_FIELD(CON_FLD_DP_EN,
-				baddr + DP_EN),
-		 DISP_REG_GET_FIELD(CON_FLD_DP_RST_SEL,
-				baddr + DP_RST),
-		 DISP_REG_GET_FIELD(CON_FLD_DP_RST,
-				baddr + DP_RST),
-		 DISP_REG_GET_FIELD(CON_FLD_DP_BG_EN,
-				baddr + DP_CON),
-		 DISP_REG_GET_FIELD(CON_FLD_DP_INTL_EN,
-				baddr + DP_CON));
+	DISP_REG_GET_FIELD(CON_FLD_DP_EN, baddr + DP_EN),
+	DISP_REG_GET_FIELD(CON_FLD_DP_RST_SEL, baddr + DP_RST),
+	DISP_REG_GET_FIELD(CON_FLD_DP_RST, baddr + DP_RST),
+	DISP_REG_GET_FIELD(CON_FLD_DP_BG_EN, baddr + DP_CON),
+	DISP_REG_GET_FIELD(CON_FLD_DP_INTL_EN, baddr + DP_CON));
 	DDPDUMP("== End %s ANALYSIS ==\n", mtk_dump_comp_str(comp));
+
+	return 0;
+}
+
+unsigned long long mtk_dpintf_get_frame_hrt_bw_base(
+		struct mtk_drm_crtc *mtk_crtc, struct mtk_dp_intf *dp_intf)
+{
+	unsigned long long base_bw;
+	unsigned int vtotal, htotal;
+	int vrefresh;
+	u32 bpp = 4;
+
+	/* for the case dpintf not initialize yet, return 1 avoid treat as error */
+	if (!(mtk_crtc && mtk_crtc->base.state))
+		return 1;
+
+	htotal = mtk_crtc->base.state->adjusted_mode.htotal;
+	vtotal = mtk_crtc->base.state->adjusted_mode.vtotal;
+	vrefresh = drm_mode_vrefresh(&mtk_crtc->base.state->adjusted_mode);
+	base_bw = div_u64((unsigned long long)vtotal * htotal * vrefresh * bpp, 1000000);
+
+	if (dp_intf_bw != base_bw) {
+		dp_intf_bw = base_bw;
+		DPTXMSG("%s Frame Bw:%llu, htotal:%d, vtotal:%d, vrefresh:%d\n",
+			__func__, base_bw, htotal, vtotal, vrefresh);
+	}
+
+	return base_bw;
+}
+
+static unsigned long long mtk_dpintf_get_frame_hrt_bw_base_by_mode(
+		struct mtk_drm_crtc *mtk_crtc, struct mtk_dp_intf *dp_intf)
+{
+	unsigned long long base_bw;
+	unsigned int vtotal, htotal;
+	unsigned int vrefresh;
+	u32 bpp = 4;
+
+	/* for the case dpintf not initialize yet, return 1 avoid treat as error */
+	if (!(mtk_crtc && mtk_crtc->avail_modes))
+		return 1;
+
+	htotal = mtk_crtc->avail_modes->htotal ;
+	vtotal = mtk_crtc->avail_modes->vtotal;
+	vrefresh = drm_mode_vrefresh(mtk_crtc->avail_modes);
+	base_bw = div_u64((unsigned long long)vtotal * htotal * vrefresh * bpp, 1000000);
+
+	if (dp_intf_bw != base_bw) {
+		dp_intf_bw = base_bw;
+		DPTXMSG("%s Frame Bw:%llu, htotal:%d, vtotal:%d, vrefresh:%d\n",
+			__func__, base_bw, htotal, vtotal, vrefresh);
+	}
+
+	return base_bw;
+}
+
+static int mtk_dpintf_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+			  enum mtk_ddp_io_cmd cmd, void *params)
+{
+	struct mtk_dp_intf *dp_intf = comp_to_dp_intf(comp);
+
+	switch (cmd) {
+	case GET_FRAME_HRT_BW_BY_DATARATE:
+	{
+		struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+		unsigned long long *base_bw =
+			(unsigned long long *)params;
+
+		*base_bw = mtk_dpintf_get_frame_hrt_bw_base(mtk_crtc, dp_intf);
+	}
+		break;
+	case GET_FRAME_HRT_BW_BY_MODE:
+	{
+		struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+		unsigned long long *base_bw =
+			(unsigned long long *)params;
+
+		*base_bw = mtk_dpintf_get_frame_hrt_bw_base_by_mode(mtk_crtc, dp_intf);
+	}
+		break;
+	default:
+		break;
+	}
 
 	return 0;
 }
@@ -775,6 +1518,7 @@ static const struct mtk_ddp_comp_funcs mtk_dp_intf_funcs = {
 	.stop = mtk_dp_intf_stop,
 	.prepare = mtk_dp_intf_prepare,
 	.unprepare = mtk_dp_intf_unprepare,
+	.io_cmd = mtk_dpintf_io_cmd,
 };
 
 static int mtk_dp_intf_bind(struct device *dev, struct device *master,
@@ -784,7 +1528,7 @@ static int mtk_dp_intf_bind(struct device *dev, struct device *master,
 	struct drm_device *drm_dev = data;
 	int ret;
 
-	DDPINFO("%s\n", __func__);
+	DPTXMSG("%s+\n", __func__);
 	ret = mtk_ddp_comp_register(drm_dev, &dp_intf->ddp_comp);
 	if (ret < 0) {
 		dev_err(dev, "Failed to register component %s: %d\n",
@@ -792,7 +1536,7 @@ static int mtk_dp_intf_bind(struct device *dev, struct device *master,
 		return ret;
 	}
 
-	DDPINFO("%s-\n", __func__);
+	DPTXMSG("%s-\n", __func__);
 	return 0;
 }
 
@@ -821,15 +1565,18 @@ static int mtk_dp_intf_probe(struct platform_device *pdev)
 	int ret;
 	struct device_node *node;
 
-	DDPMSG("%s+\n", __func__);
+	DPTXMSG("%s+\n", __func__);
 	dp_intf = devm_kzalloc(dev, sizeof(*dp_intf), GFP_KERNEL);
 	if (!dp_intf)
 		return -ENOMEM;
 	dp_intf->dev = dev;
 
 	of_id = of_match_device(mtk_dp_intf_driver_dt_match, &pdev->dev);
+	if (!of_id) {
+		dev_err(dev, "DP_intf device match failed\n");
+		return -ENODEV;
+	}
 	dp_intf->driver_data = (struct mtk_dp_intf_driver_data *)of_id->data;
-	DDPMSG("%s:%d\n", __func__, __LINE__);
 
 	mem = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	dp_intf->regs = devm_ioremap_resource(dev, mem);
@@ -856,32 +1603,35 @@ static int mtk_dp_intf_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	dp_intf->pclk = devm_clk_get(dev, "MUX_DP");
-	///dp_intf->pclk_src[0] = devm_clk_get(dev, "TVDPLL_D2");
-	dp_intf->pclk_src[1] = devm_clk_get(dev, "TVDPLL_D2");
-	dp_intf->pclk_src[2] = devm_clk_get(dev, "TVDPLL_D4");
-	dp_intf->pclk_src[3] = devm_clk_get(dev, "TVDPLL_D8");
-	dp_intf->pclk_src[4] = devm_clk_get(dev, "TVDPLL_D16");
-
 	if (clk_apmixed_base == NULL) {
 		node = of_find_compatible_node(NULL, NULL,
 			dp_intf->driver_data->video_clock_cfg->compatible);
 		if (!node)
-			DDPPR_ERR("[CLK_APMIXED] find node failed\n");
+			DPTXERR("[CLK_APMIXED] find node failed\n");
 		clk_apmixed_base = of_iomap(node, 0);
 		if (clk_apmixed_base == NULL)
-			DDPPR_ERR("[CLK_APMIXED] io map failed\n");
+			DPTXERR("[CLK_APMIXED] io map failed\n");
 
-		DDPPR_ERR("clk_apmixed_base clk_apmixed_base 0x%lx!!!\n",
-			clk_apmixed_base);
+		DPTXERR("clk_apmixed_base clk_apmixed_base 0x%lx!!!\n",
+			(unsigned long)clk_apmixed_base);
 	}
 
-	if (IS_ERR(dp_intf->pclk)
-		|| IS_ERR(dp_intf->pclk_src[0])
-		|| IS_ERR(dp_intf->pclk_src[1])
-		|| IS_ERR(dp_intf->pclk_src[2])
-		|| IS_ERR(dp_intf->pclk_src[3]))
-		dev_err(dev, "Failed to get pclk andr src clock !!!\n");
+	if (dp_intf->driver_data->get_pll_clk)
+		dp_intf->driver_data->get_pll_clk(dp_intf);
+	else {
+		dp_intf->pclk = devm_clk_get(dev, "MUX_DP");
+		dp_intf->pclk_src[1] = devm_clk_get(dev, "TVDPLL_D2");
+		dp_intf->pclk_src[2] = devm_clk_get(dev, "TVDPLL_D4");
+		dp_intf->pclk_src[3] = devm_clk_get(dev, "TVDPLL_D8");
+		dp_intf->pclk_src[4] = devm_clk_get(dev, "TVDPLL_D16");
+		if (IS_ERR(dp_intf->pclk)
+			|| IS_ERR(dp_intf->pclk_src[0])
+			|| IS_ERR(dp_intf->pclk_src[1])
+			|| IS_ERR(dp_intf->pclk_src[2])
+			|| IS_ERR(dp_intf->pclk_src[3])
+			|| IS_ERR(dp_intf->pclk_src[4]))
+			dev_err(dev, "Failed to get pclk andr src clock !!!\n");
+	}
 
 	comp_id = mtk_ddp_comp_get_id(dev->of_node, MTK_DP_INTF);
 	if ((int)comp_id < 0) {
@@ -889,7 +1639,6 @@ static int mtk_dp_intf_probe(struct platform_device *pdev)
 		return comp_id;
 	}
 
-	DDPMSG("%s:%d\n", __func__, __LINE__);
 	ret = mtk_ddp_comp_init(dev, dev->of_node, &dp_intf->ddp_comp, comp_id,
 				&mtk_dp_intf_funcs);
 	if (ret) {
@@ -897,7 +1646,6 @@ static int mtk_dp_intf_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	DDPMSG("%s:%d\n", __func__, __LINE__);
 	/* Get dp intf irq num and request irq */
 	dp_intf->irq = platform_get_irq(pdev, 0);
 	dp_intf->res = SINK_MAX;
@@ -916,8 +1664,6 @@ static int mtk_dp_intf_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	DDPMSG("%s:%d\n", __func__, __LINE__);
-
 	platform_set_drvdata(pdev, dp_intf);
 	pm_runtime_enable(dev);
 
@@ -928,16 +1674,15 @@ static int mtk_dp_intf_probe(struct platform_device *pdev)
 	}
 
 	g_dp_intf = dp_intf;
-	DDPMSG("%s-\n", __func__);
+	DPTXMSG("%s-\n", __func__);
 	return ret;
 }
 
-static int mtk_dp_intf_remove(struct platform_device *pdev)
+static void mtk_dp_intf_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &mtk_dp_intf_component_ops);
 
 	pm_runtime_disable(&pdev->dev);
-	return 0;
 }
 
 static s32 mtk_dp_intf_poll_for_idle(struct mtk_dp_intf *dp_intf,
@@ -946,13 +1691,105 @@ static s32 mtk_dp_intf_poll_for_idle(struct mtk_dp_intf *dp_intf,
 	return 0;
 }
 
+static void mtk_dp_intf_get_pll_clk(struct mtk_dp_intf *dp_intf)
+{
+	dp_intf->pclk = devm_clk_get(dp_intf->dev, "MUX_DP");
+	dp_intf->pclk_src[1] = devm_clk_get(dp_intf->dev, "TVDPLL_D2");
+	dp_intf->pclk_src[2] = devm_clk_get(dp_intf->dev, "TVDPLL_D4");
+	dp_intf->pclk_src[3] = devm_clk_get(dp_intf->dev, "TVDPLL_D8");
+	dp_intf->pclk_src[4] = devm_clk_get(dp_intf->dev, "TVDPLL_D16");
+	if (IS_ERR(dp_intf->pclk)
+		|| IS_ERR(dp_intf->pclk_src[0])
+		|| IS_ERR(dp_intf->pclk_src[1])
+		|| IS_ERR(dp_intf->pclk_src[2])
+		|| IS_ERR(dp_intf->pclk_src[3])
+		|| IS_ERR(dp_intf->pclk_src[4]))
+		dev_err(dp_intf->dev, "Failed to get pclk andr src clock !!!\n");
+}
+
+static void mtk_dp_intf_mt6897_get_pll_clk(struct mtk_dp_intf *dp_intf)
+{
+	dp_intf->pclk = devm_clk_get(dp_intf->dev, "MUX_DP");
+	dp_intf->pclk_src[1] = devm_clk_get(dp_intf->dev, "TVDPLL_D4");
+	dp_intf->pclk_src[2] = devm_clk_get(dp_intf->dev, "TVDPLL_D8");
+	dp_intf->pclk_src[3] = devm_clk_get(dp_intf->dev, "TVDPLL_D16");
+	if (IS_ERR(dp_intf->pclk)
+		|| IS_ERR(dp_intf->pclk_src[0])
+		|| IS_ERR(dp_intf->pclk_src[1])
+		|| IS_ERR(dp_intf->pclk_src[2])
+		|| IS_ERR(dp_intf->pclk_src[3]))
+		dev_err(dp_intf->dev, "Failed to get pclk andr src clock !!!\n");
+}
+
+static void mtk_dp_intf_mt6989_get_pll_clk(struct mtk_dp_intf *dp_intf)
+{
+	/* Need to config both vcore and vdisplay */
+	dp_intf->vcore_pclk = devm_clk_get(dp_intf->dev, "MUX_VCORE_DP");
+	dp_intf->pclk = devm_clk_get(dp_intf->dev, "MUX_DP");
+	dp_intf->pclk_src[1] = devm_clk_get(dp_intf->dev, "TVDPLL_D16");
+	dp_intf->pclk_src[2] = devm_clk_get(dp_intf->dev, "TVDPLL_D8");
+	dp_intf->pclk_src[3] = devm_clk_get(dp_intf->dev, "TVDPLL_D4");
+	if (IS_ERR(dp_intf->pclk)
+		|| IS_ERR(dp_intf->vcore_pclk)
+		|| IS_ERR(dp_intf->pclk_src[1])
+		|| IS_ERR(dp_intf->pclk_src[2])
+		|| IS_ERR(dp_intf->pclk_src[3]))
+		dev_err(dp_intf->dev, "Failed to get pclk andr src clock !!!\n");
+}
+
+static void mtk_dp_intf_mt6991_get_pll_clk(struct mtk_dp_intf *dp_intf)
+{
+	dp_intf->pclk = devm_clk_get(dp_intf->dev, "MUX_DP");
+	dp_intf->pclk_src[MT6991_TCK_26M] = devm_clk_get(dp_intf->dev, "DPI_26M");
+	dp_intf->pclk_src[MT6991_TVDPLL_D4] = devm_clk_get(dp_intf->dev, "TVDPLL_D4");
+	dp_intf->pclk_src[MT6991_TVDPLL_D8] = devm_clk_get(dp_intf->dev, "TVDPLL_D8");
+	dp_intf->pclk_src[MT6991_TVDPLL_D16] = devm_clk_get(dp_intf->dev, "TVDPLL_D16");
+	dp_intf->pclk_src[MT6991_TVDPLL_PLL] = devm_clk_get(dp_intf->dev, "DPI_CK");
+
+	if (IS_ERR(dp_intf->pclk)
+		|| IS_ERR(dp_intf->pclk_src[TCK_26M])
+		|| IS_ERR(dp_intf->pclk_src[TVDPLL_D4])
+		|| IS_ERR(dp_intf->pclk_src[TVDPLL_D8])
+		|| IS_ERR(dp_intf->pclk_src[TVDPLL_D16])
+		|| IS_ERR(dp_intf->pclk_src[MT6991_TVDPLL_PLL]))
+		DPTXERR("Failed to get pclk andr src clock, -%d-%d-%d-%d-%d-%d-\n",
+			IS_ERR(dp_intf->pclk),
+			IS_ERR(dp_intf->pclk_src[TCK_26M]),
+			IS_ERR(dp_intf->pclk_src[TVDPLL_D4]),
+			IS_ERR(dp_intf->pclk_src[TVDPLL_D8]),
+			IS_ERR(dp_intf->pclk_src[TVDPLL_D16]),
+			IS_ERR(dp_intf->pclk_src[MT6991_TVDPLL_PLL]));
+}
+
 static irqreturn_t mtk_dp_intf_irq_status(int irq, void *dev_id)
 {
 	struct mtk_dp_intf *dp_intf = dev_id;
 	u32 status = 0;
 	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_drm_private *priv = NULL;
+	struct mtk_ddp_comp *comp = NULL;
+	int dpintf_opt = 0;
+	mtk_crtc = dp_intf->ddp_comp.mtk_crtc;
+	priv = mtk_crtc->base.dev->dev_private;
+	irqreturn_t ret = IRQ_NONE;
+	dpintf_opt = mtk_drm_helper_get_opt(priv->helper_opt,
+		MTK_DRM_OPT_DPINTF_UNDERFLOW_AEE);
 
+	comp = &dp_intf->ddp_comp;
+	if (mtk_drm_top_clk_isr_get(comp) == false) {
+		DDPIRQ("%s, top clk off\n", __func__);
+		return IRQ_NONE;
+	}
+
+	mtk_crtc = dp_intf->ddp_comp.mtk_crtc;
+	if (!mtk_crtc) {
+		DDPPR_ERR("%s mtk_crtc is NULL\n", __func__);
+		ret = IRQ_NONE;
+		goto out;
+	}
 	status = readl(dp_intf->regs + DP_INTSTA);
+	if (!status)
+		goto out;
 
 	DRM_MMP_MARK(dp_intf0, status, 0);
 
@@ -960,47 +1797,96 @@ static irqreturn_t mtk_dp_intf_irq_status(int irq, void *dev_id)
 	if (status) {
 		mtk_dp_intf_mask(dp_intf, DP_INTSTA, status, 0);
 		if (status & INTSTA_VSYNC) {
-			mtk_crtc = dp_intf->ddp_comp.mtk_crtc;
+			// mtk_crtc = dp_intf->ddp_comp.mtk_crtc;
 			mtk_crtc_vblank_irq(&mtk_crtc->base);
 			irq_intsa++;
-
+			if (irq_intsa == 3)
+				mtk_dp_video_trigger(video_unmute << 16 | dp_intf->res);
 		}
 
 		if (status & INTSTA_VDE)
 			irq_vdesa++;
 
-		if (status & INTSTA_UNDERFLOW)
+		if (status & INTSTA_UNDERFLOW) {
+			DPTXMSG("%s dpintf_underflow!\n", __func__);
 			irq_underflowsa++;
+		}
 
 		if (status & INTSTA_TARGET_LINE)
 			irq_tl++;
 	}
 
-	if (irq_intsa == 3)
-		mtk_dp_video_trigger(video_unmute<<16 | dp_intf->res);
+	if (dpintf_opt && (status & INTSTA_UNDERFLOW) && (irq_underflowsa == 1)) {
+#if IS_ENABLED(CONFIG_ARM64)
+		DDPAEE("DPINTF underflow 0x%x. TS: 0x%08llx\n",
+			status, arch_timer_read_counter());
+#else
+		DDPAEE("DPINTF underflow 0x%x\n",
+			status);
+#endif
+		mtk_drm_crtc_analysis(&(mtk_crtc->base));
+		mtk_drm_crtc_dump(&(mtk_crtc->base));
+		//mtk_smi_dbg_hang_detect("dpintf underflow");
+	}
 
-	if (((irq_intsa+1)%200 == 0)
-		|| ((irq_vdesa+1)%200 == 0)
-		|| ((irq_underflowsa+1)%200 == 0)
-		|| ((irq_tl+1)%200 == 0))
-		DDPMSG("dp_intf irq %d - %d - %d - %d! 0x%x\n", irq_intsa,
-				irq_vdesa, irq_underflowsa, irq_tl, status);
-
-	return IRQ_HANDLED;
+	ret = IRQ_HANDLED;
+out:
+	mtk_drm_top_clk_isr_put(comp);
+	return ret;
 }
-
 
 static const struct mtk_dp_intf_driver_data mt6885_dp_intf_driver_data = {
 	.reg_cmdq_ofs = 0x200,
+	.np_sel = 0,
 	.poll_for_idle = mtk_dp_intf_poll_for_idle,
 	.irq_handler = mtk_dp_intf_irq_status,
 	.video_clock_cfg = &mt6983_dp_intf_video_clock,
+	.get_pll_clk = mtk_dp_intf_get_pll_clk,
 };
+
 static const struct mtk_dp_intf_driver_data mt6895_dp_intf_driver_data = {
 	.reg_cmdq_ofs = 0x200,
+	.np_sel = 0,
 	.poll_for_idle = mtk_dp_intf_poll_for_idle,
 	.irq_handler = mtk_dp_intf_irq_status,
 	.video_clock_cfg = &mt6895_dp_intf_video_clock,
+	.get_pll_clk = mtk_dp_intf_get_pll_clk,
+};
+
+static const struct mtk_dp_intf_driver_data mt6985_dp_intf_driver_data = {
+	.reg_cmdq_ofs = 0x200,
+	.np_sel = 0,
+	.poll_for_idle = mtk_dp_intf_poll_for_idle,
+	.irq_handler = mtk_dp_intf_irq_status,
+	.video_clock_cfg = &mt6985_dp_intf_video_clock,
+	.get_pll_clk = mtk_dp_intf_get_pll_clk,
+};
+
+static const struct mtk_dp_intf_driver_data mt6897_dp_intf_driver_data = {
+	.reg_cmdq_ofs = 0x200,
+	.np_sel = 0,
+	.poll_for_idle = mtk_dp_intf_poll_for_idle,
+	.irq_handler = mtk_dp_intf_irq_status,
+	.video_clock_cfg = &mt6897_dp_intf_video_clock,
+	.get_pll_clk = mtk_dp_intf_mt6897_get_pll_clk,
+};
+
+static const struct mtk_dp_intf_driver_data mt6989_dp_intf_driver_data = {
+	.reg_cmdq_ofs = 0x200,
+	.np_sel = 2,
+	.poll_for_idle = mtk_dp_intf_poll_for_idle,
+	.irq_handler = mtk_dp_intf_irq_status,
+	.video_clock_cfg = &mt6989_dp_intf_video_clock,
+	.get_pll_clk = mtk_dp_intf_mt6989_get_pll_clk,
+};
+
+static const struct mtk_dp_intf_driver_data mt6991_dp_intf_driver_data = {
+	.reg_cmdq_ofs = 0x200,
+	.np_sel = 2,
+	.poll_for_idle = mtk_dp_intf_poll_for_idle,
+	.irq_handler = mtk_dp_intf_irq_status,
+	.video_clock_cfg = &mt6991_dp_intf_video_clock,
+	.get_pll_clk = mtk_dp_intf_mt6991_get_pll_clk,
 };
 
 static const struct of_device_id mtk_dp_intf_driver_dt_match[] = {
@@ -1008,6 +1894,14 @@ static const struct of_device_id mtk_dp_intf_driver_dt_match[] = {
 	.data = &mt6885_dp_intf_driver_data},
 	{ .compatible = "mediatek,mt6895-dp-intf",
 	.data = &mt6895_dp_intf_driver_data},
+	{ .compatible = "mediatek,mt6985-dp-intf",
+	.data = &mt6985_dp_intf_driver_data},
+	{ .compatible = "mediatek,mt6897-dp-intf",
+	.data = &mt6897_dp_intf_driver_data},
+	{ .compatible = "mediatek,mt6989-dp-intf",
+	.data = &mt6989_dp_intf_driver_data},
+	{ .compatible = "mediatek,mt6991-dp-intf",
+	.data = &mt6991_dp_intf_driver_data},
 	{},
 };
 MODULE_DEVICE_TABLE(of, mtk_dp_intf_driver_dt_match);

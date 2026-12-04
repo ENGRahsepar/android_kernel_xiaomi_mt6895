@@ -21,6 +21,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
+#include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/pm_wakeup.h>
 #include <gz-trusty/smcall.h>
@@ -37,9 +38,15 @@
 #include <mtk_heap.h>
 
 #include "gz_main.h"
+#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+#include "gz_ffa.h"
+#include <linux/arm_ffa.h>
+#endif
 #include "mtee_ut/gz_ut.h"
 #include "mtee_ut/gz_shmem_ut.h"
+#if defined(GZ_CHMEM_UT) && GZ_CHMEM_UT
 #include "mtee_ut/gz_chmem_ut.h"
+#endif /* defined(GZ_CHMEM_UT) && GZ_CHMEM_UT */
 #include "mtee_ut/gz_vreg_ut.h"
 #include "unittest.h"
 
@@ -47,7 +54,7 @@
 
 #if enable_code
 /*devapc related function is not supported in Kernel-4.19*/
-#if IS_ENABLED(CONFIG_MTK_DEVAPC) && !IS_ENABLED(CONFIG_DEVAPC_LEGACY)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC) && !IS_ENABLED(CONFIG_DEVAPC_LEGACY)
 #include <mt-plat/devapc_public.h>
 #endif
 
@@ -57,6 +64,14 @@
 #define KREE_DEBUG(fmt...) pr_info("[KREE]" fmt)
 #define KREE_INFO(fmt...) pr_info("[KREE]" fmt)
 #define KREE_ERR(fmt...) pr_info("[KREE][ERR]" fmt)
+
+static int gz_dev_open(struct inode *inode, struct file *filp);
+static int gz_dev_release(struct inode *inode, struct file *filp);
+
+static long gz_ioctl(struct file *filep, unsigned int cmd, unsigned long arg);
+#if IS_ENABLED(CONFIG_COMPAT)
+static long gz_compat_ioctl(struct file *filep, unsigned int cmd, unsigned long arg);
+#endif
 
 static const struct file_operations fops = {.owner = THIS_MODULE,
 	.open = gz_dev_open,
@@ -92,9 +107,9 @@ static ssize_t gz_test_store(struct device *dev,
 {
 	char tmp[50];
 	char c;
-	struct task_struct *th;
+	struct task_struct __maybe_unused *th;
 
-	if (n > 50) {
+	if (n <= 0 || n > 50) {
 		KREE_DEBUG("err: n > 50\n");
 		return n;
 	}
@@ -122,8 +137,11 @@ static ssize_t gz_test_store(struct device *dev,
 		th = kthread_run(gz_test_shm, NULL, "test_shm");
 		break;
 	case '4':
+#if defined(GZ_CHMEM_UT) && GZ_CHMEM_UT
+
 		KREE_DEBUG("gz_test_chm\n");
 		th = kthread_run(gz_test_chm, NULL, "test_chm");
+#endif /* defined(GZ_CHMEM_UT) && GZ_CHMEM_UT */
 		break;
 	case '5':
 		KREE_DEBUG("gz_test_vreg\n");
@@ -136,10 +154,7 @@ static ssize_t gz_test_store(struct device *dev,
 	}
 	return n;
 }
-
-
 DEVICE_ATTR_RW(gz_test);
-
 
 static int create_files(void)
 {
@@ -151,16 +166,26 @@ static int create_files(void)
 		KREE_DEBUG("ERR: misc register failed.");
 		return res;
 	}
+
 	res = device_create_file(gz_device.this_device, &dev_attr_gz_test);
 	if (res != 0) {
 		KREE_DEBUG("ERR: create sysfs do_info failed.");
 		return res;
 	}
+
 	return 0;
 }
 
+static void remove_files(void)
+{
+	device_remove_file(gz_device.this_device, &dev_attr_gz_test);
+
+	misc_deregister(&gz_device);
+}
+
 /*********** test case implementations *************/
-static const char echo_srv_name[] = "com.mediatek.geniezone.srv.echo";
+static const char __maybe_unused echo_srv_name[] =
+		"com.mediatek.geniezone.srv.echo";
 #define APP_NAME2 "com.mediatek.gz.srv.sync-ut"
 
 static int get_gz_version(void *args)
@@ -178,7 +203,7 @@ static int get_gz_version(void *args)
 
 	trusty_dev = tz_system_dev->dev.parent;
 
-	ret = trusty_fast_call32(trusty_dev,
+	ret = gz_trusty_fast_call32(trusty_dev,
 				MTEE_SMCNR(SMCF_FC_GET_VERSION_STR, trusty_dev),
 				-1, 0, 0);
 	if (ret <= 0) {
@@ -193,7 +218,7 @@ static int get_gz_version(void *args)
 		return TZ_RESULT_ERROR_OUT_OF_MEMORY;
 
 	for (i = 0; i < version_str_len; i++) {
-		ret = trusty_fast_call32(trusty_dev,
+		ret = gz_trusty_fast_call32(trusty_dev,
 				MTEE_SMCNR(SMCF_FC_GET_VERSION_STR, trusty_dev),
 				i, 0, 0);
 		if (ret < 0)
@@ -393,42 +418,9 @@ int mtee_sdsp_enable(u32 on)
 		return TZ_RESULT_ERROR_NO_DATA;
 	}
 
-	return trusty_std_call32(tz_system_dev->dev.parent,
+	return gz_trusty_std_call32(tz_system_dev->dev.parent,
 			MTEE_SMCNR(MT_SMCF_SC_VPU, tz_system_dev->dev.parent),
 			on, 0, 0);
-}
-
-int gz_get_cpuinfo_thread(void *data)
-{
-	if (platform_driver_register(&tz_system_driver))
-		KREE_ERR("%s driver register fail\n", __func__);
-
-	KREE_DEBUG("%s driver register done\n", __func__);
-
-	msleep(1000);
-
-	perf_boost_cnt = 0;
-	mutex_init(&perf_boost_lock);
-
-#if IS_ENABLED(CONFIG_PM_SLEEP)
-	/*kernel-4.14*/
-	//wakeup_source_init(&TeeServiceCall_wake_lock, "KREE_TeeServiceCall");
-
-	/*kernel-4.19*/
-	if (IS_ERR_OR_NULL(tz_system_dev))
-		return TZ_RESULT_ERROR_GENERIC;
-
-	TeeServiceCall_wake_lock =
-		wakeup_source_register(
-		tz_system_dev->dev.parent, "KREE_TeeServiceCall");
-	if (!TeeServiceCall_wake_lock) {
-		KREE_ERR("TeeServiceCall_wake_lock null\n");
-		return TZ_RESULT_ERROR_GENERIC;
-	}
-
-#endif
-
-	return 0;
 }
 
 static int gz_dev_open(struct inode *inode, struct file *filp)
@@ -440,8 +432,6 @@ static int gz_dev_release(struct inode *inode, struct file *filp)
 {
 	return _free_session_info(filp);
 }
-
-
 /**************************************************************************
  *  DEV DRIVER IOCTL
  *  Ported from trustzone driver
@@ -460,7 +450,8 @@ static long tz_client_open_session(struct file *filep, void __user *arg)
 		return -EFAULT;
 
 	/* Check if can we access UUID string. 10 for min uuid len. */
-	if (!access_ok((void *)param.data, 10))
+	if (IS_ERR_OR_NULL((const void *)param.data) ||
+			!access_ok((void *)param.data, 10))
 		return -EFAULT;
 
 	KREE_DEBUG("%s: uuid addr = 0x%llx\n", __func__, param.data);
@@ -524,14 +515,14 @@ static long tz_client_tee_service(struct file *file, void __user *arg,
 	unsigned int compat)
 {
 	struct kree_tee_service_cmd_param cparam = { 0 };
-	unsigned long cret;
-	uint32_t tmpTypes;
-	union MTEEC_PARAM param[4], oparam[4];
-	uint i;
-	TZ_RESULT ret;
-	KREE_SESSION_HANDLE handle;
-	void __user *ubuf;
-	uint32_t ubuf_sz;
+	unsigned long cret = 0UL;
+	uint32_t tmpTypes = 0U;
+	union MTEEC_PARAM param[4] = { 0 }, oparam[4] = { 0 };
+	uint i = 0U;
+	TZ_RESULT ret = 0;
+	KREE_SESSION_HANDLE handle = 0;
+	void __user *ubuf = NULL;
+	uint32_t ubuf_sz = 0U;
 
 	cret = copy_from_user(&cparam, arg, sizeof(cparam));
 	if (cret) {
@@ -540,7 +531,8 @@ static long tz_client_tee_service(struct file *file, void __user *arg,
 	}
 
 	if (cparam.paramTypes != TZPT_NONE || cparam.param) {
-		if (!access_ok((void *)cparam.param, sizeof(oparam)))
+		if (IS_ERR_OR_NULL((const void *)cparam.param) ||
+				!access_ok((void *)cparam.param, sizeof(oparam)))
 			return -EFAULT;
 
 		cret = copy_from_user(oparam,
@@ -591,7 +583,8 @@ static long tz_client_tee_service(struct file *file, void __user *arg,
 				ubuf, ubuf_sz);
 
 			if (type != TZPT_MEM_OUTPUT) {
-				if (!access_ok(ubuf, ubuf_sz)) {
+				if (IS_ERR_OR_NULL((const void *)ubuf) ||
+					!access_ok(ubuf, ubuf_sz)) {
 					KREE_ERR("%s: cannnot read mem\n",
 						__func__);
 					cret = -EFAULT;
@@ -599,7 +592,8 @@ static long tz_client_tee_service(struct file *file, void __user *arg,
 				}
 			}
 			if (type != TZPT_MEM_INPUT) {
-				if (!access_ok(ubuf, ubuf_sz)) {
+				if (IS_ERR_OR_NULL((const void *)ubuf) ||
+						!access_ok(ubuf, ubuf_sz)) {
 					KREE_ERR("%s: cannnot write mem\n",
 						__func__);
 					cret = -EFAULT;
@@ -733,6 +727,8 @@ error:
 	return cret;
 }
 
+
+
 #define SZ_32KB (32*1024)
 static TZ_RESULT _reg_shmem_from_userspace(
 	uint32_t session, uint32_t region_id,
@@ -743,13 +739,16 @@ static TZ_RESULT _reg_shmem_from_userspace(
 	struct page **page;
 	int i;
 	uint64_t map_p_sz, pin_sz;
-	unsigned long *pfns;
 	struct page **delpages;
 
 	struct MTIOMMU_PIN_RANGE_T *pin = NULL;
 	uint64_t *map_p = NULL;
-	int numOfPA = 0;
+	int __maybe_unused numOfPA  = 0;
 	KREE_SHAREDMEM_PARAM shm_param = {0};
+	struct dma_buf *dbuf = NULL;
+	struct sg_table *sgt = NULL;
+	struct dma_buf_attachment *attach = NULL;
+	struct shm_tracker *tracker = NULL;
 
 	KREE_DEBUG("[%s][%d] runs.\n", __func__, __LINE__);
 	if (((*shm_data).param.size <= 0) || (!(*shm_data).param.buffer)) {
@@ -762,9 +761,6 @@ static TZ_RESULT _reg_shmem_from_userspace(
 		(*shm_data).param.size, (*shm_data).param.buffer);
 
 	/*init value */
-	pin = NULL;
-	map_p = NULL;
-
 	shm_param.buffer = NULL;
 	shm_param.size = 0;
 	shm_param.mapAry = NULL;
@@ -772,6 +768,13 @@ static TZ_RESULT _reg_shmem_from_userspace(
 	*shm_handle = 0;
 
 	cret = TZ_RESULT_SUCCESS;
+
+	// tracker for resource container
+	tracker = kvzalloc(sizeof(*tracker), GFP_KERNEL);
+	if (!tracker) {
+		KREE_ERR("alloc fail: tracker is null.\n");
+		return TZ_RESULT_ERROR_OUT_OF_MEMORY;
+	}
 	/*
 	 * map pages
 	 */
@@ -798,22 +801,67 @@ static TZ_RESULT _reg_shmem_from_userspace(
 	}
 
 	pin->pageArray = NULL;
-	cret = _map_user_pages(pin,
-		untagged_addr((unsigned long)(*shm_data).param.buffer),
-		(*shm_data).param.size, 0);
-	if (cret) {
-		pin->pageArray = NULL;
-		KREE_DEBUG("[%s]_map_user_pages fail. map user pages = 0x%x\n",
-			__func__, (uint32_t) cret);
-		cret = TZ_RESULT_ERROR_INVALID_HANDLE;
-		goto us_map_fail;
+	KREE_DEBUG("[%s]%d :region_id %d.\n", __func__,__LINE__, region_id );
+	/* check dmabuf fd(region_id) */
+	if (region_id != 0) { /* shm buffer from dmabuf */
+
+		/* lock dmabuf fd */
+		dbuf = dma_buf_get(region_id);
+		if (!dbuf || IS_ERR(dbuf)) {
+			KREE_ERR("dma_buf_get error\n");
+			cret = TZ_RESULT_ERROR_ITEM_NOT_FOUND;
+			goto us_map_fail;
+		}
+
+		attach = dma_buf_attach(dbuf, &tz_system_dev->dev);
+		if (IS_ERR(attach)) {
+			dma_buf_put(dbuf);
+			cret = TZ_RESULT_ERROR_ITEM_NOT_FOUND;
+			goto us_map_fail;
+		}
+		sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
+		if (IS_ERR(sgt)) {
+			dma_buf_detach(dbuf, attach);
+			dma_buf_put(dbuf);
+			cret = TZ_RESULT_ERROR_ITEM_NOT_FOUND;
+			goto us_map_fail;
+		}
+
+		if(((*shm_data).param.size) > (dbuf->size)) {
+			dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
+			dma_buf_detach(dbuf, attach);
+			dma_buf_put(dbuf);
+			cret = TZ_RESULT_ERROR_ITEM_NOT_FOUND;
+			goto us_map_fail;
+		}
+
+		pin->nrPages = ((*shm_data).param.size + PAGE_SIZE - 1) >> PAGE_SHIFT;
+		pin->isPage  = 0;
+		tracker->is_page = 0;
+		tracker->dmabuf_info.dbuf = dbuf;
+		tracker->dmabuf_info.sgt = sgt;
+		tracker->dmabuf_info.attach = attach;
+	} else {
+		cret = _map_user_pages(pin,
+			untagged_addr((unsigned long)(*shm_data).param.buffer),
+			(*shm_data).param.size, 0);
+		if (cret) {
+			pin->pageArray = NULL;
+			KREE_DEBUG("[%s]_map_user_pages fail. map user pages = 0x%x\n",
+				__func__, (uint32_t) cret);
+			cret = TZ_RESULT_ERROR_INVALID_HANDLE;
+
+			goto us_map_fail;
+		}
+		if (!pin->pageArray) {
+			KREE_ERR("[%s]pin->pageArray is null. fail.\n", __func__);
+			cret = TZ_RESULT_ERROR_GENERIC;
+
+			goto us_map_fail;
+		}
+		tracker->is_page = 1;
 	}
 
-	if (!pin->pageArray) {
-		KREE_ERR("[%s]pin->pageArray is null. fail.\n", __func__);
-		cret = TZ_RESULT_ERROR_GENERIC;
-		goto us_map_fail;
-	}
 
 	/* 2. build PA table */
 	/*check alloc size if <= 32KB*/
@@ -836,13 +884,44 @@ static TZ_RESULT _reg_shmem_from_userspace(
 	map_p[0] = pin->nrPages;
 	if (pin->isPage) {
 		page = (struct page **)pin->pageArray;
+		if (!page) {
+			KREE_ERR("[%s]page is null. fail.\n", __func__);
+			cret = TZ_RESULT_ERROR_GENERIC;
+			goto us_map_fail;
+		}
 		for (i = 0; i < pin->nrPages; i++) /* PA */
 			map_p[1 + i] =
 			(uint64_t) PFN_PHYS(page_to_pfn(page[i]));
-	} else {		/* pfn */
-		pfns = (unsigned long *)pin->pageArray;
-		for (i = 0; i < pin->nrPages; i++) /* get PA */
-			map_p[1 + i] = (uint64_t) PFN_PHYS(pfns[i]);
+	} else {/* pfn */
+		struct scatterlist *sg;
+		int page_idx = 0;
+
+		for_each_sg (sgt->sgl, sg, sgt->nents, i) {
+			if (!sg) {
+				KREE_ERR("[%s]sg is null. fail.\n", __func__);
+				cret = TZ_RESULT_ERROR_GENERIC;
+				goto us_map_fail;
+			}
+			phys_addr_t current_pa = sg_phys(sg);
+			unsigned int chunk_len = sg->length;
+			unsigned int j;
+
+			for (j = 0; j < chunk_len; j += PAGE_SIZE) {
+				if (page_idx < (pin->nrPages)) {
+					map_p[1 + page_idx] = (uint64_t)(current_pa + j);
+					page_idx++;
+				} else
+					goto end_of_loop;
+			}
+		}
+
+end_of_loop:
+		if (page_idx < (pin->nrPages)) {
+			KREE_ERR("[%s] page count mismatch. expected %u, found %d in dmabuf\n",
+					 __func__, pin->nrPages, page_idx);
+			cret = TZ_RESULT_ERROR_BAD_STATE;
+			goto us_map_fail;
+		}
 	}
 
 	/* init register shared mem params */
@@ -858,15 +937,21 @@ static TZ_RESULT _reg_shmem_from_userspace(
 	if ((cret != TZ_RESULT_SUCCESS) || (*shm_handle == 0)) {
 		KREE_ERR("[%s]RegisterSharedmem fail\n", __func__);
 		KREE_ERR("ret=0x%lx, shm_hd=0x%x)\n", cret, *shm_handle);
+		goto us_map_fail;
 	}
 
-	/*after reg. shmem, free PA list array*/
-	if (map_p != NULL)
-		kvfree(map_p);
-		//vfree(map_p);
-		/*kfree(map_p);*/
+	cret = register_shm_tracker(tracker, *shm_handle);
+	if(cret) {
+		KREE_UnregisterSharedmem(session, *shm_handle);
+		cret = TZ_RESULT_ERROR_GENERIC;
+	}
 
 us_map_fail:
+	if (map_p) {
+		kvfree(map_p);
+		map_p = NULL;
+	}
+
 	if (pin) {
 		if (pin->pageArray) {
 			delpages = (struct page **)pin->pageArray;
@@ -874,12 +959,15 @@ us_map_fail:
 				for (i = 0; i < pin->nrPages; i++)
 					put_page(delpages[i]);
 			}
-			kfree(pin->pageArray);
+			kvfree(pin->pageArray);
 		}
 		/*kfree(pin);*/
 		//vfree(pin);
 		kvfree(pin);
 	}
+
+	if (tracker && cret)
+		release_shmtracker_resources(tracker);
 
 	return cret;
 }
@@ -891,7 +979,7 @@ int gz_adjust_task_attr(struct trusty_task_attr *manual_task_attr)
 		return -EINVAL;
 	}
 
-	return trusty_adjust_task_attr(tz_system_dev->dev.parent, manual_task_attr);
+	return gz_trusty_adjust_task_attr(tz_system_dev->dev.parent, manual_task_attr);
 }
 
 TZ_RESULT gz_manual_adjust_trusty_wq_attr(void __user *user_req)
@@ -924,7 +1012,7 @@ TZ_RESULT gz_manual_adjust_trusty_wq_attr(void __user *user_req)
 		manual_task_attr.mask[TRUSTY_TASK_CHK_ID],
 		manual_task_attr.pri[TRUSTY_TASK_CHK_ID]);
 
-	tipc_set_default_cpumask(manual_task_attr.mask[TRUSTY_TASK_KICK_ID]);
+	gz_tipc_set_default_cpumask(manual_task_attr.mask[TRUSTY_TASK_KICK_ID]);
 
 	return gz_adjust_task_attr(&manual_task_attr);
 }
@@ -941,7 +1029,9 @@ static TZ_RESULT DMAFd2MemHandle(int buf_fd,
 		return TZ_RESULT_ERROR_ITEM_NOT_FOUND;
 	}
 
+#if IS_ENABLED(CONFIG_MTK_TRUSTED_MEMORY_SUBSYSTEM)
 	secure_handle = dmabuf_to_secure_handle(dbuf);
+#endif
 	if (!secure_handle) {
 		KREE_ERR("dmabuf_to_secure_handle failed!\n");
 		*mem_handle = 0;
@@ -992,7 +1082,7 @@ static long _gz_ioctl(struct file *filep, unsigned int cmd, void __user *arg,
 		shm_data.shm_handle = shm_handle;
 
 		/* copy result back to user */
-		shm_data.session = ret;
+		shm_data.session = (uint32_t)ret;
 		err = copy_to_user(arg, &shm_data, sizeof(shm_data));
 		if (err) {
 			KREE_ERR("[%s]copy_to_user fail(0x%x)\n", __func__,
@@ -1102,7 +1192,7 @@ static long gz_compat_ioctl(struct file *filep, unsigned int cmd,
 
 #if enable_code
 
-#if IS_ENABLED(CONFIG_MTK_DEVAPC) && !IS_ENABLED(CONFIG_DEVAPC_LEGACY)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC) && !IS_ENABLED(CONFIG_DEVAPC_LEGACY)
 static void gz_devapc_vio_dump(void)
 {
 	pr_debug("%s:%d GZ devapc is triggered!\n", __func__, __LINE__);
@@ -1112,7 +1202,7 @@ static void gz_devapc_vio_dump(void)
 		return;
 	}
 
-	trusty_fast_call32(tz_system_dev->dev.parent,
+	gz_trusty_fast_call32(tz_system_dev->dev.parent,
 		MTEE_SMCNR(MT_SMCF_FC_DEVAPC_VIO, tz_system_dev->dev.parent),
 		0, 0, 0);
 }
@@ -1124,49 +1214,91 @@ static struct devapc_vio_callbacks gz_devapc_vio_handle = {
 #endif
 
 #endif
+
 /************ kernel module init entry ***************/
-static int __init gz_init(void)
+static int gz_main_probe(struct platform_device *pdev)
 {
 	int res;
 
-	tz_system_dev = NULL;
+	KREE_DEBUG("%s+\n", __func__);
 
 	res = create_files();
 	if (res) {
 		KREE_DEBUG("create sysfs failed: %d\n", res);
-	} else {
-		struct task_struct *gz_get_cpuinfo_task;
-
-		gz_get_cpuinfo_task =
-		    kthread_create(gz_get_cpuinfo_thread, NULL,
-				"gz_get_cpuinfo_task");
-		if (IS_ERR(gz_get_cpuinfo_task)) {
-			KREE_ERR("Unable to start kernel thread %s\n",
-				__func__);
-			res = PTR_ERR(gz_get_cpuinfo_task);
-		} else
-			wake_up_process(gz_get_cpuinfo_task);
 	}
 
 #if enable_code
 
-#if IS_ENABLED(CONFIG_MTK_DEVAPC) && !IS_ENABLED(CONFIG_DEVAPC_LEGACY)
+#if IS_ENABLED(CONFIG_DEVICE_MODULES_MTK_DEVAPC) && !IS_ENABLED(CONFIG_DEVAPC_LEGACY)
 	register_devapc_vio_callback(&gz_devapc_vio_handle);
 #endif
 
 #endif
 
+	KREE_DEBUG("%s-\n", __func__);
 	return res;
 }
 
-/************ kernel module exit entry ***************/
-static void __exit gz_exit(void)
+static void gz_main_remove(struct platform_device *pdev)
 {
-	KREE_DEBUG("gz driver exit\n");
+	KREE_DEBUG("%s gz driver exit\n", __func__);
+
+	remove_files();
 }
 
+static const struct of_device_id gz_main_of_match[] = {
+	{ .compatible = "mediatek,trusty-mtee-v1", },
+	{},
+};
+MODULE_DEVICE_TABLE(of, gz_main_of_match);
 
-module_init(gz_init);
-module_exit(gz_exit);
+struct platform_driver gz_main_driver = {
+	.probe = gz_main_probe,
+	.remove = gz_main_remove,
+	.driver	= {
+		.name = "gz_main",
+		.owner = THIS_MODULE,
+		.of_match_table = gz_main_of_match,
+	},
+};
+
+static int __init gz_main_init(void)
+{
+	int ret = 0;
+#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+	struct ffa_driver *get_ffa_drv;
+#endif
+
+	ret = platform_driver_register(&gz_main_driver);
+	if (ret) {
+		KREE_ERR("%s driver register fail, ret %d\n", __func__, ret);
+		return ret;
+	}
+
+	// msleep(1000);
+
+#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+	/* ffa driver register, init procedure won't stop when register failed */
+	get_ffa_drv = gz_get_ffa_dev();
+	if (!get_ffa_drv)
+		KREE_ERR("get_ffa_drv is null\n");
+
+	ret = ffa_driver_register(get_ffa_drv, THIS_MODULE, KBUILD_MODNAME);
+	if (ret)
+		KREE_ERR("%s gz_ffa_dev driver register fail, ret=%d\n", __func__, ret);
+
+	// msleep(1000);
+#endif
+
+	return 0;
+}
+
+static void __exit gz_main_exit(void)
+{
+	platform_driver_unregister(&gz_main_driver);
+}
+
+module_init(gz_main_init);
+module_exit(gz_main_exit);
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL v2");
-

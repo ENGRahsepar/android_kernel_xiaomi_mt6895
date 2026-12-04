@@ -12,7 +12,7 @@
 #include <linux/list.h>
 #include <linux/regmap.h>
 #include "mt6853-reg.h"
-#include "../common/mtk-base-afe.h"
+#include "../common/mtk-base-afe-mtk.h"
 
 enum {
 	MT6853_MEMIF_DL1,

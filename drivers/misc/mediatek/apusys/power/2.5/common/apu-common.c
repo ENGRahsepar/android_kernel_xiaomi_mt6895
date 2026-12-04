@@ -20,12 +20,70 @@ static bool _valid_ad(struct apu_dev *ad)
 {
 	if (IS_ERR(ad) || !ad->df ||
 	    !ad->df->profile || !ad->df->profile->max_state) {
+		if (IS_ERR(ad)) {
+			apower_warn(ad->dev, "IS_ERR(ad)\n");
+			goto _dump;
+		}
+
+		if (!ad->df) {
+			apower_warn(ad->dev, "!ad->df\n");
+			goto _dump;
+		}
+
+		if (!ad->df->profile) {
+			apower_warn(ad->dev, "!ad->df->profile\n");
+			goto _dump;
+		}
+
+		if (!ad->df->profile->max_state)
+			apower_warn(ad->dev, "!ad->df->profile->max_state\n");
+
+_dump:
 		apower_warn(ad->dev, "%ps: Invalid input.\n",
 			   __builtin_return_address(0));
+
 		return false;
 	}
 	return true;
 }
+
+/**
+ * apu_dev2_domain() - return volt domain by user
+ * @user:	apu dvfs user.
+ *
+ * only use for mt6877
+ */
+int apu_dev2_domain(enum DVFS_USER user)
+{
+	enum DVFS_VOLTAGE_DOMAIN {
+		V_VPU0 = 0,
+		V_VPU1,
+		V_MDLA0,
+		V_APU_CONN,
+		V_TOP_IOMMU,
+		V_VCORE,
+		APUSYS_BUCK_DOMAIN_NUM,
+	};
+
+	static const int domain[] = {
+		[VPU] = V_VPU0,
+		[VPU0] = V_VPU0,
+		[VPU1] = V_VPU1,
+		[MDLA] = V_MDLA0,
+		[MDLA0] = V_MDLA0,
+		[APUIOMMU] = V_TOP_IOMMU,
+		[APUCONN] = V_APU_CONN,
+	};
+
+	if ((user != VPU0) && (user != VPU1) && (user != VPU) &&
+		 (user != MDLA0) && (user != MDLA) &&
+		 (user != APUIOMMU) && (user != APUCONN))
+		return -ENODEV;
+
+	return domain[user];
+}
+
+
 /**
  * apu_dev_string() - return string of dvfs user
  * @user:	apu dvfs user.
@@ -50,12 +108,43 @@ const char *apu_dev_string(enum DVFS_USER user)
 		[EDMA2] = "APUEDMA2",
 		[REVISER] = "APUREVISER",
 		[APUMNOC] = "APUMNOC",
+		[APUVB]   = "APUVB",
 	};
 
-	if (user < 0 || user >= ARRAY_SIZE(names))
+	if (user >= ARRAY_SIZE(names))
 		return NULL;
 
 	return names[user];
+}
+
+/**
+ * apu_dump_opp_table() - dump opp table
+ * @ad:	apu device
+ * @fun_name: char print in log
+ * @dir: 1:high --> low, 0: low --> high
+ * Dump opp table belong to this apu_dev.
+ */
+void apu_dump_opp_table(struct apu_dev *ad, const char *fun_name, int dir)
+{
+	unsigned long freq = 0, volt = 0;
+
+	if (dir)
+		freq = ULONG_MAX;
+	while(1) {
+		if (dir) {
+			if (IS_ERR(dev_pm_opp_find_freq_floor(ad->dev, &freq)))
+				break;
+		} else {
+			if (IS_ERR(dev_pm_opp_find_freq_ceil(ad->dev, &freq)))
+				break;
+		}
+		apu_get_recommend_freq_volt(ad->dev, &freq, &volt, dir);
+		dev_info(ad->dev, " %s freq/volt %lu/%lu\n", fun_name, freq, volt);
+		if (dir)
+			freq--;
+		else
+			freq++;
+	}
 }
 
 /**
@@ -125,8 +214,12 @@ enum DVFS_USER apu_dev_user(const char *name)
 int apu_add_devfreq(struct apu_dev *ad)
 {
 
-	if (!ad || ad->user < 0 || ad->user > APUSYS_POWER_USER_NUM) {
-		apower_err(ad->dev, "%s: Invalid parameters.\n", __func__);
+	if (!ad)
+		return -EINVAL;
+
+	if (ad->user > APUSYS_POWER_USER_NUM) {
+		if (ad->dev)
+			apower_err(ad->dev, "%s: Invalid parameters.\n", __func__);
 		return -EINVAL;
 	}
 
@@ -170,28 +263,28 @@ int apu_del_devfreq(struct apu_dev *del_dev)
  * @ad: apu_dev
  * @boost: boost value (0 ~ 100)
  *
- *  opp = abs(max_state - boost/opp_div)
- *  for example:
- *      opps is from 0 ~ 5 (total 6)
- *      100/6 = 16 (each increase interval)
- *
- * boost            0  ~  16 ~ 32 ~ 48 ~ 64 ~ 80 ~ 96 ~ 100
- * boost/opp_div       0     1    2    3    4    5    5
- * opp                 5     4    3    2    1    0    0
  */
 int apu_boost2opp(struct apu_dev *ad, int boost)
 {
-	u32 rdown;
-	u32 max_st;
-	u32 opp;
+	u32 max_st = 0, opp = 0;
+	u64 max_freq;
 
 	if (!_valid_ad(ad))
 		return -EINVAL;
 
 	/* minus 1 for opp inex starts from 0 */
 	max_st = ad->df->profile->max_state - 1;
-	rdown = DIV_ROUND_DOWN_ULL(boost, ad->opp_div);
-	opp = (rdown > max_st) ? 0 : abs(max_st - rdown);
+	if (boost >= 100) {
+		opp = 0;
+	} else {
+		max_freq = ad->df->profile->freq_table[max_st];
+		max_freq = boost * (max_freq / 100);
+		for (opp = 0; opp <= max_st; opp++)
+			if (max_freq > ad->df->profile->freq_table[max_st - opp])
+				break;
+	}
+	apower_info(ad->dev, "[%s] boost %d --> opp %d\n",
+		    __func__, boost, opp);
 
 	return opp;
 }
@@ -251,22 +344,17 @@ int apu_opp2freq(struct apu_dev *ad, int opp)
 	return ad->df->profile->freq_table[max_st - opp];
 }
 
-
 /**
- * apu_opp2boost() - get opp from boost
+ * apu_opp2volt() - get volt from opp
  * @ad: apu_dev
- * @opp: opp value
+ * @opp: opp value (0 means the fastest)
  *
- *  opp = abs(max_state - boost/opp_div)
- *  boost = (max_state - opp + 1) * opp_div
- *
- * boost            0  ~  16 ~ 32 ~ 48 ~ 64 ~ 80 ~ 96 ~ 100
- * boost/opp_div       0     1    2    3    4    5    5
- * opp                 5     4    3    2    1    0    0
  */
-int apu_opp2boost(struct apu_dev *ad, int opp)
+unsigned long apu_opp2volt(struct apu_dev *ad, int opp)
 {
 	int max_st = 0;
+	unsigned long freq = 0, volt = 0;
+	struct dev_pm_opp *pm_opp = NULL;
 
 	if (!_valid_ad(ad))
 		return -EINVAL;
@@ -277,7 +365,122 @@ int apu_opp2boost(struct apu_dev *ad, int opp)
 	if (opp > max_st)
 		opp = max_st;
 
-	return (max_st - opp + 1) * ad->opp_div;
+	/*
+	 * opp 0 mean the max freq, but index 0 of freq_table
+	 * is the slowest one.
+	 *
+	 * So we need to take index
+	 * as [max_st - opp], while getting freq we want in
+	 * profile->freq_table.
+	 */
+	freq = ad->df->profile->freq_table[max_st - opp] + 1;
+	pm_opp = dev_pm_opp_find_freq_floor(ad->dev, &freq);
+	if (IS_ERR(pm_opp))
+		return PTR_ERR(pm_opp);
+
+	volt = dev_pm_opp_get_voltage(pm_opp);
+	dev_pm_opp_put(pm_opp);
+	return volt;
+}
+
+/**
+ * apu_opp2freq() - get freq from opp
+ * @ad: apu_dev
+ * @opp: opp value (0 means the fastest)
+ *
+ */
+unsigned long apu_opp2freq_n_df(struct apu_dev *ad, int opp)
+{
+	int max_st = 0, ret = 0;
+	unsigned long freq = ULONG_MAX;
+	struct dev_pm_opp *pm_opp = NULL;
+
+	if (IS_ERR(ad) || IS_ERR_OR_NULL(ad->dev))
+		return -EINVAL;
+
+	max_st = dev_pm_opp_get_opp_count(ad->dev) - 1;
+
+	if (opp < 0)
+		opp = 0;
+	if (opp > max_st)
+		opp = max_st;
+
+	while(1) {
+		pm_opp = dev_pm_opp_find_freq_floor(ad->dev, &freq);
+		if (IS_ERR(pm_opp))
+			break;
+		dev_pm_opp_put(pm_opp);
+		if (ret == opp)
+			break;
+		freq --;
+		ret ++;
+	}
+
+	return freq;
+}
+
+/**
+ * apu_opp2volt() - get volt from opp
+ * @ad: apu_dev
+ * @opp: opp value (0 means the fastest)
+ *
+ */
+unsigned long apu_opp2volt_n_df(struct apu_dev *ad, int opp)
+{
+	int max_st = 0, ret = 0;
+	unsigned long freq = ULONG_MAX, ret_v = 0;
+	struct dev_pm_opp *pm_opp = NULL;
+
+	if (IS_ERR(ad) || IS_ERR_OR_NULL(ad->dev))
+		return -EINVAL;
+
+	max_st = dev_pm_opp_get_opp_count(ad->dev) - 1;
+	if (opp < 0)
+		opp = 0;
+	if (opp > max_st)
+		opp = max_st;
+
+	while(1) {
+		pm_opp = dev_pm_opp_find_freq_floor(ad->dev, &freq);
+		if (IS_ERR(pm_opp))
+			break;
+		ret_v = dev_pm_opp_get_voltage(pm_opp);
+		dev_pm_opp_put(pm_opp);
+		if (ret == opp)
+			break;
+		freq --;
+		ret ++;
+	}
+
+	return ret_v;
+}
+
+/**
+ * apu_opp2boost() - get opp from boost
+ * @ad: apu_dev
+ * @opp: opp value
+ *
+ *  opp = abs(max_state - boost/opp_div)
+ *  boost = (max_state - opp + 1) * opp_div
+ */
+int apu_opp2boost(struct apu_dev *ad, int opp)
+{
+	int max_st = 0;
+	unsigned long freq = 0, max_freq = 0;
+
+	if (!_valid_ad(ad))
+		return -EINVAL;
+
+	max_st = ad->df->profile->max_state - 1;
+	if (opp < 0)
+		opp = 0;
+	if (opp > max_st)
+		opp = max_st;
+
+	max_freq = ad->df->profile->freq_table[max_st];
+	freq = ad->df->profile->freq_table[max_st - opp];
+
+	return (freq * 100) / max_freq;
 }
 
 /**
@@ -430,7 +633,7 @@ int apu_get_recommend_freq_volt(struct device *dev, unsigned long *freq,
 	/* get the slowest frq in opp */
 	opp = devfreq_recommended_opp(dev, freq, flag);
 	if (IS_ERR(opp)) {
-		apower_err(dev, "[%s] no opp for %luMHz, ret %d\n",
+		apower_err(dev, "[%s] no opp for %luMHz, ret %lu\n",
 			   __func__, TOMHZ(*freq), PTR_ERR(opp));
 		return PTR_ERR(opp);
 	}

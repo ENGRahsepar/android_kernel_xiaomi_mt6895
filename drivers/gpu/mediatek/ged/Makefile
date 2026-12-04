@@ -10,13 +10,10 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 # GNU General Public License for more details.
 #
-
-GED_TOP = $(srctree)/drivers/gpu/mediatek/ged
-MTK_TOP = $(srctree)/drivers/misc/mediatek/
-GPU_TOP = $(srctree)/drivers/gpu/mediatek/
-VIDEOX_TOP = $(srctree)/drivers/misc/mediatek/video/$(MTK_PLATFORM)/videox
-
-subdir-ccflags-y += -Wno-error
+GED_TOP = $(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/ged
+MTK_TOP = $(DEVICE_MODULES_PATH)/drivers/misc/mediatek/
+GPU_TOP = $(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/
+VIDEOX_TOP = $(DEVICE_MODULES_PATH)/drivers/misc/mediatek/video/$(MTK_PLATFORM)/videox
 
 ccflags-y += \
         -Wno-unused-variable \
@@ -24,11 +21,21 @@ ccflags-y += \
 
 # ccflags-y += -DMTK_CPUFREQ
 # ccflags-y += -DGED_KPI_DEBUG
+# ccflags-y += -DGED_DEBUG_LOG
 ccflags-y += -DMTK_GPUFREQ_V2
 ccflags-y += -DMTK_GED_KPI
 ccflags-y += -DMET_USER_EVENT_SUPPORT -DMTK_GPU_DVFS
 ccflags-y += -DGED_DVFS_DEBUG_BUF
 ccflags-y += -DMTK_GPU_BM_2
+ccflags-y += -DCONFIG_MTK_GPU_FW_IDLE
+ccflags-y += -DCONFIG_MTK_GPU_APO_SUPPORT
+ccflags-y += -DCONFIG_MTK_GPU_POWER_ON_OFF_TEST
+ccflags-y += -DMTK_GPU_SLC_POLICY
+ccflags-y += -DMTK_GPU_MEMSYS_UTIL
+ifndef CONFIG_MTK_GPU_LEGACY
+ccflags-y += -DMTK_GPU_EB_SUPPORT
+endif
+
 
 ifeq ($(CONFIG_MTK_ENABLE_GMO), y)
 ccflags-y += -DGED_BUFFER_LOG_DISABLE
@@ -48,27 +55,31 @@ ccflags-y += -DGED_DCS_POLICY
 endif
 
 ccflags-y += \
-		-I$(srctree)/include/ \
+		-I$(srctree)/include/mediatek/ \
 		-I$(MTK_TOP)/include/ \
 		-I$(GED_TOP)/include/ \
+		-I$(GED_TOP)/include/platform/ \
 		-I$(GPU_TOP)/hal/ \
 		-I$(GPU_TOP)/ \
-		-I$(srctree)/drivers/misc/mediatek/lcm/inc/ \
-		-I$(srctree)/drivers/gpu/mediatek/gpufreq/ \
-		-I$(srctree)/drivers/gpu/mediatek/gpufreq/v1/include/ \
-		-I$(srctree)/drivers/gpu/mediatek/gpufreq/v2/include/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/lcm/inc/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpufreq/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpufreq/v1/include/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpufreq/v2/include/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpufreq/v2_legacy/include/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v3 \
 		-I$(VIDEOX_TOP)/ \
-		-I$(srctree)/drivers/gpu/drm/mediatek/mediatek_v2/ \
-		-I$(srctree)/drivers/gpu/mediatek/gpueb/include/ \
-		-I$(srctree)/drivers/dma-buf/heaps/
+		-I$(DEVICE_MODULES_PATH)/drivers/gpu/drm/mediatek/mediatek_v2/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpueb/include/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/dma-buf/heaps/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/thermal/mediatek
 ccflags-y += \
-		-I$(srctree)/drivers/misc/mediatek/cmdq/v3
-ccflags-y += -I$(srctree)/drivers/gpu/mediatek/gpueb
+		-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/cmdq/v3
+ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpueb
 ccflags-y += \
-		-I$(srctree)/drivers/misc/mediatek/sspm/ \
-		-I$(srctree)/drivers/misc/mediatek/sspm/v2 \
-		-I$(srctree)/drivers/misc/mediatek/qos/ \
-		-I$(srctree)/drivers/gpu/mediatek/gpu_bm/
+		-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/sspm/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/sspm/v2 \
+		-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/qos/ \
+		-I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/gpu_bm/
 
 ifeq ($(CONFIG_DEBUG_FS),y)
 ccflags-y += -DGED_DEBUG_FS
@@ -85,6 +96,7 @@ ged-y += \
 	src/ged_gpufreq_v1.o
 endif
 
+ifneq ($(filter y m, $(CONFIG_MTK_GPU_SUPPORT)),)
 ged-y += \
 	src/ged.o \
 	src/ged_base.o \
@@ -102,8 +114,24 @@ ged-y += \
 	src/ged_gpu_tuner.o \
 	src/ged_kpi.o \
 	src/ged_eb.o \
-	src/ged_gpu_bm.o
+	src/ged_gpu_bm.o \
+	src/ged_gpu_slc.o \
+	src/ged_mali_event.o \
+	src/ged_gpu_memsys.o
+endif
 
 ged-$(CONFIG_SYNC_FILE) += src/ged_sync.o
 
-obj-$(CONFIG_MTK_GPU_SUPPORT) += ged.o
+# obj-$(CONFIG_MTK_GPU_SUPPORT) += ged.o
+
+# mtk_ged_mt6991-y := src/platform/ged_mt6991.o
+
+# ifneq ($(wildcard $(GED_TOP)/src/platform/ged_mt6991.c),)
+# obj-$(CONFIG_MTK_GPU_MT6991_SUPPORT) += mtk_ged_mt6991.o
+# endif
+
+# mtk_ged_mt6993-y := src/platform/ged_mt6993.o
+
+# ifneq ($(wildcard $(GED_TOP)/src/platform/ged_mt6993.c),)
+# obj-$(CONFIG_MTK_GPU_MT6993_SUPPORT) += mtk_ged_mt6993.o
+# endif

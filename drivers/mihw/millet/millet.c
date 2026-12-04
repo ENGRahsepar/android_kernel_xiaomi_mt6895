@@ -494,7 +494,7 @@ static unsigned int packet_received(void *unused, struct sk_buff *skb,
 		sock_gen_put(sk);
 		return NF_ACCEPT;
 	}
-	uid = __kuid_val(sock_i_uid(sk));
+	uid = __kuid_val(sk_uid(sk));
 	WRITE_ONCE(last_packet_uid, uid);
 	sock_gen_put(sk);
 	if (!uid)

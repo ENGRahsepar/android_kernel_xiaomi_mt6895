@@ -31,7 +31,7 @@ static inline struct red_priv *get_red_priv(struct miwill *miw)
 	return miw->mode_priv;
 }
 
-bool is_duplicate(struct miwill *miw, unsigned long sequence)
+static bool is_duplicate(struct miwill *miw, unsigned long sequence)
 {
 	struct red_priv *priv = get_red_priv(miw);
 	unsigned int i;
@@ -101,7 +101,7 @@ drop:
 	return false;
 }
 
-rx_handler_result_t red_receive(struct miwill *miw,struct miwill_port *port,struct sk_buff *skb)
+static rx_handler_result_t red_receive(struct miwill *miw,struct miwill_port *port,struct sk_buff *skb)
 {
 	struct MIWILL_ethhdr *miw_ethhdr;
 	unsigned long cur_packets;
@@ -137,7 +137,7 @@ rx_handler_result_t red_receive(struct miwill *miw,struct miwill_port *port,stru
 
 static void timer_callback(struct timer_list *timer)
 {
-	struct red_priv *priv = from_timer(priv, timer, timer);
+	struct red_priv *priv = timer_container_of(priv, timer, timer);
 
 	spin_lock_bh(&priv->lock);
 	bitmap_zero(priv->bitmap[(~priv->timer_number) & 3], MIWILL_SEQ_NUM);

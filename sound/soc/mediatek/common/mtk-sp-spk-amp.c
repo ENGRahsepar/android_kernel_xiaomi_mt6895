@@ -243,7 +243,7 @@ void mtk_spk_vol_update(struct snd_soc_card *card, const char *name)
 		return;
 	}
 
-	component = snd_soc_kcontrol_component(kcontrol);
+	component = snd_kcontrol_chip(kcontrol);
 	if (!component) {
 		dev_info(card->dev, "No component for '%s'\n", name);
 		return;

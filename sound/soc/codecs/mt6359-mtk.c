@@ -475,7 +475,7 @@ static void headset_volume_ramp(struct mt6359_priv *priv,
 static int dmic_used_get(struct snd_kcontrol *kcontrol,
 			 struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
 	ucontrol->value.integer.value[0] =
@@ -576,7 +576,7 @@ static int mt6359_put_volsw(struct snd_kcontrol *kcontrol,
 			    struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-			snd_soc_kcontrol_component(kcontrol);
+			snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(component);
 	struct soc_mixer_control *mc =
 			(struct soc_mixer_control *)kcontrol->private_value;
@@ -5058,7 +5058,7 @@ static int detect_impedance(struct mt6359_priv *priv)
 static int hp_impedance_get(struct snd_kcontrol *kcontrol,
 			    struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
 	if (priv->dev_counter[DEVICE_HP] <= 0 ||
@@ -5137,7 +5137,7 @@ static void *get_vow_coeff_by_name(struct mt6359_priv *priv,
 static int audio_vow_cfg_get(struct snd_kcontrol *kcontrol,
 			     struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 	int *vow_cfg;
 
@@ -5156,7 +5156,7 @@ static int audio_vow_cfg_get(struct snd_kcontrol *kcontrol,
 static int audio_vow_cfg_set(struct snd_kcontrol *kcontrol,
 			     struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 	int index = ucontrol->value.integer.value[0];
 	int *vow_cfg;
@@ -5178,7 +5178,7 @@ static int audio_vow_periodic_parm_set(struct snd_kcontrol *kcontrol,
 				       unsigned int size)
 {
 	int ret = 0;
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 	struct mt6359_vow_periodic_on_off_data *vow_param_cfg;
 
@@ -5238,7 +5238,7 @@ static const char *const off_on_function[] = {"Off", "On"};
 static int hp_plugged_in_get(struct snd_kcontrol *kcontrol,
 			     struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
 	ucontrol->value.integer.value[0] = priv->hp_plugged;
@@ -5248,7 +5248,7 @@ static int hp_plugged_in_get(struct snd_kcontrol *kcontrol,
 static int hp_plugged_in_set(struct snd_kcontrol *kcontrol,
 			     struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
 	if (ucontrol->value.enumerated.item[0] > ARRAY_SIZE(off_on_function)) {
@@ -5268,7 +5268,7 @@ static const struct soc_enum misc_control_enum[] = {
 static int mt6359_rcv_dcc_set(struct snd_kcontrol *kcontrol,
 			      struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
 
 	/* receiver downlink */

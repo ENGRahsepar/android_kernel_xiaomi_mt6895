@@ -126,7 +126,7 @@ static int aw883xx_append_i2c_suffix(char *format,
  ******************************************************/
 #ifdef AW_KERNEL_VER_OVER_4_19_1
 static struct aw_componet_codec_ops aw_componet_codec_ops = {
-	.kcontrol_codec = snd_soc_kcontrol_component,
+	.kcontrol_codec = snd_kcontrol_chip,
 	.codec_get_drvdata = snd_soc_component_get_drvdata,
 	.add_codec_controls = snd_soc_add_component_controls,
 	.unregister_codec = snd_soc_unregister_component,

@@ -25,7 +25,7 @@ void aw8693x_broadcast_config(struct aw_haptic *aw_haptic, bool flag, uint8_t pl
 #ifdef AW_SND_SOC_CODEC
 #ifdef KERNEL_OVER_4_19
 static const struct aw_componet_codec_ops aw_componet_codec_ops = {
-	.aw_snd_soc_kcontrol_codec = snd_soc_kcontrol_component,
+	.aw_snd_soc_kcontrol_codec = snd_kcontrol_chip,
 	.aw_snd_soc_codec_get_drvdata = snd_soc_component_get_drvdata,
 	.aw_snd_soc_add_codec_controls = snd_soc_add_component_controls,
 	.aw_snd_soc_unregister_codec = snd_soc_unregister_component,

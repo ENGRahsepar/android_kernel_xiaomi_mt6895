@@ -204,7 +204,7 @@ static int dsp_wakelock_get(struct snd_kcontrol *kcontrol,
 static int audio_dsp_version_set(struct snd_kcontrol *kcontrol,
 				 struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_dsp *dsp = snd_soc_component_get_drvdata(cmpnt);
 
 	if (!dsp)
@@ -217,7 +217,7 @@ static int audio_dsp_version_set(struct snd_kcontrol *kcontrol,
 static int audio_dsp_version_get(struct snd_kcontrol *kcontrol,
 				 struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_dsp *dsp = snd_soc_component_get_drvdata(cmpnt);
 
 	if (!dsp)

@@ -131,7 +131,7 @@ bool ultra_ipi_rceive_ack(unsigned int msg_id,
 static int mtk_scp_ultra_dump_get(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_scp_ultra *scp_ultra =
 			snd_soc_component_get_drvdata(cmpnt);
 	struct mtk_base_scp_ultra_dump *ultra_dump = &scp_ultra->ultra_dump;
@@ -149,7 +149,7 @@ static int mtk_scp_ultra_dump_get(struct snd_kcontrol *kcontrol,
 static int mtk_scp_ultra_dump_set(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_scp_ultra *scp_ultra =
 			snd_soc_component_get_drvdata(cmpnt);
 	struct mtk_base_scp_ultra_dump *ultra_dump = &scp_ultra->ultra_dump;

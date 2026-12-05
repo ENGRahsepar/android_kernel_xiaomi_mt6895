@@ -1989,7 +1989,7 @@ static int get_src_id_from_name(const char *name)
 static int mtk_hw_src_param_get(struct snd_kcontrol *kcontrol,
 			   struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt);
 	struct mt6881_afe_private *afe_priv = afe->platform_priv;
 	struct mtk_afe_src_priv *src_priv = NULL;
@@ -2036,7 +2036,7 @@ static int mtk_hw_src_param_get(struct snd_kcontrol *kcontrol,
 static int mtk_hw_src_param_set(struct snd_kcontrol *kcontrol,
 			     struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_component *cmpnt = snd_soc_kcontrol_component(kcontrol);
+	struct snd_soc_component *cmpnt = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt);
 	struct mt6881_afe_private *afe_priv = afe->platform_priv;
 	struct mtk_afe_src_priv *src_priv = NULL;

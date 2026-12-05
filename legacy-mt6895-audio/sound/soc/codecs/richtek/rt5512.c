@@ -489,7 +489,7 @@ static int rt5512_component_get_t0(struct snd_kcontrol *kcontrol,
 				   struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	struct rt5512_chip *chip = snd_soc_component_get_drvdata(component);
 
 	dev_info(component->dev, "%s, chip->t0 = %d\n", __func__, chip->t0);
@@ -501,7 +501,7 @@ static int rt5512_get_bstmode(struct snd_kcontrol *kcontrol,
 			      struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	struct rt5512_chip *chip = snd_soc_component_get_drvdata(component);
 
 	ucontrol->value.integer.value[0] = chip->bst_mode;
@@ -512,7 +512,7 @@ static int rt5512_set_bstmode(struct snd_kcontrol *kcontrol,
 			      struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	struct rt5512_chip *chip = snd_soc_component_get_drvdata(component);
 	int ret = 0;
 
@@ -526,7 +526,7 @@ static int rt5512_codec_get_chiprev(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	struct rt5512_chip *chip = snd_soc_component_get_drvdata(component);
 
 	ucontrol->value.integer.value[0] = chip->chip_rev & 0xf;
@@ -537,7 +537,7 @@ static int rt5512_codec_put_istcbypass(struct snd_kcontrol *kcontrol,
 				       struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	int ret;
 
 	pm_runtime_get_sync(component->dev);
@@ -560,7 +560,7 @@ static int rt5512_codec_get_istcbypass(struct snd_kcontrol *kcontrol,
 				       struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	int ret;
 
 	pm_runtime_get_sync(component->dev);
@@ -578,7 +578,7 @@ static int rt5512_codec_get_volsw(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	int ret;
 
 	pm_runtime_get_sync(component->dev);
@@ -593,7 +593,7 @@ static int rt5512_codec_put_volsw(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component =
-		snd_soc_kcontrol_component(kcontrol);
+		snd_kcontrol_chip(kcontrol);
 	int  put_ret = 0;
 
 	pm_runtime_get_sync(component->dev);

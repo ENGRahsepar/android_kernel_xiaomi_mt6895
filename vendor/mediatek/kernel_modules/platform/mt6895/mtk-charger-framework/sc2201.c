@@ -848,7 +848,7 @@ static int xmusb350_init_psy(struct sc2201_chip *chip)
 	//	return -1;
 	}
 
-	// chip->charger_psy = devm_power_supply_get_by_phandle(chip->dev, "charger");
+	// chip->charger_psy = devm_power_supply_get_by_reference(chip->dev, "charger");
 	// if (!chip->charger_psy) {
 	// 	sc2201_err("failed to check charger_psy\n");
 	// 	return -1;

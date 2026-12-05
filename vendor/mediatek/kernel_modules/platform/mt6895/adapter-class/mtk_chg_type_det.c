@@ -525,7 +525,7 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 		 */
 		if (mci->bc12_sel[i] != MTK_CTD_BY_SUBPMIC_PWR_RDY) {
 			snprintf(name, sizeof(name), "bc12-psy-port%u", i);
-			mci->bc12_psy[i] = devm_power_supply_get_by_phandle(mci->dev, name);
+			mci->bc12_psy[i] = devm_power_supply_get_by_reference(mci->dev, name);
 			if (IS_ERR_OR_NULL(mci->bc12_psy[i])) {
 				ret = mci->bc12_psy[i] ? PTR_ERR(mci->bc12_psy[i]) : -EPROBE_DEFER;
 				goto out;

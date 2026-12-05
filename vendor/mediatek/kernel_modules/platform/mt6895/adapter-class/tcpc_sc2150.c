@@ -545,7 +545,7 @@ static int sc2150_init_alert(struct tcpc_device *tcpc)
 		__func__, sc->tcpc_desc->name, sc->irq_gpio);
 
 	//ret = gpio_request_one(sc->irq_gpio, GPIOF_IN, "sc2150_irq");
-	ret = devm_gpio_request_one(sc->dev, sc->irq_gpio, name);
+	ret = devm_gpio_request_one(sc->dev, sc->irq_gpio, GPIOF_DIR_IN, name);
 
 	if (ret < 0) {
 		dev_notice(sc->dev, "%s request GPIO fail(%d)\n",
@@ -579,7 +579,7 @@ static int sc2150_init_alert(struct tcpc_device *tcpc)
 		return ret;
 	}
 	//xm add cid
-	ret = devm_gpio_request_one(sc->dev, sc->cid_irq_gpio, "cid_detect_irq");
+	ret = devm_gpio_request_one(sc->dev, sc->cid_irq_gpio, GPIOF_DIR_IN, "cid_detect_irq");
 
 	if (ret < 0) {
 		dev_notice(sc->dev, "%s request GPIO fail(%d)\n",

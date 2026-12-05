@@ -2030,7 +2030,7 @@ static int pd_policy_parse_dt(struct usbpd_pm *pdpm)
 	if (!gpio_is_valid(pdpm->vbus_control_gpio))
 		pdm_err("failed to parse vbus_control_gpio\n");
 	else {
-		rc = devm_gpio_request_one(pdpm->dev, pdpm->vbus_control_gpio, "mt6375_control_gpio");
+		rc = devm_gpio_request_one(pdpm->dev, pdpm->vbus_control_gpio, GPIOF_DIR_IN, "mt6375_control_gpio");
 		if (rc)
 			pdm_err("Failed to request mt6375_control_gpio: %d\n", rc);
 	}
@@ -2039,7 +2039,7 @@ static int pd_policy_parse_dt(struct usbpd_pm *pdpm)
 	if (!gpio_is_valid(pdpm->lsw_control_gpio)) {
 		pdm_err("failed to parse lsw_control_gpio\n");
 	} else {
-		rc = devm_gpio_request_one(pdpm->dev, pdpm->lsw_control_gpio, "lsw_control_gpio");
+		rc = devm_gpio_request_one(pdpm->dev, pdpm->lsw_control_gpio, GPIOF_DIR_IN, "lsw_control_gpio");
 		if (rc)
 			pdm_err("Failed to request lsw_control_gpio: %d\n", rc);
 	}

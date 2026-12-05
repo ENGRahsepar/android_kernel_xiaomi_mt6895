@@ -3230,7 +3230,7 @@ static int nuvolta_1671_parse_dt(struct nuvolta_1671_chg *chip)
 	if ((!gpio_is_valid(chip->enable_gpio))) {
 		return -EINVAL;
 	} else {
-		ret = devm_gpio_request_one(chip->dev, chip->enable_gpio, "rx_sleep_gpio");
+		ret = devm_gpio_request_one(chip->dev, chip->enable_gpio, GPIOF_DIR_IN, "rx_sleep_gpio");
 		if (ret) {
 			mca_log_err("Failed to request rx_sleep_gpio: %d\n", ret);
 		}
@@ -3241,7 +3241,7 @@ static int nuvolta_1671_parse_dt(struct nuvolta_1671_chg *chip)
 		mca_log_err("fail_irq_gpio %d\n", chip->irq_gpio);
 		return -EINVAL;
 	} else {
-		ret = devm_gpio_request_one(chip->dev, chip->irq_gpio, "rx_irq_gpio");
+		ret = devm_gpio_request_one(chip->dev, chip->irq_gpio, GPIOF_DIR_IN, "rx_irq_gpio");
 		if (ret) {
 			mca_log_err("Failed to request rx_irq_gpio: %d\n", ret);
 		}
@@ -3252,7 +3252,7 @@ static int nuvolta_1671_parse_dt(struct nuvolta_1671_chg *chip)
 		mca_log_err("fail_power_good_gpio %d\n", chip->power_good_gpio);
 		return -EINVAL;
 	} else {
-		ret = devm_gpio_request_one(chip->dev, chip->power_good_gpio, "pwr_det_gpio");
+		ret = devm_gpio_request_one(chip->dev, chip->power_good_gpio, GPIOF_DIR_IN, "pwr_det_gpio");
 		if (ret) {
 			mca_log_err("Failed to request pwr_det_gpio: %d\n", ret);
 		}
@@ -3264,7 +3264,7 @@ static int nuvolta_1671_parse_dt(struct nuvolta_1671_chg *chip)
 			mca_log_err("fail_hall-n-int %d\n", chip->hall_n_int_gpio);
 			return -EINVAL;
 		} else {
-			ret = devm_gpio_request_one(chip->dev, chip->hall_n_int_gpio, "hall-n-int");
+			ret = devm_gpio_request_one(chip->dev, chip->hall_n_int_gpio, GPIOF_DIR_IN, "hall-n-int");
 			if (ret) {
 				mca_log_err("Failed to request all-n-int: %d\n", ret);
 			}
@@ -3275,7 +3275,7 @@ static int nuvolta_1671_parse_dt(struct nuvolta_1671_chg *chip)
 			mca_log_err("fail_hall-s-int %d\n", chip->hall_s_int_gpio);
 			return -EINVAL;
 		} else {
-			ret = devm_gpio_request_one(chip->dev, chip->hall_s_int_gpio, "hall-s-int");
+			ret = devm_gpio_request_one(chip->dev, chip->hall_s_int_gpio, GPIOF_DIR_IN, "hall-s-int");
 			if (ret) {
 				mca_log_err("Failed to request hall-s-int: %d\n", ret);
 			}

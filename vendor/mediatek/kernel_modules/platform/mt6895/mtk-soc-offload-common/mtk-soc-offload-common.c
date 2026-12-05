@@ -728,7 +728,7 @@ static int mtk_compr_send_query_tstamp(void)
 
 static int mtk_compr_offload_pointer(struct snd_soc_component *component,
 				     struct snd_compr_stream *stream,
-				     struct snd_compr_tstamp *tstamp)
+				     struct snd_compr_tstamp64 *tstamp)
 {
 	int ret = 0;
 	int data = 0;
@@ -955,7 +955,7 @@ static struct snd_compress_ops mtk_offload_compr_ops = {
 
 static const struct snd_soc_component_driver mtk_dloffload_soc_platform = {
 	.compress_ops        = &mtk_offload_compr_ops,
-	.pcm_construct    = mtk_asoc_dloffload_new,
+	.pcm_new    = mtk_asoc_dloffload_new,
 	.probe      = mtk_afe_dloffload_probe,
 };
 

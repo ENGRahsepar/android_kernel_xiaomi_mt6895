@@ -395,7 +395,7 @@ int get_hwc_from_dtb(char *hwc) {
 	pr_err("[charger] %s:get chosen node and hwinfo success, hwinfo=%s\n",__func__,read_hwc);
 	ptr = strstr(read_hwc, hwc_word);
 	if (ptr != NULL) {
-		strncpy(hwc, ptr+strlen(hwc_word), 9); //copy the result to pointer
+		memcpy(hwc, ptr+strlen(hwc_word), 9); //copy the result to pointer
 		hwc[9] = '\0';
 		pr_err("[charger] %s, get result %s.\n", __func__,hwc);
 		return 0;

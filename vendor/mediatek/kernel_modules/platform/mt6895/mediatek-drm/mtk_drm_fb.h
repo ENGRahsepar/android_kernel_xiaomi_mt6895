@@ -7,6 +7,7 @@
 #define MTK_DRM_FB_H
 
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_fourcc.h>
 
 size_t mtk_fb_get_size(struct drm_framebuffer *fb);
 struct drm_gem_object *mtk_fb_get_gem_obj(struct drm_framebuffer *fb);
@@ -14,6 +15,7 @@ dma_addr_t mtk_fb_get_dma(struct drm_framebuffer *fb);
 int mtk_fb_wait(struct drm_framebuffer *fb);
 struct drm_framebuffer *
 mtk_drm_mode_fb_create(struct drm_device *dev, struct drm_file *file,
+		       const struct drm_format_info *info,
 		       const struct drm_mode_fb_cmd2 *cmd);
 struct drm_framebuffer *
 mtk_drm_framebuffer_create(struct drm_device *dev,

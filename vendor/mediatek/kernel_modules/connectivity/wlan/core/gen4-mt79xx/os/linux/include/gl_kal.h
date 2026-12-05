@@ -637,7 +637,7 @@ kalCfg80211VendorEventAlloc(struct wiphy *wiphy, struct wireless_dev *wdev,
 
 #define KAL_WAKE_LOCK_DESTROY(_prAdapter, _prWakeLock) ({ \
 	if (_prWakeLock) { \
-		wakeup_source_remove(_prWakeLock); \
+		wakeup_source_unregister(_prWakeLock); \
 		kalMemFree(_prWakeLock, VIR_MEM_TYPE, \
 			sizeof(KAL_WAKE_LOCK_T)); \
 		_prWakeLock = NULL; \

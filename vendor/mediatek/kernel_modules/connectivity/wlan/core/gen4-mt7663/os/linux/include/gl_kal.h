@@ -640,7 +640,7 @@ static inline void kalCfg80211ScanDone(struct cfg80211_scan_request *request,
 
 #define KAL_WAKE_LOCK_DESTROY(_prAdapter, _prWakeLock) ({ \
 	if (_prWakeLock) { \
-		wakeup_source_remove(_prWakeLock); \
+		wakeup_source_unregister(_prWakeLock); \
 		kalMemFree(_prWakeLock, VIR_MEM_TYPE, \
 			sizeof(KAL_WAKE_LOCK_T)); \
 		_prWakeLock = NULL; \

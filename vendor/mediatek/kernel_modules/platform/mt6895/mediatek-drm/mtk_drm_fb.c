@@ -200,8 +200,10 @@ int mtk_fb_wait(struct drm_framebuffer *fb)
 
 struct drm_framebuffer *
 mtk_drm_mode_fb_create(struct drm_device *dev, struct drm_file *file,
+		       const struct drm_format_info *info,
 		       const struct drm_mode_fb_cmd2 *cmd)
 {
+	(void)info;
 	struct mtk_drm_fb *mtk_fb = NULL;
 	struct drm_gem_object *gem = NULL;
 	struct mtk_drm_gem_obj *mtk_gem = NULL;

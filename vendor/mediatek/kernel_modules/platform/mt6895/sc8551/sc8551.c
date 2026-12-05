@@ -693,7 +693,7 @@ static int sc8551_get_property(struct power_supply *psy, enum power_supply_prope
 static int sc8551_power_supply_init(struct sc8551 *chip, struct device *dev, int work_mode)
 {
 	struct power_supply_config psy_cfg = { .drv_data = chip,
-						.of_node = dev->of_node, };
+						.fwnode = of_fwnode_handle(dev->of_node), };
 
 	switch (work_mode) {
 	case SC8551_MASTER:
@@ -1131,7 +1131,7 @@ static int sc8551_probe(struct i2c_client *client)
 
 	//wakeup_source_init(&chip->irq_handle_wakelock, "sc8551_irq_handle_wakelock");
 	INIT_DELAYED_WORK(&chip->irq_handle_work, sc8551_irq_handler);
-	strncpy(chip->model_name, id->name, I2C_NAME_SIZE);
+	strscpy(chip->model_name, id->name, I2C_NAME_SIZE);
 	chip->regmap = devm_regmap_init_i2c(client, &sc8551_regmap_config);
 	if (IS_ERR(chip->regmap)) {
 		sc_err("failed to allocate regmap\n");

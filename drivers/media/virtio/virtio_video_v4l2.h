@@ -201,7 +201,9 @@
 
 #define V4L2_PIX_FMT_HEIF     v4l2_fourcc('H', 'E', 'I', 'F') /* HEIF */
 
-#define V4L2_PIX_FMT_AV1      v4l2_fourcc('A', 'V', '1', '0') /* AV1 */
+#ifndef V4L2_PIX_FMT_AV1
+#define V4L2_PIX_FMT_AV1 v4l2_fourcc('A', 'V', '0', '1')
+#endif /* AV1 */
 
 	/* Mediatek compressed block mode  */
 #define V4L2_PIX_FMT_MT21         v4l2_fourcc('M', 'M', '2', '1')

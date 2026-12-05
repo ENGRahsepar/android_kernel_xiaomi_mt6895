@@ -194,7 +194,7 @@ static int gpio_mi_t1_reuqest_gpio(struct platform_device *pdev,
     }
     mi_t1_data->data[idx].gpio_offset_num = gpio_num-gpio_offset;
 
-	ret = devm_gpio_request_one(dev, gpio_num, GPIOF_DIR_IN, gpio_name);
+	ret = devm_gpio_request_one(dev, gpio_num, GPIOD_IN, gpio_name);
 	if (ret) {
 		dev_err(dev, "Request gpio failed %s, error: %d.\n",  gpio_name, gpio_num);
 		return ret;

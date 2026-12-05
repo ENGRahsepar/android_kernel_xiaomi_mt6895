@@ -1259,7 +1259,7 @@ bool mtk_register_ged_event_change(const char *name,
 
 	entry->callback = callback;
 	entry->private_data = private_data;
-	strncpy(entry->name, name, sizeof(entry->name) - 1);
+	strscpy(entry->name, name, sizeof(entry->name));
 	entry->name[sizeof(entry->name) - 1] = 0;
 	INIT_LIST_HEAD(&entry->sList);
 

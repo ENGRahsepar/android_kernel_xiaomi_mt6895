@@ -4930,7 +4930,7 @@ static int fg_parse_dt(struct bq_fg_chip *bq)
 
     bq->slave_connect_gpio = of_get_named_gpio(node, "slave_connect_gpio", 0);
     if (gpio_is_valid(bq->slave_connect_gpio)) {
-        ret = devm_gpio_request_one(bq->dev, bq->slave_connect_gpio, GPIOF_DIR_IN, "slave_connect_gpio");
+        ret = devm_gpio_request_one(bq->dev, bq->slave_connect_gpio, GPIOD_IN, "slave_connect_gpio");
         if (ret)
             fg_err("Failed to request slave_connect_gpio: %d\n", ret);
     } else {

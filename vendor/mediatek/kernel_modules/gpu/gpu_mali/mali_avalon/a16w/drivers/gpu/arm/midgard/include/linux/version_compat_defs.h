@@ -643,7 +643,7 @@ kbase_mm_get_unmapped_area_helper(struct mm_struct *mm, struct file *filp, unsig
 				  unsigned long len, unsigned long pgoff, unsigned long flags)
 {
 #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
-	return mm_get_unmapped_area(mm, filp, addr, len, pgoff, flags);
+	return mm_get_unmapped_area(filp, addr, len, pgoff, flags);
 #else
 	return mm->get_unmapped_area(filp, addr, len, pgoff, flags);
 #endif

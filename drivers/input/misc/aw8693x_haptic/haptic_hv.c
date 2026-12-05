@@ -228,7 +228,7 @@ static struct aw_haptic *g_aw_haptic;
 struct aw_haptic *left;
 struct aw_haptic *right;
 #endif
-#define GPIOF_DIR_IN (1 << 0)
+#define GPIOD_IN (1 << 0)
 /*********************************************************
  *
  * I2C Read/Write
@@ -4793,7 +4793,7 @@ static int aw_i2c_probe(struct i2c_client *i2c)
 #endif
 #ifndef AW_VIM3
     if (gpio_is_valid(aw_haptic->irq_gpio)) {
-        ret = devm_gpio_request_one(&i2c->dev, aw_haptic->irq_gpio, GPIOF_DIR_IN, "aw_int");
+        ret = devm_gpio_request_one(&i2c->dev, aw_haptic->irq_gpio, GPIOD_IN, "aw_int");
         if (ret) {
             aw_err("int request failed");
             return ret;

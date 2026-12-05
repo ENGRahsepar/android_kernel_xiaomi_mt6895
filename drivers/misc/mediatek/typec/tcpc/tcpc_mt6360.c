@@ -794,7 +794,7 @@ static int mt6360_init_alert(struct tcpc_device *tcpc)
 	dev_info(chip->dev, "%s name = %s, gpio = %d\n",
 			    __func__, chip->tcpc_desc->name, chip->irq_gpio);
 
-	ret = devm_gpio_request_one(chip->dev, chip->irq_gpio, GPIOF_DIR_IN, name);
+	ret = devm_gpio_request_one(chip->dev, chip->irq_gpio, GPIOD_IN, name);
 	if (ret < 0) {
 		dev_notice(chip->dev, "%s request GPIO fail(%d)\n",
 				      __func__, ret);

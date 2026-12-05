@@ -66,7 +66,7 @@
 #define TFA98XX_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE)
 
 #define TF98XX_MAX_DSP_START_TRY_COUNT	10
-#define GPIOF_DIR_IN (1 << 0)
+#define GPIOD_IN (1 << 0)
 /* data accessible by all instances */
 static struct kmem_cache *tfa98xx_cache = NULL;  /* Memory pool used for DSP messages */
 /* Mutex protected data */
@@ -3621,7 +3621,7 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c) //modify for kernel6.X
 
 	if (gpio_is_valid(tfa98xx->irq_gpio)) {
 		ret = devm_gpio_request_one(&i2c->dev, tfa98xx->irq_gpio,
-			GPIOF_DIR_IN, "TFA98XX_INT");
+			GPIOD_IN, "TFA98XX_INT");
 		if (ret)
 			return ret;
 	}

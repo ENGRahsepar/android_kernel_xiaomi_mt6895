@@ -19,7 +19,7 @@
 #include "xm-haptic.h"
 
 #define HAPTIC_HV_DRIVER_VERSION	"v1.9.0.10"
-#define GPIOF_DIR_IN (1 << 0)
+#define GPIOD_IN (1 << 0)
 
 char *aw_ram_name = "aw8697_haptic.bin";
 
@@ -5225,7 +5225,7 @@ static int aw_i2c_probe(struct i2c_client *i2c)
 #endif
 #ifndef AW_VIM3
     if (gpio_is_valid(aw_haptic->irq_gpio)) {
-        ret = devm_gpio_request_one(&i2c->dev, aw_haptic->irq_gpio, GPIOF_DIR_IN, "aw_int");
+        ret = devm_gpio_request_one(&i2c->dev, aw_haptic->irq_gpio, GPIOD_IN, "aw_int");
         if (ret) {
             aw_err("int request failed");
             return ret;

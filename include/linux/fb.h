@@ -136,6 +136,11 @@ struct fb_cursor_user {
 #define FB_EVENT_FB_UNREGISTERED        0x06
 #endif
 
+/* A display blank is requested. */
+#ifndef FB_EVENT_BLANK
+#define FB_EVENT_BLANK                  0x09
+#endif
+
 struct fb_event {
 	struct fb_info *info;
 	void *data;

@@ -2076,7 +2076,7 @@ static int sc8561_init_irq(struct sc8561_device *bq)
 {
 	int ret = 0;
 
-	ret = devm_gpio_request_one(bq->dev, bq->irq_gpio, GPIOF_DIR_IN, dev_name(bq->dev));
+	ret = devm_gpio_request_one(bq->dev, bq->irq_gpio, GPIOD_IN, dev_name(bq->dev));
 	if (ret < 0) {
 		bq_err("%s failed to request gpio\n", bq->log_tag);
 		return -1;

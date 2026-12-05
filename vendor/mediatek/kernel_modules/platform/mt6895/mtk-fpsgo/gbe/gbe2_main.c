@@ -243,8 +243,7 @@ static inline void gbe_init_timer2(struct gbe_boost_unit *iter)
 {
 	if (iter == NULL)
 		return;
-	hrtimer_setup(&iter->timer2, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	iter->timer2.function = &gbe_timer2_tfn;
+	hrtimer_setup(&iter->timer2, &gbe_timer2_tfn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	INIT_WORK(&iter->work2, gbe_do_timer2);
 }
 
@@ -289,8 +288,7 @@ static inline void gbe_init_timer1(struct gbe_boost_unit *iter)
 {
 	if (iter == NULL)
 		return;
-	hrtimer_setup(&iter->timer1, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	iter->timer1.function = &gbe_timer1_tfn;
+	hrtimer_setup(&iter->timer1, &gbe_timer1_tfn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	INIT_WORK(&iter->work1, gbe_do_timer1);
 }
 

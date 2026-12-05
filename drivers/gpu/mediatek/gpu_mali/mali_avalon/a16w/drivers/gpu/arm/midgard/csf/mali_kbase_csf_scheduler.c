@@ -9037,8 +9037,7 @@ int kbase_csf_scheduler_init(struct kbase_device *kbdev)
 
 	spin_lock_init(&scheduler->gpu_metrics_lock);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	hrtimer_setup(&scheduler->gpu_metrics_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
-	scheduler->gpu_metrics_timer.function = gpu_metrics_timer_callback;
+	hrtimer_setup(&scheduler->gpu_metrics_timer, gpu_metrics_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
 #else
 	hrtimer_setup(&scheduler->gpu_metrics_timer, gpu_metrics_timer_callback,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
@@ -9105,8 +9104,7 @@ int kbase_csf_scheduler_early_init(struct kbase_device *kbdev)
 	scheduler->csg_scheduling_period_ms = CSF_SCHEDULER_TIME_TICK_MS;
 	scheduler_doorbell_init(kbdev);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	hrtimer_setup(&scheduler->tick_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	scheduler->tick_timer.function = tick_timer_callback;
+	hrtimer_setup(&scheduler->tick_timer, tick_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #else
 	hrtimer_setup(&scheduler->tick_timer, tick_timer_callback,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
@@ -9114,8 +9112,7 @@ int kbase_csf_scheduler_early_init(struct kbase_device *kbdev)
 
 #if IS_ENABLED(CONFIG_MALI_MTK_ADAPTIVE_POWER_POLICY)
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	hrtimer_setup(&scheduler->apo_idle_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	scheduler->apo_idle_timer.function = apo_idle_timer_callback;
+	hrtimer_setup(&scheduler->apo_idle_timer, apo_idle_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #else
 	hrtimer_setup(&scheduler->apo_idle_timer, apo_idle_timer_callback,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
@@ -9162,8 +9159,7 @@ int kbase_csf_scheduler_early_init(struct kbase_device *kbdev)
 	kbdev->api_sync_timeout_ms = API_SYNC_DEFAULT_TIMEOUT_MS;
 
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	hrtimer_setup(&kbdev->api_sync_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	kbdev->api_sync_timer.function = api_sync_timer_callback;
+	hrtimer_setup(&kbdev->api_sync_timer, api_sync_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #else
 	hrtimer_setup(&kbdev->api_sync_timer, api_sync_timer_callback,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);

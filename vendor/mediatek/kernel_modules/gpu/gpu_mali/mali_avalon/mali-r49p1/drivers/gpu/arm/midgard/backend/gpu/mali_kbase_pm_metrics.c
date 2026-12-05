@@ -241,8 +241,7 @@ int kbasep_pm_metrics_init(struct kbase_device *kbdev)
 
 #ifdef CONFIG_MALI_MIDGARD_DVFS
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	hrtimer_setup(&kbdev->pm.backend.metrics.timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	kbdev->pm.backend.metrics.timer.function = dvfs_callback;
+	hrtimer_setup(&kbdev->pm.backend.metrics.timer, dvfs_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #else
 	hrtimer_setup(&kbdev->pm.backend.metrics.timer, dvfs_callback,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);

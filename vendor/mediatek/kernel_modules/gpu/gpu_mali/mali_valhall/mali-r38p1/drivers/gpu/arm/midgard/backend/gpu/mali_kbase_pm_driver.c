@@ -2189,8 +2189,7 @@ int kbase_pm_state_machine_init(struct kbase_device *kbdev)
 	INIT_WORK(&stt->work, shader_poweroff_timer_stop_callback);
 
 	stt->needed = false;
-	hrtimer_setup(&stt->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	stt->timer.function = shader_tick_timer_callback;
+	hrtimer_setup(&stt->timer, shader_tick_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	stt->configured_interval = HR_TIMER_DELAY_NSEC(DEFAULT_PM_GPU_POWEROFF_TICK_NS);
 	stt->default_ticks = DEFAULT_PM_POWEROFF_TICK_SHADER;
 	stt->configured_ticks = stt->default_ticks;

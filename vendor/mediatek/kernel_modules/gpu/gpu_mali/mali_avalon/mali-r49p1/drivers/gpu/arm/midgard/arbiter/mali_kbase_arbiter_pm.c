@@ -290,8 +290,7 @@ int kbase_arbiter_pm_early_init(struct kbase_device *kbdev)
 	arb_vm_state->vm_arb_starting = false;
 	atomic_set(&kbdev->pm.gpu_users_waiting, 0);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	hrtimer_setup(&arb_vm_state->vm_request_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	arb_vm_state->vm_request_timer.function = request_timer_callback;
+	hrtimer_setup(&arb_vm_state->vm_request_timer, request_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #else
 	hrtimer_setup(&arb_vm_state->vm_request_timer,request_timer_callback,CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #endif

@@ -2845,8 +2845,7 @@ int kbase_pm_state_machine_init(struct kbase_device *kbdev)
 	INIT_WORK(&stt->work, shader_poweroff_timer_stop_callback);
 
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	hrtimer_setup(&stt->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	stt->timer.function = shader_tick_timer_callback;
+	hrtimer_setup(&stt->timer, shader_tick_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 #else
 	hrtimer_setup(&stt->timer, shader_tick_timer_callback,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);

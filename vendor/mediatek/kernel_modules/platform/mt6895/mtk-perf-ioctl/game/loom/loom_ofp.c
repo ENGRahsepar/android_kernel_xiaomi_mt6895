@@ -340,8 +340,7 @@ void loom_ofp_init(void)
 	loom_ofp_WorkQueue = create_singlethread_workqueue("loom_ofp_wq");
 	if (!loom_ofp_WorkQueue)
 		return;
-	hrtimer_setup(&loom_ofp_hrt, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	loom_ofp_hrt.function = loom_ofp_hrt_timeout;
+	hrtimer_setup(&loom_ofp_hrt, loom_ofp_hrt_timeout, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	loom_cpu_num = num_possible_cpus();
 	if (loom_cpu_num <= 0)
 		goto FAIL;

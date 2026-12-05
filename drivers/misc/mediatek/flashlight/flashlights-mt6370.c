@@ -802,10 +802,8 @@ static int mt6370_probe(struct platform_device *pdev)
 	INIT_WORK(&mt6370_work_ch2, mt6370_work_disable_ch2);
 
 	/* init timer */
-	hrtimer_setup(&mt6370_timer_ch1, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	mt6370_timer_ch1.function = mt6370_timer_func_ch1;
-	hrtimer_setup(&mt6370_timer_ch2, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	mt6370_timer_ch2.function = mt6370_timer_func_ch2;
+	hrtimer_setup(&mt6370_timer_ch1, mt6370_timer_func_ch1, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&mt6370_timer_ch2, mt6370_timer_func_ch2, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	mt6370_timeout_ms[MT6370_CHANNEL_CH1] = 600;
 	mt6370_timeout_ms[MT6370_CHANNEL_CH2] = 600;
 

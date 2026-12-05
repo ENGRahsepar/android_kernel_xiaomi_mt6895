@@ -209,8 +209,7 @@ int create_rb(void)
 
 	rb_init();
 
-	hrtimer_setup(&grb->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	grb->timer.function = ringbuffer_timer_func;
+	hrtimer_setup(&grb->timer, ringbuffer_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	init_waitqueue_head(&grb->wait_q);
 	tail = atomic_read(&grb->wr_index);
 	head = atomic_read(&grb->rd_index);

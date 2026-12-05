@@ -169,7 +169,7 @@ static int mtk_drm_crtc_enable_full(struct drm_device *dev, struct mtk_drm_crtc 
 	crtc = &mtk_crtc->base;
 
 	drm_modeset_acquire_init(&ctx, 0);
-	state = drm_atomic_state_alloc(crtc->dev);
+	state = drm_atomic_commit_alloc(crtc->dev);
 	if (!state)
 		return -ENOMEM;
 
@@ -219,7 +219,7 @@ static int mtk_drm_crtc_enable_full(struct drm_device *dev, struct mtk_drm_crtc 
 
 	ret = drm_atomic_commit(state);
  out:
-	drm_atomic_state_put(state);
+	drm_atomic_commit_put(state);
 	drm_modeset_drop_locks(&ctx);
 	drm_modeset_acquire_fini(&ctx);
 	DDPMSG("%s crtc%d ret %d\n", __func__, drm_crtc_index(crtc), ret);
@@ -244,7 +244,7 @@ static int mtk_drm_crtc_disable_full(struct drm_device *dev, struct mtk_drm_crtc
 	crtc = &mtk_crtc->base;
 
 	drm_modeset_acquire_init(&ctx, 0);
-	state = drm_atomic_state_alloc(crtc->dev);
+	state = drm_atomic_commit_alloc(crtc->dev);
 	if (!state)
 		return -ENOMEM;
 
@@ -286,7 +286,7 @@ static int mtk_drm_crtc_disable_full(struct drm_device *dev, struct mtk_drm_crtc
 
 	ret = drm_atomic_commit(state);
  out:
-	drm_atomic_state_put(state);
+	drm_atomic_commit_put(state);
 	drm_modeset_drop_locks(&ctx);
 	drm_modeset_acquire_fini(&ctx);
 

@@ -238,9 +238,9 @@ static int mtk_drm_se_enable(struct drm_device *dev, struct mtk_drm_crtc *mtk_cr
 
 	DDPMSG("%s[%d] crtc%d\n", __func__, __LINE__, drm_crtc_index(crtc_cur));
 
-	state = drm_atomic_state_alloc(dev);
+	state = drm_atomic_commit_alloc(dev);
 	if (!state) {
-		DDPMSG("%s drm_atomic_state_alloc fail!\n", __func__);
+		DDPMSG("%s drm_atomic_commit_alloc fail!\n", __func__);
 		return -ENOMEM;
 	}
 
@@ -255,7 +255,7 @@ static int mtk_drm_se_enable(struct drm_device *dev, struct mtk_drm_crtc *mtk_cr
 	ret = drm_atomic_commit(state);
 	drm_modeset_unlock(&dev->mode_config.connection_mutex);
 
-	drm_atomic_state_put(state);
+	drm_atomic_commit_put(state);
 	drm_modeset_drop_locks(&ctx);
 	drm_modeset_acquire_fini(&ctx);
 

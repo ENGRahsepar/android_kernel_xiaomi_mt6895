@@ -11511,7 +11511,7 @@ static void ddp_cmdq_cb(struct cmdq_cb_data data)
 		mtk_crtc->pending_needs_vblank = false;
 	}
 
-	drm_atomic_state_put(atomic_state);
+	drm_atomic_commit_put(atomic_state);
 
 	if (mtk_crtc->wb_enable == true) {
 		mtk_crtc->wb_enable = false;
@@ -11623,7 +11623,7 @@ static void ddp_cmdq_cb_blocking(struct mtk_cmdq_cb_data *cb_data)
 		mtk_crtc->pending_needs_vblank = false;
 	}
 
-	drm_atomic_state_put(atomic_state);
+	drm_atomic_commit_put(atomic_state);
 
 	if (mtk_crtc->wb_enable == true) {
 		mtk_crtc->wb_enable = false;
@@ -19959,7 +19959,7 @@ int mtk_crtc_gce_flush(struct drm_crtc *crtc, void *gce_cb,
 
 			crtc_state = ((struct mtk_cmdq_cb_data *)cb_data)->state;
 			atomic_state = crtc_state->state;
-			drm_atomic_state_put(atomic_state);
+			drm_atomic_commit_put(atomic_state);
 		}
 		cmdq_pkt_destroy(cmdq_handle);
 		kfree(cb_data);
@@ -21518,7 +21518,7 @@ static void mtk_drm_crtc_atomic_flush(struct drm_crtc *crtc,
 		cb_data->pres_fence_idx = mtk_crtc_state->prop_val[CRTC_PROP_PRES_FENCE_IDX];
 
 	/* This refcnt would be release in ddp_cmdq_cb */
-	drm_atomic_state_get(old_crtc_state->state);
+	drm_atomic_commit_get(old_crtc_state->state);
 	mtk_drm_crtc_lfr_update(crtc, cmdq_handle);
 	/*vdo ltpo*/
 	mtk_drm_crtc_vdo_ltpo_update(crtc, cmdq_handle);

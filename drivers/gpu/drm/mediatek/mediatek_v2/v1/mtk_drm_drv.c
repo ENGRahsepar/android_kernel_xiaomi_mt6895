@@ -387,8 +387,8 @@ static void mtk_atomic_state_free(struct kref *k)
 		container_of(k, struct mtk_atomic_state, kref);
 	struct drm_atomic_commit *state = &mtk_state->base;
 
-	drm_atomic_state_clear(state);
-	drm_atomic_state_default_release(state);
+	drm_atomic_commit_clear(state);
+	drm_atomic_commit_default_release(state);
 	kfree(mtk_state);
 }
 
@@ -447,7 +447,7 @@ static void mtk_unreference_work(struct work_struct *work)
 	list_for_each_entry_safe(state, tmp, &mtk_drm->unreference.list, list) {
 		list_del(&state->list);
 		spin_unlock_irqrestore(&mtk_drm->unreference.lock, flags);
-		drm_atomic_state_put(&state->base);
+		drm_atomic_commit_put(&state->base);
 		spin_lock_irqsave(&mtk_drm->unreference.lock, flags);
 	}
 	spin_unlock_irqrestore(&mtk_drm->unreference.lock, flags);
@@ -1924,7 +1924,7 @@ static void mtk_atomic_complete(struct mtk_drm_private *private,
 		drm_atomic_helper_wait_for_vblanks(drm, state);
 
 	drm_atomic_helper_cleanup_planes(drm, state);
-	drm_atomic_state_put(state);
+	drm_atomic_commit_put(state);
 }
 
 static void mtk_atomic_work(struct work_struct *work)
@@ -2359,7 +2359,7 @@ static int mtk_atomic_commit(struct drm_device *drm,
 		goto mutex_unlock;
 	}
 
-	drm_atomic_state_get(state);
+	drm_atomic_commit_get(state);
 	mtk_atomic_check_res_switch(private, state);
 	if (mtk_drm_helper_get_opt(private->helper_opt, MTK_DRM_OPT_OVL_BWM20) &&
 		drm_crtc_index(crtc) == 0 && atomic_read(&private->kernel_pm.wakelock_cnt) != 0 &&
@@ -2418,7 +2418,7 @@ mtk_drm_atomic_state_alloc(struct drm_device *dev)
 	if (!mtk_state)
 		return NULL;
 
-	if (drm_atomic_state_init(dev, &mtk_state->base) < 0) {
+	if (drm_atomic_commit_init(dev, &mtk_state->base) < 0) {
 		kfree(mtk_state);
 		return NULL;
 	}

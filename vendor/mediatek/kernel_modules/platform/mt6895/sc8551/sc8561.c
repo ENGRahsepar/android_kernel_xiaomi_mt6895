@@ -2326,7 +2326,7 @@ static int sc8561_power_supply_init(struct sc8561_device *bq,
 							int driver_data)
 {
 	struct power_supply_config psy_cfg = { .drv_data = bq,
-						.of_node = dev->of_node, };
+						.fwnode = of_fwnode_handle(dev->of_node), };
 
 	switch (driver_data) {
 	case SC8561_MASTER:

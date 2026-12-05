@@ -1474,7 +1474,7 @@ static int mtk_smmu_def_domain_type(struct device *dev)
 }
 
 static bool mtk_smmu_dev_has_feature(struct device *dev,
-				     enum iommu_dev_features feat)
+				     unsigned long feat)
 {
 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
 	unsigned long mtk_iommu_feat = (unsigned long)feat;
@@ -1495,7 +1495,7 @@ static bool mtk_smmu_dev_has_feature(struct device *dev,
 }
 
 static bool mtk_smmu_dev_feature_enabled(struct device *dev,
-					 enum iommu_dev_features feat)
+					 unsigned long feat)
 {
 	unsigned long mtk_iommu_feat = (unsigned long)feat;
 
@@ -1513,7 +1513,7 @@ static bool mtk_smmu_dev_feature_enabled(struct device *dev,
 }
 
 static int mtk_smmu_dev_enable_feature(struct device *dev,
-				       enum iommu_dev_features feat)
+				       unsigned long feat)
 {
 	unsigned long mtk_iommu_feat = (unsigned long)feat;
 
@@ -1526,7 +1526,7 @@ static int mtk_smmu_dev_enable_feature(struct device *dev,
 }
 
 static int mtk_smmu_dev_disable_feature(struct device *dev,
-					enum iommu_dev_features feat)
+					unsigned long feat)
 
 {
 	unsigned long mtk_iommu_feat = (unsigned long)feat;

@@ -370,13 +370,13 @@ struct arm_smmu_impl {
 				    u32 sid, __le64 *dst);
 	int (*def_domain_type)(struct device *dev);
 	bool (*dev_has_feature)(struct device *dev,
-				enum iommu_dev_features feat);
+				unsigned long feat);
 	bool (*dev_feature_enabled)(struct device *dev,
-				    enum iommu_dev_features feat);
+				    unsigned long feat);
 	int (*dev_enable_feature)(struct device *dev,
-				  enum iommu_dev_features feat);
+				  unsigned long feat);
 	int (*dev_disable_feature)(struct device *dev,
-				   enum iommu_dev_features feat);
+				   unsigned long feat);
 	int (*map_pages)(struct arm_smmu_domain *smmu_domain, unsigned long iova,
 			 phys_addr_t paddr, size_t pgsize, size_t pgcount,
 			 int prot, gfp_t gfp, size_t *mapped);

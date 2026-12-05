@@ -3520,7 +3520,7 @@ static int arm_smmu_enable_nesting(struct iommu_domain *domain)
 }
 
 static int arm_smmu_dev_enable_feature(struct device *dev,
-				       enum iommu_dev_features feat)
+				       unsigned long feat)
 {
 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
 	struct arm_smmu_device *smmu;
@@ -3564,7 +3564,7 @@ static int arm_smmu_dev_enable_feature(struct device *dev,
 }
 
 static int arm_smmu_dev_disable_feature(struct device *dev,
-					enum iommu_dev_features feat)
+					unsigned long feat)
 {
 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
 	struct arm_smmu_device *smmu;

@@ -3543,7 +3543,7 @@ int kbase_csf_doorbell_mapping_init(struct kbase_device *kbdev)
 	struct file *filp;
 	int ret;
 
-	filp = shmem_file_setup("mali csf", MAX_LFS_FILESIZE, VM_NORESERVE);
+	filp = shmem_file_setup("mali csf", MAX_LFS_FILESIZE, mk_vma_flags(VMA_NORESERVE_BIT));
 	if (IS_ERR(filp))
 		return PTR_ERR(filp);
 

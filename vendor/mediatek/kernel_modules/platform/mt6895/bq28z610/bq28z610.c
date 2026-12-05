@@ -22,6 +22,7 @@
 #include <linux/power_supply.h>
 #include <linux/kernel.h>
 #include <linux/i2c.h>
+#include <linux/hex.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/interrupt.h>
@@ -4658,7 +4659,7 @@ static ssize_t fg_store_ui_soh(struct device *dev, struct device_attribute *attr
 
     // fg_err("%s raw data : %s \n", __func__, buf);
     memset(t_data, 0, sizeof(t_data));
-    strncpy(t_data, buf, count);
+    strscpy(t_data, buf, sizeof(t_data));
     fg_err("%s t_data : %s\n", __func__, t_data);
 
     qchar = t_data;

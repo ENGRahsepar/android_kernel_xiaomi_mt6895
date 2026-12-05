@@ -2458,7 +2458,7 @@ void mm_drop_all_locks(struct mm_struct *mm)
 
 /*
  * We account for memory if it's a private writeable mapping,
- * not hugepages and VM_NORESERVE wasn't set.
+ * not hugepages and mk_vma_flags(VMA_NORESERVE_BIT) wasn't set.
  */
 static bool accountable_mapping(struct mmap_state *map)
 {

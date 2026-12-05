@@ -4165,7 +4165,7 @@ static int gaudi_mmap(struct hl_device *hdev, struct vm_area_struct *vma,
 	int rc;
 
 	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP |
-			VM_DONTCOPY | VM_NORESERVE);
+			VM_DONTCOPY | mk_vma_flags(VMA_NORESERVE_BIT));
 
 #ifdef _HAS_DMA_MMAP_COHERENT
 	/*

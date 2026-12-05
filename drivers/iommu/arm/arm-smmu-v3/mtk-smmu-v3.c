@@ -1539,6 +1539,30 @@ static int mtk_smmu_dev_disable_feature(struct device *dev,
 	}
 }
 
+bool iommu_dev_has_feature(struct device *dev, unsigned long feat)
+{
+	return mtk_smmu_dev_has_feature(dev, feat);
+}
+EXPORT_SYMBOL_GPL(iommu_dev_has_feature);
+
+bool iommu_dev_feature_enabled(struct device *dev, unsigned long feat)
+{
+	return mtk_smmu_dev_feature_enabled(dev, feat);
+}
+EXPORT_SYMBOL_GPL(iommu_dev_feature_enabled);
+
+int iommu_dev_enable_feature(struct device *dev, unsigned long feat)
+{
+	return mtk_smmu_dev_enable_feature(dev, feat);
+}
+EXPORT_SYMBOL_GPL(iommu_dev_enable_feature);
+
+int iommu_dev_disable_feature(struct device *dev, unsigned long feat)
+{
+	return mtk_smmu_dev_disable_feature(dev, feat);
+}
+EXPORT_SYMBOL_GPL(iommu_dev_disable_feature);
+
 static void mtk_smmu_dev_setup_features(struct arm_smmu_master *master)
 {
 	struct arm_smmu_device *smmu;

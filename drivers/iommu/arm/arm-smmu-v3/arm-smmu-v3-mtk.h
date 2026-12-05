@@ -348,6 +348,11 @@ struct mtk_smmuv3_ops {
 
 #define to_mtk_smmu_ops(x) (container_of(x, struct mtk_smmuv3_ops, iommu_ops))
 
+bool iommu_dev_has_feature(struct device *dev, unsigned long feat);
+bool iommu_dev_feature_enabled(struct device *dev, unsigned long feat);
+int iommu_dev_enable_feature(struct device *dev, unsigned long feat);
+int iommu_dev_disable_feature(struct device *dev, unsigned long feat);
+
 struct arm_smmu_impl {
 	struct iommu_group* (*device_group)(struct device *dev);
 	bool (*delay_hw_init)(struct arm_smmu_device *smmu);

@@ -223,7 +223,7 @@ IF_HAVE_UFFD_RWP(VM_UFFD_RWP,		"uffd_rwp"	)		\
 	{VM_DONTEXPAND,			"dontexpand"	},		\
 	{VM_LOCKONFAULT,		"lockonfault"	},		\
 	{VM_ACCOUNT,			"account"	},		\
-	{VM_NORESERVE,			"noreserve"	},		\
+	{mk_vma_flags(VMA_NORESERVE_BIT),			"noreserve"	},		\
 	{VM_HUGETLB,			"hugetlb"	},		\
 	{VM_SYNC,			"sync"		},		\
 	__VM_ARCH_SPECIFIC_1				,		\

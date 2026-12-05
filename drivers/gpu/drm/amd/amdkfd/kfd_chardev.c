@@ -3746,7 +3746,7 @@ static int kfd_mmio_mmap(struct kfd_node *dev, struct kfd_process *process,
 
 	address = dev->adev->rmmio_remap.bus_addr;
 
-	vm_flags_set(vma, VM_IO | VM_DONTCOPY | VM_DONTEXPAND | VM_NORESERVE |
+	vm_flags_set(vma, VM_IO | VM_DONTCOPY | VM_DONTEXPAND | mk_vma_flags(VMA_NORESERVE_BIT) |
 				VM_DONTDUMP | VM_PFNMAP);
 
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);

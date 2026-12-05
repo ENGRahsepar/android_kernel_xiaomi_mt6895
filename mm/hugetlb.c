@@ -6697,7 +6697,7 @@ long hugetlb_reserve_pages(struct inode *inode,
 
 	/*
 	 * Only apply hugepage reservation if asked. At fault time, an
-	 * attempt will be made for VM_NORESERVE to allocate a page
+	 * attempt will be made for mk_vma_flags(VMA_NORESERVE_BIT) to allocate a page
 	 * without using reserves
 	 */
 	if (vma_flags_test(&vma_flags, VMA_NORESERVE_BIT))

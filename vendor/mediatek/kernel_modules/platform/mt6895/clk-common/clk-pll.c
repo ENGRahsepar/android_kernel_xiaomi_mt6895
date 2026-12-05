@@ -291,8 +291,8 @@ static int mtk_pll_round_rate(struct clk_hw *hw, struct clk_rate_request *req)
 	u32 pcw = 0;
 	int postdiv;
 
-	mtk_pll_calc_values(pll, &pcw, &postdiv, req->rate, req->parent_rate);
-	req->rate = __mtk_pll_recalc_rate(pll, req->parent_rate, pcw, postdiv);
+	mtk_pll_calc_values(pll, &pcw, &postdiv, req->rate, req->best_parent_rate);
+	req->rate = __mtk_pll_recalc_rate(pll, req->best_parent_rate, pcw, postdiv);
 
 	return 0;
 }

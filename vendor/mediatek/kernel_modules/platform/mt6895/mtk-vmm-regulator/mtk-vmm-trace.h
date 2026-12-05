@@ -27,7 +27,7 @@ DECLARE_EVENT_CLASS(mtk_pm_qos_request,
 	TP_fast_assign(
 		__entry->mtk_pm_qos_class = mtk_pm_qos_class;
 		__entry->value = value;
-		strncpy(__entry->owner, owner, 39);
+		strscpy(__entry->owner, owner, 40);
 	),
 
 	TP_printk("pm_qos_class=%d value=%d owner=%s",

@@ -847,7 +847,7 @@ static int sc8551_init_irq(struct sc8551 *chip)
 {
 	int ret = 0;
 
-	ret = devm_gpio_request(chip->dev, chip->irq_gpio, dev_name(chip->dev));
+	ret = devm_gpio_request_one(chip->dev, chip->irq_gpio, dev_name(chip->dev));
 	if (ret) {
 		sc_err("%s failed to request gpio\n", chip->log_tag);
 		return ret;

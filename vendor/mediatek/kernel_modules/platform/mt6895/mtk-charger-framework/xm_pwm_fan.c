@@ -730,7 +730,7 @@ static int pwm_fan_parse_dt(struct pwm_fan_ctx *ctx)
 		mca_log_err("Invalid GPIO_SHIFTER_EN: %d\n", ctx->gpio_shifter_en);
 		return ctx->gpio_shifter_en;
 	}
-	ret = devm_gpio_request(ctx->dev, ctx->gpio_shifter_en, "shifter_en");
+	ret = devm_gpio_request_one(ctx->dev, ctx->gpio_shifter_en, "shifter_en");
 	if (ret) {
 		mca_log_err("Failed to request GPIO_SHIFTER_EN: %d\n", ret);
 		return ret;
@@ -775,7 +775,7 @@ static int pwm_fan_parse_dt(struct pwm_fan_ctx *ctx)
 			return ctx->gpio_pwr_en;
 		}
 
-		ret = devm_gpio_request(ctx->dev, ctx->gpio_pwr_en, "power_enable");
+		ret = devm_gpio_request_one(ctx->dev, ctx->gpio_pwr_en, "power_enable");
 		if (ret) {
 			mca_log_err("Failed to request GPIO_PWR_EN: %d\n", ret);
 			return ret;

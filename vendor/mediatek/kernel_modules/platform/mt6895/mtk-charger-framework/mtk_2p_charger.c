@@ -502,7 +502,7 @@ static int mtk_2p_charger_register_interrupt(struct mtk_2p_charger_chip *sc)
 {
 	int ret = 0;
 
-	ret = devm_gpio_request(sc->dev, sc->irq_gpio, "mtk_2p_charger,intr-gpio");
+	ret = devm_gpio_request_one(sc->dev, sc->irq_gpio, "mtk_2p_charger,intr-gpio");
 	if (ret < 0) {
 		dev_info(sc->dev, "failed to request GPIO%d ; ret = %d", sc->irq_gpio, ret);
 		return ret;

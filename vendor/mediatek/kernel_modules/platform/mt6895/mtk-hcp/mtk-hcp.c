@@ -1571,7 +1571,16 @@ int hcp_reserve_mem_of_init(struct reserved_mem *rmem)
 	return 0;
 }
 #define HCP_RESERVE_MEM_KEY "mediatek,imgsys-reserve-memory"
-RESERVEDMEM_OF_DECLARE(hcp_reserve_mem_init, HCP_RESERVE_MEM_KEY, hcp_reserve_mem_of_init);
+static int hcp_reserve_mem_node_init(unsigned long fdt_node, struct reserved_mem *rmem)
+{
+	(void)fdt_node;
+	return hcp_reserve_mem_of_init(rmem);
+}
+
+static const struct reserved_mem_ops hcp_reserve_mem_ops = {
+	.node_init = hcp_reserve_mem_node_init,
+};
+RESERVEDMEM_OF_DECLARE(hcp_reserve_mem_init, HCP_RESERVE_MEM_KEY, &hcp_reserve_mem_ops);
 
 
 int allocate_working_buffer_helper(struct platform_device *pdev)

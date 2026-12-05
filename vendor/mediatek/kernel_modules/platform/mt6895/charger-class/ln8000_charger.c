@@ -1498,7 +1498,7 @@ static int ln8000_parse_dt(struct ln8000_info *info)
 	}
 	ln_info("ln8000_irq_gpio=%d\n", pdata->irq_gpio);
 
-	ret = devm_gpio_request(dev, pdata->irq_gpio, dev_name(dev));
+	ret = devm_gpio_request_one(dev, pdata->irq_gpio, dev_name(dev));
 	if (ret) {
 		ln_err("%s failed to request gpio\n", __func__);
 		return ret;

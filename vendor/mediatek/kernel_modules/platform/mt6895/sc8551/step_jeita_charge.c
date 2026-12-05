@@ -4307,7 +4307,7 @@ int step_jeita_init(struct mtk_charger *info, struct device *dev)
 	if (!gpio_is_valid(info->burn_control_gpio)) {
 		chr_err("failed to parse burn_control_gpio\n");
 	} else {
-		ret = devm_gpio_request(&info->pdev->dev, info->burn_control_gpio, "burn_control_gpio");
+		ret = devm_gpio_request_one(&info->pdev->dev, info->burn_control_gpio, "burn_control_gpio");
 		if (ret)
 			chr_err("Failed to request burn_control_gpio: %d\n", ret);
 	}

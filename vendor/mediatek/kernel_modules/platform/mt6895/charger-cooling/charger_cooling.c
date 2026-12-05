@@ -290,7 +290,7 @@ static int charger_cooling_probe(struct platform_device *pdev)
 
 	len = (strlen(np->name) > (MAX_CHARGER_COOLER_NAME_LEN - 1)) ?
 		(MAX_CHARGER_COOLER_NAME_LEN - 1) : strlen(np->name);
-	strncpy(charger_cdev->name, np->name, len);
+	strscpy(charger_cdev->name, np->name, len);
 	charger_cdev->target_state = CHARGER_COOLING_UNLIMITED_STATE;
 	charger_cdev->dev = dev;
 	charger_cdev->max_state = CHARGER_STATE_NUM - 1;
@@ -330,7 +330,7 @@ static int charger_cooling_probe(struct platform_device *pdev)
 	charger_cl_data.cur_current = -1;
 	charger_cl_data.num_state = CHARGER_STATE_NUM;
 
-	cdev = devm_thermal_of_cooling_device_register(dev, np, charger_cdev->name,
+	cdev = devm_thermal_of_cooling_device_register(dev, 0, charger_cdev->name,
 		charger_cdev, &charger_cooling_ops);
 	if (IS_ERR(cdev))
 		return PTR_ERR(cdev);

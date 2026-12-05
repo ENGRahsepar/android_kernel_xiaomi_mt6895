@@ -747,7 +747,7 @@ int gz_tipc_chan_connect(struct tipc_chan *chan, const char *name)
 	switch (chan->state) {
 	case TIPC_DISCONNECTED:
 		/* save service name we are connecting to */
-		strncpy(chan->srv_name, body->name, sizeof(body->name) - 1);
+		strscpy(chan->srv_name, body->name, sizeof(chan->srv_name));
 
 		fill_msg_hdr(txbuf, chan->local, TIPC_CTRL_ADDR);
 		pr_debug("%s: TIPC-Send conn req local %d remote %d chan %p\n",

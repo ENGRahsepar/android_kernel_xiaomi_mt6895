@@ -511,8 +511,6 @@ static void mml_m2m_buf_queue(struct vb2_buffer *vb)
 
 static const struct vb2_ops mml_m2m_qops = {
 	.queue_setup	= mml_m2m_queue_setup,
-	.wait_prepare	= vb2_ops_wait_prepare,
-	.wait_finish	= vb2_ops_wait_finish,
 	.buf_prepare	= mml_m2m_buf_prepare,
 	.start_streaming = mml_m2m_start_streaming,
 	.stop_streaming	= mml_m2m_stop_streaming,
@@ -1887,7 +1885,7 @@ static void mml_m2m_device_run(void *priv)
 	}
 	src_buf->sequence = mctx->frame_count[MML_M2M_FRAME_SRC]++;
 	dst_buf->sequence = mctx->frame_count[MML_M2M_FRAME_DST]++;
-	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf, true);
+	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf);
 
 	result = m2m_set_submit(mctx, submit);
 	if (result < 0)

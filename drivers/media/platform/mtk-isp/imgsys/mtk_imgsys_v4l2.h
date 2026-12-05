@@ -194,8 +194,6 @@ static const struct vb2_ops mtk_imgsys_vb2_meta_ops = {
 	.buf_cleanup = mtk_imgsys_vb2_queue_meta_buf_cleanup,
 	.start_streaming = mtk_imgsys_vb2_start_streaming,
 	.stop_streaming = mtk_imgsys_vb2_stop_streaming,
-	.wait_prepare = vb2_ops_wait_prepare,
-	.wait_finish = vb2_ops_wait_finish,
 	.buf_request_complete = mtk_imgsys_vb2_request_complete,
 };
 
@@ -207,8 +205,6 @@ static const struct vb2_ops mtk_imgsys_vb2_video_ops = {
 	.buf_out_validate = mtk_imgsys_vb2_buf_out_validate,
 	.start_streaming = mtk_imgsys_vb2_start_streaming,
 	.stop_streaming = mtk_imgsys_vb2_stop_streaming,
-	.wait_prepare = vb2_ops_wait_prepare,
-	.wait_finish = vb2_ops_wait_finish,
 	.buf_request_complete = mtk_imgsys_vb2_request_complete,
 };
 

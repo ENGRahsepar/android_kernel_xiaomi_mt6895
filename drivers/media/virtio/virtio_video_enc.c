@@ -93,8 +93,6 @@ static const struct vb2_ops virtio_video_enc_qops = {
 	.buf_queue	 = virtio_video_enc_buf_queue,
 	.start_streaming = virtio_video_enc_start_streaming,
 	.stop_streaming  = virtio_video_enc_stop_streaming,
-	.wait_prepare	 = vb2_ops_wait_prepare,
-	.wait_finish	 = vb2_ops_wait_finish,
 };
 
 #if IS_ENABLED(CONFIG_VIRTIO_VIDEO_MTK_EXTENSION)

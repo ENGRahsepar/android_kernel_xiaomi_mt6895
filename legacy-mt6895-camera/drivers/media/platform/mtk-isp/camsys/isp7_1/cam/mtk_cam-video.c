@@ -718,8 +718,6 @@ static int mtk_cam_vb2_buf_out_validate(struct vb2_buffer *vb)
 static const struct vb2_ops mtk_cam_vb2_ops = {
 	.queue_setup = mtk_cam_vb2_queue_setup,
 
-	.wait_prepare = vb2_ops_wait_prepare,
-	.wait_finish = vb2_ops_wait_finish,
 
 	.buf_out_validate = mtk_cam_vb2_buf_out_validate,
 	.buf_init = mtk_cam_vb2_buf_init,

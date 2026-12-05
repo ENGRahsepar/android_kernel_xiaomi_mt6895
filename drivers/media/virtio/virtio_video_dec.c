@@ -123,8 +123,6 @@ static const struct vb2_ops virtio_video_dec_qops = {
 	.buf_queue	 = virtio_video_dec_buf_queue,
 	.start_streaming = virtio_video_dec_start_streaming,
 	.stop_streaming  = virtio_video_dec_stop_streaming,
-	.wait_prepare	 = vb2_ops_wait_prepare,
-	.wait_finish	 = vb2_ops_wait_finish,
 };
 
 static int virtio_video_dec_g_volatile_ctrl(struct v4l2_ctrl *ctrl)

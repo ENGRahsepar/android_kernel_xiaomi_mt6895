@@ -1476,7 +1476,7 @@ void kbase_jd_zap_context(struct kbase_context *kctx)
 	 * queued outside the job scheduler.
 	 */
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer_sync(&kctx->soft_job_timeout);
+	timer_delete_sync(&kctx->soft_job_timeout);
 #else
 	timer_delete_sync(&kctx->soft_job_timeout);
 #endif

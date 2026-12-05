@@ -7338,7 +7338,7 @@ static void mtk_cam_ctx_watchdog_worker(struct work_struct *work)
 
 static void mtk_ctx_watchdog(struct timer_list *t)
 {
-	struct mtk_cam_ctx *ctx = from_timer(ctx, t, watchdog_timer);
+	struct mtk_cam_ctx *ctx = timer_container_of(ctx, t, watchdog_timer);
 	struct mtk_raw_device *raw;
 	int watchdog_cnt;
 	int watchdog_dump_cnt;
@@ -7420,7 +7420,7 @@ void mtk_ctx_watchdog_stop(struct mtk_cam_ctx *ctx)
 {
 	dev_info(ctx->cam->dev, "%s:ctx(%d):stop the watchdog\n",
 		__func__, ctx->stream_id);
-	del_timer_sync(&ctx->watchdog_timer);
+	timer_delete_sync(&ctx->watchdog_timer);
 }
 
 static void mtk_cam_ctx_init(struct mtk_cam_ctx *ctx,

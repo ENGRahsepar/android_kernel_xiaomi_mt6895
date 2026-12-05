@@ -53,7 +53,7 @@ static void btmtk_reset_timer(unsigned long arg)
 #else
 static void btmtk_reset_timer(struct timer_list *timer)
 {
-	struct btmtk_dev *bt0 = btmtk_get_bt0(from_timer(bt0, timer, chip_reset_timer));
+	struct btmtk_dev *bt0 = btmtk_get_bt0(timer_container_of(bt0, timer, chip_reset_timer));
 
 	if (bt0 == NULL) {
 		BTMTK_ERR("%s bt0 is NULL", __func__);
@@ -109,7 +109,7 @@ void btmtk_reset_timer_del(struct btmtk_dev *bdev)
 
 	if (timer_pending(&bt0->chip_reset_timer)) {
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer_sync(&bt0->chip_reset_timer);
+		timer_delete_sync(&bt0->chip_reset_timer);
 #else
 		timer_delete_sync(&bt0->chip_reset_timer);
 #endif

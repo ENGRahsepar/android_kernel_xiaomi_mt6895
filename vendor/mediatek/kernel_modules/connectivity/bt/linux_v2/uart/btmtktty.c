@@ -94,7 +94,7 @@ static void btmtk_fw_own_timer(unsigned long arg)
 #else
 static void btmtk_fw_own_timer(struct timer_list *timer)
 {
-	struct btmtk_uart_dev *cif_dev = from_timer(cif_dev, timer, fw_own_timer);
+	struct btmtk_uart_dev *cif_dev = timer_container_of(cif_dev, timer, fw_own_timer);
 
 	if (atomic_read(&cif_dev->fw_own_timer_flag)) {
 		atomic_set(&cif_dev->fw_own_timer_flag, FW_OWN_TIMER_RUNNING);
@@ -147,7 +147,7 @@ static void btmtk_uart_delete_fw_own_timer(struct btmtk_uart_dev *cif_dev)
 		atomic_set(&cif_dev->fw_own_timer_flag, FW_OWN_TIMER_UKNOWN);
 		BTMTK_WARN("%s timer deleted", __func__);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer_sync(&cif_dev->fw_own_timer);
+		timer_delete_sync(&cif_dev->fw_own_timer);
 #else
 		timer_delete_sync(&cif_dev->fw_own_timer);
 #endif
@@ -2240,7 +2240,7 @@ static int btmtk_tx_thread_exit(struct btmtk_uart_dev *cif_dev)
 /* Debug timer callback */
 static void btmtk_tx_debug_timer_callback(struct timer_list *t)
 {
-	struct btmtk_tx_debug *debug = from_timer(debug, t, debug_timer);
+	struct btmtk_tx_debug *debug = timer_container_of(debug, t, debug_timer);
 	struct btmtk_uart_dev *cif_dev = container_of(debug, struct btmtk_uart_dev, tx_debug);
 	unsigned long flags;
 
@@ -2312,7 +2312,7 @@ static void btmtk_tx_debug_deinit(struct btmtk_uart_dev *cif_dev)
 		debug->timer_active = false;
 		spin_unlock_irqrestore(&debug->debug_lock, flags);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer_sync(&debug->debug_timer);
+		timer_delete_sync(&debug->debug_timer);
 #else
 		timer_delete_sync(&debug->debug_timer);
 #endif
@@ -2436,7 +2436,7 @@ static void btmtk_tx_debug_on_process_start(struct btmtk_uart_dev *cif_dev)
 			debug->timer_active = false;
 			spin_unlock_irqrestore(&debug->debug_lock, flags);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-			del_timer(&debug->debug_timer);
+			timer_delete(&debug->debug_timer);
 #else
 			timer_delete(&debug->debug_timer);
 #endif
@@ -2478,7 +2478,7 @@ static void btmtk_tx_debug_cleanup(struct btmtk_uart_dev *cif_dev)
 	if (need_del) {
 		/* Use del_timer_sync to ensure timer callback completely ends */
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer_sync(&debug->debug_timer);
+		timer_delete_sync(&debug->debug_timer);
 #else
 		timer_delete_sync(&debug->debug_timer);
 #endif
@@ -3335,7 +3335,7 @@ static int btmtk_uart_fw_own(struct btmtk_dev *bdev)
 		if (atomic_read(&cif_dev->fw_own_timer_flag)) {
 			BTMTK_DBG("%s fw_own_timer deleted", __func__);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-			del_timer(&cif_dev->fw_own_timer);
+			timer_delete(&cif_dev->fw_own_timer);
 #else
 			timer_delete(&cif_dev->fw_own_timer);
 #endif

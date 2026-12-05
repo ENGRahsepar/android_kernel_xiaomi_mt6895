@@ -1666,7 +1666,7 @@ static VOID HifAhbLoopbkAuto(IN unsigned long arg)
 #endif
 {
 #if KERNEL_VERSION(4, 15, 0) <= CFG80211_VERSION_CODE
-	GL_HIF_INFO_T *HifInfo = from_timer(HifInfo, timer, HifTmrLoopbkFn);
+	GL_HIF_INFO_T *HifInfo = timer_container_of(HifInfo, timer, HifTmrLoopbkFn);
 #else
 	P_GLUE_INFO_T GlueInfo = (P_GLUE_INFO_T) arg;
 	GL_HIF_INFO_T *HifInfo = &GlueInfo->rHifInfo;

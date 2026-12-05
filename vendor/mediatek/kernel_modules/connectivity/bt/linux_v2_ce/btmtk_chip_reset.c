@@ -37,7 +37,7 @@ static void btmtk_reset_timer(unsigned long arg)
 #else
 static void btmtk_reset_timer(struct timer_list *timer)
 {
-	struct btmtk_dev *bdev = from_timer(bdev, timer, chip_reset_timer);
+	struct btmtk_dev *bdev = timer_container_of(bdev, timer, chip_reset_timer);
 
 	BTMTK_INFO("%s: chip_reset not trigger in %d seconds, trigger it directly",
 		__func__, CHIP_RESET_TIMEOUT);
@@ -65,7 +65,7 @@ void btmtk_reset_timer_update(struct btmtk_dev *bdev)
 void btmtk_reset_timer_del(struct btmtk_dev *bdev)
 {
 	if (timer_pending(&bdev->chip_reset_timer)) {
-		del_timer_sync(&bdev->chip_reset_timer);
+		timer_delete_sync(&bdev->chip_reset_timer);
 		BTMTK_INFO("%s exit", __func__);
 	}
 }

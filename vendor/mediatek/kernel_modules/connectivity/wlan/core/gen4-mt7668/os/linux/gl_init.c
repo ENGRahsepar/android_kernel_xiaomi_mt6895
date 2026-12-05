@@ -3399,8 +3399,8 @@ static VOID wlanRemove(VOID)
 
 	if (HAL_IS_TX_DIRECT(prAdapter)) {
 		if (prAdapter->fgTxDirectInited) {
-			del_timer_sync(&prAdapter->rTxDirectSkbTimer);
-			del_timer_sync(&prAdapter->rTxDirectHifTimer);
+			timer_delete_sync(&prAdapter->rTxDirectSkbTimer);
+			timer_delete_sync(&prAdapter->rTxDirectHifTimer);
 		}
 	}
 

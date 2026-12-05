@@ -3801,7 +3801,7 @@ void nicTxDirectTimerCheckSkbQ(unsigned long data)
 {
 #if KERNEL_VERSION(4, 14, 0) <= LINUX_VERSION_CODE
 	struct _ADAPTER_T *prAdapter =
-		from_timer(prAdapter, timer, rTxDirectSkbTimer);
+		timer_container_of(prAdapter, timer, rTxDirectSkbTimer);
 	struct _GLUE_INFO_T *prGlueInfo = prAdapter->prGlueInfo;
 #else
 	P_GLUE_INFO_T prGlueInfo = (P_GLUE_INFO_T)data;
@@ -3831,7 +3831,7 @@ void nicTxDirectTimerCheckHifQ(unsigned long data)
 {
 #if KERNEL_VERSION(4, 14, 0) <= LINUX_VERSION_CODE
 	struct _ADAPTER_T *prAdapter =
-		from_timer(prAdapter, timer, rTxDirectHifTimer);
+		timer_container_of(prAdapter, timer, rTxDirectHifTimer);
 	struct _GLUE_INFO_T *prGlueInfo = prAdapter->prGlueInfo;
 #else
 	P_GLUE_INFO_T prGlueInfo = (P_GLUE_INFO_T)data;

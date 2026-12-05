@@ -19781,7 +19781,7 @@ static void mtk_dsi_remove(struct platform_device *pdev)
 	component_del(&pdev->dev, &mtk_dsi_component_ops);
 
 	mtk_ddp_comp_pm_disable(&dsi->ddp_comp);
-	del_timer(&hrt_issue_timer);
+	timer_delete(&hrt_issue_timer);
 
 #if defined(CONFIG_VIS_DISPLAY_V2_D2)
 	if (is_mi_dev_support_nova()) {

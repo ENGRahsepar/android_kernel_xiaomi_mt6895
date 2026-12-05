@@ -1825,7 +1825,7 @@ int32_t mddpMdNotifyInfoHandleGenSwitchStart(
 
 	/* only delete timer for normal case */
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	del_timer_sync(&prHifInfo->rGenSwitch4MddpTimer);
+	timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #else
 	timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #endif
@@ -1868,7 +1868,7 @@ int32_t mddpMdNotifyInfoHandleGenSwitchEnd(
 
 	/* only delete timer for normal case */
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	del_timer_sync(&prHifInfo->rGenSwitch4MddpTimer);
+	timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #else
 	timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #endif
@@ -2034,7 +2034,7 @@ void mddpGenSwitchMsgTimeout(unsigned long arg)
 {
 #if KERNEL_VERSION(4, 15, 0) <= LINUX_VERSION_CODE
 	struct GL_HIF_INFO *prHif =
-		from_timer(prHif, timer, rGenSwitch4MddpTimer);
+		timer_container_of(prHif, timer, rGenSwitch4MddpTimer);
 	struct GLUE_INFO *prGlueInfo = (struct GLUE_INFO *)prHif->rSerTimerData;
 #else
 	struct GLUE_INFO *prGlueInfo = (struct GLUE_INFO *)arg;
@@ -2316,7 +2316,7 @@ void mddpHandleGenSwitchMdExp(int32_t md_state)
 	prHifInfo = &prGlueInfo->rHifInfo;
 	if (prHifInfo->u4GenSwitchState == MDDP_GEN_SWITCH_START_BEGIN_STATE) {
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-		del_timer_sync(&prHifInfo->rGenSwitch4MddpTimer);
+		timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #else
 		timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #endif
@@ -2329,7 +2329,7 @@ void mddpHandleGenSwitchMdExp(int32_t md_state)
 			PCIE_STOP_TRANSITION_END);
 	} else if (prHifInfo->u4GenSwitchState == MDDP_GEN_SWITCH_END_STATE) {
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-		del_timer_sync(&prHifInfo->rGenSwitch4MddpTimer);
+		timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #else
 		timer_delete_sync(&prHifInfo->rGenSwitch4MddpTimer);
 #endif

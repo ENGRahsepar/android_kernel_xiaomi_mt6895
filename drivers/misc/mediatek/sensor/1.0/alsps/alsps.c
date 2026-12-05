@@ -274,7 +274,7 @@ ps_loop:
 
 static void als_poll(struct timer_list *t)
 {
-	struct alsps_context *obj = from_timer(obj, t, timer_als);
+	struct alsps_context *obj = timer_container_of(obj, t, timer_als);
 
 	if ((obj != NULL) && (obj->is_als_polling_run))
 		schedule_work(&obj->report_als);
@@ -282,7 +282,7 @@ static void als_poll(struct timer_list *t)
 
 static void ps_poll(struct timer_list *t)
 {
-	struct alsps_context *obj = from_timer(obj, t, timer_ps);
+	struct alsps_context *obj = timer_container_of(obj, t, timer_ps);
 
 	if (obj != NULL)
 		schedule_work(&obj->report_ps);
@@ -345,7 +345,7 @@ static int als_enable_and_batch(void)
 		if (cxt->als_ctl.is_report_input_direct == false &&
 		    cxt->is_als_polling_run == true) {
 			smp_mb(); /* for memory barrier */
-			del_timer_sync(&cxt->timer_als);
+			timer_delete_sync(&cxt->timer_als);
 			smp_mb(); /* for memory barrier */
 			cancel_work_sync(&cxt->report_als);
 			cxt->drv_data.als_data.values[0] = ALSPS_INVALID_VALUE;
@@ -648,7 +648,7 @@ static int ps_enable_and_batch(void)
  *		if (cxt->ps_ctl.is_report_input_direct == false
  *			&& cxt->is_ps_polling_run == true) {
  *			smp_mb();// for memory barrier
- *			del_timer_sync(&cxt->timer_ps);
+ *			timer_delete_sync(&cxt->timer_ps);
  *			smp_mb();// for memory barrier
  *			cancel_work_sync(&cxt->report_ps);
  *			cxt->drv_data.ps_data.values[0] = ALSPS_INVALID_VALUE;
@@ -972,7 +972,7 @@ int ps_report_interrupt_data(int value)
 		if (value != ALSPS_INVALID_VALUE) {
 			cxt->is_get_valid_ps_data_after_enable = true;
 			smp_mb(); /*for memory barriier*/
-			del_timer_sync(&cxt->timer_ps);
+			timer_delete_sync(&cxt->timer_ps);
 			smp_mb(); /*for memory barriier*/
 			cancel_work_sync(&cxt->report_ps);
 		}

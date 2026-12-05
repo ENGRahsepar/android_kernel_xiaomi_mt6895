@@ -106,7 +106,7 @@ int edma_power_on(struct edma_sub *edma_sub)
 	mutex_lock(&edma_device->power_mutex);
 	if (edma_is_all_power_off(edma_device))	{
 		if (timer_pending(&edma_device->power_timer)) {
-			del_timer(&edma_device->power_timer);
+			timer_delete(&edma_device->power_timer);
 			LOG_DBG("%s deltimer no pwr on, state = %d\n",
 					__func__, edma_device->power_state);
 		} else if (edma_device->power_state ==
@@ -189,7 +189,7 @@ int edma_power_off(struct edma_sub *edma_sub, u8 force)
 	if (edma_is_all_power_off(edma_device)) {
 
 		if (timer_pending(&edma_device->power_timer))
-			del_timer(&edma_device->power_timer);
+			timer_delete(&edma_device->power_timer);
 
 		if (force == 1) {
 

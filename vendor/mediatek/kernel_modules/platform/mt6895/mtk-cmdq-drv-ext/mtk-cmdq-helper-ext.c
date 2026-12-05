@@ -776,7 +776,7 @@ int cmdq_vcp_enable_checked(bool en)
 		goto out;
 #endif
 		if (atomic_inc_return(&vcp.vcp_usage) == 1)
-			del_timer(&vcp.vcp_timer);
+			timer_delete(&vcp.vcp_timer);
 	} else {
 		if (atomic_read(&vcp.vcp_usage) <= 0) {
 			ret = -EINVAL;

@@ -346,7 +346,7 @@ int gps_dl_osal_timer_stop(struct gps_dl_osal_timer *pTimer)
 	struct timer_list *timer = &pTimer->timer;
 
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer(timer);
+	timer_delete(timer);
 #else
 	timer_delete(timer);
 #endif
@@ -358,7 +358,7 @@ int gps_dl_osal_timer_stop_sync(struct gps_dl_osal_timer *pTimer)
 	struct timer_list *timer = &pTimer->timer;
 
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer_sync(timer);
+	timer_delete_sync(timer);
 #else
 	timer_delete_sync(timer);
 #endif

@@ -12269,7 +12269,7 @@ void txPwrCtrlCMDTimeout(unsigned long data)
 {
 #if KERNEL_VERSION(4, 15, 0) <= CFG80211_VERSION_CODE
 	struct GLUE_INFO *prGlueInfo =
-		from_timer(prGlueInfo, timer, rTxPowerLimitTimer);
+		timer_container_of(prGlueInfo, timer, rTxPowerLimitTimer);
 #else
 	struct GLUE_INFO *prGlueInfo = (struct GLUE_INFO *)data;
 #endif
@@ -12404,7 +12404,7 @@ void txPwrCtrlUninit(struct ADAPTER *prAdapter)
 		* PWR_LIMIT_RF_BAND_NUM);
 
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	del_timer_sync(&prAdapter->prGlueInfo->rTxPowerLimitTimer);
+	timer_delete_sync(&prAdapter->prGlueInfo->rTxPowerLimitTimer);
 #else
 	timer_delete_sync(&prAdapter->prGlueInfo->rTxPowerLimitTimer);
 #endif
@@ -15831,7 +15831,7 @@ bool rlmDomainPwrLmtEmiStatusCtrl(struct ADAPTER *prAdapter,
 #endif
 			/* stop timer */
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-			del_timer(&prGlueInfo->rTxPowerLimitTimer);
+			timer_delete(&prGlueInfo->rTxPowerLimitTimer);
 #else
 			timer_delete(&prGlueInfo->rTxPowerLimitTimer);
 #endif

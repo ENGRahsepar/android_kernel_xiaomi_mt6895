@@ -1955,9 +1955,9 @@ static void mml_core_disable_delay_work(struct kthread_work *work)
 
 static void mml_core_queue_delay_clock(struct timer_list *t)
 {
-	struct mml_clock_delay_info *delay = from_timer(delay, t, timer);
+	struct mml_clock_delay_info *delay = timer_container_of(delay, t, timer);
 
-	del_timer(&delay->timer);
+	timer_delete(&delay->timer);
 	kthread_queue_work(delay->ctx_kt_taskdone, &delay->kt_work_delay_clock);
 }
 

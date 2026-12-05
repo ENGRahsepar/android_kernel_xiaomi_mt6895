@@ -611,7 +611,7 @@ static void vcp_A_set_ready(enum vcp_core_id core_id)
 
 	if (core_id < VCP_CORE_TOTAL) {
 #if VCP_BOOT_TIME_OUT_MONITOR
-		del_timer(&vcp_ready_timer[core_id].tl);
+		timer_delete(&vcp_ready_timer[core_id].tl);
 #endif
 		vcp_A_notify_work[core_id].flags = core_id;
 		vcp_schedule_work(&vcp_A_notify_work[core_id]);
@@ -986,7 +986,7 @@ static int vcp_pm_suspend_event(struct notifier_block *notifier
 
 #if VCP_BOOT_TIME_OUT_MONITOR
 			for (i = 0; i < VCP_CORE_TOTAL ; i++)
-				del_timer(&vcp_ready_timer[i].tl);
+				timer_delete(&vcp_ready_timer[i].tl);
 #endif
 			vcp_wait_awake_count();
 
@@ -3736,7 +3736,7 @@ static void __exit vcp_exit(void)
 
 #if VCP_BOOT_TIME_OUT_MONITOR
 	for (i = 0; i < VCP_CORE_TOTAL ; i++)
-		del_timer(&vcp_ready_timer[i].tl);
+		timer_delete(&vcp_ready_timer[i].tl);
 #endif
 	platform_driver_unregister(&mtk_vcp_io_acp_codec);
 	platform_driver_unregister(&mtk_vcp_io_acp_venc);

@@ -75,7 +75,7 @@ static void wfsys_lock_release_trace(void)
 
 	flush_work(&wfsys_work);
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	del_timer_sync(&wfsys_lock_timer);
+	timer_delete_sync(&wfsys_lock_timer);
 #else
 	timer_delete_sync(&wfsys_lock_timer);
 #endif

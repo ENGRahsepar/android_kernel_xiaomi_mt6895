@@ -350,6 +350,6 @@ void swpm_v6893_ext_init(void)
 
 void swpm_v6893_ext_exit(void)
 {
-	del_timer(&swpm_sp_timer);
+	timer_delete(&swpm_sp_timer);
 }
 

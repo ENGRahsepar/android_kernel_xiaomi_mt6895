@@ -1440,7 +1440,7 @@ static void kbase_csf_fence_wait_callback(struct dma_fence *fence, struct dma_fe
 #ifdef CONFIG_MALI_FENCE_DEBUG
 	/* Fence gets signaled. Deactivate the timer for fence-wait timeout */
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer(&kcpu_queue->fence_timeout);
+	timer_delete(&kcpu_queue->fence_timeout);
 #else
 	timer_delete(&kcpu_queue->fence_timeout);
 #endif
@@ -1472,7 +1472,7 @@ static void kbasep_kcpu_fence_wait_cancel(struct kbase_kcpu_command_queue *kcpu_
 		 * kbase_csf_fence_wait_callback().
 		 */
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer_sync(&kcpu_queue->fence_timeout);
+		timer_delete_sync(&kcpu_queue->fence_timeout);
 #else
 		timer_delete_sync(&kcpu_queue->fence_timeout);
 #endif
@@ -1913,7 +1913,7 @@ static void kcpu_force_signal_fence(struct kbase_kcpu_command_queue *kcpu_queue)
 	atomic_set(&kcpu_queue->fence_signal_pending_cnt, 0);
 #ifdef CONFIG_MALI_FENCE_DEBUG
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del = del_timer_sync(&kcpu_queue->fence_signal_timeout);
+	del = timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #else
 	del = timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #endif
@@ -1921,7 +1921,7 @@ static void kcpu_force_signal_fence(struct kbase_kcpu_command_queue *kcpu_queue)
 		 kcpu_queue, del);
 #else
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer_sync(&kcpu_queue->fence_signal_timeout);
+	timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #else
 	timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #endif
@@ -2064,7 +2064,7 @@ static int kbasep_kcpu_fence_signal_process(struct kbase_kcpu_command_queue *kcp
 	} else {
 #ifdef CONFIG_MALI_FENCE_DEBUG
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		int del = del_timer_sync(&kcpu_queue->fence_signal_timeout);
+		int del = timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #else
 		int del = timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #endif
@@ -2074,7 +2074,7 @@ static int kbasep_kcpu_fence_signal_process(struct kbase_kcpu_command_queue *kcp
 		CSTD_UNUSED(del);
 #else
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer_sync(&kcpu_queue->fence_signal_timeout);
+		timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #else
 		timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #endif
@@ -3513,7 +3513,7 @@ int kbase_csf_kcpu_queue_halt_timers(struct kbase_device *kbdev)
 
 			if (atomic_read(&kcpu_queue->fence_signal_pending_cnt)) {
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-				int ret = del_timer_sync(&kcpu_queue->fence_signal_timeout);
+				int ret = timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #else
 				int ret = timer_delete_sync(&kcpu_queue->fence_signal_timeout);
 #endif
@@ -3527,7 +3527,7 @@ int kbase_csf_kcpu_queue_halt_timers(struct kbase_device *kbdev)
 #ifdef CONFIG_MALI_FENCE_DEBUG
 			if (kcpu_queue->fence_wait_processed) {
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-				int ret = del_timer_sync(&kcpu_queue->fence_timeout);
+				int ret = timer_delete_sync(&kcpu_queue->fence_timeout);
 #else
 				int ret = timer_delete_sync(&kcpu_queue->fence_timeout);
 #endif

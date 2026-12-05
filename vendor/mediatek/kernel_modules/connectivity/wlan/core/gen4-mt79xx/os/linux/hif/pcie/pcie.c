@@ -917,7 +917,7 @@ void glClearHifInfo(struct GLUE_INFO *prGlueInfo)
 
 	KAL_SPIN_LOCK_DECLARATION();
 
-	del_timer_sync(&prHifInfo->rSerTimer);
+	timer_delete_sync(&prHifInfo->rSerTimer);
 
 	halUninitMsduTokenInfo(prGlueInfo->prAdapter);
 	halWpdmaFreeRing(prGlueInfo);

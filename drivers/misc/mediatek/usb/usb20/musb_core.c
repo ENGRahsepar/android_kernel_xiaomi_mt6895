@@ -517,7 +517,7 @@ void musb_load_testpacket(struct musb *musb)
  */
 static void musb_otg_timer_func(struct timer_list *t)
 {
-	struct musb	*musb = from_timer(musb, t, otg_timer);
+	struct musb	*musb = timer_container_of(musb, t, otg_timer);
 	unsigned long flags;
 	bool vbus_off = false;
 
@@ -1025,7 +1025,7 @@ b_host:
 			musb->xceiv->otg->state = OTG_STATE_B_HOST;
 			hcd->self.is_b_host = 1;
 			musb->ignore_disconnect = 0;
-			del_timer(&musb->otg_timer);
+			timer_delete(&musb->otg_timer);
 
 #if IS_ENABLED(CONFIG_USBIF_COMPLIANCE)
 			/* Enable OTG 2.0 Function for signal and interrupt */
@@ -1162,7 +1162,7 @@ b_host:
 				break;
 			case OTG_STATE_A_PERIPHERAL:
 				musb->ignore_disconnect = 0;
-				del_timer(&musb->otg_timer);
+				timer_delete(&musb->otg_timer);
 				musb_g_reset(musb);
 				break;
 			case OTG_STATE_B_WAIT_ACON:
@@ -3747,7 +3747,7 @@ exit:
 #if IS_ENABLED(CONFIG_MTK_BASE_POWER)
 static void musb_do_idle(struct timer_list *t)
 {
-	struct musb *musb = from_timer(musb, t, idle_timer);
+	struct musb *musb = timer_container_of(musb, t, idle_timer);
 
 	queue_delayed_work(musb->st_wq, &idle_work, 0);
 }
@@ -3766,7 +3766,7 @@ static void mt_usb_try_idle(struct musb *musb, unsigned long timeout)
 				== OTG_STATE_A_WAIT_BCON))) {
 		DBG(0, "%s active, deleting timer\n",
 			otg_state_string(musb->xceiv->otg->state));
-		del_timer(&musb->idle_timer);
+		timer_delete(&musb->idle_timer);
 		last_timer = jiffies;
 		return;
 	}
@@ -4538,7 +4538,7 @@ err_phy_init:
 static int mt_usb_exit(struct musb *musb)
 {
 #if IS_ENABLED(CONFIG_MTK_BASE_POWER)
-	del_timer_sync(&musb->idle_timer);
+	timer_delete_sync(&musb->idle_timer);
 #endif
 #ifndef FPGA_PLATFORM
 	if (reg_vusb) {

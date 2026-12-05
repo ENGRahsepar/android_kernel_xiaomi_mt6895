@@ -725,7 +725,7 @@ int osal_timer_stop(P_OSAL_TIMER pTimer)
 	struct timer_list *timer = &pTimer->timer;
 
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer(timer);
+	timer_delete(timer);
 #else
 	timer_delete(timer);
 #endif
@@ -737,7 +737,7 @@ int osal_timer_stop_sync(P_OSAL_TIMER pTimer)
 	struct timer_list *timer = &pTimer->timer;
 
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer_sync(timer);
+	timer_delete_sync(timer);
 #else
 	timer_delete_sync(timer);
 #endif

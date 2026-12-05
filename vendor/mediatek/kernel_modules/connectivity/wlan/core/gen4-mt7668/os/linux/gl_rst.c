@@ -254,7 +254,7 @@ VOID glResetTrigger(P_ADAPTER_T prAdapter)
 				DBGLOG(INIT, STATE,
 					"[RST] wait_core_dump_start end\n");
 			}
-			bet = del_timer_sync(&wait_CD_start_timer);
+			bet = timer_delete_sync(&wait_CD_start_timer);
 			DBGLOG(INIT, INFO,
 				"[RST] cancel wait_CD_start_timer=%d\n", bet);
 
@@ -316,8 +316,8 @@ static void RSTClearResource(void)
 {
 	DBGLOG(INIT, STATE, "[RST] resetClear start\n");
 
-	del_timer_sync(&wait_CD_start_timer);
-	del_timer_sync(&wait_CD_end_timer);
+	timer_delete_sync(&wait_CD_start_timer);
+	timer_delete_sync(&wait_CD_end_timer);
 
 	/* cancel_work_sync(&rst_data.rst_work); */
 	cancel_work_sync(&remove_work);
@@ -565,7 +565,7 @@ INT_32 notify_wlan_toggle_rst_end(INT_32 reserved)
 	DBGLOG(INIT, STATE, "[RST] create probe work\n");
 
 	/* cencel timer */
-	del_timer_sync(&wait_CD_end_timer);
+	timer_delete_sync(&wait_CD_end_timer);
 
 	return NOTIFY_SUCCESS;
 }

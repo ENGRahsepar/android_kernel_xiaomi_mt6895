@@ -1896,7 +1896,7 @@ static void bat_handler(struct work_struct *work)
 		|| aging_stage != last_aging_stage) {
 		if (pb.version == 2) {
 			if (timer_pending(&ppb_dbg_timer)) {
-				del_timer_sync(&ppb_dbg_timer);
+				timer_delete_sync(&ppb_dbg_timer);
 				ppb_print_dbg_log(NULL);
 			}
 		}

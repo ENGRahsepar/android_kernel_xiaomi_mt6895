@@ -2795,7 +2795,7 @@ static const struct drm_bridge_funcs mtk_edp_bridge_funcs = {
 
 static void mtk_edp_debounce_timer(struct timer_list *t)
 {
-	struct mtk_edp *mtk_edp = from_timer(mtk_edp, t, debounce_timer);
+	struct mtk_edp *mtk_edp = timer_container_of(mtk_edp, t, debounce_timer);
 
 	mtk_edp->need_debounce = true;
 }
@@ -3213,7 +3213,7 @@ static void mtk_edp_remove(struct platform_device *pdev)
 	pm_runtime_put(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	if (mtk_edp->data->bridge_type != DRM_MODE_CONNECTOR_eDP)
-		del_timer_sync(&mtk_edp->debounce_timer);
+		timer_delete_sync(&mtk_edp->debounce_timer);
 	platform_device_unregister(mtk_edp->phy_dev);
 	if (mtk_edp->audio_pdev)
 		platform_device_unregister(mtk_edp->audio_pdev);

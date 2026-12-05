@@ -2560,7 +2560,7 @@ static void cmdq_thread_handle_timeout(struct timer_list *t)
 	cmdq_err("%s is not supported with guest cmdq", __func__);
 	return;
 #endif
-	struct cmdq_thread *thread = from_timer(thread, t, timeout);
+	struct cmdq_thread *thread = timer_container_of(thread, t, timeout);
 	struct cmdq *cmdq = container_of(thread->chan->mbox, struct cmdq, mbox);
 	unsigned long flags;
 	bool empty;

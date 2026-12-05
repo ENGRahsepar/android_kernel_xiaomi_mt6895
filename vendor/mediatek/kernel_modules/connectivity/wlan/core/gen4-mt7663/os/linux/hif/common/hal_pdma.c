@@ -2335,7 +2335,7 @@ void halHwRecoveryFromError(IN struct ADAPTER *prAdapter)
 
 	case ERR_RECOV_WAIT_N9_NORMAL:
 		if (u4Status & ERROR_DETECT_N9_NORMAL_STATE) {
-			del_timer(&prHifInfo->rSerTimer);
+			timer_delete(&prHifInfo->rSerTimer);
 
 			/* update Beacon frame if operating in AP mode. */
 			DBGLOG(HAL, INFO, "SER(T) Host re-initialize BCN\n");

@@ -1137,7 +1137,7 @@ void swpm_v6893_exit(void)
 {
 	swpm_lock(&swpm_mutex);
 
-	del_timer(&swpm_timer);
+	timer_delete(&swpm_timer);
 	swpm_set_enable(ALL_METER_TYPE, 0);
 
 	swpm_unlock(&swpm_mutex);

@@ -3667,7 +3667,7 @@ BOOLEAN kalSetTimer(IN P_GLUE_INFO_T prGlueInfo, IN UINT_32 u4Interval)
 	if (HAL_IS_RX_DIRECT(prGlueInfo->prAdapter)) {
 		mod_timer(&prGlueInfo->tickfn, jiffies + u4Interval * HZ / MSEC_PER_SEC);
 	} else {
-		del_timer_sync(&(prGlueInfo->tickfn));
+		timer_delete_sync(&(prGlueInfo->tickfn));
 
 		prGlueInfo->tickfn.expires = jiffies + u4Interval * HZ / MSEC_PER_SEC;
 		add_timer(&(prGlueInfo->tickfn));
@@ -3692,7 +3692,7 @@ BOOLEAN kalCancelTimer(IN P_GLUE_INFO_T prGlueInfo)
 
 	clear_bit(GLUE_FLAG_TIMEOUT_BIT, &prGlueInfo->ulFlag);
 
-	if (del_timer_sync(&(prGlueInfo->tickfn)) >= 0)
+	if (timer_delete_sync(&(prGlueInfo->tickfn)) >= 0)
 		return TRUE;
 	else
 		return FALSE;
@@ -3755,7 +3755,7 @@ VOID kalTimeoutHandler(unsigned long arg)
 {
 #if KERNEL_VERSION(4, 14, 0) <= LINUX_VERSION_CODE
 	struct _GLUE_INFO_T *prGlueInfo =
-		from_timer(prGlueInfo, timer, tickfn);
+		timer_container_of(prGlueInfo, timer, tickfn);
 #else
 	P_GLUE_INFO_T prGlueInfo = (P_GLUE_INFO_T) arg;
 #endif

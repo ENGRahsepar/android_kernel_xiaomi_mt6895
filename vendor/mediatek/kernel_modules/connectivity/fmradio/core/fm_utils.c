@@ -408,7 +408,7 @@ static signed int fm_timer_init(struct fm_timer *thiz, void (*timeout) (unsigned
 	if (thiz->flag & FM_TIMER_FLAG_ACTIVATED) {
 		thiz->flag &= ~FM_TIMER_FLAG_ACTIVATED;
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer(timerlist);
+		timer_delete(timerlist);
 #else
 		timer_delete(timerlist);
 #endif
@@ -479,7 +479,7 @@ static signed int fm_timer_stop(struct fm_timer *thiz)
 		&& thiz->flag & FM_TIMER_FLAG_ACTIVATED) {
 		thiz->flag &= ~FM_TIMER_FLAG_ACTIVATED;
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-		del_timer(timerlist);
+		timer_delete(timerlist);
 #else
 		timer_delete(timerlist);
 #endif
@@ -556,7 +556,7 @@ signed int fm_timer_put(struct fm_timer *thiz)
 
 	thiz->flag = 0;
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer(thiz->priv);
+	timer_delete(thiz->priv);
 #else
 	timer_delete(thiz->priv);
 #endif

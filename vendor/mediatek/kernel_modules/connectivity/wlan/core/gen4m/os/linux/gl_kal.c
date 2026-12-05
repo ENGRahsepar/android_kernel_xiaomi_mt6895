@@ -7263,7 +7263,7 @@ u_int8_t kalSetTimer(struct GLUE_INFO *prGlueInfo,
 			  jiffies + u4Interval * HZ / MSEC_PER_SEC);
 	} else {
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-		del_timer_sync(&(prGlueInfo->tickfn));
+		timer_delete_sync(&(prGlueInfo->tickfn));
 #else
 		timer_delete_sync(&(prGlueInfo->tickfn));
 #endif
@@ -7293,7 +7293,7 @@ u_int8_t kalCancelTimer(struct GLUE_INFO *prGlueInfo)
 	clear_bit(GLUE_FLAG_TIMEOUT_BIT, &prGlueInfo->ulFlag);
 
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	if (del_timer_sync(&(prGlueInfo->tickfn)) >= 0)
+	if (timer_delete_sync(&(prGlueInfo->tickfn)) >= 0)
 #else
 	if (timer_delete_sync(&(prGlueInfo->tickfn)) >= 0)
 #endif
@@ -7684,7 +7684,7 @@ void kalTimeoutHandler(unsigned long arg)
 {
 #if KERNEL_VERSION(4, 15, 0) <= LINUX_VERSION_CODE
 	struct GLUE_INFO *prGlueInfo =
-		from_timer(prGlueInfo, timer, tickfn);
+		timer_container_of(prGlueInfo, timer, tickfn);
 #else
 	struct GLUE_INFO *prGlueInfo = (struct GLUE_INFO *)arg;
 #endif
@@ -17419,7 +17419,7 @@ void kalTpeTimeoutHandler(unsigned long ulData)
 #endif
 {
 #if KERNEL_VERSION(4, 15, 0) <= LINUX_VERSION_CODE
-	struct GLUE_INFO *prGlueInfo = from_timer(prGlueInfo, timer, rTpeTimer);
+	struct GLUE_INFO *prGlueInfo = timer_container_of(prGlueInfo, timer, rTpeTimer);
 #else
 	struct GLUE_INFO *prGlueInfo = (struct GLUE_INFO *)ulData;
 #endif
@@ -17490,7 +17490,7 @@ void kalTpeUninit(struct GLUE_INFO *prGlueInfo)
 		return;
 
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	del_timer_sync(&(prGlueInfo->rTpeTimer));
+	timer_delete_sync(&(prGlueInfo->rTpeTimer));
 #else
 	timer_delete_sync(&(prGlueInfo->rTpeTimer));
 #endif
@@ -17587,7 +17587,7 @@ int kalTpeProcess(struct GLUE_INFO *prGlueInfo,
 			/* Timeout already, flush out directly. */
 			if (timer_pending(&prGlueInfo->rTpeTimer))
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-				del_timer(&prGlueInfo->rTpeTimer);
+				timer_delete(&prGlueInfo->rTpeTimer);
 #else
 				timer_delete(&prGlueInfo->rTpeTimer);
 #endif
@@ -17687,7 +17687,7 @@ void kalTxDirectTimerCheckSkbQ(unsigned long data)
 {
 #if KERNEL_VERSION(4, 15, 0) <= LINUX_VERSION_CODE
 	struct GLUE_INFO *prGlueInfo =
-		from_timer(prGlueInfo, timer, rTxDirectSkbTimer);
+		timer_container_of(prGlueInfo, timer, rTxDirectSkbTimer);
 #else
 	struct GLUE_INFO *prGlueInfo = (struct GLUE_INFO *)data;
 #endif
@@ -17706,7 +17706,7 @@ void kalTxDirectTimerCheckHifQ(unsigned long data)
 
 #if KERNEL_VERSION(4, 15, 0) <= LINUX_VERSION_CODE
 	struct GLUE_INFO *prGlueInfo =
-		from_timer(prGlueInfo, timer, rTxDirectHifTimer);
+		timer_container_of(prGlueInfo, timer, rTxDirectHifTimer);
 #else
 	struct GLUE_INFO *prGlueInfo = (struct GLUE_INFO *)data;
 #endif
@@ -19575,8 +19575,8 @@ void kalTxDirectUninit(struct GLUE_INFO *prGlueInfo)
 	if (HAL_IS_TX_DIRECT(prAdapter)) {
 		if (prAdapter->fgTxDirectInited) {
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-			del_timer_sync(&prGlueInfo->rTxDirectSkbTimer);
-			del_timer_sync(&prGlueInfo->rTxDirectHifTimer);
+			timer_delete_sync(&prGlueInfo->rTxDirectSkbTimer);
+			timer_delete_sync(&prGlueInfo->rTxDirectHifTimer);
 #else
 			timer_delete_sync(&prGlueInfo->rTxDirectSkbTimer);
 			timer_delete_sync(&prGlueInfo->rTxDirectHifTimer);

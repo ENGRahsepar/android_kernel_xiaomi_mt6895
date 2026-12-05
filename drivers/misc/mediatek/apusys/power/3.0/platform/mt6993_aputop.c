@@ -489,7 +489,7 @@ static int mt6993_timer_init(void)
 static void mt6993_timer_cleanup(void)
 {
 	atomic_set(&limit_timer_active, 0);
-	del_timer_sync(&limit_timer);
+	timer_delete_sync(&limit_timer);
 	cancel_work_sync(&limit_work);
 	destroy_workqueue(limit_wq);
 }

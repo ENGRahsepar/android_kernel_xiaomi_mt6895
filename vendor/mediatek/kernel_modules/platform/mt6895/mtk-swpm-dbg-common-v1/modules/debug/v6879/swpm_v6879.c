@@ -1170,7 +1170,7 @@ void swpm_v6879_exit(void)
 {
 	swpm_lock(&swpm_mutex);
 
-	del_timer_sync(&swpm_timer);
+	timer_delete_sync(&swpm_timer);
 	swpm_set_enable(ALL_METER_TYPE, 0);
 
 	swpm_unlock(&swpm_mutex);

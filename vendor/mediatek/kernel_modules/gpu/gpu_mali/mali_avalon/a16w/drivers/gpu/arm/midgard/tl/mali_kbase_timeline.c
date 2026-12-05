@@ -274,7 +274,7 @@ void kbase_timeline_release(struct kbase_timeline *timeline)
 	/* Stop autoflush timer before releasing access to streams. */
 	atomic_set(&timeline->autoflush_timer_active, 0);
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer_sync(&timeline->autoflush_timer);
+	timer_delete_sync(&timeline->autoflush_timer);
 #else
 	timer_delete_sync(&timeline->autoflush_timer);
 #endif

@@ -647,7 +647,7 @@ void kbase_csf_tl_reader_init(struct kbase_csf_tl_reader *self, struct kbase_tls
 void kbase_csf_tl_reader_term(struct kbase_csf_tl_reader *self)
 {
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer_sync(&self->read_timer);
+	timer_delete_sync(&self->read_timer);
 #else
 	timer_delete_sync(&self->read_timer);
 #endif
@@ -709,7 +709,7 @@ void kbase_csf_tl_reader_stop(struct kbase_csf_tl_reader *self)
 	tl_reader_update_enable_bit(self, false);
 
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-	del_timer_sync(&self->read_timer);
+	timer_delete_sync(&self->read_timer);
 #else
 	timer_delete_sync(&self->read_timer);
 #endif

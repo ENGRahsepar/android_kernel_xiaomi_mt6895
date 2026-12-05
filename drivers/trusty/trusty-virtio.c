@@ -1115,7 +1115,7 @@ MODULE_DEVICE_TABLE(of, trusty_of_match);
 
 static struct platform_driver trusty_virtio_driver = {
 	.probe = trusty_virtio_probe,
-	.remove_new = trusty_virtio_remove,
+	.remove = trusty_virtio_remove,
 	.driver = {
 #ifdef MTK_ADAPTED
 		.name = "google-trusty-virtio",

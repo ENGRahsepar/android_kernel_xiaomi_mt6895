@@ -156,7 +156,7 @@ static const struct of_device_id disable_unused_id_table[] = {
 MODULE_DEVICE_TABLE(of, disable_unused_id_table);
 static struct platform_driver disable_unused = {
 	.probe = disable_unused_probe,
-	.remove_new = disable_unused_remove,
+	.remove = disable_unused_remove,
 	.driver = {
 		.name = "disable_unused",
 		.of_match_table = disable_unused_id_table,

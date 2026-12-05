@@ -342,7 +342,7 @@ EXPORT_SYMBOL_GPL(mtk_mbox_read_hd);
  * write data to mbox, function must in critical context
  */
 int mtk_mbox_write(struct mtk_mbox_device *mbdev, unsigned int mbox,
-		unsigned int slot, void *data, unsigned int len)
+		unsigned int slot, const void *data, unsigned int len)
 {
 	unsigned int slot_ofs, size;
 	struct mtk_mbox_info *minfo;

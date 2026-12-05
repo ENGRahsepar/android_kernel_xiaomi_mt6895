@@ -102,11 +102,7 @@ bool kbase_alloc_page_metadata(struct kbase_device *kbdev, struct page *p, dma_a
 	 * gain the movable property later on in their life cycle.
 	 */
 	if (kbdev->mem_migrate.inode && kbdev->mem_migrate.inode->i_mapping) {
-		__SetPageMovable(p, kbdev->mem_migrate.inode->i_mapping);
-		page_md->status = PAGE_MOVABLE_SET(page_md->status);
-	}
-#endif
-	unlock_page(p);
+		SetPageMovableOps(p);
 
 	return true;
 }
@@ -243,13 +239,7 @@ static int kbasep_migrate_page_pt_mapped(struct page *old_page, struct page *new
 		spin_unlock(&page_md->migrate_lock);
 #else
 		if (kbdev->mem_migrate.inode->i_mapping) {
-			__SetPageMovable(new_page, kbdev->mem_migrate.inode->i_mapping);
-			spin_lock(&page_md->migrate_lock);
-			page_md->status = PAGE_MOVABLE_SET(page_md->status);
-			spin_unlock(&page_md->migrate_lock);
-		}
-#endif
-		SetPagePrivate(new_page);
+			SetPageMovableOps(new_page);
 		set_page_private(new_page, (unsigned long)page_md);
 		get_page(new_page);
 	} else
@@ -359,10 +349,7 @@ static int kbasep_migrate_page_allocated_mapped(struct page *old_page, struct pa
 		spin_unlock(&page_md->migrate_lock);
 #else
 		if (kbdev->mem_migrate.inode->i_mapping) {
-			__SetPageMovable(new_page, kbdev->mem_migrate.inode->i_mapping);
-			spin_lock(&page_md->migrate_lock);
-			page_md->status = PAGE_MOVABLE_SET(page_md->status);
-			spin_unlock(&page_md->migrate_lock);
+			SetPageMovableOps(new_page);
 		}
 #endif
 	} else

@@ -6868,10 +6868,10 @@ void mtk_mipi_tx_pll_rate_switch_cphy_gce_mt6983(struct phy *phy,
 	DDPINFO("%s-\n", __func__);
 }
 
-static long mtk_mipi_tx_pll_round_rate(struct clk_hw *hw, unsigned long rate,
-				       unsigned long *prate)
+static int mtk_mipi_tx_pll_round_rate(struct clk_hw *hw, struct clk_rate_request *req)
 {
-	return clamp_val(rate, 50000000, 3000000000UL);
+	req->rate = clamp_val(req->rate, 50000000, 3000000000UL);
+	return 0;
 }
 
 static int mtk_mipi_tx_pll_set_rate(struct clk_hw *hw, unsigned long rate,
@@ -6896,7 +6896,7 @@ static unsigned long mtk_mipi_tx_pll_recalc_rate(struct clk_hw *hw,
 
 static struct clk_ops mtk_mipi_tx_pll_ops = {
 	.unprepare = mtk_mipi_tx_pll_unprepare,
-	.round_rate = mtk_mipi_tx_pll_round_rate,
+	.determine_rate = mtk_mipi_tx_pll_round_rate,
 	.set_rate = mtk_mipi_tx_pll_set_rate,
 	.recalc_rate = mtk_mipi_tx_pll_recalc_rate,
 };

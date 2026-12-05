@@ -3808,25 +3808,25 @@ bool is_disp_reg(uint32_t addr, char *comp_name, uint32_t comp_name_len)
 		if (mtk_crtc->config_regs_pa &&
 				addr >= mtk_crtc->config_regs_pa &&
 				addr < mtk_crtc->config_regs_pa + 0x1000) {
-			strncpy(comp_name, "mmsys0_config", comp_name_len - 1);
+			strscpy(comp_name, "mmsys0_config", comp_name_len - 1);
 			return true;
 		}
 		if (mtk_crtc->side_config_regs_pa &&
 				addr >= mtk_crtc->side_config_regs_pa &&
 				addr < mtk_crtc->side_config_regs_pa + 0x1000) {
-			strncpy(comp_name, "mmsys1_config", comp_name_len - 1);
+			strscpy(comp_name, "mmsys1_config", comp_name_len - 1);
 			return true;
 		}
 		if (mtk_crtc->ovlsys0_regs_pa &&
 				addr >= mtk_crtc->ovlsys0_regs_pa &&
 				addr < mtk_crtc->ovlsys0_regs_pa + 0x1000) {
-			strncpy(comp_name, "ovlsys0_config", comp_name_len - 1);
+			strscpy(comp_name, "ovlsys0_config", comp_name_len - 1);
 			return true;
 		}
 		if (mtk_crtc->ovlsys1_regs_pa &&
 				addr >= mtk_crtc->ovlsys1_regs_pa &&
 				addr < mtk_crtc->ovlsys1_regs_pa + 0x1000) {
-			strncpy(comp_name, "ovlsys1_config", comp_name_len - 1);
+			strscpy(comp_name, "ovlsys1_config", comp_name_len - 1);
 			return true;
 		}
 		mutex = mtk_crtc->mutex[0];
@@ -3834,25 +3834,25 @@ bool is_disp_reg(uint32_t addr, char *comp_name, uint32_t comp_name_len)
 		if (ddp->regs_pa &&
 				addr >= ddp->regs_pa &&
 				addr < ddp->regs_pa + 0x1000) {
-			strncpy(comp_name, "disp0_mutex", comp_name_len - 1);
+			strscpy(comp_name, "disp0_mutex", comp_name_len - 1);
 			return true;
 		}
 		if (ddp->side_regs_pa &&
 				addr >= ddp->side_regs_pa &&
 				addr < ddp->side_regs_pa + 0x1000) {
-			strncpy(comp_name, "disp1_mutex", comp_name_len - 1);
+			strscpy(comp_name, "disp1_mutex", comp_name_len - 1);
 			return true;
 		}
 		if (ddp->ovlsys0_regs_pa &&
 				addr >= ddp->ovlsys0_regs_pa &&
 				addr < ddp->ovlsys0_regs_pa + 0x1000) {
-			strncpy(comp_name, "ovlsys0_mutex", comp_name_len - 1);
+			strscpy(comp_name, "ovlsys0_mutex", comp_name_len - 1);
 			return true;
 		}
 		if (ddp->ovlsys1_regs_pa &&
 				addr >= ddp->ovlsys1_regs_pa &&
 				addr < ddp->ovlsys1_regs_pa + 0x1000) {
-			strncpy(comp_name, "ovlsys1_mutex", comp_name_len - 1);
+			strscpy(comp_name, "ovlsys1_mutex", comp_name_len - 1);
 			return true;
 		}
 
@@ -6975,10 +6975,10 @@ test_2c_done:
 
 		if (strncmp((char *)opt + 12, "hs", 2) == 0) {
 			cmd_send_type = 0;
-			strncpy((char *)fmt, (char *)temp, sizeof(temp));
+			strscpy((char *)fmt, (char *)temp, sizeof(temp));
 		} else if (strncmp((char *)opt + 12, "lp", 2) == 0) {
 			cmd_send_type = 1;
-			strncpy((char *)fmt, (char *)temp1, sizeof(temp1));
+			strscpy((char *)fmt, (char *)temp1, sizeof(temp1));
 		} else {
 			snprintf(buf, 50, "error to parse cmd %s\n", opt);
 			return;
@@ -7053,11 +7053,11 @@ test_2c_done:
 			buf += temp_len; \
 		} while (0)
 
-		strncpy(p, (char *)opt + 11, 4);
+		strscpy(p, (char *)opt + 11, 4);
 		if (strncmp((char *)opt + 16, "0", 1) == 0)
-			strncpy(num, (char *)opt + 16, 2);
+			strscpy(num, (char *)opt + 16, 2);
 		else if (strncmp((char *)opt + 16, "1", 1) == 0)
-			strncpy(num, (char *)opt + 16, 2);
+			strscpy(num, (char *)opt + 16, 2);
 		else
 			snprintf(buf, 50, "error to parse read count %s\n", opt);
 
@@ -7127,10 +7127,10 @@ test_2c_done:
 
 		if (strncmp((char *)opt + 17, "hs", 2) == 0) {
 			cmd_send_type = 0;
-			strncpy((char *)fmt, (char *)temp, sizeof(temp));
+			strscpy((char *)fmt, (char *)temp, sizeof(temp));
 		} else if (strncmp((char *)opt + 17, "lp", 2) == 0) {
 			cmd_send_type = 1;
-			strncpy((char *)fmt, (char *)temp1, sizeof(temp1));
+			strscpy((char *)fmt, (char *)temp1, sizeof(temp1));
 		} else {
 			snprintf(buf, 50, "error to parse cmd %s\n", opt);
 			return;
@@ -7205,11 +7205,11 @@ test_2c_done:
 			buf += temp_len; \
 		} while (0)
 
-		strncpy(p, (char *)opt + 16, 4);
+		strscpy(p, (char *)opt + 16, 4);
 		if (strncmp((char *)opt + 21, "0", 1) == 0)
-			strncpy(num, (char *)opt + 21, 2);
+			strscpy(num, (char *)opt + 21, 2);
 		else if (strncmp((char *)opt + 21, "1", 1) == 0)
-			strncpy(num, (char *)opt + 21, 2);
+			strscpy(num, (char *)opt + 21, 2);
 		else
 			snprintf(buf, 50, "error to parse read count %s\n", opt);
 

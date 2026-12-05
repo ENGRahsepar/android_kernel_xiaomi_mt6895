@@ -3072,6 +3072,9 @@ static void mtk_dsi_ps_control_vact(struct mtk_dsi *dsi)
 			SET_VAL_MASK(value, mask, spr_params->custom_header, CUSTOM_HEADER);
 		} else {
 			switch (dsi->format) {
+			case MIPI_DSI_FMT_RGB101010:
+				SET_VAL_MASK(value, mask, 4, DSI_PS_SEL);
+				break;
 			case MIPI_DSI_FMT_RGB888:
 				SET_VAL_MASK(value, mask, 3, DSI_PS_SEL);
 				break;
@@ -6888,11 +6891,8 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 
 	if (dsi->panel) {
 		DDP_PROFILE("[PROFILE] %s panel init start\n", __func__);
-		if (((!dsi->doze_enabled && !dsi->pending_switch) || force_lcm_update)
-			&& drm_panel_prepare(dsi->panel)) {
-			DDPPR_ERR("failed to prepare the panel\n");
-			goto out;
-		}
+		if ((!dsi->doze_enabled && !dsi->pending_switch) || force_lcm_update)
+			drm_panel_prepare(dsi->panel);
 		/*
 		 * for cmd v2 interface: panel init need to use callback
 		 * and drm_panel_prepare no need
@@ -7115,10 +7115,8 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 		mtk_dsi_start(dsi);
 
 	if (dsi->panel) {
-		if (!dsi->pending_switch && drm_panel_enable(dsi->panel)) {
-			DDPPR_ERR("failed to enable the panel\n");
-			goto err_dsi_power_off;
-		}
+		if (!dsi->pending_switch)
+			drm_panel_enable(dsi->panel);
 #ifdef CONFIG_MI_DISP_ESD_CHECK
 		if (!new_doze_state)
 			mi_disp_err_flag_esd_check_switch(&dsi->ddp_comp.mtk_crtc->base, true);
@@ -7348,10 +7346,7 @@ static void mtk_output_dsi_disable(struct mtk_dsi *dsi, struct cmdq_pkt *cmdq_ha
 #ifdef CONFIG_MI_DISP_ESD_CHECK
 		mi_disp_err_flag_esd_check_switch(&dsi->ddp_comp.mtk_crtc->base, false);
 #endif
-		if (drm_panel_disable(dsi->panel)) {
-			DRM_ERROR("failed to disable the panel\n");
-			return;
-		}
+		drm_panel_disable(dsi->panel);
 	}
 	dsi->pending_switch = skip_panel_switch;
 
@@ -7435,12 +7430,9 @@ SKIP_WAIT_FRAME_DONE:
 
 				CRTC_MMP_MARK(crtc_idx, dsi_suspend, 2, 2);
 			}
-			if (drm_panel_unprepare(dsi->panel))
-				DRM_ERROR("failed to unprepare the panel\n");
+			drm_panel_unprepare(dsi->panel);
 #ifdef CONFIG_MI_DISP
-				else {
-					mi_dsi_panel_mi_cfg_state_update(dsi, MI_DISP_DPMS_POWERDOWN);
-				}
+			mi_dsi_panel_mi_cfg_state_update(dsi, MI_DISP_DPMS_POWERDOWN);
 #endif
 			CRTC_MMP_MARK(crtc_idx, dsi_suspend, 2, 3);
 		} else if (new_doze_state && !dsi->doze_enabled) {
@@ -16907,8 +16899,8 @@ static void mtk_dsi_get_panels_info(struct mtk_dsi *dsi, struct mtk_drm_panels_i
 					&panel_name);
 
 			if (panel_name) {
-				strncpy(panel_ctx->panel_name[dsi_cnt], panel_name,
-					GET_PANELS_STR_LEN - 1);
+				strscpy(panel_ctx->panel_name[dsi_cnt], panel_name,
+					GET_PANELS_STR_LEN);
 				panel_ctx->connector_obj_id[dsi_cnt] = mtk_dsi->conn.base.id;
 				panel_ctx->possible_crtc[dsi_cnt][0] = encoder->possible_crtcs;
 				panel_ctx->dsi_mode[dsi_cnt] = mtk_dsi_is_cmd_mode(&mtk_dsi->ddp_comp) ?
@@ -20545,10 +20537,8 @@ int Panel_Master_dsi_config_entry(struct drm_crtc *crtc,
 		Panel_Master_primary_display_config_dsi(dsi,
 			name, config_value);
 	} else if (!strcmp(name, "PM_DRIVER_IC_RESET") && (!config_value)) {
-		if (dsi->panel) {
-			if (drm_panel_prepare(dsi->panel))
-				DDPPR_ERR("failed to enable the panel\n");
-		}
+		if (dsi->panel)
+			drm_panel_prepare(dsi->panel);
 	}
 	/* enable esd check */
 	if (panel_connected)

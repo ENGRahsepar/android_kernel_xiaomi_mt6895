@@ -1826,12 +1826,8 @@ static int kbase_kcpu_fence_force_signal_process(struct kbase_kcpu_command_queue
 	if (WARN_ON(!fence_info->fence))
 		return -EINVAL;
 
-	ret = dma_fence_signal(fence_info->fence);
-	if (unlikely(ret < 0)) {
-		dev_warn(kctx->kbdev->dev, "dma_fence(%d) has been signalled already\n", ret);
-		/* Treated as a success */
-		ret = 0;
-	}
+	dma_fence_signal(fence_info->fence);
+	ret = 0;
 
 #if IS_ENABLED(CONFIG_MALI_MTK_FENCE_DEBUG)
 	/* If one has multiple enqueued fence signal commands, re-arm the timer */
@@ -2051,13 +2047,8 @@ static int kbasep_kcpu_fence_signal_process(struct kbase_kcpu_command_queue *kcp
 	}
 #endif /* CONFIG_MALI_MTK_FENCE_DEBUG */
 
-	ret = dma_fence_signal(fence_info->fence);
-
-	if (unlikely(ret < 0)) {
-		dev_warn(kctx->kbdev->dev, "dma_fence(%d) has been signalled already\n", ret);
-		/* Treated as a success */
-		ret = 0;
-	}
+	dma_fence_signal(fence_info->fence);
+	ret = 0;
 
 	KBASE_KTRACE_ADD_CSF_KCPU(kctx->kbdev, KCPU_FENCE_SIGNAL, kcpu_queue,
 				  fence_info->fence->context, fence_info->fence->seqno);

@@ -470,17 +470,9 @@ static INLINE void OSMemSetMovablePageAttr(struct page* psPage,
 	/* Take page lock here while we set movable as __SetPageMovable asserts it */
 	lock_page(psPage);
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
-	__SetPageMovable(psPage, psDRMFile->filp->f_inode->i_mapping);
+	SetPageMovableOps(psPage);
 #else
-	__SetPageMovable(psPage, &movable_callbacks);
-#endif
-	unlock_page(psPage);
-}
-
-/* Page should be locked before calling this function */
-static INLINE void OSMemSetPagePrivate(struct page* psPage)
-{
-	__ClearPageMovable(psPage);
+	SetPageMovableOps(psPage);
 	set_page_private(psPage, 0);
 	ClearPagePrivate(psPage);
 }
@@ -727,13 +719,9 @@ static int OSMemPageMigrate(struct page *psDstPage, struct page *psSrcPage, enum
 
 	/* DstPage already locked prior to callback */
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
-	__SetPageMovable(psDstPage, psPMRData->psDRMFile->filp->f_inode->i_mapping);
+	SetPageMovableOps(psDstPage);
 #else
-	__SetPageMovable(psDstPage, &movable_callbacks);
-#endif
-
-	/* Migration for this page no longer in progress */
-	_MigrateGPUIdlePut(psSrcPagePrivData->psPMRData);
+	SetPageMovableOps(psDstPage);
 
 #if defined(CONFIG_X86)
 	/* Reset caching attrs of page we give back to OS */
@@ -749,7 +737,6 @@ static int OSMemPageMigrate(struct page *psDstPage, struct page *psSrcPage, enum
 	set_page_private(psSrcPage, 0);
 	ClearPagePrivate(psSrcPage);
 	put_page(psSrcPage);
-	__ClearPageMovable(psSrcPage);
 
 	return MIGRATEPAGE_SUCCESS;
 

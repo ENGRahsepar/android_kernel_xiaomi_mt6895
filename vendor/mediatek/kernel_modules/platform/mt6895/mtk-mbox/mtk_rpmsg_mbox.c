@@ -20,7 +20,7 @@
 #define to_mtk_rpmsg_endpoint(r) container_of(r, struct mtk_rpmsg_endpoint, ept)
 
 int mtk_mbox_send(struct mtk_rpmsg_endpoint *mept,
-		struct mtk_rpmsg_channel_info *mchan, void *buf,
+		struct mtk_rpmsg_channel_info *mchan, const void *buf,
 		unsigned int len, unsigned int wait)
 {
 

@@ -312,7 +312,7 @@ int mtk_mbox_write_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
 int mtk_mbox_read_hd(struct mtk_mbox_device *mbdev, unsigned int mbox,
 		unsigned int slot, void *dest);
 int mtk_mbox_write(struct mtk_mbox_device *mbdev, unsigned int mbox,
-		unsigned int slot, void *data, unsigned int len);
+		unsigned int slot, const void *data, unsigned int len);
 int mtk_mbox_read(struct mtk_mbox_device *mbdev, unsigned int mbox,
 		unsigned int slot, void *data, unsigned int len);
 int mtk_mbox_clr_irq(struct mtk_mbox_device *mbdev, unsigned int mbox,

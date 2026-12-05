@@ -210,7 +210,7 @@ static void __exit dmabuf_info_exit(void)
 module_init(dmabuf_info_init);
 module_exit(dmabuf_info_exit);
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("lei.huang@mediatek.com");

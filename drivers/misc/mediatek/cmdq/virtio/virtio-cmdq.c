@@ -33,7 +33,7 @@
 #include <linux/scatterlist.h>
 #include <linux/sched/clock.h>
 #include <mtk_heap.h>
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 #endif
 
 #include "guest_proto.h"

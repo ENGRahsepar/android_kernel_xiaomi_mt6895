@@ -1878,5 +1878,5 @@ vgo_set_instance_data:
 }
 EXPORT_SYMBOL_GPL(mtk_vcodec_send_info_to_vgo);
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 MODULE_LICENSE("GPL v2");

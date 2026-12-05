@@ -1250,7 +1250,7 @@ static void __exit virtio_vdmabuf_deinit(void)
 
 module_init(virtio_vdmabuf_init);
 module_exit(virtio_vdmabuf_deinit);
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 
 module_param(log_level, uint, 0640);
 MODULE_PARM_DESC(log_level, "vdmabuf log level");

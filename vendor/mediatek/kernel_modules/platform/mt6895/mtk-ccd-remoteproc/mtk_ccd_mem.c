@@ -360,4 +360,4 @@ EXPORT_SYMBOL_GPL(mtk_ccd_put_buffer_fd);
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("MediaTek ccd memory interface");
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

@@ -108,5 +108,5 @@ int mtk_vcodec_slb_violation_register_callback(mtk_slb_violation_callback_t fn, 
 EXPORT_SYMBOL_GPL(mtk_vcodec_slb_violation_register_callback);
 
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 MODULE_LICENSE("GPL");

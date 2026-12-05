@@ -2183,4 +2183,4 @@ EXPORT_SYMBOL_GPL(dma_buf_attach_ssid);
 module_init(mtk_system_heap_create);
 /* Global DMA heaps and their shared pools have kernel lifetime. */
 MODULE_LICENSE("GPL");
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

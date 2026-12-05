@@ -1104,4 +1104,4 @@ void teei_tee_exit(void)
 EXPORT_SYMBOL_GPL(teei_tee_exit);
 
 /* Original dma-buf exports are namespaced on Linux 6.12. */
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

@@ -752,4 +752,4 @@ EXPORT_SYMBOL_GPL(hcp_vb2_dma_contig_set_max_seg_size);
 MODULE_DESCRIPTION("HCP DMA-contig memory handling routines for videobuf2");
 MODULE_LICENSE("GPL");
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

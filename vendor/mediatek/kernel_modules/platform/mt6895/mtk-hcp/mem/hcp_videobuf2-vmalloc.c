@@ -440,4 +440,4 @@ EXPORT_SYMBOL_GPL(hcp_vb2_vmalloc_memops);
 MODULE_DESCRIPTION("vmalloc memory handling routines for hcp_videobuf2");
 MODULE_LICENSE("GPL");
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

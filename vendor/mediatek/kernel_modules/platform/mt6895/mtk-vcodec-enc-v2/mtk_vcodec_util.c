@@ -736,4 +736,4 @@ static int __init native_video_common_init(void)
 }
 module_init(native_video_common_init);
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

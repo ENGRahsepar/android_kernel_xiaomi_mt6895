@@ -4429,7 +4429,7 @@ static int __init eem_init(void)
 	}
 
 	/* init timer for log / volt */
-	hrtimer_init(&eem_log_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&eem_log_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	eem_log_timer.function = eem_log_timer_func;
 
 	/*

@@ -883,7 +883,7 @@ void battery_manager_thread_hrtimer_init(struct mtk_battery_manager *bm)
 	ktime_t ktime;
 
 	ktime = ktime_set(10, 0);
-	hrtimer_init(&bm->bm_hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&bm->bm_hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	bm->bm_hrtimer.function = battery_manager_thread_hrtimer_func;
 	hrtimer_start(&bm->bm_hrtimer, ktime, HRTIMER_MODE_REL);
 }

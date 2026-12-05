@@ -763,7 +763,7 @@ static void mcdi_cluster_init(void)
 	else
 		mcdi_cluster.tmr_en = false;
 
-	hrtimer_init(&mcdi_cluster.timer,
+	hrtimer_setup(&mcdi_cluster.timer,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 }
 

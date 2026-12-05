@@ -384,7 +384,7 @@ static int __init init_perf_common(void)
 	perf_common_init = 1;
 	atomic_set(&perf_in_progress, 0);
 
-	hrtimer_init(&perf_hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&perf_hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	perf_hrtimer.function = perf_timer_handler;
 	kt_period = ktime_set(0, perf_timer_delay); // 0 second, 4000000 nanoseconds
 

@@ -1753,7 +1753,7 @@ static int sbe_kthread(void *arg)
 
 static int __init sbe_init(void)
 {
-	hrtimer_init(&sbe_recycle_hrt, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&sbe_recycle_hrt, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	sbe_recycle_hrt.function = &sbe_prepare_do_recycle;
 	hrtimer_start(&sbe_recycle_hrt, ktime_set(0, NSEC_PER_SEC), HRTIMER_MODE_REL);
 

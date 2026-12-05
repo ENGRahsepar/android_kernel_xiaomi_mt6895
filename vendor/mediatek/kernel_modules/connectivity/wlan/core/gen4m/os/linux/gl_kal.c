@@ -7376,7 +7376,7 @@ enum hrtimer_restart kalHrtimerTimeout(struct hrtimer *prHrtimer)
 void kalHrtimerInit(struct hrtimer *prTimer)
 {
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	hrtimer_init(prTimer, CLOCK_BOOTTIME, HRTIMER_MODE_ABS);
+	hrtimer_setup(prTimer, CLOCK_BOOTTIME, HRTIMER_MODE_ABS);
 #else
 	hrtimer_setup(prTimer, NULL, CLOCK_BOOTTIME, HRTIMER_MODE_ABS);
 #endif
@@ -16745,7 +16745,7 @@ static inline void kalNapiDelayTimerStart(struct GLUE_INFO *pr,
 static void kalNapiDelayTimerInit(struct GLUE_INFO *pr)
 {
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	hrtimer_init(&pr->rNapiDelayTimer, CLOCK_MONOTONIC,
+	hrtimer_setup(&pr->rNapiDelayTimer, CLOCK_MONOTONIC,
 			HRTIMER_MODE_REL);
 	pr->rNapiDelayTimer.function = kalNapiDelayTimeout;
 #else

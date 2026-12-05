@@ -1738,7 +1738,7 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	host->ufs_wake_lock = wakeup_source_register(NULL, "ufs_wake_lock");
 
 #ifdef CONFIG_PM_SLEEP
-	hrtimer_init(&host->rq_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&host->rq_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	host->rq_timer.function = rq_timer_fn;
 #endif
 

@@ -70,7 +70,7 @@ static int __init test_init(void)
 {
 	INIT_WORK(&test_sensor.test_work, test_work_func);
 	test_sensor.workqueue = create_singlethread_workqueue(test_sensor.name);
-	hrtimer_init(&test_sensor.test_timer,
+	hrtimer_setup(&test_sensor.test_timer,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	test_sensor.test_timer.function = test_timer_func;
 	hrtimer_start(&test_sensor.test_timer,

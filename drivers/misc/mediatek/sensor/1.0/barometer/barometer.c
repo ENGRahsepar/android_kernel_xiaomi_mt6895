@@ -12,7 +12,7 @@ struct baro_context *baro_context_obj /* = NULL*/;
 static void initTimer(struct hrtimer *timer,
 		      enum hrtimer_restart (*callback)(struct hrtimer *))
 {
-	hrtimer_init(timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+	hrtimer_setup(timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
 	timer->function = callback;
 }
 

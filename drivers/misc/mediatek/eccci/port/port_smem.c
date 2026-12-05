@@ -139,7 +139,7 @@ static void collect_ccb_info(struct ccci_smem_port *smem_port)
 			smem_port->wakeup = 0;
 			smem_port->type = TYPE_CCB;
 			init_waitqueue_head(&smem_port->rx_wq);
-			hrtimer_init(&smem_port->notify_timer,
+			hrtimer_setup(&smem_port->notify_timer,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 			smem_port->notify_timer.function = smem_tx_timer_func;
 			break;

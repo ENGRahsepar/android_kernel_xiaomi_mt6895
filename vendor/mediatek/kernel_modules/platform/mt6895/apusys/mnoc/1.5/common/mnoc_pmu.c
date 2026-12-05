@@ -208,7 +208,7 @@ void mnoc_pmu_init(void)
 
 	cfg_period = PERIOD_DEFAULT;
 	mnoc_cfg_timer_en = false;
-	hrtimer_init(&hr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&hr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hr_timer.function = mnoc_pmu_polling;
 
 	LOG_DEBUG("-\n");

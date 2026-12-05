@@ -2476,7 +2476,7 @@ int fs3002_vibrator_init(struct fs3002 *fs3002)
 #endif
 	fs3002->vib_stop_flag = false;
 
-	hrtimer_init(&fs3002->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&fs3002->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	fs3002->timer.function = fs3002_vibrator_timer_func;
 	INIT_WORK(&fs3002->vibrate_work, fs3002_vibrate_work_routine);
 	INIT_WORK(&fs3002->rtp_work, fs3002_rtp_work_routine);
@@ -2604,7 +2604,7 @@ static void fs3002_haptic_audio_init(struct fs3002 *fs3002)
 
 	fs3002->haptic_audio.delay_val = 1;
 	fs3002->haptic_audio.timer_val = 21318;
-	hrtimer_init(&fs3002->haptic_audio.timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&fs3002->haptic_audio.timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	fs3002->haptic_audio.timer.function = fs3002_haptic_audio_timer_func;
 	INIT_WORK(&fs3002->haptic_audio.work, fs3002_haptic_audio_work_routine);
 	mutex_init(&fs3002->haptic_audio.lock);

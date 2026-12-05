@@ -773,7 +773,7 @@ static int __init pmsr_init(void)
 	/* register ipi for AP2SSPM communication */
 	pmsr_ipi_init();
 
-	hrtimer_init(&pmsr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&pmsr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	pmsr_timer.function = pmsr_timer_handle;
 
 	if (!pmsr_tool_forcereq) {

@@ -537,7 +537,7 @@ int kbase_vinstr_init(
 
 	mutex_init(&vctx->lock);
 	INIT_LIST_HEAD(&vctx->clients);
-	hrtimer_init(&vctx->dump_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&vctx->dump_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	vctx->dump_timer.function = kbasep_vinstr_dump_timer;
 	INIT_WORK(&vctx->dump_work, kbasep_vinstr_dump_worker);
 

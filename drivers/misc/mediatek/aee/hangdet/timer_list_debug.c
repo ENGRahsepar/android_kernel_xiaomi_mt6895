@@ -107,7 +107,7 @@ void percpu_debug_timer_init(void)
 {
 	struct hrtimer *hrtimer = this_cpu_ptr(&debug_hrtimer);
 
-	hrtimer_init(hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS_PINNED_HARD);
+	hrtimer_setup(hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS_PINNED_HARD);
 	per_cpu(debug_hrtimer_ready, smp_processor_id()) = 1;
 }
 

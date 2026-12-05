@@ -3032,7 +3032,7 @@ int mtk_fstb_init(void)
 	if (!wq)
 		goto err;
 
-	hrtimer_init(&hrt, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&hrt, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrt.function = &mt_fstb;
 
 	mtk_fstb_dprintk_always("init done\n");

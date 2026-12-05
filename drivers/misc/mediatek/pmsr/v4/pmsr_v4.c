@@ -761,7 +761,7 @@ static int __init pmsr_init(void)
 	/* create debugfs node */
 	pmsr_procfs_init();
 
-	hrtimer_init(&pmsr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&pmsr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	pmsr_timer.function = pmsr_timer_handle;
 
 	if (!pmsr_tool_forcereq) {

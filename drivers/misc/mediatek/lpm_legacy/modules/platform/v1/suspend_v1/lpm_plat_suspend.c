@@ -502,7 +502,7 @@ int __init lpm_model_suspend_init(void)
 	}
 
 	for (i = 0; i < CPU_NUMBER; i++) {
-		hrtimer_init(&lpm_hrtimer[i], CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+		hrtimer_setup(&lpm_hrtimer[i], CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 		lpm_hrtimer[i].function = lpm_hrtimer_timeout;
 	}
 #endif /* CONFIG_PM */

@@ -840,9 +840,9 @@ static int lm3643_probe(struct platform_device *pdev)
 	INIT_WORK(&lm3643_work_ch2, lm3643_work_disable_ch2);
 
 	/* init timer */
-	hrtimer_init(&lm3643_timer_ch1, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&lm3643_timer_ch1, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	lm3643_timer_ch1.function = lm3643_timer_func_ch1;
-	hrtimer_init(&lm3643_timer_ch2, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&lm3643_timer_ch2, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	lm3643_timer_ch2.function = lm3643_timer_func_ch2;
 	lm3643_timeout_ms[LM3643_CHANNEL_CH1] = 100;
 	lm3643_timeout_ms[LM3643_CHANNEL_CH2] = 100;

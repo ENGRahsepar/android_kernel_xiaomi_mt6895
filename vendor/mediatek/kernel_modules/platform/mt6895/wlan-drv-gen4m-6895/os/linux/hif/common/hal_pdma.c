@@ -2275,7 +2275,7 @@ bool halHifSwInfoInit(struct ADAPTER *prAdapter)
 #if (CFG_SUPPORT_TX_DATA_DELAY == 1)
 #if CFG_SUPPORT_HRTIMER
 #if (KERNEL_VERSION(6, 15, 0) > CFG80211_VERSION_CODE)
-	hrtimer_init(&prHifInfo->rTxDelayTimer, CLOCK_MONOTONIC,
+	hrtimer_setup(&prHifInfo->rTxDelayTimer, CLOCK_MONOTONIC,
 		HRTIMER_MODE_REL);
 	prHifInfo->rTxDelayTimer.function = halTxDelayTimeout;
 #else

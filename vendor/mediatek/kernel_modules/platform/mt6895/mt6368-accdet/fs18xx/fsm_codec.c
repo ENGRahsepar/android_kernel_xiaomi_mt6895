@@ -610,7 +610,7 @@ static int fsm_codec_probe(struct snd_soc_codec *codec)
 		return -EINVAL;
 	}
 #ifdef FSM_USE_HRTIMER
-	hrtimer_init(&fsm_codec->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&fsm_codec->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	fsm_codec->timer.function = fsm_timer_callback;
 	INIT_WORK(&fsm_codec->monitor_work, fsm_codec_monitor);
 	atomic_set(&fsm_codec->running, 0);

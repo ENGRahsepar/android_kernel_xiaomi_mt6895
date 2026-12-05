@@ -15,7 +15,7 @@ static struct mag_init_info *msensor_init_list[MAX_CHOOSE_G_NUM] = {0};
 static void initTimer(struct hrtimer *timer,
 		      enum hrtimer_restart (*callback)(struct hrtimer *))
 {
-	hrtimer_init(timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+	hrtimer_setup(timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
 	timer->function = callback;
 }
 

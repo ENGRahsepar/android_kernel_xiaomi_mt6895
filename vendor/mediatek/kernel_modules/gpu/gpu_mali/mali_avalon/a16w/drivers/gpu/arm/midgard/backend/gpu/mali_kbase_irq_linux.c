@@ -455,7 +455,7 @@ static int validate_interrupt(struct kbase_device *const kbdev, u32 tag)
 		} else {
 			kbasep_irq_test_data.timeout = 0;
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
-			hrtimer_init(&kbasep_irq_test_data.timer, CLOCK_MONOTONIC,
+			hrtimer_setup(&kbasep_irq_test_data.timer, CLOCK_MONOTONIC,
 				     HRTIMER_MODE_REL);
 			kbasep_irq_test_data.timer.function = kbasep_test_interrupt_timeout;
 #else

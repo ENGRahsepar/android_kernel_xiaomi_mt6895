@@ -188,7 +188,7 @@ void fpsgo_base2uboost_init(struct render_info *obj)
 	boost->checkp_u_runtime = 0;
 	boost->timer_period = 0;
 	boost->uboosting = 0;
-	hrtimer_init(&boost->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&boost->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	boost->timer.function = &uboost_tfn;
 	INIT_WORK(&boost->work, do_uboost);
 }

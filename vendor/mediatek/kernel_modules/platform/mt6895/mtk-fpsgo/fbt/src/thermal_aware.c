@@ -765,7 +765,7 @@ int __init thrm_aware_init(struct kobject *dir_kobj, int cpu)
 {
 	int ret;
 
-	hrtimer_init(&hrt, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&hrt, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrt.function = &thrm_timer_func;
 	wq = create_singlethread_workqueue("thrm_aware");
 	if (!wq)

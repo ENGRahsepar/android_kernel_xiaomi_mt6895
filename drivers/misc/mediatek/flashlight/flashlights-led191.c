@@ -404,7 +404,7 @@ static int led191_probe(struct platform_device *pdev)
 	INIT_WORK(&led191_work, led191_work_disable);
 
 	/* init timer */
-	hrtimer_init(&led191_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&led191_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	led191_timer.function = led191_timer_func;
 	led191_timeout_ms = 100;
 

@@ -2253,14 +2253,14 @@ static inline void fbt_init_jerk(struct fbt_jerk *jerk, int id)
 {
 	jerk->id = id;
 
-	hrtimer_init(&jerk->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&jerk->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	jerk->timer.function = &fbt_jerk_tfn;
 	INIT_WORK(&jerk->work, fbt_do_jerk);
 }
 
 static void fbt_init_sjerk(void)
 {
-	hrtimer_init(&sjerk.timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&sjerk.timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	sjerk.timer.function = &fbt_jerk_tfn;
 	INIT_WORK(&sjerk.work, fbt_do_sjerk);
 }

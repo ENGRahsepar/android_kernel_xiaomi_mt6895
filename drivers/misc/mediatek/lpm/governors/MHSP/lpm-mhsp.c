@@ -906,7 +906,7 @@ static int gov_enable_device(struct cpuidle_driver *drv,
 
 	memset(gov, 0, sizeof(struct gov_info));
 
-	hrtimer_init(cpu_histtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(cpu_histtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	cpu_histtimer->function = histtimer_fn;
 
 	if (!traces_registered) {

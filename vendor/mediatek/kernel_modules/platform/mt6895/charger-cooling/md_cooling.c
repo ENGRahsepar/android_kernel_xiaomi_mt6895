@@ -389,7 +389,7 @@ static int init_md_cooling_device(struct device *dev, struct device_node *np, in
 		goto init_fail;
 	}
 
-	cdev = thermal_of_cooling_device_register(np, md_cdev->name, md_cdev, &md_cooling_ops);
+	cdev = thermal_of_cooling_device_register(np, 0, md_cdev->name, md_cdev, &md_cooling_ops);
 	if (IS_ERR(cdev)) {
 		ret = PTR_ERR(cdev);
 		goto init_fail;

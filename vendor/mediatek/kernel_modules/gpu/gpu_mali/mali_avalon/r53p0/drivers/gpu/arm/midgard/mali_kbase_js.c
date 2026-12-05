@@ -655,7 +655,7 @@ int kbasep_js_devdata_init(struct kbase_device *const kbdev)
 	}
 
 #if IS_ENABLED(CONFIG_MALI_TRACE_POWER_GPU_WORK_PERIOD)
-	hrtimer_init(&jsdd->gpu_metrics_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&jsdd->gpu_metrics_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	jsdd->gpu_metrics_timer.function = gpu_metrics_timer_callback;
 	jsdd->gpu_metrics_timer_needed = false;
 	jsdd->gpu_metrics_timer_running = false;

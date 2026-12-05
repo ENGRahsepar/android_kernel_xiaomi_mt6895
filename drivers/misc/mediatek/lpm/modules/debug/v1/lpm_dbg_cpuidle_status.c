@@ -478,7 +478,7 @@ static void mtk_cpuidle_init_per_cpu(void *info)
 
 	put_cpu();
 
-	hrtimer_init(&mtk_idle->timer,
+	hrtimer_setup(&mtk_idle->timer,
 		CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	mtk_idle->cpu = cpu;

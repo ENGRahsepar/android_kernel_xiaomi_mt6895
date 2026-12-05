@@ -2063,7 +2063,7 @@ int mtk_smmu_qos_probe(struct platform_device *pdev)
 	ktime = ktime_set(0, US_TO_NS(POLLING_INTERVAL_DEFAULT_US));
 
 	/* Initialize timer structure */
-	hrtimer_init(&hr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&hr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hr_timer.function = &smmu_trace_hrtimer_cb;
 
 	mutex_init(&pmu_list_lock);

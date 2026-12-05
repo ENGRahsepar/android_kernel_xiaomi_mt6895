@@ -66,7 +66,7 @@ static const struct file_operations vkms_driver_fops = {
 	.mmap		= mtk_drm_gem_mmap,
 };
 
-static void vkms_atomic_commit_tail(struct drm_atomic_state *old_state)
+static void vkms_atomic_commit_tail(struct drm_atomic_commit *old_state)
 {
 	struct drm_device *dev = old_state->dev;
 	struct drm_crtc *crtc;

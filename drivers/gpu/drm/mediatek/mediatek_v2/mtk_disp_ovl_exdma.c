@@ -2138,7 +2138,7 @@ static void _ovl_exdma_common_config(struct mtk_ddp_comp *comp, unsigned int idx
 	struct mtk_plane_pending_state *pending = &state->pending;
 	struct mtk_plane_pending_state *old_pending = NULL;
 	struct drm_plane_state *drm_state = &state->base;
-	struct drm_atomic_state *atomic_state = drm_state->state;
+	struct drm_atomic_commit *atomic_state = drm_state->state;
 	struct drm_plane_state *old_state;
 	struct mtk_plane_state *mtk_old_state;
 	unsigned int fmt = pending->format;
@@ -3157,7 +3157,7 @@ bool compr_ovl_exdma_l_config_AFBC_V1_2(struct mtk_ddp_comp *comp,
 	struct mtk_plane_pending_state *pending = &state->pending;
 	struct mtk_plane_pending_state *old_pending = NULL;
 	struct drm_plane_state *drm_state = &state->base;
-	struct drm_atomic_state *atomic_state = drm_state->state;
+	struct drm_atomic_commit *atomic_state = drm_state->state;
 	struct drm_plane_state *old_state;
 	struct mtk_plane_state *mtk_old_state;
 	dma_addr_t addr = pending->addr;

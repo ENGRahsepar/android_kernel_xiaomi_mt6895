@@ -95,7 +95,7 @@ static const uint64_t odin_modifiers[] = {
 #if defined(PDP_USE_ATOMIC)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
 static int pdp_plane_helper_atomic_check(struct drm_plane *plane,
-					 struct drm_atomic_state *atomic_state)
+					 struct drm_atomic_commit *atomic_state)
 #else
 static int pdp_plane_helper_atomic_check(struct drm_plane *plane,
 					 struct drm_plane_state *state)
@@ -121,7 +121,7 @@ static int pdp_plane_helper_atomic_check(struct drm_plane *plane,
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
 static void pdp_plane_helper_atomic_update(struct drm_plane *plane,
-					   struct drm_atomic_state *atomic_state)
+					   struct drm_atomic_commit *atomic_state)
 #else
 static void pdp_plane_helper_atomic_update(struct drm_plane *plane,
 					   struct drm_plane_state *old_state)

@@ -129,7 +129,7 @@ static bool mtk_drm_se_crtc_need_enable(struct mtk_drm_crtc *mtk_crtc)
 }
 
 static int mtk_drm_se_crtc_enable(struct drm_device *dev, struct drm_crtc *crtc,
-				  struct drm_atomic_state *state)
+				  struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *crtc_state;
 	struct drm_display_mode *mode;
@@ -225,7 +225,7 @@ out:
 
 static int mtk_drm_se_enable(struct drm_device *dev, struct mtk_drm_crtc *mtk_crtc)
 {
-	struct drm_atomic_state *state;
+	struct drm_atomic_commit *state;
 	struct drm_modeset_acquire_ctx ctx;
 	struct drm_crtc *crtc_cur = &mtk_crtc->base;
 	struct drm_crtc *crtc;

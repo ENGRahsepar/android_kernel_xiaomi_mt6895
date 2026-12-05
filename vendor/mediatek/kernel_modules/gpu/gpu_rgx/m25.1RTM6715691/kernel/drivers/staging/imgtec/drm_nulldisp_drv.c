@@ -401,7 +401,7 @@ static int nulldisp_plane_helper_atomic_check(struct drm_plane *plane,
 					      struct drm_plane_state *state)
 {
 #else
-					      struct drm_atomic_state *astate)
+					      struct drm_atomic_commit *astate)
 {
 	struct drm_plane_state *state =
 			drm_atomic_get_new_plane_state(astate, plane);
@@ -425,7 +425,7 @@ nulldisp_plane_helper_atomic_update(struct drm_plane *plane,
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0))
 				  struct drm_plane_state *old_state)
 #else
-				  struct drm_atomic_state *astate)
+				  struct drm_atomic_commit *astate)
 #endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0) */
 {
 	struct drm_plane_state *state = plane->state;
@@ -541,7 +541,7 @@ static void nulldisp_crtc_helper_atomic_flush(struct drm_crtc *crtc,
 {
 #else
 static void nulldisp_crtc_helper_atomic_flush(struct drm_crtc *crtc,
-					      struct drm_atomic_state *state)
+					      struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *old_state = drm_atomic_get_new_crtc_state(state, crtc);
 #endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) */
@@ -613,7 +613,7 @@ nulldisp_crtc_helper_atomic_enable(struct drm_crtc *crtc,
 #else
 static void
 nulldisp_crtc_helper_atomic_enable(struct drm_crtc *crtc,
-				   struct drm_atomic_state *state)
+				   struct drm_atomic_commit *state)
 #endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) */
 {
 	nulldisp_crtc_set_enabled(crtc, true);
@@ -641,7 +641,7 @@ nulldisp_crtc_helper_atomic_disable(struct drm_crtc *crtc,
 #else
 static void
 nulldisp_crtc_helper_atomic_disable(struct drm_crtc *crtc,
-				    struct drm_atomic_state *state)
+				    struct drm_atomic_commit *state)
 #endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) */
 {
 	struct nulldisp_crtc *nulldisp_crtc = to_nulldisp_crtc(crtc);

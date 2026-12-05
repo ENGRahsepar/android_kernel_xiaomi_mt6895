@@ -358,7 +358,7 @@ static void pdp_crtc_helper_atomic_flush(struct drm_crtc *crtc,
 {
 #else
 static void pdp_crtc_helper_atomic_flush(struct drm_crtc *crtc,
-					 struct drm_atomic_state *state)
+					 struct drm_atomic_commit *state)
 {
 	struct drm_crtc_state *old_crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 #endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) */
@@ -397,7 +397,7 @@ static void pdp_crtc_helper_atomic_enable(struct drm_crtc *crtc,
 					  struct drm_crtc_state *old_crtc_state)
 #else
 static void pdp_crtc_helper_atomic_enable(struct drm_crtc *crtc,
-					  struct drm_atomic_state *state)
+					  struct drm_atomic_commit *state)
 #endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) */
 {
 	pdp_crtc_set_enabled(crtc, true);
@@ -422,7 +422,7 @@ static void pdp_crtc_helper_atomic_disable(struct drm_crtc *crtc,
 					   struct drm_crtc_state *old_crtc_state)
 #else
 static void pdp_crtc_helper_atomic_disable(struct drm_crtc *crtc,
-					   struct drm_atomic_state *state)
+					   struct drm_atomic_commit *state)
 #endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) */
 {
 	pdp_crtc_set_enabled(crtc, false);

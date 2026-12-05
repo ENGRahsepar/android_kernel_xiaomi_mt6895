@@ -149,7 +149,7 @@ EXPORT_SYMBOL(mtk_drm_wake_state);
 
 static int mtk_drm_crtc_enable_full(struct drm_device *dev, struct mtk_drm_crtc *mtk_crtc)
 {
-	struct drm_atomic_state *state;
+	struct drm_atomic_commit *state;
 	struct drm_crtc_state *crtc_state;
 	struct drm_crtc *crtc;
 	struct drm_modeset_acquire_ctx ctx;
@@ -229,7 +229,7 @@ static int mtk_drm_crtc_enable_full(struct drm_device *dev, struct mtk_drm_crtc 
 static int mtk_drm_crtc_disable_full(struct drm_device *dev, struct mtk_drm_crtc *mtk_crtc)
 {
 	struct drm_crtc *crtc;
-	struct drm_atomic_state *state;
+	struct drm_atomic_commit *state;
 	struct drm_crtc_state *crtc_state;
 	struct drm_modeset_acquire_ctx ctx;
 	struct drm_connector_state *conn_state;

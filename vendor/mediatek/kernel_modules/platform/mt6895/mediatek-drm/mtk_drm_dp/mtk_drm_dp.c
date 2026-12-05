@@ -5334,7 +5334,7 @@ fail:
 }
 
 static int mtk_dp_connector_atomic_check(struct drm_connector *connector,
-					 struct drm_atomic_state *state)
+					 struct drm_atomic_commit *state)
 {
 	struct mtk_dp_connector *mtk_connector;
 	struct drm_dp_mst_topology_mgr *mgr;

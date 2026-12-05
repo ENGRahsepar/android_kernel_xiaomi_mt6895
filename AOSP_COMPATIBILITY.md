@@ -8,9 +8,9 @@ This document describes source and local-image validation only. RevenX has not y
 
 ## Android 18 / 7.3 port status
 
-The compatibility design below is inherited from the RevenX 6.12.119 baseline. Every reference to completed builds, 316 modules, module counts, symbol checks, DTBO merging, and local image rehearsal is **historical 6.12 evidence**, not a 7.3 validation result. These checks must be repeated after the Android 7.3 source merge and driver adaptation. No 7.3 device boot or runtime compatibility is claimed.
+The compatibility design below is inherited from the RevenX 6.12.119 baseline. Every reference to completed builds, 316 modules, module counts, symbol checks, DTBO merging, and local image rehearsal is **historical 6.12 build evidence**, not a 7.3 validation result. The 6.12 tree itself is unbooted and has known display/GPU failures and repeated Android userspace restarts; it is not a hardware-behavior reference. The working 5.10.274/R54 implementation is authoritative for hardware and userspace compatibility. These checks must be repeated after the Android 7.3 source merge and driver adaptation. No 7.3 device boot or runtime compatibility is claimed.
 
-The same native-firmware, r54 UK 1.38, Vulkan 1.3, camera, guarded AFBC, legacy HWC, and no-MGLRU requirements remain mandatory for 7.3.
+The same native-firmware, r54 UK 1.38, Vulkan 1.3, camera, guarded AFBC, legacy HWC, and no-MGLRU requirements remain mandatory for 7.3. The 7.3 kernel and 148 in-tree modules now compile successfully; vendor-module, DTB, package, image, and runtime validation remain pending.
 
 ## Native xaga compatibility changes
 

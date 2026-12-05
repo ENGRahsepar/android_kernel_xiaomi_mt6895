@@ -2,9 +2,24 @@
 
 ## Status
 
-This branch is a **work in progress**. The exact Android 6.12.119-to-7.3.0 upstream delta has been applied to the stable RevenX 6.12.119 tree with a three-way merge. The initial merge reported 24 conflicted paths. Conflict resolution, API adaptation, compilation, packaging, and device validation are separate gates; no 7.3 boot or release claim is made.
+This branch is a **work in progress**. The exact Android 6.12.119-to-7.3.0 upstream delta has been applied to the stable RevenX 6.12.119 tree with a three-way merge. All 24 merge conflicts are resolved. The 7.3 kernel and 148 in-tree modules now compile with `JOBS=8`; vendor-module adaptation, packaging, and device validation remain separate gates. No 7.3 boot or release claim is made.
 
-The original 5.10.274 R54 branch and the published RevenX 6.12 branch remain unchanged.
+The original 5.10.274 R54 branch and the published RevenX 6.12 branch remain unchanged. The source-merge checkpoint is `b590f4f34a8a`; the initial successful kernel build is based on `22a0ed0a21ed`, followed by the Kconfig warning cleanup `38fdad2d3661`.
+
+## Authoritative hardware baseline
+
+**The working 5.10.274/R54 source is authoritative for device behavior and userspace ABI.** RevenX/KuruKurunel 6.12 is unbooted and has known display/GPU failures and repeated Android userspace restarts. It is used only to identify API changes, never as evidence of correct hardware behavior.
+
+Before display/GPU validation, compare and selectively port the working 5.10 implementations for:
+
+- Mali r54, GED, GPUEB, MFG clocks/power domains, and Vulkan/HWC-facing behavior;
+- panel/DSI/DRM initialization, LK handoff, AFBC, fences, brightness, and refresh handling;
+- native DTS memory reservations and firmware profile;
+- first-stage modules, module ordering, dependency providers, and userspace-visible interfaces.
+
+Do not debug Android/zygote failures by changing unrelated userspace or security settings. Establish kernel/display evidence first and keep VNL unchanged. The working 5.10 R54 commits after `03889a9b047f` require explicit review; they were not validated by the unbooted 6.12 tree and must not be assumed present.
+
+The build worktree is `/home/akali/Documents/RevenX-android18-7.3`. Linux 7.3 Kbuild rejects paths containing spaces, so the original `Default Project` worktree path could not be used. The original 5.10 source remains in place and clean.
 
 ## Phase 0 — source integration
 
@@ -20,9 +35,9 @@ Conflict policy: retain RevenX/xaga changes where they are still required, prefe
 
 ## Phase 1 — reproducible VNL build
 
-- [ ] Run the builder input check with the verified native firmware profile.
-- [ ] Generate a fresh xaga configuration and explicitly disable MGLRU after new Android defaults are applied.
-- [ ] Build the kernel with `JOBS=8`; fix errors by subsystem without hiding diagnostics.
+- [x] Run the builder input check with the verified native firmware profile.
+- [x] Generate a fresh xaga configuration and explicitly disable MGLRU after new Android defaults are applied.
+- [x] Build the kernel with `JOBS=8`; `kernel-008.log` produced `7.3.0-RevenX`, `Image.gz`, `Module.symvers`, and 148 in-tree modules.
 - [ ] Build all vendor modules and the xaga DTB.
 - [ ] Restore any required build fixes for out-of-tree `O=` module builds, including `$(src)` path handling and non-recursive DTB rules.
 - [ ] Audit the active vendor `tinysys-scmi` and `mtk-mbox-mailbox` Kbuild modules. Do not add duplicate in-tree modules or use a stub. Qualify private SCMI headers, propagate provider errors, clean up protocol registration on remove, and retain OF aliases/module unregister support.
@@ -36,7 +51,8 @@ Required API audits identified from the xaga 7.3 reference:
 - Use `eth_hw_addr_set()` for gen4m MAC assignment.
 - Propagate pre-assigned cfg80211 management-TX/ROC cookies by value and carry the new RX-address argument through gen4m implementation and headers.
 - Preserve camera request-format `fmt.pix_mp.reserved[]` data, preferably through the ACK vendor-hook mechanism.
-- Review DRM fence declarations and exported dma-buf mmap behavior for 7.3.
+- Review DRM fence declarations and exported dma-buf mmap behavior for 7.3; migrate `drm_atomic_state` users to `drm_atomic_commit` without changing the guarded AFBC/HWC behavior.
+- Update removed common helpers used by Xiaomi drivers: `sk_uid()`, `timer_container_of()`, `timer_delete_sync()`, and `netns_immutable`; add shared prototypes required by the 7.3 compiler.
 
 ## Phase 2 — boot-critical platform correctness
 

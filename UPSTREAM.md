@@ -23,12 +23,12 @@ The Android 7.3 import has the Android 6.12.119 import as its parent. This provi
 ## Device and RevenX baselines
 
 - Original ESK/RevenX device baseline: **5.10.274 R54**, `9598a04349e6`
-- Stable RevenX bridge: **6.12.119**, `47607b7e017e` (`17.0-6.12`)
+- Unbooted API reference: RevenX **6.12.119**, `47607b7e017e` (`17.0-6.12`)
 - RevenX base import in that series: `7212e60f413f`
 - KuruKurunel reference: `64de200c6f9c197302c0e389ebb0c402edc4057f` (6.12.38)
 - RGB888 AFBC legacy-pitch correction: `4bf51f0c4bd7`
 
-The 7.3 branch retains the 5.10 ancestry, links the stable RevenX history, and imports the exact stable RevenX 6.12.119 tree before merging the Android upstream delta. This reuses existing xaga adaptation without treating the older 5.10 drivers as drop-in 7.3 sources.
+The 7.3 branch retains the 5.10 ancestry and merges the Android upstream delta using exact archive bases. The working 5.10.274/R54 tree is authoritative for hardware behavior and userspace ABI. The unbooted 6.12 tree is used only for API adaptation guidance; its display, GPU, HWC, firmware, and module behavior must not be treated as validated or automatically preferred over the working 5.10 implementation.
 
 ## Porting references
 

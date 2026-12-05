@@ -7,12 +7,12 @@ RevenX is an independent kernel project for the Xiaomi Redmi Note 11T Pro / POCO
 - Target kernel: **7.3.0**, Google `android18-7.3`
 - Branch: **`revenx-android18-7.3`**
 - Original device baseline: **5.10.274 R54**, commit `9598a04349e6`
-- Porting bridge: stable RevenX **6.12.119**, commit `47607b7e017e`
+- API reference only, **unbooted**: RevenX **6.12.119**, commit `47607b7e017e`
 - Android 6.12.119 archive base: `073252999717`
 - Android 7.3.0 archive import: `7163405b6243`
 - Variant: **VNL (vanilla, non-rooted)**
 
-The branch preserves the 5.10 development ancestry, imports the exact stable RevenX 6.12.119 tree, and applies Android's 6.12.119-to-7.3.0 delta with a three-way merge. The existing 6.12 port is used to avoid unnecessarily rewriting already adapted xaga drivers.
+The branch preserves the 5.10 development ancestry and applies Android's 6.12.119-to-7.3.0 delta with a three-way merge. The unbooted 6.12 port is used only to identify API changes. The working 5.10.274/R54 source is authoritative for drivers, hardware behavior, userspace interfaces, firmware, and validation; no 6.12 display/GPU behavior is presumed correct.
 
 **This is an unvalidated development branch.** Source merging and driver adaptation do not constitute a successful build, boot, or hardware validation. Do not treat the inherited 6.12 validation results as evidence for 7.3.
 
@@ -49,6 +49,12 @@ No package is flashed and no release is published automatically.
 
 ## Validation status
 
+Established for 7.3 on 2026-12-05:
+
+- Fresh xaga configuration with MGLRU and VNL serial-debug options disabled
+- Kernel and 148 in-tree modules compiled with `JOBS=8`
+- `7.3.0-RevenX` `Image.gz` (17,381,453 bytes) and `Module.symvers` generated successfully
+
 Inherited from the 6.12 baseline, but **not yet established for 7.3**:
 
 - Kernel and 316-module compilation
@@ -60,8 +66,7 @@ Inherited from the 6.12 baseline, but **not yet established for 7.3**:
 
 Still required for this branch:
 
-- Complete Android 7.3 conflict resolution and API adaptation
-- Clean VNL kernel, DTB, and vendor-module builds
+- Complete remaining vendor-driver API adaptation, vendor-module builds, and DTB generation
 - Updated module inventory, aliases, dependency graph, and symbol validation
 - Local Infinity X image rehearsal with 7.3 artifacts
 - Controlled device boot and hardware validation, including display, GPU, charging, touch, camera, audio, modem/IMS, Wi-Fi, Bluetooth, and recovery

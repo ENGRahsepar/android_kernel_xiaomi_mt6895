@@ -6,6 +6,7 @@
 - Preserve r54 UK 1.38 and Vulkan 1.3 userspace compatibility.
 - Preserve the guarded RGB888 AFBC legacy-pitch correction and the narrow Infinity X HWC adapter; do not replace them with global format, mapper, or ioctl changes.
 - Keep Google ACK `android18-7.3` as the core. Use MT6895-Mainline, BkaNeko, X6871, and other trees as subsystem references only; never replace the ACK core or xaga vendor configuration wholesale.
+- Treat the working 5.10.274/R54 branch as the authoritative hardware and userspace-ABI baseline. RevenX/KuruKurunel 6.12 is an unbooted API reference only, not a validated hardware baseline. Do not carry its display, GPU, HWC, firmware, DTS, clock/power, or module-loading experiments forward without direct comparison against the working 5.10 implementation.
 - Preserve native xaga GPUEB/VCP/SSPM firmware selection. Do not mix native and Aristotle DTS, modules, memory reservations, or firmware payloads.
 - Retain real clock, regulator, IRQ, mailbox, SCMI, and firmware probe errors. Do not turn missing providers into successful probes or use indefinite waits to hide ordering bugs.
 - Keep normal-boot and recovery module lists separate and dependency-closed. Preserve explicit module aliases and audited non-symbol dependencies.

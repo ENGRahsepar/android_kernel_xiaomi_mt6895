@@ -81,8 +81,18 @@ static int __init sspm_reserve_mem_of_init(struct reserved_mem *rmem)
 
 	return 0;
 }
+static int sspm_reserve_mem_node_init(unsigned long fdt_node, struct reserved_mem *rmem)
+{
+	(void)fdt_node;
+	return sspm_reserve_mem_of_init(rmem);
+}
+
+static const struct reserved_mem_ops sspm_reserve_mem_ops = {
+	.node_init = sspm_reserve_mem_node_init,
+};
+
 RESERVEDMEM_OF_DECLARE(sspm_reservedmem, SSPM_MEM_RESERVED_KEY,
-	sspm_reserve_mem_of_init);
+	&sspm_reserve_mem_ops);
 #endif
 
 phys_addr_t sspm_reserve_mem_get_phys(unsigned int id)

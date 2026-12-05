@@ -45,8 +45,18 @@ int gpueb_reserve_mem_of_init(struct reserved_mem *rmem)
 
 	return 0;
 }
+static int gpueb_reserve_mem_node_init(unsigned long fdt_node, struct reserved_mem *rmem)
+{
+	(void)fdt_node;
+	return gpueb_reserve_mem_of_init(rmem);
+}
+
+static const struct reserved_mem_ops gpueb_reserve_mem_ops = {
+	.node_init = gpueb_reserve_mem_node_init,
+};
+
 RESERVEDMEM_OF_DECLARE(gpueb_reserve_mem_init,
-		GPUEB_MEM_RESERVED_KEY, gpueb_reserve_mem_of_init);
+		GPUEB_MEM_RESERVED_KEY, &gpueb_reserve_mem_ops);
 
 phys_addr_t gpueb_get_reserve_mem_phys(unsigned int id)
 {

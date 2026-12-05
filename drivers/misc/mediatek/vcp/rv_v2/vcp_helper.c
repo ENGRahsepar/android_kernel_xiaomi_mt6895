@@ -1908,8 +1908,18 @@ int vcp_reserve_mem_of_init(struct reserved_mem *rmem)
 	return 0;
 }
 
+static int vcp_reserve_mem_node_init(unsigned long fdt_node, struct reserved_mem *rmem)
+{
+	(void)fdt_node;
+	return vcp_reserve_mem_of_init(rmem);
+}
+
+static const struct reserved_mem_ops vcp_reserve_mem_ops = {
+	.node_init = vcp_reserve_mem_node_init,
+};
+
 RESERVEDMEM_OF_DECLARE(vcp_reserve_mem_init
-			, VCP_MEM_RESERVED_KEY, vcp_reserve_mem_of_init);
+			, VCP_MEM_RESERVED_KEY, &vcp_reserve_mem_ops);
 #endif  // VCP_RESERVED_MEM && defined(CONFIG_OF_RESERVED_MEM)
 
 phys_addr_t vcp_get_reserve_mem_phys(enum vcp_reserve_mem_id_t id)

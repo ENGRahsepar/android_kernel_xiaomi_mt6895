@@ -1274,8 +1274,18 @@ int scp_reserve_mem_of_init(struct reserved_mem *rmem)
 	return 0;
 }
 
+static int scp_reserve_mem_node_init(unsigned long fdt_node, struct reserved_mem *rmem)
+{
+	(void)fdt_node;
+	return scp_reserve_mem_of_init(rmem);
+}
+
+static const struct reserved_mem_ops scp_reserve_mem_ops = {
+	.node_init = scp_reserve_mem_node_init,
+};
+
 RESERVEDMEM_OF_DECLARE(scp_reserve_mem_init
-			, SCP_MEM_RESERVED_KEY, scp_reserve_mem_of_init);
+			, SCP_MEM_RESERVED_KEY, &scp_reserve_mem_ops);
 #endif  // SCP_RESERVED_MEM && defined(CONFIG_OF_RESERVED_MEM)
 
 phys_addr_t scp_get_reserve_mem_phys(enum scp_reserve_mem_id_t id)

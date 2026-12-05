@@ -134,7 +134,7 @@ static void connlog_emi_status_dump(void);
 /* connlog when suspend */
 static int connlog_alarm_init(void);
 #if (KERNEL_VERSION(6, 13, 0) > LINUX_VERSION_CODE)
-static enum hrtimer_restart alarm_timer_handler(struct alarm *alarm, ktime_t);
+static void alarm_timer_handler(struct alarm *alarm, ktime_t);
 #else
 static void alarm_timer_handler(struct alarm *alarm, ktime_t);
 #endif

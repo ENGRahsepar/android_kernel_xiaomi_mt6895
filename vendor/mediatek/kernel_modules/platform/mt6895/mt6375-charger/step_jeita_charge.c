@@ -3255,13 +3255,13 @@ static void smart_bypass_hold_timer_handler_work(struct work_struct *work){
 }
 
 
-static enum hrtimer_restart smart_bypass_hold_timer_handler(struct alarm *alarm, ktime_t now)
+static void smart_bypass_hold_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	struct mtk_charger *info = container_of(alarm, struct mtk_charger, smart_bypass_hold_timer);
 
 	schedule_work(&info->smart_bypass_hold_timer_handler_work);
 
-	return HRTIMER_NORESTART;
+	return;
 }
 
 static void smart_chg_handle_bypass_chg(struct mtk_charger *info)
@@ -3951,13 +3951,13 @@ static void dfx_report_det_work_func(struct work_struct *work)
 	start_dfx_report_timer(info);
 }
 
-static enum hrtimer_restart dfx_report_timer_handler(struct alarm *alarm, ktime_t now)
+static void dfx_report_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	struct mtk_charger *info = container_of(alarm, struct mtk_charger, dfx_report_timer);
 
 	cancel_delayed_work(&info->dfx_report_det_work);
 	schedule_delayed_work(&info->dfx_report_det_work, msecs_to_jiffies(1000));
-	return HRTIMER_NORESTART;
+	return;
 }
 
 void restart_chg_slidedata_report_timer(struct mtk_charger *info)
@@ -4007,17 +4007,17 @@ static void chg_slidedata_report_work_func(struct work_struct *work)
 	restart_chg_slidedata_report_timer(info);
 }
 
-static enum hrtimer_restart chg_slidedata_report_timer_handler(struct alarm *alarm, ktime_t now)
+static void chg_slidedata_report_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	struct mtk_charger *info = container_of(alarm, struct mtk_charger, chg_slidedata_report_timer);
 
 	if (info == NULL) {
 		mca_log_err("info is NULL\n");
-		return HRTIMER_NORESTART;
+		return;
 	}
 	cancel_delayed_work(&info->chg_slidedata_report_det_work);
 	schedule_delayed_work(&info->chg_slidedata_report_det_work, 0);
-	return HRTIMER_NORESTART;
+	return;
 }
 
 int step_jeita_init(struct mtk_charger *info, struct device *dev)

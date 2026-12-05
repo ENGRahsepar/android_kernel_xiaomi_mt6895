@@ -530,7 +530,7 @@ static int bm_shutdown_event_handler(struct mtk_battery_manager *bm)
 
 }
 
-static enum hrtimer_restart power_misc_kthread_bm_timer_func(
+static void power_misc_kthread_bm_timer_func(
 	struct alarm *alarm, ktime_t now)
 {
 	struct shutdown_controller *info =
@@ -542,10 +542,10 @@ static enum hrtimer_restart power_misc_kthread_bm_timer_func(
 	info->timeout |= 0x1 << BATTERY_MANAGER;
 	spin_unlock_irqrestore(&info->slock, flags);
 	wake_up_power_misc(info);
-	return HRTIMER_NORESTART;
+	return;
 }
 
-static enum hrtimer_restart power_misc_kthread_gm2_timer_func(
+static void power_misc_kthread_gm2_timer_func(
 	struct alarm *alarm, ktime_t now)
 {
 	struct shutdown_controller *info =
@@ -557,10 +557,10 @@ static enum hrtimer_restart power_misc_kthread_gm2_timer_func(
 	info->timeout |= 0x1 << BATTERY_SLAVE;
 	spin_unlock_irqrestore(&info->slock, flags);
 	wake_up_power_misc(info);
-	return HRTIMER_NORESTART;
+	return;
 }
 
-static enum hrtimer_restart power_misc_kthread_gm1_timer_func(
+static void power_misc_kthread_gm1_timer_func(
 	struct alarm *alarm, ktime_t now)
 {
 	struct shutdown_controller *info =
@@ -572,7 +572,7 @@ static enum hrtimer_restart power_misc_kthread_gm1_timer_func(
 	info->timeout |= 0x1 << BATTERY_MAIN;
 	spin_unlock_irqrestore(&info->slock, flags);
 	wake_up_power_misc(info);
-	return HRTIMER_NORESTART;
+	return;
 }
 
 
@@ -955,7 +955,7 @@ static int bm_pm_event(struct notifier_block *notifier,
 #endif /* CONFIG_PM */
 
 #ifdef BM_USE_ALARM_TIMER
-enum hrtimer_restart battery_manager_thread_alarm_func(
+void battery_manager_thread_alarm_func(
 	struct alarm *alarm, ktime_t now)
 {
 	struct mtk_battery_manager *bm;
@@ -975,7 +975,7 @@ enum hrtimer_restart battery_manager_thread_alarm_func(
 		spin_unlock_irqrestore(&bm->slock, flags);
 	}
 
-	return HRTIMER_NORESTART;
+	return;
 }
 
 void battery_manager_thread_alarm_init(struct mtk_battery_manager *bm)

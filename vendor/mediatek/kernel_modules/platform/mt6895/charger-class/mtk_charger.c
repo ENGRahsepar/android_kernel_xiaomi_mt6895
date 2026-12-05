@@ -1431,7 +1431,7 @@ static void hrtime_otg_work_func(struct work_struct *work)
 	chr_err("hrtime_otg_work_func enter\n");
 }
 
-static enum hrtimer_restart otg_switch_work_timer_handler(struct alarm *alarm, ktime_t now)
+static void otg_switch_work_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	if(pinfo != NULL)
 	{
@@ -1439,7 +1439,7 @@ static enum hrtimer_restart otg_switch_work_timer_handler(struct alarm *alarm, k
 		schedule_delayed_work(&pinfo->hrtime_otg_work, 0);
 	}
 	chr_err("otg_switch_work_timer_handler enter\n");
-    return HRTIMER_NORESTART;
+    return;
 }
 
 /* sw jeita */
@@ -3918,13 +3918,13 @@ static void wls_fw_update_report_work_func(struct work_struct *work)
 	mca_event_report_uevent(&event_data);
 }
 
-static enum hrtimer_restart wls_fw_update_report_timer_handler(struct alarm *alarm, ktime_t now)
+static void wls_fw_update_report_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	struct mtk_charger *info = container_of(alarm, struct mtk_charger, wls_fw_update_report_timer);
 	if(info != NULL)
 		schedule_delayed_work(&info->wls_fw_update_report_work, 0);
 	chr_err("wls_fw_update_report_timer_handler report fw update uevent\n");
-	return HRTIMER_NORESTART;
+	return;
 }
 
 static int mtk_charger_plug_in(struct mtk_charger *info,

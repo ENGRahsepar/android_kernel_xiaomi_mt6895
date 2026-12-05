@@ -7461,7 +7461,7 @@ u_int8_t kalAlarmTimerIsRunning(struct alarm *prTimer)
  */
 /*----------------------------------------------------------------------------*/
 #if (KERNEL_VERSION(6, 13, 0) > CFG80211_VERSION_CODE)
-enum hrtimer_restart kalAlarmTimerTimeout(
+void kalAlarmTimerTimeout(
 		struct alarm *prAlarmTimer, ktime_t now)
 #else
 void kalAlarmTimerTimeout(struct alarm *prAlarmTimer, ktime_t now)
@@ -7503,7 +7503,7 @@ void kalAlarmTimerTimeout(struct alarm *prAlarmTimer, ktime_t now)
 	wake_up_interruptible(&prGlueInfo->waitq);
 
 #if (KERNEL_VERSION(6, 13, 0) > CFG80211_VERSION_CODE)
-	return HRTIMER_NORESTART;
+	return;
 #endif
 }
 

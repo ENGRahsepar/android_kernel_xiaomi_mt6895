@@ -2198,7 +2198,7 @@ void kalHrtimerCancel(struct hrtimer *prTimer);
 u_int8_t kalAlarmTimerIsInit(struct alarm *prTimer);
 u_int8_t kalAlarmTimerIsRunning(struct alarm *prTimer);
 #if (KERNEL_VERSION(6, 13, 0) > CFG80211_VERSION_CODE)
-enum hrtimer_restart kalAlarmTimerTimeout(
+void kalAlarmTimerTimeout(
 			struct alarm *prAlarmTimer, ktime_t now);
 #else
 void kalAlarmTimerTimeout(struct alarm *prAlarmTimer, ktime_t now);
@@ -2380,7 +2380,7 @@ kalGetIPv6Address(struct net_device *prDev,
 		  uint32_t *pu4NumOfIpv6Addr) {
 	/* Not support IPv6 */
 	*pu4NumOfIpv6Addr = 0;
-	return 0;
+	return;
 }
 #endif /* IS_ENABLED(CONFIG_IPV6) */
 

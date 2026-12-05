@@ -52,6 +52,7 @@
 
 #include <drm/drm_crtc.h>
 #include <drm/drm_crtc_helper.h>
+#include <drm/drm_print.h>
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0))
 #include <drm/drm_edid.h>

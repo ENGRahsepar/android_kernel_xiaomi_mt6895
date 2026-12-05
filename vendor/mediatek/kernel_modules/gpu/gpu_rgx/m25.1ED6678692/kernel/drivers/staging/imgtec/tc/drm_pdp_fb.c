@@ -50,6 +50,7 @@
 #endif
 #include <drm/drm_crtc.h>
 #include <drm/drm_crtc_helper.h>
+#include <drm/drm_print.h>
 
 #include "drm_pdp_gem.h"
 #include "kernel_compatibility.h"

@@ -4,6 +4,7 @@
  */
 
 #include <drm/drm_gem.h>
+#include <drm/drm_print.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <uapi/drm/mediatek_drm.h>

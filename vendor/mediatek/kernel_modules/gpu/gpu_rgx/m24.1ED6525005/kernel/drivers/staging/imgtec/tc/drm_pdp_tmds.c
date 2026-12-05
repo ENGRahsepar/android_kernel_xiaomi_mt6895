@@ -50,6 +50,7 @@
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
 #include <drm/drm_crtc_helper.h>
+#include <drm/drm_print.h>
 #else
 #include <drm/drm_encoder.h>
 #include <drm/drm_modeset_helper_vtables.h>

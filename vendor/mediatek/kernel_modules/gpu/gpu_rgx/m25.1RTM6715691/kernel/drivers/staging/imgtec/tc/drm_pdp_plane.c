@@ -52,6 +52,7 @@
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_print.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 13, 0))
 #include <drm/drm_gem_atomic_helper.h>
 #else

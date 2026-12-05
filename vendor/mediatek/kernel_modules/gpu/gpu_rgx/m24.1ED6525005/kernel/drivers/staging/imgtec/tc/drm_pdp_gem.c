@@ -44,6 +44,7 @@
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 5, 0))
 #include <drm/drm_drv.h>
+#include <drm/drm_print.h>
 #include <drm/drm_prime.h>
 #include <linux/platform_device.h>
 #endif

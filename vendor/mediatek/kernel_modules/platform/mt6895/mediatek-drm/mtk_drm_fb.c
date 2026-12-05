@@ -4,6 +4,7 @@
  */
 
 #include <drm/drm_crtc_helper.h>
+#include <drm/drm_print.h>
 #include <drm/drm_fb_helper.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem.h>

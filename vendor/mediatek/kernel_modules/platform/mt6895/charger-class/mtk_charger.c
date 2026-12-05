@@ -1019,7 +1019,7 @@ static void mtk_charger_start_timer(struct mtk_charger *info)
 
 	chr_err("%s: alarm timer start:%d, %lld %ld\n", __func__, ret,
 		info->endtime.tv_sec, info->endtime.tv_nsec);
-	alarm_start(&info->charger_timer, ktime);
+	alarm_start_timer(&info->charger_timer, ktime, false);
 }
 
 static void check_battery_exist(struct mtk_charger *info)
@@ -1389,7 +1389,7 @@ void manual_set_cc_toggle(bool en)
 
 		chr_err("%s: alarm timer start:%d, %lld %ld\n", __func__, ret,
 			end_time.tv_sec, end_time.tv_nsec);
-		alarm_start(&pinfo->otg_switch_work_timer, ktime);
+		alarm_start_timer(&pinfo->otg_switch_work_timer, ktime, false);
 		chr_err("ui set cc toggle : start hrtimer\n");
 	} else {
 		ret = alarm_try_to_cancel(&pinfo->otg_switch_work_timer);
@@ -1431,7 +1431,7 @@ static void hrtime_otg_work_func(struct work_struct *work)
 	chr_err("hrtime_otg_work_func enter\n");
 }
 
-static enum alarmtimer_restart otg_switch_work_timer_handler(struct alarm *alarm, ktime_t now)
+static enum hrtimer_restart otg_switch_work_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	if(pinfo != NULL)
 	{
@@ -1439,7 +1439,7 @@ static enum alarmtimer_restart otg_switch_work_timer_handler(struct alarm *alarm
 		schedule_delayed_work(&pinfo->hrtime_otg_work, 0);
 	}
 	chr_err("otg_switch_work_timer_handler enter\n");
-    return ALARMTIMER_NORESTART;
+    return HRTIMER_NORESTART;
 }
 
 /* sw jeita */
@@ -3918,13 +3918,13 @@ static void wls_fw_update_report_work_func(struct work_struct *work)
 	mca_event_report_uevent(&event_data);
 }
 
-static enum alarmtimer_restart wls_fw_update_report_timer_handler(struct alarm *alarm, ktime_t now)
+static enum hrtimer_restart wls_fw_update_report_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	struct mtk_charger *info = container_of(alarm, struct mtk_charger, wls_fw_update_report_timer);
 	if(info != NULL)
 		schedule_delayed_work(&info->wls_fw_update_report_work, 0);
 	chr_err("wls_fw_update_report_timer_handler report fw update uevent\n");
-	return ALARMTIMER_NORESTART;
+	return HRTIMER_NORESTART;
 }
 
 static int mtk_charger_plug_in(struct mtk_charger *info,
@@ -4086,7 +4086,7 @@ static int mtk_charger_plug_in(struct mtk_charger *info,
 				end_time.tv_sec = time_now.tv_sec + 10;
 				end_time.tv_nsec = time_now.tv_nsec + 0;
 				ktime = ktime_set(end_time.tv_sec,end_time.tv_nsec);
-				alarm_start(&info->wls_fw_update_report_timer, ktime);
+				alarm_start_timer(&info->wls_fw_update_report_timer, ktime, false);
 				chr_err("boot up only %lld s, report fw update delay 10s\n", time_now.tv_sec);
 			} else {
 				len = snprintf(event, MCA_EVENT_NOTIFY_SIZE, "POWER_SUPPLY_WLS_FW_STATE=%d", info->wls_fw_state);
@@ -4105,7 +4105,7 @@ static int mtk_charger_plug_in(struct mtk_charger *info,
 		end_time.tv_sec = time_now.tv_sec + 300;
 		end_time.tv_nsec = time_now.tv_nsec + 0;
 		ktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);
-		alarm_start(&info->chg_slidedata_report_timer, ktime);
+		alarm_start_timer(&info->chg_slidedata_report_timer, ktime, false);
 		mca_log_err("chg slidedata report prepare.\n");
 	}
 
@@ -4377,7 +4377,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 
 				chr_err("%s: alarm timer start:%d, %lld %ld\n", __func__, ret,
 						end_time.tv_sec, end_time.tv_nsec);
-				alarm_start(&pinfo->otg_switch_work_timer, ktime);
+				alarm_start_timer(&pinfo->otg_switch_work_timer, ktime, false);
 				chr_info("typec plug out, start   hrtimer\n");
 			}
 		}
@@ -4675,7 +4675,7 @@ static int charger_pm_event(struct notifier_block *notifier,
 }
 #endif /* CONFIG_PM */
 
-static enum alarmtimer_restart
+static enum hrtimer_restart
 	mtk_charger_alarm_timer_func(struct alarm *alarm, ktime_t now)
 {
 	struct mtk_charger *info =
@@ -4687,7 +4687,7 @@ static enum alarmtimer_restart
 		__pm_stay_awake(info->charger_wakelock);
 	}
 
-	return ALARMTIMER_NORESTART;
+	return HRTIMER_NORESTART;
 }
 
 static void mtk_charger_init_timer(struct mtk_charger *info)

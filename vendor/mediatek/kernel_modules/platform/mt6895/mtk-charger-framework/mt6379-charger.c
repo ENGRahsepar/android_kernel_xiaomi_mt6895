@@ -3592,7 +3592,7 @@ static int mt6379_fsw_control(struct mt6379_charger_data *cdata)
 		} else
 			time = ktime_set(fsw_ctrl_time_2, fsw_ctrl_time_ns_2);
 
-		alarm_start_relative(&cdata->alarm, time);
+		alarm_start_timer(&cdata->alarm, time, true);
 
 		ret = mt6379_charger_fsw_control(cdata);
 		if (ret)
@@ -3609,12 +3609,12 @@ static void mt6379_fsw_control_func(struct work_struct *work)
 	mt6379_fsw_control(cdata);
 }
 
-static enum alarmtimer_restart mt6379_chg_alarm_call(struct alarm *alarm, ktime_t now)
+static enum hrtimer_restart mt6379_chg_alarm_call(struct alarm *alarm, ktime_t now)
 {
 	struct mt6379_charger_data *cdata = container_of(alarm, struct mt6379_charger_data, alarm);
 
 	schedule_work(&cdata->fsw_control_work);
-	return ALARMTIMER_NORESTART;
+	return HRTIMER_NORESTART;
 }
 
 static void mt6379_charger_check_pwr_rdy(struct mt6379_charger_data *cdata)
@@ -3641,7 +3641,7 @@ static void mt6379_charger_check_pwr_rdy(struct mt6379_charger_data *cdata)
 			time = ktime_set(fsw_ctrl_time, fsw_ctrl_time_ns);
 		else
 			time = ktime_set(fsw_ctrl_time_2, fsw_ctrl_time_ns_2);
-		alarm_start_relative(&cdata->alarm, time);
+		alarm_start_timer(&cdata->alarm, time, true);
 		dev_info(cdata->dev, "%s, start timer\n", __func__);
 	} else {
 		alarm_cancel(&cdata->alarm);
@@ -5037,11 +5037,11 @@ static int __maybe_unused mt6379_charger_resume(struct device *dev)
 		dev_info(cdata->dev, "%s, get pwr rdy stat failed\n", __func__);
 	if (val) {
 		if (fast_fsw_control && cdata->fsw_check_nr < fast_fsw_cnt)
-			alarm_start_relative(&cdata->alarm,
-					     ktime_set(fsw_ctrl_time, fsw_ctrl_time_ns));
+			alarm_start_timer(&cdata->alarm,
+					     ktime_set(fsw_ctrl_time, fsw_ctrl_time_ns), true);
 		else
-			alarm_start_relative(&cdata->alarm,
-					     ktime_set(fsw_ctrl_time_2, fsw_ctrl_time_ns_2));
+			alarm_start_timer(&cdata->alarm,
+					     ktime_set(fsw_ctrl_time_2, fsw_ctrl_time_ns_2), true);
 	} else
 		dev_info(cdata->dev, "%s, pwr is not rdy\n", __func__);
 	return 0;

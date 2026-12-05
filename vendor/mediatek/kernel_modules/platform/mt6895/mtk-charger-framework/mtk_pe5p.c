@@ -1373,7 +1373,7 @@ start:
 	mutex_unlock(&data->ext_lock);
 	data->tried_dual_dvchg = false;
 	pe5p_init_algo_data(info);
-	alarm_start_relative(&data->timer, ktime);
+	alarm_start_timer(&data->timer, ktime, true);
 	return 0;
 }
 
@@ -3311,7 +3311,7 @@ static inline void pe5p_wakeup_algo_thread(struct pe5p_algo_data *data)
 	wake_up_interruptible(&data->wq);
 }
 
-static enum alarmtimer_restart
+static enum hrtimer_restart
 pe5p_algo_timer_cb(struct alarm *alarm, ktime_t now)
 {
 	struct pe5p_algo_data *data =
@@ -3319,7 +3319,7 @@ pe5p_algo_timer_cb(struct alarm *alarm, ktime_t now)
 
 	PE5P_DBG("++\n");
 	pe5p_wakeup_algo_thread(data);
-	return ALARMTIMER_NORESTART;
+	return HRTIMER_NORESTART;
 }
 
 /*
@@ -3657,7 +3657,7 @@ static int pe5p_algo_threadfn(void *param)
 			sec = polling_interval / 1000;
 			ms = polling_interval % 1000;
 			ktime = ktime_set(sec, MS_TO_NS(ms));
-			alarm_start_relative(&data->timer, ktime);
+			alarm_start_timer(&data->timer, ktime, true);
 		}
 cont:
 		mutex_unlock(&data->lock);

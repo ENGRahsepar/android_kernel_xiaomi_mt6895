@@ -31,7 +31,7 @@ void set_fg_time(struct mtk_battery *gm, int _time)
 		end_time.tv_nsec = tmp_time_now.tv_nsec;
 
 		ktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);
-		alarm_start(&gm->tracking_timer, ktime);
+		alarm_start_timer(&gm->tracking_timer, ktime, false);
 	} else
 		alarm_cancel(&gm->tracking_timer);
 }

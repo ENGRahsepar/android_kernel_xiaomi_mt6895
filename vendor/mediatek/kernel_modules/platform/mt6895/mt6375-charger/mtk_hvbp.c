@@ -1226,7 +1226,7 @@ start:
 	mutex_unlock(&data->ext_lock);
 	data->tried_dual_dvchg = false;
 	hvbp_init_algo_data(info);
-	alarm_start_relative(&data->timer, ktime);
+	alarm_start_timer(&data->timer, ktime, true);
 	return 0;
 }
 
@@ -2981,7 +2981,7 @@ static inline void hvbp_wakeup_algo_thread(struct hvbp_algo_data *data)
 	wake_up_interruptible(&data->wq);
 }
 
-static enum alarmtimer_restart
+static enum hrtimer_restart
 hvbp_algo_timer_cb(struct alarm *alarm, ktime_t now)
 {
 	struct hvbp_algo_data *data =
@@ -2989,7 +2989,7 @@ hvbp_algo_timer_cb(struct alarm *alarm, ktime_t now)
 
 	HVBP_DBG("++\n");
 	hvbp_wakeup_algo_thread(data);
-	return ALARMTIMER_NORESTART;
+	return HRTIMER_NORESTART;
 }
 
 /*
@@ -3317,7 +3317,7 @@ static int hvbp_algo_threadfn(void *param)
 			sec = polling_interval / 1000;
 			ms = polling_interval % 1000;
 			ktime = ktime_set(sec, MS_TO_NS(ms));
-			alarm_start_relative(&data->timer, ktime);
+			alarm_start_timer(&data->timer, ktime, true);
 		}
 cont:
 		mutex_unlock(&data->lock);

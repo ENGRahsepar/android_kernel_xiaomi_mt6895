@@ -2198,7 +2198,7 @@ void kalHrtimerCancel(struct hrtimer *prTimer);
 u_int8_t kalAlarmTimerIsInit(struct alarm *prTimer);
 u_int8_t kalAlarmTimerIsRunning(struct alarm *prTimer);
 #if (KERNEL_VERSION(6, 13, 0) > CFG80211_VERSION_CODE)
-enum alarmtimer_restart kalAlarmTimerTimeout(
+enum hrtimer_restart kalAlarmTimerTimeout(
 			struct alarm *prAlarmTimer, ktime_t now);
 #else
 void kalAlarmTimerTimeout(struct alarm *prAlarmTimer, ktime_t now);

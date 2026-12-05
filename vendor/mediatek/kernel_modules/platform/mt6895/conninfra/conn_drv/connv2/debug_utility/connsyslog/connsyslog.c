@@ -1374,7 +1374,7 @@ static int connlog_set_alarm_timer(void)
 	ktime_t kt;
 
 	kt = ktime_set(gLogAlarm.alarm_sec, 0);
-	alarm_start_relative(&gLogAlarm.alarm_timer, kt);
+	alarm_start_timer(&gLogAlarm.alarm_timer, kt, true);
 
 	pr_info("[connsys_log_alarm] alarm timer enabled timeout=[%d]", gLogAlarm.alarm_sec);
 	return 0;
@@ -1388,7 +1388,7 @@ static int connlog_cancel_alarm_timer(void)
 
 
 #if (KERNEL_VERSION(6, 13, 0) > LINUX_VERSION_CODE)
-static enum alarmtimer_restart connlog_alarm_timer_handler(struct alarm *alarm,
+static enum hrtimer_restart connlog_alarm_timer_handler(struct alarm *alarm,
 	ktime_t now)
 #else
 static void connlog_alarm_timer_handler(struct alarm *alarm, ktime_t now)
@@ -1413,11 +1413,11 @@ static void connlog_alarm_timer_handler(struct alarm *alarm, ktime_t now)
 
 	spin_lock_irqsave(&gLogAlarm.alarm_lock, gLogAlarm.flags);
 	kt = ktime_set(gLogAlarm.alarm_sec, 0);
-	alarm_start_relative(&gLogAlarm.alarm_timer, kt);
+	alarm_start_timer(&gLogAlarm.alarm_timer, kt, true);
 	spin_unlock_irqrestore(&gLogAlarm.alarm_lock, gLogAlarm.flags);
 
 #if (KERNEL_VERSION(6, 13, 0) > LINUX_VERSION_CODE)
-	return ALARMTIMER_NORESTART;
+	return HRTIMER_NORESTART;
 #endif
 }
 

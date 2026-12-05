@@ -65,7 +65,7 @@ static void wmt_alarm_dmp_info_handler(struct work_struct *work)
 }
 
 #if (KERNEL_VERSION(6, 13, 0) > LINUX_VERSION_CODE)
-static enum alarmtimer_restart alarm_timer_handler(struct alarm *alarm,
+static enum hrtimer_restart alarm_timer_handler(struct alarm *alarm,
 	ktime_t now)
 #else
 static void alarm_timer_handler(struct alarm *alarm, ktime_t now)
@@ -77,12 +77,12 @@ static void alarm_timer_handler(struct alarm *alarm, ktime_t now)
 
 	schedule_work(&g_wmt_alarm.dmp_info_worker);
 	kt = ktime_set(g_wmt_alarm.alarm_sec, 0);
-	alarm_start_relative(&g_wmt_alarm.alarm_timer, kt);
+	alarm_start_timer(&g_wmt_alarm.alarm_timer, kt, true);
 
 	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
 
 #if (KERNEL_VERSION(6, 13, 0) > LINUX_VERSION_CODE)
-	return ALARMTIMER_NORESTART;
+	return HRTIMER_NORESTART;
 #endif
 }
 
@@ -92,7 +92,7 @@ static int _wmt_alarm_start_timer_nolock(unsigned int sec)
 
 	g_wmt_alarm.alarm_sec = sec;
 	kt = ktime_set(g_wmt_alarm.alarm_sec, 0);
-	alarm_start_relative(&g_wmt_alarm.alarm_timer, kt);
+	alarm_start_timer(&g_wmt_alarm.alarm_timer, kt, true);
 	g_wmt_alarm.alarm_state = WMT_ALARM_STATE_ENABLE;
 
 	pr_info("[wmt_alarm] alarm timer enabled timeout=[%d]", g_wmt_alarm.alarm_sec);

@@ -4676,8 +4676,7 @@ static int charger_pm_event(struct notifier_block *notifier,
 }
 #endif /* CONFIG_PM */
 
-static enum hrtimer_restart
-	mtk_charger_alarm_timer_func(struct alarm *alarm, ktime_t now)
+static void mtk_charger_alarm_timer_func(struct alarm *alarm, ktime_t now)
 {
 	struct mtk_charger *info =
 	container_of(alarm, struct mtk_charger, charger_timer);
@@ -4688,7 +4687,7 @@ static enum hrtimer_restart
 		__pm_stay_awake(info->charger_wakelock);
 	}
 
-	return HRTIMER_NORESTART;
+	return;
 }
 
 static void mtk_charger_init_timer(struct mtk_charger *info)

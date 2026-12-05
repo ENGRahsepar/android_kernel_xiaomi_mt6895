@@ -5,13 +5,16 @@
 
 #include "gps_dl_config.h"
 
+#include <linux/string.h>
+
 #include "gps_dl_osal.h"
 #include "gps_dl_log.h"
 
 
 char *gps_dl_osal_strncpy(char *dst, const char *src, unsigned int len)
 {
-	return strncpy(dst, src, len);
+	memcpy_and_pad(dst, len, src, strnlen(src, len), 0);
+	return dst;
 }
 
 char *gps_dl_osal_strsep(char **str, const char *c)

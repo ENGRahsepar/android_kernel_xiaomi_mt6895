@@ -740,7 +740,7 @@ int gz_tipc_chan_connect(struct tipc_chan *chan, const char *name)
 	msg->type = TIPC_CTRL_MSGTYPE_CONN_REQ;
 	msg->body_len = sizeof(*body);
 
-	strncpy(body->name, name, sizeof(body->name));
+	strscpy(body->name, name, sizeof(body->name));
 	body->name[sizeof(body->name) - 1] = '\0';
 
 	mutex_lock(&chan->lock);

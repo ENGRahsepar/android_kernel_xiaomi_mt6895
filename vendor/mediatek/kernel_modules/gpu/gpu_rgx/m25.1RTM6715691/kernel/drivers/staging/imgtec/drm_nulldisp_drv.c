@@ -1678,7 +1678,6 @@ static struct drm_driver nulldisp_drm_driver = {
 	.name				= DRIVER_NAME,
 	.desc				= DRIVER_DESC,
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0))
-	.date				= DRIVER_DATE,
 #endif
 	.major				= PVRVERSION_MAJ,
 	.minor				= PVRVERSION_MIN,

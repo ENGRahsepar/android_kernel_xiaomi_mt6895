@@ -39,6 +39,7 @@ clk-mt6895-ccu.ko
 clk-mt6895-img.ko
 clk-mt6895-mdpsys.ko
 clk-mt6895-mmsys.ko
+clk-mt6895-mfgcfg.ko
 clk-mt6895-peri.ko
 clk-mt6895-vcodec.ko
 clk-mt6895.ko

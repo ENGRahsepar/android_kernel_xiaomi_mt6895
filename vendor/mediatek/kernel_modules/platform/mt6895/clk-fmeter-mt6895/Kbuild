@@ -49,4 +49,4 @@ obj-m += clk-mt6895-vcodec.o
 CFLAGS_clk-mt6895-vcodec.o += -I$(XAGA_ROOT)/drivers/clk/mediatek -I$(XAGA_ROOT)/drivers/misc/mediatek/aee/aed -I$(XAGA_ROOT)/drivers/misc/mediatek/aee/mrdump 
 
 # Device module selection.
-obj-m := clk-mt6895-img.o clk-mt6895-mdpsys.o clk-mt6895-peri.o clk-mt6895-bus.o clk-mt6895-cam.o clk-mt6895-ccu.o clk-mt6895-adsp.o clk-fmeter-mt6895.o clk-mt6895-mmsys.o clk-mt6895-vcodec.o clk-mt6895.o
+obj-m := clk-mt6895-img.o clk-mt6895-mdpsys.o clk-mt6895-peri.o clk-mt6895-bus.o clk-mt6895-cam.o clk-mt6895-ccu.o clk-mt6895-adsp.o clk-fmeter-mt6895.o clk-mt6895-mmsys.o clk-mt6895-mfgcfg.o clk-mt6895-vcodec.o clk-mt6895.o

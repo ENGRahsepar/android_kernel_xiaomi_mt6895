@@ -33,6 +33,7 @@
 #include <linux/fs.h>
 #include <linux/poll.h>
 #include <linux/idr.h>
+#include <linux/string.h>
 #include <linux/completion.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>	/* Linux kernel 4.14 */

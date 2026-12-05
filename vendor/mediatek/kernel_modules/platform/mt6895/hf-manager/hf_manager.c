@@ -19,6 +19,7 @@
 #include <uapi/linux/sched/types.h>
 #include <linux/sched_clock.h>
 #include <linux/log2.h>
+#include <linux/hrtimer.h>
 
 #include "hf_manager.h"
 

@@ -467,7 +467,7 @@ int panthor_device_mmap_io(struct panthor_device *ptdev, struct vm_area_struct *
 	vma->vm_ops = &panthor_mmio_vm_ops;
 	vm_flags_set(vma,
 		     VM_IO | VM_DONTCOPY | VM_DONTEXPAND |
-		     mk_vma_flags(VMA_NORESERVE_BIT) | VM_DONTDUMP | VM_PFNMAP);
+		     VM_NORESERVE | VM_DONTDUMP | VM_PFNMAP);
 	return 0;
 }
 

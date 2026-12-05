@@ -124,7 +124,7 @@ int kfd_doorbell_mmap(struct kfd_node *dev, struct kfd_process *process,
 	address = kfd_get_process_doorbells(pdd);
 	if (!address)
 		return -ENOMEM;
-	vm_flags_set(vma, VM_IO | VM_DONTCOPY | VM_DONTEXPAND | mk_vma_flags(VMA_NORESERVE_BIT) |
+	vm_flags_set(vma, VM_IO | VM_DONTCOPY | VM_DONTEXPAND | VM_NORESERVE |
 				VM_DONTDUMP | VM_PFNMAP);
 
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);

@@ -605,7 +605,7 @@ unsigned long ksys_mmap_pgoff(unsigned long addr, unsigned long len,
 
 		len = ALIGN(len, huge_page_size(hs));
 		/*
-		 * mk_vma_flags(VMA_NORESERVE_BIT) is used because the reservations will be
+		 * VM_NORESERVE is used because the reservations will be
 		 * taken when vm_ops->mmap() is called
 		 */
 		file = hugetlb_file_setup(HUGETLB_ANON_FILE, len,

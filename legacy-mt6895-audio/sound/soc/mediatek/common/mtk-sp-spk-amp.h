@@ -6,6 +6,8 @@
 #ifndef _MTK_SP_SPK_AMP_H
 #define _MTK_SP_SPK_AMP_H
 
+#include <linux/i2c.h>
+
 struct mtk_spk_i2c_ctrl {
 	int (*i2c_probe)(struct i2c_client *client,
 			 const struct i2c_device_id *device_id);

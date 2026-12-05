@@ -1300,7 +1300,7 @@ static char *strdup_s(const char *str)
 	if (!tmp)
 		return ERR_PTR(-ENOMEM);
 
-	strncpy(tmp, str, lens);
+	memcpy(tmp, str, lens);
 	tmp[lens] = '\0';
 	return tmp;
 }
